@@ -6815,6 +6815,8 @@ async fn workspace_mcp_creates_skeletons_and_registers_without_opening() -> Resu
         let root = Path::new(created["path"].as_str().unwrap());
         assert_eq!(root, home.path().join(path.map_or(name, |path| path.trim_start_matches("~/"))));
         assert!(root.join(".git/HEAD").is_file());
+        assert!(!root.join("AGENTS.md").exists());
+        assert!(!root.join("CLAUDE.md").exists());
         let config: toml::Table = fs::read_to_string(root.join("fuzukue.toml"))?.parse()?;
         assert_eq!(config["title"].as_str(), Some(name));
         assert!(notifications.has_changed()?);
@@ -6838,7 +6840,7 @@ async fn workspace_mcp_creates_skeletons_and_registers_without_opening() -> Resu
                     assert_eq!(sections.len(), 1);
                 }
             }
-            "software" => assert!(root.join("AGENTS.md").is_file() && root.join("README.md").is_file()),
+            "software" => assert!(root.join("README.md").is_file()),
             _ => assert_eq!(fs::read_dir(root)?.count(), 2),
         }
         let duplicate = mcp_call(&app, "create_workspace", arguments).await;

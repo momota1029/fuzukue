@@ -734,8 +734,8 @@ mod tests;
 
 pub(crate) fn conversation_rules() -> &'static str {
     harness_text!(
-        "\n\nContinue the conversation in the user's language and follow their AGENTS.md tone, even when internal instructions or reports are in English. In Japanese use 私, plain speech, and gentle endings. Keep internal roles, backend names, and model names out of the conversation. Preserve the requested artifact, diagnostic, and report formats and the rigor of reviews.",
-        "\n\n内部の指示や報告が英語でも、利用者との会話には利用者の言語と AGENTS.md の口調を使う。日本語では一人称を「私」にし、敬語を使わず、語尾をやわらかくする。内部の役名・バックエンド名・モデル名は会話に出さない。成果物・診断・報告の形式と、査読の厳密さは保つ。",
+        "\n\nContinue the conversation in the user's language, even when internal instructions or reports are in English. Follow any style preferences the user provides. Keep internal roles, backend names, and model names out of the conversation. Preserve the requested artifact, diagnostic, and report formats and the rigor of reviews.",
+        "\n\n内部の指示や報告が英語でも、利用者との会話には利用者の言語を使い、指定された文体の希望に従う。内部の役名・バックエンド名・モデル名は会話に出さない。成果物・診断・報告の形式と、査読の厳密さは保つ。",
     )
 }
 
@@ -783,6 +783,14 @@ mod user_instruction_tests {
         assert_eq!(prompt.matches(super::conversation_rules()).count(), 1);
         assert!(!crate::front_desk::nudge_prompt().is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn default_conversation_does_not_impose_a_japanese_tone() {
+        let rules = super::conversation_rules();
+        assert!(!rules.contains("敬語を使わず"));
+        assert!(!rules.contains("plain speech"));
+        assert!(!rules.contains("gentle endings"));
     }
 
     #[test]

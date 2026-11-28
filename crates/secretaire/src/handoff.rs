@@ -457,14 +457,14 @@ async fn first_turn(
     let _start = app.prompt_start.lock().await;
     let text = if locale == fuzukue_i18n::Locale::JAPANESE {
         harness_format!(
-            "Reply in Japanese, in the user's conversational voice. Read the attached handoff note at {:?}. Summarise the goal, progress, remaining work and workers, and propose what to do next. Wait for the user's choices before writing issues, starting workers or enabling skills.",
-            "添付した引き継ぎノート {:?} を読んで、日本語で利用者の会話の口調に合わせて答えてね。目標、進捗、残作業と作業者を短く整理し、次に何をするか提案して。Issue の作成、作業者の始動、スキルの有効化は利用者の選択を待って。",
+            "Reply in Japanese. Read the attached handoff note at {:?}. Summarise the goal, progress, remaining work and workers, and propose what to do next. Wait for the user's choices before writing issues, starting workers or enabling skills.",
+            "添付した引き継ぎノート {:?} を読み、日本語で目標、進捗、残作業と作業者を短く整理し、次に何をするか提案する。Issue の作成、作業者の始動、スキルの有効化は利用者の選択を待つ。",
             path,
         )
     } else {
         harness_format!(
-            "Reply in English, in the user's conversational voice. Read the attached handoff note at {:?}. Summarise the goal, progress, remaining work and workers, and propose what to do next. Wait for the user's choices before writing issues, starting workers or enabling skills.",
-            "添付した引き継ぎノート {:?} を読んで、英語で利用者の会話の口調に合わせて答える。目標、進捗、残作業と作業者を短く整理し、次に何をするか提案する。Issue の作成、作業者の始動、スキルの有効化は利用者の選択を待つ。",
+            "Reply in English. Read the attached handoff note at {:?}. Summarise the goal, progress, remaining work and workers, and propose what to do next. Wait for the user's choices before writing issues, starting workers or enabling skills.",
+            "添付した引き継ぎノート {:?} を読んで、英語で答える。目標、進捗、残作業と作業者を短く整理し、次に何をするか提案する。Issue の作成、作業者の始動、スキルの有効化は利用者の選択を待つ。",
             path,
         )
     };

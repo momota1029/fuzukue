@@ -977,10 +977,6 @@ fn write_skeleton(root: &Path, name: &str, kind: WorkspaceKind) -> Result<()> {
         WorkspaceKind::Empty => {}
         WorkspaceKind::Software => {
             fs::write(root.join("README.md"), format!("# {name}\n"))?;
-            fs::write(
-                root.join("AGENTS.md"),
-                "# 作業の指示\n\nプロジェクト固有の作業手順や検証方法をここに記録する。\n",
-            )?;
         }
         WorkspaceKind::Research | WorkspaceKind::Paper => {
             let (path, kind, status, card_id, card_kind, card_title) = match kind {
