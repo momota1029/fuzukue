@@ -1,0 +1,24 @@
+# Copy these entries to the server configuration after reviewing the local commands.
+# From the new workspace root, prepare the offline cache before running them:
+# CARGO_HOME="$PWD/website/.temp/cargo-home" cargo fetch --locked --manifest-path website/generator/Cargo.toml
+# The preview command prints instructions for opening the generated files locally.
+[recipes.website-check]
+command = ["bash", "scripts/fuzukue-local.sh", "check"]
+cwd = "website"
+timeout_secs = 600
+max_memory_mib = 8192
+queue = "website"
+
+[recipes.website-build]
+command = ["bash", "scripts/fuzukue-local.sh", "build"]
+cwd = "website"
+timeout_secs = 600
+max_memory_mib = 8192
+queue = "website"
+
+[recipes.website-preview]
+command = ["bash", "scripts/fuzukue-local.sh", "preview"]
+cwd = "website"
+timeout_secs = 600
+max_memory_mib = 8192
+queue = "website"

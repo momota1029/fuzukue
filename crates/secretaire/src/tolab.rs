@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
@@ -19,6 +20,7 @@ use crate::confined_fs::{open_beneath, open_root, DIR_FLAGS};
 use crate::workspace_layout;
 
 mod selection;
+mod trees;
 
 const MANIFEST: &str = "tolab-manifest.json";
 const MAX_DEPTH: usize = 64;
@@ -62,6 +64,8 @@ fn saved_data(name: &str) -> bool {
 fn exclusion(name: &str) -> Option<&'static str> {
     if saved_data(name) {
         Some("tolab-skip-records")
+    } else if matches!(name, ".lake" | ".temp") {
+        Some("tolab-skip-generated")
     } else if name.starts_with('.') {
         Some("tolab-skip-hidden")
     } else if matches!(name_key(name).as_str(),
@@ -124,7 +128,9 @@ fn scan(dir: &OwnedFd, prefix: &Path, depth: usize, inventory: &mut Inventory, s
         let path = prefix.join(&name);
         // A repeated apply checks the one generated marker without scanning app records.
         let reason = if source {
-            exclusion(utf8).or_else(|| {
+            trees::exclusion(&path, file_type).or_else(|| {
+                if trees::keep_ignore(&path, file_type) { None } else { exclusion(utf8) }
+            }).or_else(|| {
                 (depth > MAX_DEPTH).then_some("tolab-skip-depth")
             }).or_else(|| {
                 (utf8.chars().any(char::is_control) || utf8.contains('\\')).then_some("tolab-skip-encoding")
@@ -167,8 +173,9 @@ fn regular_file(root: &OwnedFd, path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn hash_file(root: &OwnedFd, path: &Path, output: Option<File>) -> Result<String> {
+fn hash_file(root: &OwnedFd, path: &Path, output: Option<File>) -> Result<FileState> {
     let mut input = regular_file(root, path)?;
+    let executable = input.metadata()?.permissions().mode() & 0o100 != 0;
     let mut remaining = MAX_FILE;
     let mut hasher = Sha256::new();
     let mut output = output;
@@ -186,9 +193,12 @@ fn hash_file(root: &OwnedFd, path: &Path, output: Option<File>) -> Result<String
         }
     }
     if let Some(file) = output {
+        if executable {
+            file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
         file.sync_all()?;
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(FileState { sha256: format!("{:x}", hasher.finalize()), executable })
 }
 
 fn skills(source: &OwnedFd) -> Result<BTreeSet<String>> {
@@ -277,10 +287,13 @@ fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
     let mut plan = Plan::default();
     selection::papers(source, source_path, &inventory, &mut plan)?;
     selection::references(&inventory, &mut plan);
+    trees::select(&inventory, &mut plan)?;
     plan.projects.sort();
     selection::harnesses(source, &mut plan)?;
+    trees::link_research(source, &inventory, &mut plan)?;
     plan.skills = skills(source)?;
     let mut config = "title = \"lab\"\n".to_owned();
+    trees::configure_lean(source, &inventory, &mut plan, &mut config)?;
     for (name, skill) in EQUIVALENTS {
         if plan.skills.contains(name) {
             plan.generated.insert(Path::new("rule-packs/lab-equivalents/skills").join(name).join("SKILL.md"), skill.into());
@@ -296,11 +309,23 @@ fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
         }
     }
     plan.generated.insert("fuzukue.toml".into(), config);
-    plan.generated.insert(".gitignore".into(), workspace_layout::IGNORE_RULES.into());
+    let ignore_path = Path::new(".gitignore");
+    let original_ignore = if plan.copies.keys().any(|path| path.starts_with("website"))
+        && inventory.get(ignore_path) == Some(&Kind::File)
+    {
+        trees::read_config(source, ignore_path)?
+    } else {
+        None
+    };
+    let ignore = match &original_ignore {
+        Some(original) => format!("{original}\n{}", workspace_layout::IGNORE_RULES),
+        None => workspace_layout::IGNORE_RULES.to_owned(),
+    };
+    plan.generated.insert(ignore_path.into(), ignore);
     plan.generated.insert(workspace_layout::VERSION.into(), workspace_layout::VERSION_CONTENT.into());
     let copied: BTreeSet<_> = plan.copies.values().collect();
     plan.unmapped = inventory.into_iter().filter_map(|(path, kind)| {
-        if copied.contains(&path) {
+        if copied.contains(&path) || path == ignore_path && original_ignore.is_some() {
             return None;
         }
         let reason = match kind {
@@ -315,11 +340,23 @@ fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct FileState {
+    sha256: String,
+    #[serde(skip_serializing_if = "is_false")]
+    executable: bool,
+}
+
 #[derive(Serialize)]
 struct Entry<'a> {
     path: &'a Path,
     source: Option<&'a Path>,
-    sha256: String,
+    #[serde(flatten)]
+    state: FileState,
 }
 
 #[derive(Serialize)]
@@ -339,10 +376,13 @@ impl Plan {
     fn manifest<'a>(&'a self, source: &OwnedFd, source_path: &'a Path, dest: &'a Path) -> Result<Manifest<'a>> {
         let mut files = Vec::with_capacity(self.copies.len() + self.generated.len());
         for (path, original) in &self.copies {
-            files.push(Entry { path, source: Some(original), sha256: hash_file(source, original, None)? });
+            files.push(Entry { path, source: Some(original), state: hash_file(source, original, None)? });
         }
         for (path, data) in &self.generated {
-            files.push(Entry { path, source: None, sha256: digest(data.as_bytes()) });
+            files.push(Entry {
+                path, source: None,
+                state: FileState { sha256: digest(data.as_bytes()), executable: false },
+            });
         }
         Ok(Manifest {
             version: 1,
@@ -437,7 +477,7 @@ fn manifest_matches(root: &OwnedFd, expected: &[u8], files: &[Entry<'_>]) -> Res
             paths.insert(nfc(text(parent)), Kind::Directory);
         }
         ensure!(
-            hash_file(root, entry.path, None)? == entry.sha256,
+            hash_file(root, entry.path, None)? == entry.state,
             crate::l10n::cli_format("tolab-edited", &[("path", format!("{path:?}"))])
         );
     }
@@ -506,7 +546,7 @@ fn write_workspace(source: &OwnedFd, target: Destination<'_>, plan: &Plan, files
             let mut file = create_file(&stage, entry.path, &mut dirs)?;
             if let Some(original) = entry.source {
                 ensure!(
-                    hash_file(source, original, Some(file))? == entry.sha256,
+                    hash_file(source, original, Some(file))? == entry.state,
                     crate::l10n::cli_format("tolab-source-changed", &[("original", format!("{original:?}"))])
                 );
             } else {

@@ -578,3 +578,16 @@ async fn reading_companion_recipes_load_and_accept_the_documented_arguments() ->
     }
     Ok(())
 }
+
+#[test]
+fn migrated_website_recipe_defaults_are_valid_and_local() -> Result<()> {
+    let config = Config::parse(include_str!("../tolab/website-recipes.toml"))?;
+    assert!(!config.recipe_runner.allow_unisolated);
+    assert_eq!(config.recipes.len(), 3);
+    for action in ["check", "build", "preview"] {
+        let recipe = &config.recipes[&format!("website-{action}")];
+        assert_eq!(recipe.cwd, Path::new("website"));
+        assert_eq!(recipe.argv(&Default::default())?, ["bash", "scripts/fuzukue-local.sh", action]);
+    }
+    Ok(())
+}

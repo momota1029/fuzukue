@@ -39,6 +39,7 @@ struct Paper<'a> {
     variants: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     structure: Option<PathBuf>,
+    outline: bool,
 }
 
 fn has_parent(path: &Path, test: impl Fn(&str) -> bool) -> bool {
@@ -71,7 +72,7 @@ fn engine(tex: &str, class: Option<&str>) -> Option<Engine> {
     Engine::detect(tex, language).ok()
 }
 
-fn local_path(base: &Path, path: &Path) -> Option<PathBuf> {
+pub(super) fn local_path(base: &Path, path: &Path) -> Option<PathBuf> {
     let mut result = base.to_owned();
     for part in path.components() {
         match part {
@@ -153,7 +154,12 @@ fn choose_sources<'a>(
     let mains = detect_entries(source, root, &paths, has_cards || !variants.is_empty(), plan)?;
     let has_pdf = local.iter().any(|path| extension(path, "pdf")
         && (path.parent() == Some(Path::new("")) || has_parent(path, artifact_dir)));
-    if mains.is_empty() && variants.is_empty() && !has_cards && structure.is_none() && !has_pdf {
+    let outline = !root.as_os_str().is_empty() && local.contains(&Path::new("OUTLINE.md"));
+    if outline {
+        paths.extend(["OUTLINE.md", "meta.toml"].into_iter().map(Path::new)
+            .filter(|path| local.contains(path)));
+    }
+    if mains.is_empty() && variants.is_empty() && !has_cards && structure.is_none() && !has_pdf && !outline {
         plan.warnings.push(LocalizedMessage::new("tolab-ambiguous-manuscript", [("project", format!("{project:?}"))]));
         return Ok(None);
     }
@@ -213,6 +219,7 @@ fn choose_sources<'a>(
         variants: variants.into_iter().collect(),
         dirs: if has_cards { vec!["source/cards".into()] } else { Vec::new() },
         structure: structure.map(|path| Path::new("source").join(path)),
+        outline,
     }))
 }
 
@@ -348,7 +355,7 @@ impl Paper<'_> {
         };
         let config = DeckConfig { kind: "paper", title: &self.title, dirs: self.dirs, structure: self.structure, outputs, build };
         // Standalone card harnesses already have their own product entry point.
-        if config.build.is_some() || !config.outputs.is_empty() || !config.dirs.is_empty() || config.structure.is_some() {
+        if self.outline || config.build.is_some() || !config.outputs.is_empty() || !config.dirs.is_empty() || config.structure.is_some() {
             plan.generated.insert(self.deck.join("deck.toml"), toml::to_string(&config)?);
             plan.projects.push((self.project, self.deck));
         }
@@ -357,7 +364,8 @@ impl Paper<'_> {
 }
 
 pub(super) fn papers(source: &OwnedFd, source_path: &Path, inventory: &Inventory, plan: &mut Plan) -> Result<()> {
-    let files: Vec<_> = inventory.iter().filter(|(_, kind)| **kind == Kind::File)
+    let files: Vec<_> = inventory.iter().filter(|(path, kind)| **kind == Kind::File
+        && !["lean", "research", "website", "templates", "writing/_template"].iter().any(|root| path.starts_with(root)))
         .map(|(path, _)| path.as_path()).collect();
     let mut roots: Vec<_> = inventory.iter().filter(|(path, kind)| **kind == Kind::Directory
         && path.parent().is_some_and(|p| p == Path::new("writing") || p == Path::new("papers")))
@@ -367,7 +375,7 @@ pub(super) fn papers(source: &OwnedFd, source_path: &Path, inventory: &Inventory
     }
     let mut names = BTreeSet::new();
     let mut papers = Vec::new();
-    for root in roots {
+    for root in roots.into_iter().filter(|root| *root != Path::new("writing/_template")) {
         if let Some(paper) = choose_sources(source, source_path, &files, root, &mut names, plan)? {
             papers.push(paper);
         }
@@ -463,20 +471,43 @@ pub(super) fn harnesses(source: &OwnedFd, plan: &mut Plan) -> Result<()> {
             (old, new) = (old.parent().unwrap(), new.parent().unwrap());
         }
     }
-    for (old, new) in &plan.projects {
-        let manifest = new.join("harness.toml");
-        let Some(original) = plan.copies.get(&manifest).cloned() else { continue };
+    let mut configs = plan.projects.clone();
+    configs.extend(plan.copies.iter().filter_map(|(new, old)| {
+        let parent = new.parent()?;
+        (parent.starts_with("research") && parent.components().count() > 2
+            && ["deck.toml", "cards.toml", "harness.toml"].iter().any(|name| new.ends_with(name)))
+            .then(|| (old.parent().unwrap().to_owned(), parent.to_owned()))
+    }));
+    configs.sort();
+    configs.dedup();
+    for (old, new) in &configs {
+        let is_research = new.starts_with("research") && new.components().count() == 2;
+        let names: &[_] = if is_research || new.starts_with("research") {
+            &["deck.toml", "cards.toml", "harness.toml"]
+        } else {
+            &["harness.toml"]
+        };
+        let Some((existing, original)) = names.iter().find_map(|name| {
+            let path = new.join(name);
+            plan.copies.get(&path).cloned().map(|original| (path, original))
+        }) else { continue };
+        let manifest = if is_research { new.join("deck.toml") } else { existing.clone() };
         let mut input = String::new();
         let read = regular_file(source, &original)?.take(MAX_TEX_SCAN + 1).read_to_string(&mut input);
         let original_config = read.ok().filter(|_| input.len() as u64 <= MAX_TEX_SCAN)
             .and_then(|_| toml::from_str::<toml::Table>(&input).ok());
         let mut warnings = Vec::new();
         let mut config = original_config.unwrap_or_else(|| {
-            warnings.push("harness.toml");
+            warnings.push(original.file_name().unwrap().to_str().unwrap());
             toml::Table::new()
         });
 
-        config.entry("kind").or_insert_with(|| "paper".into());
+        if is_research {
+            config.insert("kind".into(), "research".into());
+            config.entry("title").or_insert_with(|| text(Path::new(old.file_name().unwrap())).into());
+        } else if !new.starts_with("research") {
+            config.entry("kind").or_insert_with(|| "paper".into());
+        }
         let workspace_base = config.remove("path_base").and_then(|value| value.as_str().map(str::to_owned))
             .is_some_and(|base| base == "workspace");
         let path_value = |value: &toml::Value, workspace_relative| {
@@ -501,13 +532,14 @@ pub(super) fn harnesses(source: &OwnedFd, plan: &mut Plan) -> Result<()> {
                 }
             }
         }
-        if let Some(dirs) = config.get_mut("dirs").and_then(toml::Value::as_array_mut) {
-            dirs.retain_mut(|value| {
+        for field in ["dirs", "papers", "outputs"] {
+            let Some(paths) = config.get_mut(field).and_then(toml::Value::as_array_mut) else { continue };
+            paths.retain_mut(|value| {
                 if let Some(path) = path_value(value, false) {
                     *value = path;
                     true
                 } else {
-                    warnings.push("dirs");
+                    warnings.push(field);
                     false
                 }
             });
@@ -531,7 +563,7 @@ pub(super) fn harnesses(source: &OwnedFd, plan: &mut Plan) -> Result<()> {
             build.insert("auto".into(), false.into());
         }
 
-        if let Some(project) = new.parent().and_then(Path::parent) {
+        if let Some(project) = new.parent().and_then(Path::parent).filter(|_| new.starts_with("papers")) {
             let title = old.parent().and_then(Path::file_name).and_then(OsStr::to_str).unwrap_or("");
             let variant = old.file_name().and_then(OsStr::to_str).unwrap_or("");
             let outputs: Vec<_> = plan.copies.iter().filter_map(|(pdf, original)| {
@@ -562,12 +594,14 @@ pub(super) fn harnesses(source: &OwnedFd, plan: &mut Plan) -> Result<()> {
             ]));
         }
         // Keep original metadata and comments separately from the relocated manifest.
-        let mut archive = new.join("legacy-harness.toml");
-        if plan.copies.contains_key(&archive) {
-            let hash = digest(text(&original).as_bytes());
-            archive = new.join(format!("legacy-harness-{}.toml", &hash[..16]));
-        }
-        plan.copies.remove(&manifest);
+        let stem = stem(&existing);
+        let archive = (0..).map(|i| {
+            let name = if i == 0 { format!("legacy-{stem}.toml") } else { format!("legacy-{stem}-{i}.toml") };
+            new.join(name)
+        }).find(|path| {
+            !plan.copies.contains_key(path) && !plan.generated.contains_key(path)
+        }).unwrap();
+        plan.copies.remove(&existing);
         plan.copies.insert(archive, original);
         plan.generated.insert(manifest, toml::to_string(&config)?);
     }

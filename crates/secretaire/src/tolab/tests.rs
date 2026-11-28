@@ -353,3 +353,134 @@ fn card_only_harnesses_and_reading_material_open_after_relocation() -> Result<()
         .to_string().contains("Synthetic reading text."));
     Ok(())
 }
+
+#[test]
+fn lab_trees_preserve_layout_card_links_templates_and_site_sources() -> Result<()> {
+    let home = TestDir::new();
+    let source = home.path().join("labo");
+    let dest = home.path().join("lab");
+    let toolchain = "leanprover/lean4:v4.30.0\n";
+    let lean = "name = 'proof-kit'\n[[lean_lib]]\nname = 'ProofKit'\n";
+    let dep = "name = 'local-app'\n[[require]]\nname = 'proof-kit'\npath = '../proof-kit'\n";
+    let lock = r#"{"packages":[{"type":"path","name":"proof-kit","dir":"../proof-kit"}]}"#;
+    let card = "---\nid: first\nkind: claim\ntitle: First\nlean: [ProofKit.result]\n---\nSee [[second]].\n";
+    let outline = "# A manuscript in preparation\n";
+    let private_page = "<!doctype html><title>Private fixture</title>";
+    let script = source.join("lean/proof-kit/check.sh");
+    for (path, data) in [
+        ("lean/proof-kit/lean-toolchain", toolchain),
+        ("lean/proof-kit/lakefile.toml", lean),
+        ("lean/proof-kit/ProofKit.lean", "namespace ProofKit\nend ProofKit\n"),
+        ("lean/proof-kit/check.sh", "#!/bin/sh\nexit 0\n"),
+        ("lean/proof-kit/.lake/packages/cache/secret.lean", "excluded"),
+        ("lean/proof-kit/build/cache.olean", "excluded"),
+        ("lean/local-app/lean-toolchain", toolchain),
+        ("lean/local-app/lakefile.toml", dep),
+        ("lean/local-app/lake-manifest.json", lock),
+        ("research/program/exploration/first.md", card),
+        ("research/program/exploration/second.md", "---\nid: second\nkind: idea\ntitle: Second\n---\n"),
+        ("research/program/plan.md", "# Legacy note\n"),
+        ("research/program/reviews/snapshot/lakefile.toml", lean),
+        ("research/program/threads/record.md", "excluded"),
+        ("research/program/figure.synctex.gz", "excluded"),
+        ("research/migration-fixture.md", "| [Program](program/plan.md) | [Paper](../writing/draft/) |\n"),
+        ("research/_template/deck.toml", "kind = 'research'\n"),
+        ("writing/_template/main.tex", "\\documentclass{article}\n"),
+        ("writing/_template/harness/harness.toml", "kind = 'paper'\n"),
+        ("writing/draft/OUTLINE.md", outline),
+        ("writing/draft/meta.toml", "status = 'outline'\n"),
+        ("website/.gitignore", "/existing-cache/\n"),
+        (".gitignore", "/website/generator/target/\n"),
+        ("website/generator/Cargo.toml", "[package]\nname = 'paper-site'\n"),
+        ("website/content/public/approved.toml", "expositions = []\n"),
+        ("website/content/private/input.md", "fixture"),
+        ("website/private/index.html", private_page),
+        ("website/private/threads/record.md", "excluded"),
+        ("website/public/generated.html", "excluded"),
+        ("website/.temp/target/cache", "excluded"),
+    ] {
+        write(&source.join(path), data)?;
+    }
+    disk::set_permissions(&script, disk::Permissions::from_mode(0o755))?;
+    let preview = invoke(&source, &dest, None)?;
+    assert_eq!(preview, invoke(&source, &dest, None)?);
+    assert!(!preview.contains("record.md"));
+    assert!(!preview.contains("generated.html"));
+    assert!(!dest.exists());
+    let plan_id = id(&preview);
+    disk::set_permissions(&script, disk::Permissions::from_mode(0o644))?;
+    assert!(invoke(&source, &dest, Some(plan_id)).is_err());
+    disk::set_permissions(&script, disk::Permissions::from_mode(0o755))?;
+    invoke(&source, &dest, Some(plan_id))?;
+    assert!(invoke(&source, &dest, Some(plan_id))?.contains("Already applied"));
+
+    let config: toml::Table = disk::read_to_string(dest.join("fuzukue.toml"))?.parse()?;
+    assert_eq!(config["lean"]["packages"]["ProofKit"].as_str(), Some("lean/proof-kit"));
+    assert!(crate::lean::referenced_decls(&dest).contains("ProofKit.result"));
+    assert_eq!(disk::read_to_string(dest.join("lean/local-app/lakefile.toml"))?, dep);
+    assert_eq!(disk::read_to_string(dest.join("lean/local-app/lake-manifest.json"))?, lock);
+    assert_eq!(disk::read_to_string(dest.join("lean/local-app/lean-toolchain"))?, toolchain);
+    assert_eq!(disk::metadata(dest.join("lean/proof-kit/check.sh"))?.permissions().mode() & 0o777, 0o700);
+
+    let research = dest.join("research/program");
+    let graph = fuzukue_cards::Graph::open_local_in_workspace(&research, &dest)?;
+    assert_eq!(graph.cards["first"].links[0].to, "second");
+    assert_eq!(disk::read_to_string(research.join("plan.md"))?, "# Legacy note\n");
+    let tabs = crate::workspace::scan(&dest, &[]);
+    assert_eq!(tabs.len(), 2);
+    let tab = tabs.iter().find(|tab| tab.deck.as_deref() == Some("research/program")).unwrap();
+    assert_eq!(tab.kind, "research");
+    assert!(tab.papers.iter().any(|paper| paper.decks.iter().any(|deck| deck == "papers/draft")));
+    let tab = tabs.iter().find(|tab| tab.deck.as_deref() == Some("papers/draft")).unwrap();
+    assert!(tab.papers[0].tex_entries.is_empty());
+    assert_eq!(disk::read_to_string(dest.join("papers/draft/source/OUTLINE.md"))?, outline);
+    assert!(dest.join("papers/draft/source/meta.toml").is_file());
+    assert!(dest.join("templates/manuscript/harness/harness.toml").is_file());
+    assert!(dest.join("templates/research/deck.toml").is_file());
+    assert_eq!(disk::read_to_string(dest.join("website/private/index.html"))?, private_page);
+    assert!(dest.join("website/content/private/input.md").is_file());
+    assert_eq!(disk::read_to_string(dest.join("website/.gitignore"))?, "/existing-cache/\n");
+    let ignore = disk::read_to_string(dest.join(".gitignore"))?;
+    assert!(ignore.contains("/website/generator/target/") && !ignore.contains("private"));
+    assert!(dest.join("website/recipes.server.toml").is_file());
+    assert!(dest.join("website/scripts/fuzukue-local.sh").is_file());
+    for excluded in ["lean/proof-kit/.lake", "lean/proof-kit/build", "research/program/threads",
+        "research/program/figure.synctex.gz", "website/public", "website/.temp", "website/private/threads"]
+    {
+        assert!(!dest.join(excluded).exists(), "{excluded}");
+    }
+    assert!(source.join("website/public/generated.html").is_file());
+    Ok(())
+}
+
+#[test]
+fn cache_only_lean_dependency_is_restored_from_its_owners_pin() -> Result<()> {
+    let home = TestDir::new();
+    let source = home.path().join("labo");
+    let dest = home.path().join("lab");
+    let url = "https://example.invalid/library.git";
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    let manifest = serde_json::json!({"packages": [{
+        "type": "git", "name": "library", "url": url, "rev": rev, "subDir": null, "inherited": true,
+    }]});
+    let lake = "name = 'app'\n[[require]]\nname = 'library'\npath = '../base/.lake/packages/library'\n";
+    let lock = r#"{"packages":[{"type":"path","name":"library","dir":"../base/.lake/packages/library","inherited":false}]}"#;
+    write(&source.join("lean/base/lake-manifest.json"), manifest.to_string())?;
+    write(&source.join("lean/app/lakefile.toml"), lake)?;
+    write(&source.join("lean/app/lake-manifest.json"), lock)?;
+    let preview = invoke(&source, &dest, None)?;
+    invoke(&source, &dest, Some(id(&preview)))?;
+
+    let app = dest.join("lean/app");
+    let lake_config: toml::Table = disk::read_to_string(app.join("lakefile.toml"))?.parse()?;
+    let dependency = &lake_config["require"][0];
+    assert_eq!(dependency["git"].as_str(), Some(url));
+    assert_eq!(dependency["rev"].as_str(), Some(rev));
+    assert!(dependency.get("path").is_none());
+    let locked: serde_json::Value = serde_json::from_str(&disk::read_to_string(app.join("lake-manifest.json"))?)?;
+    assert_eq!(locked["packages"][0]["rev"], rev);
+    assert_eq!(locked["packages"][0]["inherited"], false);
+    assert_eq!(disk::read_to_string(app.join("legacy-lakefile.toml"))?, lake);
+    assert_eq!(disk::read_to_string(app.join("legacy-lake-manifest.json"))?, lock);
+    Ok(())
+}

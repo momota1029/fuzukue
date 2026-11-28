@@ -650,7 +650,8 @@ pub fn find_decks(root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = walkdir::WalkDir::new(root)
         .into_iter()
         .filter_entry(|e| {
-            !fuzukue_proto::is_thread_save_artifact(e.path())
+            !e.path().strip_prefix(root).is_ok_and(|path| path.starts_with("templates"))
+                && !fuzukue_proto::is_thread_save_artifact(e.path())
                 && !e.path().strip_prefix(root).is_ok_and(fuzukue_proto::is_inbox_upload_path)
                 && !e.file_name().to_str().is_some_and(|s| SKIP.contains(&s)
                     || s.starts_with(".fuzukue-research-") || s.starts_with(".fuzukue-book-import-")
