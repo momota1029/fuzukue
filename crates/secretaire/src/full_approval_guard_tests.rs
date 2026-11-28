@@ -318,6 +318,29 @@ fn tool_requests_and_permission_grants_are_checked() {
 }
 
 #[test]
+fn allow_all_command_guard_uses_the_checkout_for_git_path_operands() -> anyhow::Result<()> {
+    let checkout = tempfile::tempdir()?;
+    std::fs::write(checkout.path().join("tracked"), "fixture")?;
+    for (command, expected) in [
+        ("enable -p", None),
+        ("git checkout topic", None),
+        ("git checkout tracked", Some(Reason::DestructiveGit)),
+        ("git checkout -- missing", Some(Reason::DestructiveGit)),
+        ("git push", Some(Reason::ExternalWrite)),
+        ("cargo publish", Some(Reason::ExternalWrite)),
+        ("curl -X POST https://example.test", Some(Reason::ExternalWrite)),
+        ("sudo apt install fixture", Some(Reason::Administrator)),
+        ("cat ~/.ssh/config", Some(Reason::Credentials)),
+    ] {
+        let input = json!({"command": command, "cwd": checkout.path()});
+        for tool in ["Bash", "item/commandExecution/requestApproval"] {
+            assert_eq!(request_allow_all(tool, &input, &state()), expected, "{tool}: {command}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn only_listed_native_tools_can_be_granted_automatically() {
     for tool in ["Bash", "Read", "Edit", "Write", "Monitor", "TodoWrite", "Agent", "mcp__fuzukue__fs_read"] {
         assert!(automatic_tool(tool), "{tool}");

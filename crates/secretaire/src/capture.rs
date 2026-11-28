@@ -100,6 +100,12 @@ pub(crate) fn mcp_tool_timeout() -> u64 {
     (capture_timeout().as_secs() * 3).max(3600)
 }
 
+/// A backend's MCP deadline also covers any legacy synchronous approval.
+/// Keep this separate from the server's execution and worker progress clocks.
+pub(crate) fn approval_tool_timeout(seconds: u64, allow_all: bool) -> u64 {
+    if allow_all { seconds.max(24 * 60 * 60) } else { seconds }
+}
+
 pub(crate) fn text_blocks(parts: &[Value]) -> String {
     parts
         .iter()

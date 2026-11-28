@@ -29,7 +29,7 @@ pub(crate) mod workspace_read;
 pub(crate) mod result_spill;
 pub(crate) mod exec;
 pub(crate) mod workspace_write;
-mod worker_tests;
+pub(crate) mod worker_tests;
 use workspace_read::git_read;
 
 pub(crate) const SERVER_NAME: &str = "fuzukue";
@@ -1093,11 +1093,11 @@ pub(crate) fn codex_tool_policy(allow: Option<&[String]>) -> Value {
     policy
 }
 
-pub(crate) fn codex_desk_tool_policy() -> Value {
+pub(crate) fn codex_desk_tool_policy(allow_all: bool) -> Value {
     let mut policy = codex_tool_policy(None);
     let approved = policy.as_object_mut().unwrap();
     // The office server issues and audits approvals for its own tools.
-    for tool in Tool::available(true).filter(|tool| desk_tool_auto_eligible(tool.name())) {
+    for tool in Tool::available(true).filter(|tool| allow_all || desk_tool_auto_eligible(tool.name())) {
         approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
     }
     for tool in workspace_write::Tool::ALL {
@@ -1107,6 +1107,14 @@ pub(crate) fn codex_desk_tool_policy() -> Value {
         approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
     }
     policy
+}
+
+// These built-in tools decide authorization themselves. A backend prompt
+// before dispatch would duplicate that decision and could block a deferred tool.
+pub(crate) fn desk_tool_server_authorized(name: &str) -> bool {
+    name.contains('.') || crate::memory::Tool::named(name).is_some()
+        || workspace_write::Tool::named(name).is_some()
+        || Tool::available(true).any(|tool| tool.name() == name)
 }
 
 pub(crate) fn desk_tool_auto_eligible(name: &str) -> bool {
@@ -1205,8 +1213,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
     let params = &req["params"];
     if method == "tools/call" && !planner {
         let plan = app.chat_settings(&q.session).permission_mode == fuzukue_proto::PermissionMode::Plan
-            || codex.as_ref().is_some_and(|(codex, key)| codex.plan_only(&q.session, key))
-            || if let Some(claude) = &claude { claude.plan_only().await } else { false };
+            || !desk_host && (codex.as_ref().is_some_and(|(codex, key)| codex.plan_only(&q.session, key))
+                || if let Some(claude) = &claude { claude.plan_only().await } else { false });
         if plan {
             let name = params["name"].as_str().unwrap_or_default();
             let watch = (worker.is_none() && name == Tool::Watch.name()).then_some(&params["arguments"]);
@@ -1262,7 +1270,22 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 let _admission = if matches!(tool, crate::recipes::Tool::Run) { app.admit_work()? } else { None };
                 let caller = crate::recipes::Caller::new(&app.id, &q.session, q.job.as_deref());
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                Ok::<_, anyhow::Error>(data_result(crate::recipes::call(tool, caller, &app.project_dir, storage, args).await?, false))
+                let allow_all = if let Some((job, _)) = &worker {
+                    exec::worker_allow_all(&app, &q.session, job)
+                } else {
+                    desk_host && memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await.is_some()
+                };
+                let project = if allow_all {
+                    storage.as_ref().map_or(app.project_dir.as_path(), |worker| worker.cwd.as_path())
+                } else {
+                    &app.project_dir
+                };
+                if allow_all && matches!(tool, crate::recipes::Tool::Run) {
+                    if let Some(pending) = crate::recipes::defer_if_protected(&app, &caller, project, &args).await? {
+                        return Ok(data_result(pending, false));
+                    }
+                }
+                Ok::<_, anyhow::Error>(data_result(crate::recipes::call(tool, caller, project, storage.clone(), args).await?, false))
             }.await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
             let result = result_spill::limit(&app.project_dir, spill_owner, result).await;
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
@@ -1327,7 +1350,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 ensure!(!planner, "exec is unavailable to planning and consultation roles");
                 let caller = if let Some((job, allow)) = &worker {
                     ensure!(allow.iter().any(|name| name == exec::NAME), "exec is unavailable to this worker");
-                    let worker = app.delegates.exec_scope(job)?;
+                    let worker = exec::worker_host_access(&app, &q.session, job).context(exec::TRUST_REQUIRED)?;
                     exec::Caller {
                         owner: fuzukue_proto::ApprovalOwner {
                             thread: q.session.clone(), job: (*job).into(), requester: worker.backend.usage_key().into(),
@@ -1369,7 +1392,12 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                     merge["inputSchema"]["required"] = json!(["branch"]);
                 }
             }
-            if exec::lease(&app, &q.session, worker.is_none()).is_err() {
+            let can_exec = if let Some((job, _)) = &worker {
+                exec::worker_host_access(&app, &q.session, job).is_some()
+            } else {
+                exec::lease(&app, &q.session, true).is_ok()
+            };
+            if !can_exec {
                 list.retain(|tool| tool["name"] != exec::NAME);
             }
             if worker.is_none() && automatic_github_turn(&app, &q.session) {
@@ -1423,19 +1451,20 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 Box::pin(git_write::call(&app, &q.session, job, &params["arguments"])).await
                     .map(|result| data_result(result, false))
             } else if name == Tool::ListTests.name() {
-                worker_tests::list(&app, job, &params["arguments"]).await.map(|result| data_result(result, false))
+                worker_tests::list(&app, &q.session, job, &params["arguments"]).await.map(|result| data_result(result, false))
             } else if name == Tool::RunTests.name() {
                 Box::pin(worker_tests::run(&app, &q.session, job, &params["arguments"])).await
                     .map(|result| data_result(result, false))
             } else if name == git_read::NAME {
                 async {
-                    let scope = app.delegates.workspace_read_scope(job)?;
+                    let scope = app.delegates.workspace_read_scope(job)?
+                        .with_host_access(exec::worker_allow_all(&app, &q.session, job));
                     Ok(data_result(Box::pin(git_read::call(scope, &params["arguments"])).await?, false))
                 }.await
             } else if let Some(tool) = workspace_read::Tool::named(name) {
                 async {
                     let scope = app.delegates.workspace_read_scope(job)?.with_results(spill_owner.clone())
-                        .with_host_access(exec::worker_host_access(&app, &q.session, job).is_some());
+                        .with_host_access(exec::worker_allow_all(&app, &q.session, job));
                     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     Ok(data_result(call_read_tool(&app, &q.session, Some(job), tool, scope, &args).await?, false))
                 }.await
@@ -1988,10 +2017,11 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         let args: integrate::Args = parse_args(args)?;
         let (approval, push_actor) = if let Some(claude) = claude {
             let confirm = claude.check_mcp(false, true).await?;
-            ((confirm || external || args.override_privacy).then_some(Actor::Claude), args.push.then_some(Actor::Claude))
+            (((!allow_all && confirm) || external || args.override_privacy).then_some(Actor::Claude), args.push.then_some(Actor::Claude))
         } else {
             let (codex, key) = codex.context("A front desk session is required")?;
-            let approval = codex.check_mcp(session, key, true, external || args.override_privacy)?;
+            let approval = codex.check_mcp(session, key, true, external || args.override_privacy)?
+                .filter(|_| !allow_all || args.override_privacy);
             let push_actor = if args.push { codex.check_mcp(session, key, true, true)? } else { None };
             (approval, push_actor)
         };
@@ -2036,7 +2066,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             | Tool::MailJournal | Tool::MailFolders)
             || matches!(tool, Tool::DraftMail) && args.get("in_reply_to_id").is_some_and(Value::is_string);
         let confirm = claude.check_mcp(reads_mail, writes).await?;
-        if remote.is_some() || import.is_some() || writes && external || (git_write || cancel_job) && confirm {
+        if remote.is_some() || !allow_all && import.is_some() || writes && external || !allow_all && (git_write || cancel_job) && confirm {
             approval = Some(Actor::Claude);
         }
     }
@@ -2044,8 +2074,11 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         let research_write = matches!(tool, Tool::Research(_)) && writes;
         let cli_would_ask = trusted && writes && desk_tool_auto_eligible(name)
             && codex_tool_policy(None).get(name).is_none();
-        approval = codex.check_mcp(session, key, writes, remote.is_some() || import.is_some()
-            || research_write || cli_would_ask || writes && external)?;
+        approval = codex.check_mcp(session, key, writes, remote.is_some() || !allow_all && import.is_some()
+            || research_write || !allow_all && cli_would_ask || writes && external)?;
+        if allow_all && remote.is_none() && !research_write {
+            approval = None;
+        }
     }
     let automatic_approval = || {
         let backend = if claude.is_some() { "claude" } else { "codex" };
@@ -2057,8 +2090,12 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
     // Box the larger tool futures so their state stays out of the shared dispatcher.
     if let Some(operation) = remote {
         let _: NoArgs = parse_args(args)?;
-        if allow_all && operation == crate::git::RemoteOperation::Push {
-            return Ok(data_result(Box::pin(crate::git::defer_push(app, session, None)).await?, false));
+        if allow_all {
+            let result = match operation {
+                crate::git::RemoteOperation::Push => Box::pin(crate::git::defer_push(app, session, None)).await?,
+                crate::git::RemoteOperation::Pull => json!({"message": Box::pin(app.git_pull_allow_all(session)).await?}),
+            };
+            return Ok(data_result(result, false));
         }
         let actor = approval.context("Git の承認を表示するパートナーがいない")?;
         let full = auto_eligible.then(automatic_approval);
@@ -2148,7 +2185,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         Tool::GitCommitScoped => unreachable!("worker-only Git tool"),
         Tool::GitIntegratePatch => unreachable!("handled by the patch integration approval flow"),
         Tool::GitRead => {
-            let scope = workspace_read::ReadScope::new(project, &app.state_dir, None)?;
+            let scope = workspace_read::ReadScope::new(project, &app.state_dir, None)?.with_host_access(allow_all);
             Box::pin(git_read::call(scope, args)).await?
         }
         Tool::WorkspaceRead(tool) => {
@@ -2437,7 +2474,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let update = registry.self_update.get().context("self-update unavailable")?;
             if matches!(action, Action::Start | Action::Canary | Action::Promote) {
                 ensure!(requester.is_some(), "Self-update request could not be verified against the current turn");
-                ensure!(confirm, harness_text!(
+                ensure!(confirm || allow_all && matches!(action, Action::Canary), harness_text!(
                     "Ask the user and set confirm=true for this update action.",
                     "利用者の了承を得てから confirm=true で実行してねぇ。",
                 ));
@@ -2465,17 +2502,22 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                 filter: Option<String>,
             }
             let Args { suite, filter } = parse_args(args)?;
-            // A configured command that needs a person is shown before it runs.
-            if claude.is_some() || codex.is_some() {
+            let jobs = if claude.is_some() || codex.is_some() {
                 let planned = crate::project_tests::Planned::discover(project, suite.as_deref()).await?;
-                if let Some(reason) = planned.guarded(&crate::worker_scope::protected_roots(&app.state_dir)) {
+                if let Some(reason) = planned.guarded(project, &crate::worker_scope::protected_roots(&app.state_dir), allow_all) {
+                    if allow_all {
+                        let pending = Box::pin(worker_tests::defer(app, session, project, planned, filter, None, None, reason)).await?;
+                        return Ok(data_result(pending, false));
+                    }
                     let actor = if claude.is_some() { Actor::Claude } else { Actor::System };
                     let summary = format!("run_tests ({}):\n{}", reason.describe(), planned.card());
                     let decision = crate::delegate::request_approval(app, session, "test-guard", actor, summary).await?;
                     ensure!(decision == "accept", "The user declined this test run");
                 }
-            }
-            let jobs = app.run_tests(suite.as_deref(), filter).await?;
+                app.run_planned_tests(planned, suite.is_none(), filter)?
+            } else {
+                app.run_tests(suite.as_deref(), filter).await?
+            };
             let mut runs = Vec::new();
             let (mut passed, mut failed) = (0, 0);
             let mut failure_budget = 5;

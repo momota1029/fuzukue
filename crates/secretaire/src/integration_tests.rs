@@ -4824,9 +4824,7 @@ sys.stdin.readline()
                 ServerEvent::ApprovalRequested { request_id, summary, .. } if swept.is_none() => {
                     assert!(summary.starts_with("Bash:"));
                     swept = Some(request_id.clone());
-                    let mut settings = app.chat_settings(&id);
-                    settings.permission_mode = fuzukue_proto::PermissionMode::BypassPermissions;
-                    super::handle(&app, ClientMsg::SetChatSettings { session: id.clone(), settings }).await?;
+                    app.set_permission_mode(Some(&id), Some(fuzukue_proto::PermissionMode::Auto)).await?;
                 }
                 ServerEvent::ApprovalRequested { request_id, summary, .. } => {
                     assert!(summary.starts_with("Bash:") || summary.starts_with("mcp__fuzukue__git_push:"));
@@ -6076,7 +6074,8 @@ async fn codex_partner_can_attach_and_open_a_paper() -> Result<()> {
     let start = requests.iter().find(|r| r["method"] == "thread/start").unwrap();
     let mcp = &start["params"]["config"]["mcp_servers"]["fuzukue"];
     assert_eq!(mcp["tools"]["consult"]["approval_mode"], "approve");
-    assert!(mcp["tools"].get("git_push").is_none());
+    assert_eq!(mcp["tools"]["git_push"]["approval_mode"], "approve");
+    assert_eq!(mcp["default_tools_approval_mode"], "approve");
     let bearer = mcp["http_headers"]["Authorization"].as_str().unwrap();
     let (_, mut live) = app.hub.subscribe_client(u64::MAX, true);
     for (name, arguments) in [
@@ -10502,6 +10501,36 @@ pub(crate) async fn allow_all_matrix_cards(
 }
 
 #[cfg(unix)]
+async fn check_allow_all_test_calls<F, Fut>(app: &Workspace, call: &F) -> Result<String>
+where
+    F: Fn(&str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    use std::time::Duration;
+    // One call finishes while a different request has no answer. The
+    // protected call returns before even this short simulated backend deadline.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let pending = tokio::time::timeout_at(deadline,
+        call("run_tests", json!({"suite":"protected"}))).await??;
+    assert_eq!(pending["status"], "pending", "{pending}");
+    let id = pending["approval_id"].as_str().context("missing approval ID")?;
+    for suite in ["local", "protected", "local"] {
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            call("run_tests", json!({"suite":suite}))).await??;
+        if suite == "protected" {
+            assert_eq!(result["approval_id"], id);
+        } else {
+            assert_eq!(result["runs"][0]["state"], "passed", "{result}");
+        }
+    }
+    tokio::time::sleep_until(deadline).await;
+    let approvals = app.hub.pending_approvals()?.0;
+    assert!(approvals.iter().any(|approval| approval.approval_id == id
+        && approval.expires_at == fuzukue_proto::APPROVAL_NO_EXPIRY));
+    Ok(id.to_owned())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn allow_all_mcp_local_operations_continue_with_pending_approvals() -> Result<()> {
     use fuzukue_proto::{AgentBackend, ApprovalDecision, ChatSettings, PermissionMode};
@@ -10510,7 +10539,7 @@ async fn allow_all_mcp_local_operations_continue_with_pending_approvals() -> Res
     let fixture = BranchReviewFixture::new("work/allow-all")?;
     let app = fixture.app.clone();
     let root = fixture.project.path();
-    fs::write(root.join(".git/info/exclude"), "/threads/\n")?;
+    fs::write(root.join(".git/info/exclude"), "/threads/\n/fuzukue.toml\n")?;
     let outside = tempfile::tempdir()?;
     let remote = outside.path().join("upstream.git");
     BranchReviewFixture::git(outside.path(), &["init", "-q", "--bare", remote.to_str().unwrap()])?;
@@ -10552,14 +10581,23 @@ async fn allow_all_mcp_local_operations_continue_with_pending_approvals() -> Res
             Ok::<_, anyhow::Error>(mcp_data(&response["result"]).clone())
         }
     };
+    fs::write(root.join("fuzukue.toml"), r#"
+[tests.local]
+command = ["bash", "-c", "enable -p"]
+[tests.protected]
+command = ["git", "reset", "--hard", "HEAD"]
+"#)?;
+    let test_approval = check_allow_all_test_calls(&app, &call).await?;
     let pending = call("exec", json!({"command":"git reset --hard HEAD"})).await?;
     assert_eq!(pending["status"], "pending");
     let push = call("git_push", json!({})).await?;
     assert_eq!(push["status"], "pending");
 
     let path = outside.path().join("new-dir/result.txt");
+    fs::write(app.state_dir.join("desk-write-recovery"), "fixture unavailable audit directory")?;
     let wrote = call("fs_write", json!({"path": path, "content": "first"})).await?;
     assert_eq!(wrote["changed"], true);
+    assert!(wrote["audit_id"].is_null());
     call("fs_edit", json!({"path": path, "old": "first", "new": "second"})).await?;
     call("fs_read", json!({"path": path})).await?;
     assert_eq!(fs::read_to_string(&path)?, "second");
@@ -10570,13 +10608,67 @@ async fn allow_all_mcp_local_operations_continue_with_pending_approvals() -> Res
     call("merge_branch", json!({"branch": fixture.branch, "cleanup": false})).await?;
     assert_eq!(fs::read_to_string(root.join("sample.txt"))?, "from worker\n");
 
-    assert_eq!(app.hub.pending_approvals()?.0.len(), 2);
-    for id in [pending["approval_id"].as_str().unwrap(), push["approval_id"].as_str().unwrap()] {
+    assert_eq!(app.hub.pending_approvals()?.0.len(), 3);
+    for id in [pending["approval_id"].as_str().unwrap(), push["approval_id"].as_str().unwrap(), &test_approval] {
         app.hub.decide_approval(id, ApprovalDecision::Deny, "fixture", None)?;
         crate::deferred_approvals::process(&app, id).await?;
     }
     fs::write(&gate, "")?;
     assert!(BranchReviewFixture::git(&remote, &["for-each-ref"])?.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn allow_all_test_approvals_are_deferred_for_claude() -> Result<()> {
+    use fuzukue_proto::{ApprovalDecision, PermissionMode};
+
+    let project = TempProject::new()?;
+    let state = tempfile::tempdir()?;
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = project.path().join("claude-hold-turn");
+    fs::write(&fixture, "#!/bin/sh\nread turn\nread finish\n")?;
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
+    let mut app = Workspace::new(project.path().into(), String::new(), state.path().into(),
+        Arc::new(Hub::with_timeline(state.path())));
+    app.claude_program = Some(fixture);
+    let app = Arc::new(app);
+    fs::write(project.path().join("fuzukue.toml"), r#"
+[tests.local]
+command = ["bash", "-c", "enable -p"]
+[tests.protected]
+command = ["sh", "-c", "git reset --hard HEAD; printf approved >> test-marker"]
+"#)?;
+    let session = app.hub.edit_threads(|store| store.create(None))?;
+    let desk = crate::ClaudeSession::spawn(session.clone(), app.project_dir.clone(),
+        "http://127.0.0.1:1", None, None, Default::default(), Box::new(|_| {}), &app).await?;
+    app.sessions.lock().await.insert(session.clone(), desk.clone());
+    desk.prompt("Test the workspace.").await?;
+    // The backend turn began with a different permission mode.
+    app.set_permission_mode(Some(&session), Some(PermissionMode::AllowAll)).await?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::AUTHORIZATION,
+        format!("Bearer {}", desk.mcp_key().context("missing Claude MCP key")?).parse()?);
+    let call = |name: &str, arguments: Value| {
+        let (name, session, headers, app) = (name.to_owned(), session.clone(), headers.clone(), app.clone());
+        async move {
+            let response = mcp::handler(State(app), Query(mcp::McpQuery {
+                session, backend: None, workspace: None, job: None,
+            }), headers, Json(json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":name, "arguments":arguments}}))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+            anyhow::ensure!(body["result"]["isError"] == false, "{body}");
+            Ok(mcp_data(&body["result"]).clone())
+        }
+    };
+    let id = check_allow_all_test_calls(&app, &call).await?;
+    let marker = project.path().join("test-marker");
+    assert!(!marker.exists());
+    app.hub.decide_approval(&id, ApprovalDecision::Grant { scope: fuzukue_proto::ApprovalGrantScope::Once }, "fixture", None)?;
+    crate::deferred_approvals::process(&app, &id).await?;
+    crate::deferred_approvals::process(&app, &id).await?;
+    assert_eq!(fs::read_to_string(marker)?, "approved");
     Ok(())
 }
 

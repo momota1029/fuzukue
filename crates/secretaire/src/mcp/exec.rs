@@ -75,8 +75,13 @@ pub(crate) fn trusted_session(app: &Workspace, session: &str) -> bool {
         && !app.hub.external_approval_input(session)
 }
 
+pub(super) fn worker_allow_all(app: &Workspace, session: &str, job: &str) -> bool {
+    let trusted = app.delegates.worker_approval_trusted(session, job);
+    app.worker_permission(session, !trusted).host_access()
+}
+
 pub(super) fn worker_host_access(app: &Workspace, session: &str, job: &str) -> Option<Worker> {
-    if crate::canary() || !trusted_session(app, session) || !app.chat_settings(session).permission_mode.host_access() {
+    if !worker_allow_all(app, session, job) {
         return None;
     }
     app.delegates.exec_scope(job).ok()

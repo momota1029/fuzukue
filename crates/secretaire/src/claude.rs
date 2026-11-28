@@ -255,8 +255,8 @@ impl ClaudeLaunch {
         }
         cmd.arg("--append-system-prompt")
             .arg(&self.system)
-            // Codex のターンは長くなるので MCP の待ち時間を 1 時間にする。
-            .env("MCP_TOOL_TIMEOUT", (crate::capture::mcp_tool_timeout() * 1000).to_string());
+            .env("MCP_TOOL_TIMEOUT",
+                (crate::capture::approval_tool_timeout(crate::capture::mcp_tool_timeout(), mode.host_access()) * 1000).to_string());
         cmd
     }
 }
@@ -1502,7 +1502,9 @@ impl ClaudeSession {
     pub(crate) async fn check_mcp(&self, reads_mail: bool, writes: bool) -> Result<bool> {
         let turns = self.state.lock().await;
         anyhow::ensure!(!reads_mail || turns.active.is_some(), "メールは実行中の Claude ターンで利用する");
-        let mode = self.process.lock().await.settings.permission_mode;
+        let launch_mode = self.process.lock().await.settings.permission_mode;
+        let mode = crate::full_approval::request_mode(launch_mode,
+            self.hub.role_settings(&self.id).map(|(settings, _)| settings.permission_mode));
         anyhow::ensure!(!writes || mode != PermissionMode::Plan,
             "計画モードではプロジェクトを変更するツールを利用できません");
         Ok(writes && mode == PermissionMode::Default)
@@ -1688,16 +1690,26 @@ impl ClaudeSession {
                     return Ok(());
                 }
                 let id = format!("claude-{}-{}", self.id, crate::mail::session_key());
-                let mode = self.process.lock().await.settings.permission_mode;
+                let launch_mode = self.process.lock().await.settings.permission_mode;
+                let mode = crate::full_approval::request_mode(launch_mode,
+                    self.hub.role_settings(&self.id).map(|(settings, _)| settings.permission_mode));
                 let external = turns.active.as_ref().is_some_and(|turn| matches!(turn.kind, TurnKind::ExternalInput))
                     || self.app.upgrade().is_some_and(|app| !crate::mcp::exec::trusted_session(&app, &self.id));
                 let trusted = !external && turns.active.as_ref().is_some_and(|turn| !turn.interrupted);
                 let allow_all = trusted && mode.host_access();
-                let guarded = self.hub.guarded_for_mode(tool, &input, allow_all);
-                let eligible = trusted && !request.get("human_only").is_some_and(|value| value != &Value::Bool(false))
-                    && guarded.is_none()
+                let mut guard_input = input.clone();
+                if let Some(object) = guard_input.as_object_mut() {
+                    object.entry("cwd").or_insert_with(|| json!(self.project));
+                }
+                let guarded = self.hub.guarded_for_mode(tool, if allow_all { &guard_input } else { &input }, allow_all);
+                let reserved = request.get("human_only").is_some_and(|value| value != &Value::Bool(false));
+                let eligible = trusted && (allow_all || !reserved) && guarded.is_none()
                     && match tool.strip_prefix("mcp__fuzukue__") {
-                        Some(name) => crate::mcp::desk_tool_auto_eligible(name),
+                        Some(name) => if allow_all {
+                            crate::mcp::desk_tool_server_authorized(name)
+                        } else {
+                            crate::mcp::desk_tool_auto_eligible(name)
+                        },
                         None => crate::full_approval::guard::automatic_tool(tool) || allow_all && matches!(tool, "WebFetch" | "WebSearch"),
                     };
                 let audit_tool = match tool.strip_prefix("mcp__fuzukue__") {
@@ -2092,7 +2104,9 @@ pub(crate) async fn run_worker(
     }
     if launch.mcp_url.is_some() {
         cmd.arg("--allowedTools").args(launch.tools.iter().map(|name| format!("mcp__{}__{name}", crate::mcp::SERVER_NAME)));
-        cmd.env("MCP_TOOL_TIMEOUT", (crate::capture::worker_tool_timeout(&launch.tools) * 1000).to_string());
+        let timeout = crate::capture::approval_tool_timeout(
+            crate::capture::worker_tool_timeout(&launch.tools), mode.host_access());
+        cmd.env("MCP_TOOL_TIMEOUT", (timeout * 1000).to_string());
     }
     let (mut process, stdout) = ClaudeProcess::start_tracked(cmd, cwd, settings, Some(attempt))?;
     let cancel = steering.cancellation();
@@ -2198,6 +2212,17 @@ pub(crate) async fn run_worker(
                         anyhow::ensure!(!pending_approvals.contains_key(backend_id), "Claude reused a pending approval request ID");
                         let request = &frame["request"];
                         let tool = request["tool_name"].as_str().unwrap_or("Claude");
+                        let trusted = app.delegates.worker_approval_trusted(session, job);
+                        let mode = crate::full_approval::request_mode(mode,
+                            app.hub.role_settings(session).map(|_| app.worker_permission(session, !trusted)));
+                        let allow_all = trusted && mode.host_access();
+                        let mut input = request["input"].clone();
+                        if allow_all {
+                            if let Some(object) = input.as_object_mut() {
+                                object.entry("cwd").or_insert_with(|| json!(cwd));
+                            }
+                        }
+                        let guarded = app.hub.guarded_for_mode(tool, &input, allow_all);
                         if request["subtype"] == "can_use_tool" {
                             if !tool.starts_with("mcp__fuzukue__") {
                                 if let Some(refusal) = app.hub.record_tool_call(session, Some(job), tool, request["tool_use_id"].as_str()) {
@@ -2207,13 +2232,10 @@ pub(crate) async fn run_worker(
                                 }
                             }
                             use crate::hub::approval_store::FullAuthorization::*;
-                            let trusted = app.delegates.worker_approval_trusted(session, job);
-                            // Outbound tools, those of other MCP servers and requests the
-                            // CLI reserves for a person are never granted automatically.
-                            let reserved = human_only(request, tool);
-                            let automatic = trusted && !reserved
-                                && app.hub.guarded_for_mode(tool, &request["input"], mode.host_access()).is_none()
-                                && crate::full_approval::guard::automatic_tool(tool);
+                            let automatic = trusted && (allow_all || !human_only(request, tool))
+                                && guarded.is_none()
+                                && (crate::full_approval::guard::automatic_tool(tool)
+                                    || allow_all && matches!(tool, "WebFetch" | "WebSearch"));
                             let authorization = if automatic {
                                 crate::full_approval::authorize_worker(&app.hub, session, job, "claude", tool, backend_id,
                                     &request["input"], request["tool_use_id"].as_str())
@@ -2238,7 +2260,7 @@ pub(crate) async fn run_worker(
                             "tool_name": tool, "tool_input": request["input"], "cwd": cwd,
                         }));
                         if request["subtype"] != "can_use_tool" || (
-                            execution.is_none() && guard["hookSpecificOutput"]["permissionDecision"] == "deny"
+                            !allow_all && execution.is_none() && guard["hookSpecificOutput"]["permissionDecision"] == "deny"
                             && matches!(tool, "Read" | "Grep" | "Glob" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
                         ) {
                             write_worker_approval(stdin, backend_id, None).await?;
@@ -2274,8 +2296,7 @@ pub(crate) async fn run_worker(
                                 continue;
                             }
                         }
-                        let human_only = human_only(request, tool) || mode.host_access()
-                            && app.hub.guarded_for_mode(tool, &request["input"], true).is_some();
+                        let human_only = human_only(request, tool) || allow_all && guarded.is_some();
                         let can_remember_shell = tool == "Bash" && !mode.host_access() && !crate::canary() && shell_can_be_reviewed(request)
                             && app.delegates.worker_approval_trusted(session, job);
                         let (abort, registration) = AbortHandle::new_pair();

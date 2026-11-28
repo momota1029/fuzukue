@@ -102,11 +102,15 @@ fn check_request(tool: &str, input: &Value, protected: &[PathBuf], host_access: 
             // us whether the command reads or writes there.
             let network = (!input["networkApprovalContext"].is_null()
                 && (!host_access || input["command"].is_null())).then_some(Reason::ExternalWrite);
+            let cwd = input["cwd"].as_str().filter(|_| host_access).map(Path::new);
             let found = match &input["command"] {
-                Value::String(text) => command(text, protected),
+                Value::String(text) => match cwd {
+                    Some(cwd) => programs::Check { protected, home: home(), cwd: Some(cwd) }.script(text, 0),
+                    None => command(text, protected),
+                },
                 Value::Array(words) => {
                     match words.iter().map(|word| word.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>() {
-                        Some(words) => argv(&words, protected),
+                        Some(words) => check_argv(&words, protected, cwd),
                         None => Some(Reason::Unclassified),
                     }
                 }
@@ -236,13 +240,21 @@ fn job_file(parts: &[&str]) -> bool {
 
 /// Check one shell command line.
 pub(crate) fn command(text: &str, protected: &[PathBuf]) -> Option<Reason> {
-    programs::Check { protected, home: home() }.script(text, 0)
+    programs::Check { protected, home: home(), cwd: None }.script(text, 0)
 }
 
 /// Check a program and its arguments that no shell reads.
 pub(crate) fn argv(words: &[String], protected: &[PathBuf]) -> Option<Reason> {
+    check_argv(words, protected, None)
+}
+
+pub(crate) fn argv_allow_all(words: &[String], protected: &[PathBuf], cwd: &Path) -> Option<Reason> {
+    check_argv(words, protected, Some(cwd)).filter(|reason| *reason != Reason::Unclassified)
+}
+
+fn check_argv(words: &[String], protected: &[PathBuf], cwd: Option<&Path>) -> Option<Reason> {
     let words: Vec<_> = words.iter().map(|word| parse::Word::literal(word)).collect();
-    let check = programs::Check { protected, home: home() };
+    let check = programs::Check { protected, home: home(), cwd };
     check.paths(&words).or_else(|| check.invocation(&parse::Simple { words, ..Default::default() }, 0))
 }
 

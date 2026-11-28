@@ -103,7 +103,7 @@ async fn todo_tools_and_turn_input_belong_to_the_front_desk() -> Result<()> {
         assert!(mcp::codex_tool_policy(None).get(name).is_none());
         assert!(mcp::codex_tool_policy(Some(&explicit)).get(name).is_none());
         // Adding items asks for no approval on either front desk backend.
-        assert_eq!(mcp::codex_desk_tool_policy()[name]["approval_mode"], "approve");
+        assert_eq!(mcp::codex_desk_tool_policy(false)[name]["approval_mode"], "approve");
         let claude = format!("mcp__fuzukue__{name}");
         assert!(mcp::claude_tool_names(false, true).any(|tool| tool == claude));
     }

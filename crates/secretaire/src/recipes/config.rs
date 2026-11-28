@@ -19,7 +19,7 @@ pub(super) struct Runner {
     pub(super) allow_unisolated: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Recipe {
     command: Vec<String>,

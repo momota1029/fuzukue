@@ -470,9 +470,9 @@ mod deferred {
 
     async fn request(app: &Arc<Workspace>, session: &str, args: Value, actor: Option<Actor>, trusted: bool) -> Result<Value> {
         // The call must return without waiting for anyone.
-        tokio::time::timeout(Duration::from_secs(20), call(
+        tokio::time::timeout(Duration::from_secs(20), Box::pin(call(
             app, session, crate::mcp::parse_args(&args)?, actor, None, trusted, async { Ok(()) },
-        )).await?
+        ))).await?
     }
 
     async fn pending(app: &Arc<Workspace>, session: &str, args: Value) -> Result<String> {

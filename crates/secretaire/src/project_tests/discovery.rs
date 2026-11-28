@@ -10,7 +10,7 @@ use fuzukue_proto::TestSuite;
 use serde::Deserialize;
 use walkdir::WalkDir;
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub(super) struct Suite {
     pub info: TestSuite,
     pub cwd: PathBuf,

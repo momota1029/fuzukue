@@ -349,7 +349,15 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     app.hub.edit_threads(|store| store.set_partner_permission(session, fuzukue_proto::PermissionMode::BypassPermissions))?;
     let result = request(true, "tools/call", run()).await?;
     assert_eq!(result["structuredContent"]["runs"][0]["state"], "passed", "{result}");
-    app.hub.edit_threads(|store| store.set_partner_permission(session, fuzukue_proto::PermissionMode::Default))?;
+
+    let external_tmp = fixture.path().join("test-tmp");
+    fs::write(checkout.join("fuzukue.toml"), "[tests.local]\ncommand = [\"bash\", \"-c\", \"enable -p\"]\n")?;
+    app.set_permission_mode(Some(session), Some(fuzukue_proto::PermissionMode::AllowAll)).await?;
+    let result = tokio::time::timeout(Duration::from_secs(2), request(true, "tools/call",
+        json!({"name": "run_tests", "arguments": {"dir": checkout, "tmp_dir": external_tmp}}))).await??;
+    assert_eq!(result["structuredContent"]["runs"][0]["state"], "passed", "{result}");
+    assert!(external_tmp.is_dir());
+    app.set_permission_mode(Some(session), Some(fuzukue_proto::PermissionMode::Default)).await?;
 
     let pending = tokio::spawn(request(
         true,

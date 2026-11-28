@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
+use std::os::unix::fs::MetadataExt;
+
 use crate::cancellation::Cancellation;
 use config::{Arguments, Config, Recipe};
 use journal::Journal;
@@ -93,7 +95,7 @@ impl Tool {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::List => "list_recipes",
-            Self::Run => "run_recipe",
+            Self::Run => RUN,
             Self::Status => "recipe_status",
             Self::Cancel => "cancel_recipe",
         }
@@ -154,7 +156,7 @@ impl Caller {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RunArgs {
     name: String,
@@ -171,6 +173,88 @@ struct RequestId {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
+
+pub(crate) const RUN: &str = "run_recipe";
+
+#[derive(Deserialize, Serialize)]
+struct Snapshot {
+    caller: Caller,
+    args: RunArgs,
+    root: PathBuf,
+    device: u64,
+    inode: u64,
+    recipe: String,
+}
+
+impl Snapshot {
+    fn action(&self, payload: &Value) -> crate::hub::approval_store::Action {
+        crate::hub::approval_store::Action {
+            tool: RUN.into(),
+            args: json!({"fingerprint": crate::full_approval::fingerprint(payload)}),
+            scope: json!({"workspace": self.root, "recipe": self.args.name}),
+        }
+    }
+}
+
+pub(crate) async fn defer_if_protected(
+    app: &Arc<crate::Workspace>, caller: &Caller, project: &Path, args: &Value,
+) -> Result<Option<Value>> {
+    use crate::deferred_approvals::{Registered, Request, owner, register};
+    use crate::full_approval::{self, guard};
+
+    let args: RunArgs = serde_json::from_value(args.clone())?;
+    let broker = BROKER.get().context("unknown recipe (there are no configured recipes)")?;
+    let recipe = broker.config.recipes.get(&args.name).context("unknown recipe")?;
+    let argv = recipe.argv(&args.args)?;
+    let root = project.canonicalize()?;
+    let protected = crate::worker_scope::protected_roots(&app.state_dir);
+    let reason = guard::argv_allow_all(&argv, &protected, &root.join(&recipe.cwd))
+        .or_else(|| recipe.env.values().any(|arg| guard::credential(arg, &protected))
+            .then_some(guard::Reason::Credentials));
+    let Some(reason) = reason else { return Ok(None) };
+    let metadata = root.metadata()?;
+    let snapshot = Snapshot {
+        caller: caller.clone(), args, root, device: metadata.dev(), inode: metadata.ino(),
+        recipe: full_approval::fingerprint(&serde_json::to_value(recipe)?),
+    };
+    let payload = serde_json::to_value(&snapshot)?;
+    let action = snapshot.action(&payload);
+    let mut registration = full_approval::registration(owner(&caller.thread), RUN, fuzukue_proto::ApprovalRisk::High,
+        action.args, action.scope);
+    full_approval::require_person(&mut registration);
+    registration.reason = format!("run_recipe ({}): {}", reason.describe(), snapshot.args.name);
+    registration.expires_at = fuzukue_proto::APPROVAL_NO_EXPIRY;
+    let request = Request { registration, payload, reviewed: &[] };
+    let (id, status) = match register(app, &caller.thread, request).await? {
+        Registered::Pending { id, .. } => (id, "pending"),
+        Registered::Decided { id, .. } => (id, "decided"),
+    };
+    Ok(Some(json!({"status": status, "approval_id": id,
+        "message": "Continue independent work. The approval result will arrive in this thread."})))
+}
+
+pub(crate) fn snapshot_action(payload: &Value) -> Result<crate::hub::approval_store::Action> {
+    Ok(serde_json::from_value::<Snapshot>(payload.clone())?.action(payload))
+}
+
+pub(crate) fn execute_snapshot(
+    app: &crate::Workspace, mutation: &crate::mutations::Mutation<'_>, payload: &Value,
+    claim: impl FnOnce() -> Result<()>,
+) -> Result<crate::deferred_approvals::Execution> {
+    let snapshot: Snapshot = serde_json::from_value(payload.clone())?;
+    ensure!(snapshot.caller.workspace == app.id && snapshot.caller.thread == mutation.session(),
+        "The recipe belongs to a different workspace or thread");
+    let root = snapshot.root.metadata()?;
+    ensure!(root.is_dir() && root.dev() == snapshot.device && root.ino() == snapshot.inode,
+        "The recipe checkout has changed");
+    let broker = BROKER.get().context("The recipe broker is unavailable")?;
+    let recipe = broker.config.recipes.get(&snapshot.args.name).context("The recipe is unavailable")?;
+    ensure!(crate::full_approval::fingerprint(&serde_json::to_value(recipe)?) == snapshot.recipe,
+        "The configured recipe has changed");
+    claim()?;
+    Ok(crate::deferred_approvals::Execution::Completed(broker.submit(snapshot.caller,
+        snapshot.args, snapshot.root)?.snapshot()))
+}
 
 pub(crate) async fn call(
     tool: Tool,

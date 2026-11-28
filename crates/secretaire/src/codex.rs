@@ -498,7 +498,7 @@ impl Codex {
             policy.push_str(crate::references::ledger::hint());
             Ok::<_, anyhow::Error>(policy)
         }).await??;
-        let params = json!({
+        let mut params = json!({
             "cwd": self.project_dir,
             "model": options.settings.model,
             "sandbox": options.sandbox(),
@@ -510,12 +510,16 @@ impl Codex {
                     (crate::mcp::SERVER_NAME): {
                         "url": options.mcp_url,
                         "http_headers": {"Authorization": format!("Bearer {}", options.mcp_key)},
-                        "tool_timeout_sec": crate::capture::mcp_tool_timeout(),
-                        "tools": crate::mcp::codex_desk_tool_policy(),
+                        "tool_timeout_sec": crate::capture::approval_tool_timeout(
+                            crate::capture::mcp_tool_timeout(), options.mode().host_access()),
+                        "tools": crate::mcp::codex_desk_tool_policy(options.mode().host_access()),
                     }
                 }
             }
         });
+        if options.mode().host_access() {
+            params["config"]["mcp_servers"][crate::mcp::SERVER_NAME]["default_tools_approval_mode"] = json!("approve");
+        }
         let (response, fresh) = self.start_or_resume(params, saved).await?;
         let id = self.register_thread(&response, session, None, false, Some(options))?;
         Ok((id, fresh))
@@ -597,7 +601,8 @@ impl Codex {
         }).context("Codex の MCP セッションが見つからない")?;
         anyhow::ensure!(thread.waiter.is_some(), "MCP の道具は実行中の Codex ターンで利用する");
         let options = thread.partner.as_ref().unwrap();
-        let mode = options.mode();
+        let mode = crate::full_approval::request_mode(options.mode(),
+            self.hub.role_settings(session).map(|(settings, _)| settings.permission_mode));
         anyhow::ensure!(!writes || mode != PermissionMode::Plan,
             "計画モードではプロジェクトを変更するツールを利用できない");
         let confirm = always_confirm || writes && mode == PermissionMode::Default;
@@ -927,7 +932,9 @@ impl Codex {
                     "url": url,
                     "http_headers": {"Authorization": format!("Bearer {}", launch.key)},
                     "enabled_tools": launch.tools,
-                    "tool_timeout_sec": crate::capture::worker_tool_timeout(&launch.tools),
+                    "tool_timeout_sec": crate::capture::approval_tool_timeout(
+                        crate::capture::worker_tool_timeout(&launch.tools),
+                        worker.as_ref().is_some_and(|settings| settings.permission_mode.host_access())),
                     "tools": crate::mcp::codex_tool_policy(Some(&launch.tools)),
                 }
             });
@@ -1455,7 +1462,19 @@ impl Codex {
             self.request_user_input(id, thread_id, p).await;
             return;
         }
-        let plan = self.threads.lock().unwrap().get(thread_id).is_some_and(ThreadInfo::plan_only);
+        let (plan, allow_all) = self.threads.lock().unwrap().get(thread_id).map_or((false, false), |thread| {
+            let fallback = thread.partner.as_ref().map(PartnerOptions::mode).or(thread.worker_mode);
+            let mode = fallback.map(|launch| crate::full_approval::request_mode(launch,
+                self.hub.role_settings(&thread.session).map(|(settings, _)| settings.permission_mode)));
+            let trusted = if thread.partner.is_some() {
+                thread.trusted_approval_turn
+            } else {
+                !thread.worker_external_approval && !thread.worker_external_message.load(Ordering::Acquire)
+            };
+            let allow_all = !thread.read_only && trusted && !self.hub.external_approval_input(&thread.session)
+                && mode.is_some_and(PermissionMode::host_access);
+            (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all)
+        });
         if plan {
             let permissions = (method == "item/permissions/requestApproval").then(|| p["permissions"].clone());
             let result = approval_result(permissions, "decline");
@@ -1466,16 +1485,15 @@ impl Codex {
         if matches!(thread, Some((_, _, true))) {
             tracing::debug!(thread_id, method, params = %p, "Codex reviewer request");
         }
-        let allow_all = self.threads.lock().unwrap().get(thread_id).is_some_and(|thread| {
-            if let Some(partner) = &thread.partner {
-                thread.trusted_approval_turn && partner.mode().host_access()
-                    && !self.hub.external_approval_input(&thread.session)
-            } else {
-                thread.worker_mode.is_some_and(PermissionMode::host_access) && !thread.worker_external_approval
-                    && !thread.worker_external_message.load(Ordering::Acquire)
+        let mut guard_input = self.guard_input(thread_id, method, p);
+        if allow_all && method == "item/commandExecution/requestApproval" {
+            let threads = self.threads.lock().unwrap();
+            if let Some((cwd, input)) = threads.get(thread_id).and_then(|thread| thread.cwd.as_ref())
+                .zip(guard_input.as_object_mut())
+            {
+                input.entry("cwd").or_insert_with(|| json!(cwd));
             }
-        });
-        let guard_input = self.guard_input(thread_id, method, p);
+        }
         if !allow_all && method == "item/fileChange/requestApproval"
             && matches!(&thread, Some((_, Actor::Codex { parent_tool_use: Some(_), .. }, _)))
         {

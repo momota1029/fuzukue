@@ -1,6 +1,6 @@
 //! The programs and arguments that need a person.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::parse::{self, Simple, Word, UNKNOWN};
 use super::Reason::{self, Administrator, Credentials, DestructiveGit, ExternalWrite, Unclassified};
@@ -11,6 +11,7 @@ const DEPTH: usize = 8;
 pub(super) struct Check<'a> {
     pub protected: &'a [PathBuf],
     pub home: Option<String>,
+    pub cwd: Option<&'a Path>,
 }
 
 /// The options a wrapper accepts. Anything else is not understood.
@@ -378,10 +379,17 @@ impl Check<'_> {
     fn git(&self, command: &Simple, args: &[Word], depth: usize) -> Option<Reason> {
         let mut index = 0;
         let mut pull_rebase = false;
+        let mut cwd = self.cwd.map(Path::to_owned);
         while let Some(arg) = args.get(index).filter(|arg| arg.text.starts_with('-')) {
             index += 1;
             match arg.text.as_str() {
-                "-C" | "--git-dir" | "--work-tree" | "--namespace" => index += 1,
+                "-C" => {
+                    if let (Some(root), Some(path)) = (&mut cwd, args.get(index)) {
+                        root.push(&path.text);
+                    }
+                    index += 1;
+                }
+                "--git-dir" | "--work-tree" | "--namespace" => index += 1,
                 "-c" => {
                     let setting = args.get(index)?;
                     index += 1;
@@ -446,9 +454,13 @@ impl Check<'_> {
                     !arg.text.starts_with('-') && !(*index > 0 && matches!(args[index - 1].text.as_str(), "-b" | "--orphan"))
                 }).count();
                 let previous = args.len() == 1 && args[0].text == "-";
+                let branch_switch = !creates && operands == 1 && cwd.as_ref().is_some_and(|cwd| {
+                    args.iter().find(|arg| !arg.text.starts_with('-'))
+                        .is_some_and(|arg| !arg.dynamic && !arg.glob && !cwd.join(&arg.text).exists())
+                });
                 force || short('B') || short('p') || has(&["--", "."])
                     || has_long(&["--patch", "--ours", "--theirs", "--pathspec-from-file", "--merge"])
-                    || !previous && operands > usize::from(creates)
+                    || !previous && !branch_switch && operands > usize::from(creates)
             }
             "restore" => !(has_long(&["--staged"]) || short('S')) || has_long(&["--worktree"]) || short('W'),
             "switch" => force || has_long(&["--discard-changes", "--force-create"]) || short('C'),

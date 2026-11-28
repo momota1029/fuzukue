@@ -178,16 +178,22 @@ impl<'a> Mutation<'a> {
     }
 
     pub(crate) async fn run<T>(&self, action: impl Future<Output = Result<T>>) -> Result<T> {
-        self.run_recorded(action, false).await
+        self.run_recorded(action, false, LIMIT).await
     }
 
     /// Run an action that calls `begin_write` before it changes anything. An
     /// interruption before that point leaves nothing to review.
     pub(crate) async fn run_from_write<T>(&self, action: impl Future<Output = Result<T>>) -> Result<T> {
-        self.run_recorded(action, true).await
+        self.run_recorded(action, true, LIMIT).await
     }
 
-    async fn run_recorded<T>(&self, action: impl Future<Output = Result<T>>, from_write: bool) -> Result<T> {
+    pub(crate) async fn run_from_write_with_timeout<T>(
+        &self, timeout: Duration, action: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        self.run_recorded(action, true, timeout).await
+    }
+
+    async fn run_recorded<T>(&self, action: impl Future<Output = Result<T>>, from_write: bool, timeout: Duration) -> Result<T> {
         let journal = &self.app.drain;
         let dir = &self.app.state_dir;
         journal.enqueue(
@@ -208,7 +214,7 @@ impl<'a> Mutation<'a> {
             tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => None,
-                result = tokio::time::timeout(LIMIT, action) => Some(result),
+                result = tokio::time::timeout(timeout, action) => Some(result),
             }
         };
         let result = match result {

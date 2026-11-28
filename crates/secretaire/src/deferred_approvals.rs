@@ -42,8 +42,9 @@ const MISMATCH: &str =
     "The saved request does not match the approved record. Nothing was changed. Request it again if it is still needed.";
 
 /// Tools whose approvals use this module.
-pub(crate) const TOOLS: [&str; 3] = [
+pub(crate) const TOOLS: [&str; 5] = [
     crate::mcp::git_write::integrate::NAME, crate::mcp::exec::NAME, crate::git::PUSH_TOOL,
+    crate::mcp::worker_tests::NAME, crate::recipes::RUN,
 ];
 
 /// How an approved snapshot ended. An error means nothing was written.
@@ -113,6 +114,8 @@ fn snapshot_action(tool: &str, payload: &Value) -> Result<Action> {
         crate::mcp::git_write::integrate::NAME => crate::mcp::git_write::integrate::snapshot_action(payload),
         crate::mcp::exec::NAME => crate::mcp::exec::snapshot_action(payload),
         crate::git::PUSH_TOOL => crate::git::push_snapshot_action(payload),
+        crate::mcp::worker_tests::NAME => crate::mcp::worker_tests::snapshot_action(payload),
+        crate::recipes::RUN => crate::recipes::snapshot_action(payload),
         _ => bail!("Unsupported deferred approval"),
     }
 }
@@ -324,7 +327,7 @@ pub(crate) async fn recover(app: &Arc<Workspace>) -> Result<()> {
         }
     }
     for id in saved {
-        if let Err(error) = process(app, &id).await {
+        if let Err(error) = Box::pin(process(app, &id)).await {
             tracing::warn!(%error, %id, "could not advance a deferred approval");
         }
     }
@@ -411,9 +414,11 @@ async fn run(
         Ok(())
     };
     let result = match entry.tool.as_str() {
-        integrate::NAME => integrate::execute_snapshot(app, &mutation, &entry.payload, claim).await,
-        crate::mcp::exec::NAME => crate::mcp::exec::execute_snapshot(app, &mutation, &entry.payload, claim).await,
-        crate::git::PUSH_TOOL => crate::git::execute_push_snapshot(app, &mutation, &entry.payload, claim).await,
+        integrate::NAME => Box::pin(integrate::execute_snapshot(app, &mutation, &entry.payload, claim)).await,
+        crate::mcp::exec::NAME => Box::pin(crate::mcp::exec::execute_snapshot(app, &mutation, &entry.payload, claim)).await,
+        crate::git::PUSH_TOOL => Box::pin(crate::git::execute_push_snapshot(app, &mutation, &entry.payload, claim)).await,
+        crate::mcp::worker_tests::NAME => Box::pin(crate::mcp::worker_tests::execute_snapshot(app, &mutation, &entry.payload, claim)).await,
+        crate::recipes::RUN => crate::recipes::execute_snapshot(app, &mutation, &entry.payload, claim),
         _ => Err(anyhow::anyhow!("Unsupported deferred approval")),
     };
     if claimed.load(Ordering::Relaxed) {

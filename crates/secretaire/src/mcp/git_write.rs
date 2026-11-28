@@ -86,9 +86,8 @@ impl Args {
 pub(super) async fn call(app: &Workspace, session: &str, job: &str, args: &Value) -> Result<Value> {
     let args = super::parse_args(args)?;
     let (scope, cancel) = app.delegates.workspace_write_scope(session, job)?;
-    let host = super::exec::worker_host_access(app, session, job);
-    let host_access = host.is_some();
-    let cancel = host.map_or(cancel, |worker| worker.cancel);
+    let host_access = super::exec::worker_allow_all(app, session, job);
+    let cancel = if host_access { app.delegates.exec_scope(job).ok().map_or(cancel, |worker| worker.cancel) } else { cancel };
     let _git_lock = if host_access { Some(app.git_lock.lock().await) } else { None };
     let workspace = app.project_dir.canonicalize()?;
     let state = app.state_dir.clone();
@@ -532,7 +531,7 @@ async fn commit(
         "tool": NAME, "paths": paths, "commit_sha": commit, "tree_sha": tree,
         "at_ms": chrono::Utc::now().timestamp_millis(), "approved": false, "outcome": "pending"
     });
-    let audit_id = scope.record_commit_audit(None, &audit)?;
+    let audit_id = super::workspace_write::audit_result(scope.record_commit_audit(None, &audit), host_access)?;
 
     // Compare-and-swap the ref while still holding the real index lock. If the
     // final index rename fails, restore the old ref only if it is still ours.
@@ -576,9 +575,13 @@ async fn commit(
     }
     .await;
     audit["outcome"] = json!(if result.is_ok() { "written" } else { "failed" });
-    let recorded = scope.record_commit_audit(Some(&audit_id), &audit);
+    let recorded = audit_id.as_deref().map(|id| scope.record_commit_audit(Some(id), &audit));
     result?;
-    recorded.context("The commit succeeded; its audit record still shows pending")?;
+    let audit_id = match recorded {
+        Some(recorded) => super::workspace_write::audit_result(
+            recorded.context("The commit succeeded; its audit record still shows pending"), host_access)?,
+        None => None,
+    };
     Ok(
         json!({"created": true, "commit_sha": commit, "tree_sha": tree, "paths": paths, "audit_id": audit_id}),
     )

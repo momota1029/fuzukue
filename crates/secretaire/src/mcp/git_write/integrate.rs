@@ -1004,7 +1004,9 @@ pub(crate) async fn execute_snapshot(
     );
     let progress = Progress::default();
     let session = mutation.session();
-    let committed = commit(app, session, mutation, &root, &prepared, snapshot.restore_worktree, claim, &progress, None).await;
+    let committed = Box::pin(commit(
+        app, session, mutation, &root, &prepared, snapshot.restore_worktree, claim, &progress, None,
+    )).await;
     let mut result = match committed {
         Ok(result) => result,
         Err(error) if mutation.wrote() => {
@@ -1054,8 +1056,10 @@ async fn commit(
                         }
                         Ok(())
                     };
-                    let commit = prepared.publish(staged, claim, progress).await?;
-                    let restore = restore::report(root, &prepared.git, &prepared.changes, restore_worktree, progress).await;
+                    let commit = Box::pin(prepared.publish(staged, claim, progress)).await?;
+                    let restore = Box::pin(restore::report(
+                        root, &prepared.git, &prepared.changes, restore_worktree, progress,
+                    )).await;
                     Ok((commit, restore))
                 })
                 .await

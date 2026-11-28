@@ -99,11 +99,7 @@ impl Workspace {
         selected: Option<&str>,
         filter: Option<String>,
     ) -> Result<Vec<JoinHandle<TestRun>>> {
-        let work = Arc::new(self.admit_work()?);
-        let suites: Vec<_> = self
-            .discover_tests()
-            .await?
-            .into_iter()
+        let suites: Vec<_> = self.discover_tests().await?.into_iter()
             .filter(|suite| selected.is_none_or(|id| suite.info.id == id))
             .collect();
         ensure!(
@@ -111,6 +107,14 @@ impl Workspace {
             "テストが見つからない: {}",
             selected.unwrap_or_default()
         );
+        self.run_planned_tests(Planned(suites), selected.is_none(), filter)
+    }
+
+    pub(crate) fn run_planned_tests(
+        self: &Arc<Self>, planned: Planned, all: bool, filter: Option<String>,
+    ) -> Result<Vec<JoinHandle<TestRun>>> {
+        let work = Arc::new(self.admit_work()?);
+        let Planned(suites) = planned;
         let mut jobs = self.tests.jobs.lock().unwrap();
         for suite in &suites {
             ensure!(
@@ -122,7 +126,7 @@ impl Workspace {
                 suite.info.id
             );
         }
-        if selected.is_none() {
+        if all {
             jobs.latest.retain(|id, job| {
                 job.run.state == TestState::Running
                     || suites.iter().any(|suite| &suite.info.id == id)
@@ -254,6 +258,7 @@ pub(crate) async fn suites_in(root: &Path) -> Result<Vec<TestSuite>> {
 
 /// The suites an agent asked to run, kept so that what was checked and shown for
 /// approval is what runs.
+#[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct Planned(Vec<Suite>);
 
 impl Planned {
@@ -273,11 +278,23 @@ impl Planned {
         }).collect::<Vec<_>>().join("\n")
     }
 
+    /// Leave room for process setup and cleanup around each suite's own deadline.
+    pub(crate) fn execution_timeout(&self) -> Duration {
+        self.0.iter().fold(Duration::ZERO, |total, suite| {
+            total.saturating_add(suite.timeout).saturating_add(Duration::from_secs(30))
+        })
+    }
+
     /// Why a person must decide whether one of these commands runs.
-    pub(crate) fn guarded(&self, protected: &[std::path::PathBuf]) -> Option<crate::full_approval::guard::Reason> {
+    pub(crate) fn guarded(&self, root: &Path, protected: &[std::path::PathBuf], allow_all: bool) -> Option<crate::full_approval::guard::Reason> {
         use crate::full_approval::guard;
         self.0.iter().find_map(|suite| {
-            guard::argv(&suite.command, protected).or_else(|| {
+            let reason = if allow_all {
+                guard::argv_allow_all(&suite.command, protected, &root.join(&suite.cwd))
+            } else {
+                guard::argv(&suite.command, protected)
+            };
+            reason.or_else(|| {
                 suite.env.values().any(|value| guard::credential(value, protected))
                     .then_some(guard::Reason::Credentials)
             })

@@ -1104,9 +1104,9 @@ async fn launch_assignment(
             let hands_off = execution.is_some_and(|policy| policy.full);
             let tools = if read_only { crate::mcp::read_only_worker_tools(tools) } else { tools };
             let mut tools = tools;
-            let exec_allowed = exec_trusted && execution.is_some_and(|policy| {
-                policy.full && policy.sandbox == crate::worker_execution::Sandbox::FullAccess
-            });
+            // Keep the server-side capability ready for a mode change during the
+            // job. The MCP endpoints check the current mode before each use.
+            let exec_allowed = exec_trusted && tools.iter().any(|tool| tool == crate::mcp::exec::NAME);
             if !exec_allowed {
                 tools.retain(|tool| tool != crate::mcp::exec::NAME);
             }
@@ -1466,6 +1466,8 @@ async fn launch_assignment(
                 history.finish(result.as_ref().ok().cloned(), Vec::new()).await;
             }
             input.job.input.lock().unwrap().take();
+            let hands_off = hands_off || app.worker_permission(&session,
+                !app.delegates.worker_approval_trusted(&session, &job)).host_access();
             let writes_to_check = writes.clone();
             let written = record.lock().unwrap().activity.written(&checkout);
             let others = app.delegates.jobs.claims(&job, started_at);
@@ -2894,7 +2896,7 @@ pub async fn run_legacy_codex(
         }
         codex.close_worker(&thread).await;
         let project = app.project_dir.clone();
-        let report = if full {
+        let report = if full || app.worker_permission(&session, false).host_access() {
             Ok(Ok(String::new()))
         } else {
             tokio::task::spawn_blocking(move || {

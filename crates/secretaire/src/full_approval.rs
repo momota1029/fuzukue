@@ -24,6 +24,14 @@ use crate::{
 #[path = "full_approval_guard.rs"]
 pub(crate) mod guard;
 
+/// A running backend keeps its original launch settings. Crossing the host
+/// access boundary changes authorization immediately for new server requests.
+pub(crate) fn request_mode(
+    launch: fuzukue_proto::PermissionMode, saved: Option<fuzukue_proto::PermissionMode>,
+) -> fuzukue_proto::PermissionMode {
+    saved.filter(|mode| mode.host_access() || launch.host_access()).unwrap_or(launch)
+}
+
 /// Approval record prefix for a backend's own tool without a dedicated entry.
 pub(crate) const NATIVE_TOOL: &str = "native/";
 

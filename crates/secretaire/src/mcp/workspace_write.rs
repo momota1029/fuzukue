@@ -104,8 +104,9 @@ impl Tool {
         args: &Value,
     ) -> Result<Value> {
         let (scope, cancel) = app.delegates.workspace_write_scope(session, job)?;
-        let host = super::exec::worker_host_access(app, session, job);
-        self.write(app, session, Some(job), scope, host.as_ref().map_or(cancel, |worker| worker.cancel.clone()), host.is_some(), args).await
+        let host_access = super::exec::worker_allow_all(app, session, job);
+        let cancel = if host_access { app.delegates.exec_scope(job).ok().map_or(cancel, |worker| worker.cancel) } else { cancel };
+        self.write(app, session, Some(job), scope, cancel, host_access, args).await
     }
 
     pub(super) async fn call_desk(
@@ -151,11 +152,13 @@ impl Tool {
             let scope = scope.clone();
             tokio::task::spawn_blocking(move || scope.prepare(path, operation, host_access)).await??
         };
-        let needs_approval = !host_access && staged.changed() && !scope.in_scope(&staged.path);
-        if needs_approval {
+        let outside_scope = staged.changed() && !scope.in_scope(&staged.path);
+        let needs_approval = !host_access && outside_scope;
+        let lease_audit = host_access && outside_scope && job.is_some()
+            && app.hub.read_threads(|store| store.uses_legacy_permission_lease(session))
+            && app.hub.full_approval_lease().ok().flatten().is_some();
+        if needs_approval || lease_audit {
             scope.check_running(&cancel)?;
-        }
-        if needs_approval {
             let job = job.context("Scoped writes require a worker job")?;
             let mut full = crate::full_approval::registration(
                 fuzukue_proto::ApprovalOwner { thread: session.into(), job: job.into(), requester: "worker".into() },
@@ -172,30 +175,44 @@ impl Tool {
             if !app.delegates.worker_approval_trusted(session, job) {
                 full.unattended = fuzukue_proto::ApprovalUnattended::NeverUnattended;
             }
-            let mut preview: String = staged.diff.chars().take(1500).collect();
-            if preview.len() < staged.diff.len() {
-                preview.push_str("\n…");
+            if lease_audit {
+                if let Err(error) = crate::full_approval::authorize(&app.hub, full) {
+                    tracing::warn!(%error, "Could not record local write authorization");
+                }
+            } else {
+                approve_scoped_write(app, session, job, &scope, &cancel, self.name(), &staged, full).await?;
             }
-            let summary = fuzukue_proto::LocalizedMessage::new(
-                "approval-worker-write",
-                [
-                    ("tool", self.name().into()),
-                    ("path", format!("{:?}", staged.path)),
-                    ("hash", digest(staged.after.as_bytes())),
-                    ("diff", preview),
-                ],
-            );
-            let decision = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(crate::cancellation::Cancelled.into()),
-                _ = scope.closed.cancelled() => bail!("The worker job has ended"),
-                decision = crate::delegate::request_workspace_write_approval(app, session, job, summary, full) => decision?,
-            };
-            ensure!(decision == "accept", "The out-of-scope write was declined");
         }
-        tokio::task::spawn_blocking(move || scope.commit(self, staged, &cancel, needs_approval, host_access))
+        tokio::task::spawn_blocking(move || scope.commit(self, staged, &cancel, needs_approval || lease_audit, host_access))
             .await?
     }
+}
+
+async fn approve_scoped_write(
+    app: &Workspace, session: &str, job: &str, scope: &Scope, cancel: &Cancellation,
+    tool: &str, staged: &Staged, full: crate::hub::approval_store::Registration,
+) -> Result<()> {
+    let mut preview: String = staged.diff.chars().take(1500).collect();
+    if preview.len() < staged.diff.len() {
+        preview.push_str("\n…");
+    }
+    let summary = fuzukue_proto::LocalizedMessage::new(
+        "approval-worker-write",
+        [
+            ("tool", tool.into()),
+            ("path", format!("{:?}", staged.path)),
+            ("hash", digest(staged.after.as_bytes())),
+            ("diff", preview),
+        ],
+    );
+    let decision = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(crate::cancellation::Cancelled.into()),
+        _ = scope.closed.cancelled() => bail!("The worker job has ended"),
+        decision = crate::delegate::request_workspace_write_approval(app, session, job, summary, full) => decision?,
+    };
+    ensure!(decision == "accept", "The out-of-scope write was declined");
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -465,7 +482,8 @@ impl Scope {
                 approved,
                 outcome: "pending",
             };
-            let audit = write_audit(&self.recovery, None, &record)?;
+            let audit = write_audit(&self.recovery, None, &record);
+            let audit = audit_result(audit, host_access)?;
             let result = replace(
                 &directory,
                 &name,
@@ -477,10 +495,13 @@ impl Scope {
                 },
             );
             let outcome = if result.is_ok() { "written" } else { "failed" };
-            let recorded = write_audit(&self.recovery, Some(&audit), &Audit { outcome, ..record });
+            let recorded = audit.as_deref().map(|id| write_audit(&self.recovery, Some(id), &Audit { outcome, ..record }));
             result?;
-            recorded.context("The file was written; the audit record still shows pending")?;
-            audit_id = Some(audit);
+            audit_id = match recorded {
+                Some(recorded) => audit_result(
+                    recorded.context("The file was written; the audit record still shows pending"), host_access)?,
+                None => None,
+            };
         }
         Ok(
             json!({"path": staged.path, "changed": changed, "diff": staged.diff, "sha256": content_hash, "audit_id": audit_id}),
@@ -865,6 +886,17 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
 pub(crate) fn prepare_recovery(path: &Path) -> Result<()> {
     private_dir(path.parent().context("Missing recovery root")?)?;
     private_dir(path)
+}
+
+pub(super) fn audit_result(result: Result<String>, host_access: bool) -> Result<Option<String>> {
+    match result {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if host_access => {
+            tracing::warn!(%error, "Could not record a local write in the audit");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn write_audit(recovery: &Path, id: Option<&str>, record: &Audit<'_>) -> Result<String> {

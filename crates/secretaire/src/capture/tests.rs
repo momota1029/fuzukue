@@ -431,6 +431,11 @@ fn worker_tools_include_captures_and_respect_explicit_allow_list() {
     assert_eq!(filtered, [LIST, "escalate"]);
     assert!(worker_tool_timeout(&default) >= capture_timeout().as_secs());
     assert_eq!(worker_tool_timeout(&filtered), 200);
+    for base in [worker_tool_timeout(&filtered), worker_tool_timeout(&default), mcp_tool_timeout()] {
+        assert_eq!(approval_tool_timeout(base, false), base);
+        assert!(approval_tool_timeout(base, true) >= 24 * 60 * 60);
+        assert!(approval_tool_timeout(base, true) >= base);
+    }
 }
 
 #[test]

@@ -822,7 +822,11 @@ impl Workspace {
         &self, session: &str, actor: Actor, operation: RemoteOperation,
         full: Option<crate::hub::approval_store::Registration>,
     ) -> Result<String> {
-        self.git_remote_inner(session, actor, operation, None, full).await
+        self.git_remote_inner(session, operation, None, Some((actor, full))).await
+    }
+
+    pub(crate) async fn git_pull_allow_all(&self, session: &str) -> Result<String> {
+        self.git_remote_inner(session, RemoteOperation::Pull, None, None).await
     }
 
     pub(crate) async fn git_remote_expected(
@@ -832,12 +836,12 @@ impl Workspace {
         operation: RemoteOperation,
         expected: Option<(&str, &str)>,
     ) -> Result<String> {
-        self.git_remote_inner(session, actor, operation, expected, None).await
+        self.git_remote_inner(session, operation, expected, Some((actor, None))).await
     }
 
     async fn git_remote_inner(
-        &self, session: &str, actor: Actor, operation: RemoteOperation,
-        expected: Option<(&str, &str)>, full: Option<crate::hub::approval_store::Registration>,
+        &self, session: &str, operation: RemoteOperation, expected: Option<(&str, &str)>,
+        approval: Option<(Actor, Option<crate::hub::approval_store::Registration>)>,
     ) -> Result<String> {
         let (key, label, message) = match operation {
             RemoteOperation::Push => ("approval-git-push", "Git push", "プッシュした"),
@@ -877,7 +881,9 @@ impl Workspace {
         };
         let mut summary = fuzukue_proto::LocalizedMessage::new(key, []);
         summary.args.extend(args.into_iter().map(|(name, value)| (name.into(), value)));
-        mutation.approve_with_full(fuzukue_proto::GIT_APPROVAL, actor, summary, full).await?;
+        if let Some((actor, full)) = approval {
+            mutation.approve_with_full(fuzukue_proto::GIT_APPROVAL, actor, summary, full).await?;
+        }
         let result = mutation.run(async {
             let _guard = self.git_lock.lock().await;
             let repo = Repo::open(&self.project_dir).await?;
