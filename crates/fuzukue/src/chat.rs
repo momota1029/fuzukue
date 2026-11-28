@@ -37,7 +37,7 @@ use fuzukue_i18n::STATUS_SEPARATOR;
 use fuzukue_proto::{
     Actor, AgentBackend, AgentSelection, ChatSettings, ClientMsg, CommentApplication, CommentApplicationState, MathMacro, PermissionMode, ServerEvent, ATTACHMENT_CHUNK_BYTES,
     ApprovalReceipt, ApprovalState, BackgroundCommand, BackgroundCommandState,
-    ChatWaitReason, ChatWaiting, DeckRoute, GoalTail, InboxProposal, ThreadView, CLAUDE_MODELS, DelegateJob, DelegateReport, DELEGATE_JOB, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
+    ChatWaitReason, ChatWaiting, DeckRoute, GoalTail, InboxProposal, ThreadView, CLAUDE_MODELS, DelegateJob, DelegateReport, DELEGATE_JOB, MAX_ATTACHMENTS,
     JobStatus, JobSummary, WorkerApprovalPolicy,
 };
 use fuzukue_view::chat::{
@@ -3711,13 +3711,13 @@ struct DraftAttachment {
     id: u64,
     name: String,
     session: String,
+    size: Option<u64>,
     state: AttachmentState,
     preview: Option<Arc<AttachmentImage>>,
 }
 
 enum AttachmentState {
     Reading,
-    Uploading { bytes: Vec<u8>, sent: u64 },
     Drop(DropState),
     Saved(String),
     Failed(String),
@@ -3745,6 +3745,8 @@ impl ComposerDraft {
 struct SavedAttachment {
     name: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -4416,10 +4418,6 @@ impl Workbench {
             ServerEvent::Consulting { session, active } => self.chat(&session, cx).set_consulting(active),
             ServerEvent::FolderReferenceUnavailable { id } => self.folder_reference_unavailable(id, cx),
             ServerEvent::AttachmentProgress { id, offset } => {
-                let out = self.out.clone();
-                if let Some(draft) = self.drop_draft(id) {
-                    draft.send_chunk(offset, &out);
-                }
                 self.advance_drop(id, offset, cx);
             }
             ServerEvent::AttachmentUploaded { id, path, error, proposal } => {
@@ -4487,6 +4485,9 @@ impl Workbench {
             .values_mut()
             .flat_map(|chat| &mut chat.attachments)
         {
+            if draft.interrupt_file_transfer() {
+                continue;
+            }
             if matches!(draft.state, AttachmentState::Reading | AttachmentState::Drop(DropState::Inspecting(_)))
                 || draft.transferring()
             {
@@ -4540,7 +4541,10 @@ impl Workbench {
         }
         let session = self.active.clone();
         let name = format!("screenshot-{}.png", chrono::Local::now().format("%Y-%m-%d-%H%M%S"));
-        self.queue_attachment(&session, name, move || Ok(bytes), cx);
+        self.queue_attachment(&session, name, move |file| {
+            use std::io::Write as _;
+            Ok(file.write_all(&bytes)?)
+        }, cx);
         true
     }
 
@@ -4592,6 +4596,7 @@ impl Workbench {
                         id: NEXT_ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed),
                         name: item.name.clone(),
                         session: self.active.clone(),
+                        size: item.size,
                         state: AttachmentState::Saved(item.path.clone()),
                         preview: None,
                     });
@@ -4679,7 +4684,7 @@ impl Workbench {
         let Some(workspace) = self.workspaces.active.as_deref() else { return };
         let attachments = self.chats[thread].attachments.iter().filter_map(|item| {
             let AttachmentState::Saved(path) = &item.state else { return None };
-            Some(SavedAttachment { name: item.name.clone(), path: path.clone() })
+            Some(SavedAttachment { name: item.name.clone(), path: path.clone(), size: item.size })
         }).collect::<Vec<_>>();
         if drafts.drafts.edit(workspace, thread, |draft| {
             if draft.attachments == attachments {
@@ -4833,7 +4838,7 @@ impl Workbench {
         let mut paths = Vec::new();
         for item in &chat.attachments {
             match &item.state {
-                AttachmentState::Saved(path) if !chat.file_pending(path) => paths.push(path.clone()),
+                AttachmentState::Saved(path) if !item.too_large_for_model() && !chat.file_pending(path) => paths.push(path.clone()),
                 _ => return,
             }
         }
@@ -4934,7 +4939,8 @@ impl Workbench {
         let blocked = chat
             .attachments
             .iter()
-            .any(|item| !matches!(&item.state, AttachmentState::Saved(path) if !chat.file_pending(path)))
+            .any(|item| item.too_large_for_model()
+                || !matches!(&item.state, AttachmentState::Saved(path) if !chat.file_pending(path)))
             || !chat.attachments.is_empty() && !enabled
             || self.protocol < 14 && chat.codex_selected() && chat.busy && !worker_running;
         let can_send = self.threads_loaded && (is_command || !blocked && (has_content || ime));
@@ -4950,19 +4956,11 @@ impl Workbench {
                 let id = draft.id;
                 let (label, hint) = match &draft.state {
                     AttachmentState::Reading => (tr!("chat-loading-attachment", name = draft.name.to_string()), None),
-                    AttachmentState::Uploading { bytes, sent } => (
-                        format!(
-                            "{}{STATUS_SEPARATOR}{}%",
-                            draft.name,
-                            if bytes.is_empty() {
-                                100
-                            } else {
-                                (sent * 100) / bytes.len() as u64
-                            }
-                        ),
-                        None,
-                    ),
                     AttachmentState::Drop(state) => (state.label(&draft.name), None),
+                    AttachmentState::Saved(_) if draft.too_large_for_model() => {
+                        let reason = tr!("chat-attachment-too-large-for-model");
+                        (format!("{reason}{STATUS_SEPARATOR}{}", draft.name), Some(reason.into()))
+                    }
                     AttachmentState::Saved(path) => (attachment_label(&draft.name, path), None),
                     AttachmentState::Failed(reason) => {
                         (format!("{}{STATUS_SEPARATOR}{reason}", draft.name), Some(reason.clone()))
@@ -5009,6 +5007,12 @@ impl Workbench {
                             .disabled(copying_folder)
                             .tooltip(tr!("chat-folder-copy-exclusions"))
                             .on_click(cx.listener(move |this, _, _, cx| this.confirm_folder_copy(id, cx)))
+                    }))
+                    .children(matches!(draft.state, AttachmentState::Drop(DropState::Interrupted { .. })).then(|| {
+                        inline_button(SharedString::from(format!("retry-attachment-{id}")))
+                            .label(tr!("chat-attachment-retry"))
+                            .disabled(!enabled)
+                            .on_click(cx.listener(move |this, _, _, cx| this.retry_attachment(id, cx)))
                     }))
                     .children(saved_path.and_then(|path| {
                         self.attachment_filing_menu(&draft.session, path, cx)
@@ -5154,7 +5158,7 @@ impl Workbench {
                             .icon(Symbol::Plus.icon())
                             .accessibility_label(tr!("screenshot-attachment-menu"))
                             .tooltip(if enabled {
-                                tr!("chat-attach-files-up-to-50-mib-each")
+                                tr!("chat-attach-files")
                             } else {
                                 tr!("chat-connect-to-a-server-that-supports-attachments")
                             })
@@ -5851,34 +5855,14 @@ fn role_effort_items(
 static NEXT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl DraftAttachment {
-    fn transferring(&self) -> bool {
-        match &self.state {
-            AttachmentState::Uploading { .. } => true,
-            AttachmentState::Drop(state) => state.on_server(),
-            _ => false,
-        }
+    fn too_large_for_model(&self) -> bool {
+        self.size.is_some_and(|size| size > fuzukue_proto::MAX_ATTACHMENT_MODEL_BYTES)
     }
 
-    fn send_chunk(&mut self, offset: u64, out: &crate::conn::Sender) {
-        let AttachmentState::Uploading { bytes, sent } = &mut self.state else {
-            return;
-        };
-        if *sent != offset {
-            return;
-        }
-        let end = (offset as usize + ATTACHMENT_CHUNK_BYTES).min(bytes.len());
-        let msg = ClientMsg::UploadAttachment {
-            id: self.id,
-            name: self.name.clone(),
-            size: bytes.len() as u64,
-            offset,
-            data: STANDARD.encode(&bytes[offset as usize..end]),
-            session: Some(self.session.clone()),
-        };
-        if out.send(msg).is_ok() {
-            *sent = end as u64;
-        } else {
-            self.state = AttachmentState::Failed(tr!("chat-cannot-send-attachments").into());
+    fn transferring(&self) -> bool {
+        match &self.state {
+            AttachmentState::Drop(state) => state.on_server(),
+            _ => false,
         }
     }
 }
@@ -6162,7 +6146,7 @@ future_per_draft = 42
         let mut settings: toml::Table = toml::from_str(settings).unwrap();
         let mut drafts = DraftMap::read(&settings).unwrap();
         drafts.set_text("lab", "thread/1", "日本語\n- 下書き");
-        let attachment = SavedAttachment { name: "file.txt".into(), path: "inbox/file.txt".into() };
+        let attachment = SavedAttachment { name: "file.txt".into(), path: "inbox/file.txt".into(), size: None };
         drafts.edit("lab", "thread/1", |draft| {
             draft.attachments.push(attachment.clone());
             true

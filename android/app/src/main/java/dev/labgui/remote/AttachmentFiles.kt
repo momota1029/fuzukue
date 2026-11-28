@@ -21,7 +21,14 @@ internal data class AttachmentSource(
     // Compose carries the IME grant in this bundle. Keep it alive until staging finishes.
     val imeGrant: Bundle? = null,
 )
-internal data class PreparedAttachment(val file: File?, val name: String, val size: Long, val preview: Bitmap?)
+internal data class PreparedAttachment(
+    val file: File?,
+    val name: String,
+    val size: Long,
+    val preview: Bitmap?,
+    val previewTooLarge: Boolean = false,
+    val uploadKey: String = java.util.UUID.randomUUID().toString().replace("-", ""),
+)
 internal class AttachmentFileException(val problem: AttachmentProblem) : IOException()
 
 internal class AttachmentFiles(private val context: Context) {
@@ -38,27 +45,19 @@ internal class AttachmentFiles(private val context: Context) {
             authority != context.packageName && !authority.startsWith("${context.packageName}.")
     }
 
-    fun prepare(source: AttachmentSource): PreparedAttachment {
+    fun prepare(source: AttachmentSource, keepGoing: () -> Boolean): PreparedAttachment {
         var staged: File? = null
         var converted: File? = null
         try {
             val resolver = context.contentResolver
-            val (name, sizeHint) = if (source.capture != null) "camera.jpg" to source.capture.length()
-                else resolver.query(source.uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            val name = if (source.capture != null) "camera.jpg"
+                else resolver.query(source.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { cursor ->
-                        if (!cursor.moveToFirst()) return@use null
-                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
-                        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else null
-                        name to size
-                    } ?: (null to null)
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+                    }
             val mime = if (source.capture != null) "image/jpeg"
                 else resolver.getType(source.uri)?.substringBefore(';')?.trim()?.lowercase()
-            val requiresImage = source.imageOnly || mime?.startsWith("image/") == true
-            if (sizeHint != null && attachmentSizing(sizeHint, requiresImage || !isDocumentAttachment(mime)) ==
-                AttachmentSizing.Reject
-            ) throw AttachmentFileException(AttachmentProblem.TooLarge)
 
             val file = source.capture ?: File.createTempFile("draft-", ".cache", cache)
             if (source.capture == null) staged = file
@@ -72,41 +71,40 @@ internal class AttachmentFiles(private val context: Context) {
                     count += read
                 }
                 val image = attachmentImage(header.copyOf(count))
-                if ((requiresImage && image == null) || (image != null && !image.matchesMime(mime))) {
+                if (source.imageOnly && (image == null || !image.matchesMime(mime))) {
                     throw AttachmentFileException(AttachmentProblem.InvalidImage)
                 }
-                if (image == null && !isDocumentAttachment(mime)) {
-                    throw AttachmentFileException(AttachmentProblem.UnsupportedFile)
-                }
                 if (source.capture == null) {
-                    val limit = if (image == null) MAX_ATTACHMENT_BYTES else MAX_IMAGE_SOURCE_BYTES
                     val content = SequenceInputStream(ByteArrayInputStream(header, 0, count), input)
-                    val fits = file.outputStream().use { copyAttachment(content, it, limit) }
-                    if (!fits) throw AttachmentFileException(AttachmentProblem.TooLarge)
+                    file.outputStream().use { output ->
+                        copyAttachment(content, output) { bytes ->
+                            if (!keepGoing()) throw java.util.concurrent.CancellationException()
+                            if (file.usableSpace - bytes < FREE_ATTACHMENT_CACHE_BYTES) {
+                                throw AttachmentFileException(AttachmentProblem.Storage)
+                            }
+                        }
+                    }
                 }
                 image
             }
 
-            val stored: PreparedAttachment
-            if (format == null) {
-                stored = PreparedAttachment(file, safeAttachmentName(name), file.length(), null)
+            // Keep image transformations bounded, and keep the original if no transformation is needed.
+            val size = file.length()
+            val location = if (format != null && size <= MAX_ATTACHMENT_IMAGE_PROCESSING_BYTES) {
+                runCatching { locationExif(file, format) }.getOrNull()
+            } else null
+            val stored = if (format != null && location != null) {
+                val output = File.createTempFile("draft-", ".cache", cache).also { converted = it }
+                val extension = if (format == AttachmentImage.Jpeg) {
+                    file.copyTo(output, overwrite = true)
+                    val exif = ExifInterface(output.absolutePath)
+                    gpsTags.forEach { exif.setAttribute(it, null) }
+                    exif.saveAttributes()
+                    format.extension
+                } else convertImage(file, output)
+                prepared(output, safeAttachmentName(name, extension), image = true)
             } else {
-                val size = file.length()
-                val location = if (size <= MAX_ATTACHMENT_BYTES) locationExif(file, format) else null
-                val sizing = if (location != null && format == AttachmentImage.Jpeg) {
-                    // Keep the original pixels and orientation for in-limit JPEGs, including large photos.
-                    gpsTags.forEach { location.setAttribute(it, null) }
-                    location.saveAttributes()
-                    attachmentSizing(file.length(), image = true)
-                } else attachmentSizing(size, image = true, hasLocation = location != null)
-                if (sizing == AttachmentSizing.Reject) throw AttachmentFileException(AttachmentProblem.TooLarge)
-                if (sizing == AttachmentSizing.Original) {
-                    stored = PreparedAttachment(file, safeAttachmentName(name, format.extension), file.length(), decode(file, 120))
-                } else {
-                    val output = File.createTempFile("draft-", ".cache", cache).also { converted = it }
-                    val extension = convertImage(file, output, sizing)
-                    stored = PreparedAttachment(output, safeAttachmentName(name, extension), output.length(), decode(output, 120))
-                }
+                prepared(file, safeAttachmentName(name, format?.extension), image = format != null)
             }
             if (stored.file == staged) staged = null
             if (stored.file == converted) converted = null
@@ -114,11 +112,22 @@ internal class AttachmentFiles(private val context: Context) {
             return stored
         } catch (error: Exception) {
             source.capture?.delete()
+            if (generateSequence<Throwable>(error) { it.cause }.any {
+                it is android.system.ErrnoException && it.errno in setOf(android.system.OsConstants.ENOSPC, android.system.OsConstants.EDQUOT)
+            }) throw AttachmentFileException(AttachmentProblem.Storage)
             throw error
         } finally {
             staged?.delete()
             converted?.delete()
         }
+    }
+
+    private fun prepared(file: File, name: String, image: Boolean): PreparedAttachment {
+        val size = file.length()
+        val preview = if (image && size <= MAX_ATTACHMENT_PREVIEW_BYTES) {
+            runCatching { decode(file, 120) }.getOrNull()
+        } else null
+        return PreparedAttachment(file, name, size, preview, image && size > MAX_ATTACHMENT_PREVIEW_BYTES)
     }
 
     private fun locationExif(file: File, format: AttachmentImage): ExifInterface? {
@@ -133,22 +142,15 @@ internal class AttachmentFiles(private val context: Context) {
         }
     }
 
-    private fun convertImage(input: File, output: File, sizing: AttachmentSizing): String {
-        // ImageDecoder applies encoded orientation. Compressing pixels leaves the source EXIF behind.
-        var bitmap = decode(input, if (sizing == AttachmentSizing.Downscale) 3500 else null)
+    private fun convertImage(input: File, output: File): String {
+        // Decode a bounded-size bitmap, applying orientation and leaving the source EXIF behind.
+        val bitmap = decode(input, 3500)
         try {
             val alpha = bitmap.hasAlpha()
             val format = if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            fun write() = output.outputStream().use {
+            output.outputStream().use {
                 if (!bitmap.compress(format, 92, it)) throw AttachmentFileException(AttachmentProblem.InvalidImage)
             }
-            write()
-            if (output.length() > MAX_ATTACHMENT_BYTES) {
-                bitmap.recycle()
-                bitmap = decode(input, 3072)
-                write()
-            }
-            if (output.length() > MAX_ATTACHMENT_BYTES) throw AttachmentFileException(AttachmentProblem.TooLarge)
             return if (alpha) "png" else "jpg"
         } finally {
             bitmap.recycle()

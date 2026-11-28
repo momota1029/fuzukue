@@ -326,7 +326,7 @@ fn read_existing(dir: &Path) -> Option<toml::Table> {
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    toml::from_str(&fs::read_to_string(path).ok()?).ok()
+    toml::from_str(&super::read_bounded_text(&path).ok()?).ok()
 }
 
 fn select_key(

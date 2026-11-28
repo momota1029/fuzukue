@@ -22,7 +22,9 @@ internal data class DraftAttachment(
     val source: AttachmentSource,
     val status: AttachmentStatus = AttachmentStatus.Pending,
     val prepared: PreparedAttachment? = null,
+    val attemptedUploadKey: String? = null,
 ) {
+    val canSend get() = status is AttachmentStatus.Done && (prepared?.size ?: 0) <= MAX_ATTACHMENT_MODEL_BYTES
     val canRetry get() = (status as? AttachmentStatus.Failed)?.problem?.retryable == true &&
         (prepared != null || source.capture == null)
 }
@@ -66,6 +68,7 @@ internal class Attachments(
     private data class UploadWait(
         val upload: Long,
         val draft: Long,
+        val retry: Boolean,
         val reply: CompletableDeferred<AttachmentEvent> = CompletableDeferred(),
     )
 
@@ -101,7 +104,7 @@ internal class Attachments(
                 it.copy(sharedText = SharedDraftText(nextShare++, combined))
             }
         }
-        addUris(target, share.images.map(Uri::parse), imageOnly = true)
+        addUris(target, share.files.map(Uri::parse), imageOnly = false)
     }
 
     fun takeSharedText(target: ConversationTarget): String? {
@@ -137,8 +140,8 @@ internal class Attachments(
 
     fun readyPaths(target: ConversationTarget): List<String>? {
         val items = view.value.drafts[target]?.items.orEmpty()
-        val paths = items.mapNotNull { (it.status as? AttachmentStatus.Done)?.path }
-        if (paths.size != items.size) return null
+        if (items.any { !it.canSend }) return null
+        val paths = items.map { (it.status as AttachmentStatus.Done).path }
         // The server inlines small PNGs and caps their combined size at 16 MiB.
         val inlineLimit = 4L * 1024 * 1024
         val inlineBytes = items.mapNotNull { it.prepared }.filter {
@@ -168,8 +171,11 @@ internal class Attachments(
         waiting?.takeIf { it.upload == id }?.reply?.complete(AttachmentEvent.Progress(offset))
     }
 
-    fun uploaded(id: Long, path: String?) {
-        waiting?.takeIf { it.upload == id }?.reply?.complete(AttachmentEvent.Uploaded(path))
+    fun uploaded(id: Long, path: String?, error: String?) {
+        val transfer = waiting?.takeIf { it.upload == id } ?: return
+        val event = if (error == null) AttachmentEvent.Uploaded(path, recovered = transfer.retry)
+            else AttachmentEvent.Fail(AttachmentProblem.Upload, error)
+        transfer.reply.complete(event)
     }
 
     private fun add(target: ConversationTarget, sources: List<AttachmentSource>) {
@@ -192,7 +198,9 @@ internal class Attachments(
                 if (item(target, id) == null) return@withLock
                 if (staged != null) editItem(target, id) { it.copy(prepared = null) }
                 try {
-                    val prepared = withContext(Dispatchers.IO) { files.prepare(initial.source) }
+                    val prepared = withContext(Dispatchers.IO) {
+                        files.prepare(initial.source) { item(target, id) != null }
+                    }
                     if (item(target, id) == null) discardFile(prepared)
                     else editItem(target, id) { it.copy(prepared = prepared, source = it.source.copy(imeGrant = null)) }
                 } catch (error: AttachmentFileException) {
@@ -215,6 +223,8 @@ internal class Attachments(
         }
         if (item(target, draftId) == null) return
         val uploadId = nextUpload++
+        val retry = initial.attemptedUploadKey == prepared.uploadKey
+        editItem(target, draftId) { it.copy(attemptedUploadKey = prepared.uploadKey) }
         val startedOn = epoch
         var sentChunk = false
         change(target, draftId, AttachmentEvent.Start(prepared.size))
@@ -232,9 +242,11 @@ internal class Attachments(
                     Base64.getEncoder().encodeToString(bytes)
                 }
                 if (item(target, draftId) == null) break
-                val waiter = UploadWait(uploadId, draftId)
+                val waiter = UploadWait(uploadId, draftId, retry)
                 waiting = waiter
-                val message = ClientMessage.UploadAttachment(uploadId, prepared.name, cursor.size, cursor.offset, data, target.session)
+                val message = ClientMessage.UploadAttachment(
+                    uploadId, prepared.name, cursor.size, cursor.offset, data, target.session, prepared.uploadKey,
+                )
                 val event = if (epoch == startedOn && canUpload(target) && send(message)) {
                     sentChunk = true
                     withTimeoutOrNull(60_000) { waiter.reply.await() } ?: AttachmentEvent.Fail(AttachmentProblem.Upload)

@@ -72,6 +72,7 @@ sealed interface ClientMessage {
     @Serializable @SerialName("upload_attachment")
     data class UploadAttachment(
         val id: Long, val name: String, val size: Long, val offset: Long, val data: String, val session: String,
+        @SerialName("upload_key") val uploadKey: String,
     ) : ClientMessage
 
     @Serializable @SerialName("cancel_attachment")

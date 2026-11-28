@@ -633,6 +633,8 @@ impl Repo {
                 .as_ref()
                 .is_some_and(|state| Path::new(path).starts_with(state))
             || crate::cards::is_ignored(&self.project, &self.project.join(path))
+            || fs::symlink_metadata(self.project.join(path)).is_ok_and(|meta|
+                meta.is_file() && meta.len() > crate::git::AUTO_COMMIT_MAX_FILE_BYTES)
     }
 
     fn snapshot(&self, only: Option<&str>) -> Result<Tree> {
@@ -751,6 +753,9 @@ impl Repo {
                 Err(error) => return Err(error.into()),
             };
             if info.is_file() {
+                if info.len() > crate::git::AUTO_COMMIT_MAX_FILE_BYTES {
+                    continue;
+                }
                 let mode = if info.permissions().mode() & 0o100 != 0 {
                     "100755"
                 } else {
@@ -1344,6 +1349,21 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    #[test]
+    fn history_does_not_store_inbox_or_large_imports() -> Result<()> {
+        let (project, history) = fixture();
+        project.write("note", "normal edit");
+        fs::create_dir_all(project.path().join("inbox/2026-11-19"))?;
+        for path in ["inbox/2026-11-19/large.bin", "imported.bin"] {
+            fs::File::create(project.path().join(path))?.set_len(320 * 1024 * 1024)?;
+        }
+        let repo = Repo::open(project.path(), &history.state)?;
+        assert_eq!(repo.snapshot(None)?.keys().collect::<Vec<_>>(), ["note"]);
+        assert!(repo.snapshot_deleted("imported.bin")?.is_empty());
+        assert!(project.path().join("imported.bin").is_file());
+        Ok(())
+    }
 
     #[test]
     fn snapshot_reuses_pinned_blobs_and_invalidates_atomic_replacement() -> Result<()> {

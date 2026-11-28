@@ -203,13 +203,30 @@ impl Authors {
     }
 }
 
+fn text_size(path: &Path, size: u64, max: u64) -> Result<()> {
+    ensure!(size <= max, "{}",
+        crate::l10n::format(crate::l10n::harness_locale(), "upload-read-too-large", &[("path", path.display().to_string()), ("limit", (max / (1024 * 1024)).to_string())])
+    );
+    Ok(())
+}
+
+fn read_bounded_text(path: &Path) -> Result<String> {
+    let file = crate::mcp::workspace_read::open_regular_source(path)?;
+    let limit = fuzukue_view::source_file::MAX_BYTES;
+    text_size(path, file.metadata()?.len(), limit)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    text_size(path, bytes.len() as u64, limit)?;
+    Ok(String::from_utf8(bytes)?)
+}
+
 fn metadata(dir: &Path) -> Result<Metadata> {
     for name in ["ref.toml", "reference.md"] {
         match fs::symlink_metadata(dir.join(name)) {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             info => ensure!(info?.is_file(), "{name} は通常のファイルで指定する"),
         }
-        let text = fs::read_to_string(safe_join(dir, name)?)?;
+        let text = read_bounded_text(&safe_join(dir, name)?)?;
         if name == "ref.toml" {
             return toml::from_str(&text).context("ref.toml の形式が不正");
         }
@@ -607,9 +624,13 @@ fn extract(
     };
     let result = (|| {
         let (parts, lines) = if pdf {
+            text_size(source, stamp_before.size, fuzukue_proto::MAX_ATTACHMENT_MODEL_BYTES)?;
             (extract_pdf_parts(source, &dir)?, None)
         } else {
-            let (parts, lines) = extract_line_parts(BufReader::new(fs::File::open(source)?), &dir)?;
+            let limit = fuzukue_view::source_file::MAX_BYTES;
+            text_size(source, stamp_before.size, limit)?;
+            let file = crate::mcp::workspace_read::open_regular_source(source)?;
+            let (parts, lines) = extract_line_parts(BufReader::new(file.take(limit + 1)), &dir)?;
             (parts, Some(lines))
         };
         ensure!(stamp(source)? == stamp_before, "抽出中に資料が更新された");
@@ -656,7 +677,9 @@ fn extract_line_parts(mut input: impl BufRead, dir: &Path) -> Result<(usize, usi
 fn extract_page_parts(mut input: impl BufRead, dir: &Path) -> Result<usize> {
     let mut page = Vec::new();
     let mut parts = 0;
-    while input.read_until(b'\x0c', &mut page)? != 0 {
+    let limit = fuzukue_view::source_file::MAX_BYTES;
+    while input.by_ref().take(limit + 1).read_until(b'\x0c', &mut page)? != 0 {
+        text_size(dir, page.len() as u64, limit)?;
         let text = page.strip_suffix(b"\x0c").unwrap_or(&page);
         std::str::from_utf8(text)?;
         parts += 1;
@@ -775,7 +798,7 @@ pub(crate) fn read(
                 truncated = true;
                 break;
             }
-            let text = fs::read_to_string(cache_part(&out, part)?)?;
+            let text = read_bounded_text(&cache_part(&out, part)?)?;
             let (where_, text) = match cached.location(part) {
                 Location::Lines {
                     lines: [start, stop],

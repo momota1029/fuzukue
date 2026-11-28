@@ -14,7 +14,7 @@ use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
-use fuzukue_proto::{FileEntry, FileKind, FilePage, ResolvedFile, MAX_OPEN_FILE_BYTES};
+use fuzukue_proto::{FileEntry, FileKind, FilePage, ResolvedFile};
 use rustix::fs::{open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use tokio::io::{AsyncReadExt, Take};
 
@@ -364,19 +364,27 @@ pub(crate) async fn download(
         .route(query.workspace)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
+    let is_attachment = fuzukue_proto::is_inbox_upload_path(Path::new(&query.path));
     let file = tokio::task::spawn_blocking(move || -> Result<_> {
+        if is_attachment {
+            return crate::inbox::open_attachment(&app.project_dir, &app.state_dir, &query.path);
+        }
         let (_, file) = Root::new(&app.project_dir)?.open_file(&query.path)?;
         Ok(file)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::NOT_FOUND)?;
-    stream_file(file, MAX_OPEN_FILE_BYTES)
+    stream_file(file)
 }
 
-pub(crate) fn stream_file(file: File, cap: u64) -> Result<Response, StatusCode> {
+pub(crate) fn stream_file(file: File) -> Result<Response, StatusCode> {
+    stream_file_with_limit(file, None)
+}
+
+pub(crate) fn stream_file_with_limit(file: File, limit: Option<u64>) -> Result<Response, StatusCode> {
     let size = file.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
-    if size > cap {
+    if limit.is_some_and(|limit| size > limit) {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let reader = tokio::fs::File::from_std(file).take(size);
@@ -404,6 +412,16 @@ async fn download_chunk(
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    #[test]
+    fn streaming_limit_applies_only_when_requested() {
+        let dir = TestDir::new();
+        dir.write("file.txt", "12345");
+        let open = || File::open(dir.path().join("file.txt")).unwrap();
+        assert!(stream_file_with_limit(open(), Some(4)).is_err());
+        assert!(stream_file_with_limit(open(), Some(5)).is_ok());
+        assert!(stream_file(open()).is_ok());
+    }
 
     #[test]
     fn rejects_traversal_and_absolute_paths() {
@@ -572,14 +590,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloads_only_authenticated_workspace_files_under_the_size_limit() -> Result<()> {
+    async fn downloads_only_authenticated_workspace_files_and_streams_large_files() -> Result<()> {
         use axum::{body::to_bytes, extract::ConnectInfo, http::Request, Extension};
+        use futures_util::StreamExt as _;
         use tower::ServiceExt;
 
         let project = TestDir::new();
         let state = TestDir::new();
         project.write("資料 100%.png", "image bytes");
-        File::create(project.path().join("large.bin"))?.set_len(MAX_OPEN_FILE_BYTES + 1)?;
+        let large_size = 320 * 1024 * 1024;
+        File::create(project.path().join("large.bin"))?.set_len(large_size)?;
         let app = Arc::new(Workspace::new(
             project.path().into(),
             "127.0.0.1:7878".into(),
@@ -623,8 +643,11 @@ mod tests {
             .oneshot(request("../資料 100%.png", true))
             .await?;
         assert_eq!(outside.status(), StatusCode::NOT_FOUND);
-        let too_large = router.oneshot(request("large.bin", true)).await?;
-        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let large = router.oneshot(request("large.bin", true)).await?;
+        assert_eq!(large.status(), StatusCode::OK);
+        assert_eq!(large.headers()["content-length"], large_size.to_string());
+        let first = large.into_body().into_data_stream().next().await.unwrap()?;
+        assert_eq!(first.len(), 64 * 1024);
         Ok(())
     }
 

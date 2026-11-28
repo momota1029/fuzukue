@@ -296,6 +296,8 @@ impl Scope {
     }
 
     pub(super) fn check_commit_path(&self, relative: &Path) -> Result<()> {
+        ensure!(!fuzukue_proto::is_inbox_upload_path(relative),
+            "Inbox attachments cannot be committed: {relative:?}");
         let (parent, name) = self.destination(relative)?;
         ensure!(self.writes.contains(relative),
             "Commit path {relative:?} is outside the job's touches. Ask the front desk to authorize the expanded scope.");

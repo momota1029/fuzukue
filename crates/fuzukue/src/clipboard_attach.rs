@@ -1,11 +1,12 @@
 //! Clipboard attachments and the shared queue for reading draft attachments.
 
-use std::{io::Cursor, path::PathBuf, sync::atomic::Ordering};
+use std::{fs::File, io::{Cursor, Write}, path::PathBuf, sync::atomic::Ordering};
 
-use fuzukue_proto::{MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES};
+use fuzukue_proto::{MAX_ATTACHMENTS, MAX_ATTACHMENT_PREVIEW_BYTES};
 use gpui_kit::{ClipboardEntry, ClipboardItem, Context, Image, ImageFormat};
 
-use super::{decode_attachment_image, AttachmentState, DraftAttachment, Workbench, NEXT_ATTACHMENT_ID};
+use super::{AttachmentState, DraftAttachment, Workbench, NEXT_ATTACHMENT_ID};
+use super::attachment_drop::FileTransfer;
 
 #[derive(Debug, PartialEq, Eq)]
 enum PasteAction {
@@ -56,8 +57,17 @@ impl Workbench {
                 }
                 let image = image.expect("the paste decision found an image").clone();
                 let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let name = format!("clipboard-{timestamp}.png");
-                self.queue_attachment(&session, name, move || png_bytes(image), cx);
+                let keep_original = image.bytes.len() as u64 > MAX_ATTACHMENT_PREVIEW_BYTES
+                    || image.format == ImageFormat::Svg;
+                let ext = if keep_original { image.format.extension() } else { "png" };
+                let name = format!("clipboard-{timestamp}.{ext}");
+                self.queue_attachment(&session, name, move |file| {
+                    if keep_original {
+                        Ok(file.write_all(&image.bytes)?)
+                    } else {
+                        write_png(image, file)
+                    }
+                }, cx);
                 cx.notify();
             }
         }
@@ -88,7 +98,7 @@ impl Workbench {
         &mut self,
         session: &str,
         name: String,
-        read: impl FnOnce() -> anyhow::Result<Vec<u8>> + Send + 'static,
+        write: impl FnOnce(&mut File) -> anyhow::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let session = session.to_owned();
@@ -97,15 +107,17 @@ impl Workbench {
             id,
             name: name.clone(),
             session: session.clone(),
+            size: None,
             state: AttachmentState::Reading,
             preview: None,
         });
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move {
-                read().map(|bytes| {
-                    let preview = decode_attachment_image(&name, &bytes);
-                    (bytes, preview)
-                })
+                let mut file = tempfile::tempfile()?;
+                write(&mut file)?;
+                let mut transfer = FileTransfer::from_file(file)?;
+                let preview = transfer.preview(&name)?;
+                Ok::<_, anyhow::Error>((transfer, preview))
             }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(draft) = this
@@ -119,10 +131,10 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok((bytes, preview)) => {
+                    Ok((transfer, preview)) => {
                         draft.preview = preview;
-                        draft.state = AttachmentState::Uploading { bytes, sent: 0 };
-                        draft.send_chunk(0, &this.out);
+                        draft.start_file_transfer(transfer);
+                        this.advance_drop(id, 0, cx);
                     }
                     Err(err) => draft.state = AttachmentState::Failed(err.to_string()),
                 }
@@ -133,14 +145,14 @@ impl Workbench {
     }
 }
 
-fn png_bytes(image: Image) -> anyhow::Result<Vec<u8>> {
-    let bytes = match image.format {
+fn write_png(image: Image, output: &mut (impl Write + std::io::Seek)) -> anyhow::Result<()> {
+    match image.format {
         ImageFormat::Png => {
             anyhow::ensure!(
                 image::guess_format(&image.bytes).ok() == Some(image::ImageFormat::Png),
                 tr!("chat-cannot-read-clipboard-image")
             );
-            image.bytes
+            output.write_all(&image.bytes)?;
         }
         ImageFormat::Svg => anyhow::bail!(tr!("chat-unsupported-clipboard-image")),
         format => {
@@ -148,20 +160,18 @@ fn png_bytes(image: Image) -> anyhow::Result<Vec<u8>> {
             // other raster formats. GPUI enables their image crate codecs.
             let format = image::ImageFormat::from_extension(format.extension())
                 .ok_or_else(|| anyhow::anyhow!(tr!("chat-unsupported-clipboard-image")))?;
-            let bitmap = image::load_from_memory_with_format(&image.bytes, format)
+            let mut reader = image::ImageReader::with_format(Cursor::new(image.bytes), format);
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(128 * 1024 * 1024);
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            reader.limits(limits);
+            let bitmap = reader.decode()
                 .map_err(|_| anyhow::anyhow!(tr!("chat-cannot-read-clipboard-image")))?;
-            let mut png = Cursor::new(Vec::new());
-            bitmap
-                .write_to(&mut png, image::ImageFormat::Png)
-                .map_err(|_| anyhow::anyhow!(tr!("chat-cannot-read-clipboard-image")))?;
-            png.into_inner()
+            bitmap.write_to(output, image::ImageFormat::Png)?;
         }
-    };
-    anyhow::ensure!(
-        bytes.len() as u64 <= MAX_ATTACHMENT_BYTES,
-        tr!("chat-attachments-are-limited-to-50-mib-per-file")
-    );
-    Ok(bytes)
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -196,13 +206,13 @@ mod tests {
         ));
         let mut bmp = Cursor::new(Vec::new());
         source.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
-        let png = png_bytes(Image {
+        let mut png = Cursor::new(Vec::new());
+        write_png(Image {
             format: ImageFormat::Bmp,
             bytes: bmp.into_inner(),
             id: 0,
-        })
-        .unwrap();
-        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+        }, &mut png).unwrap();
+        let decoded = image::load_from_memory_with_format(png.get_ref(), image::ImageFormat::Png).unwrap();
         assert_eq!(decoded.to_rgb8(), source.to_rgb8());
     }
 }

@@ -30,6 +30,11 @@ pub(crate) fn prompt() -> &'static str {
 const DIFF_LIMIT: usize = 64 * 1024;
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const DIFF_NOTE: &str = "\n… 差分は上限の 64 KiB で打ち切った\n";
+const INBOX_EXCLUDES: [&str; 2] = [
+    ":(exclude,glob)inbox/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/**",
+    ":(exclude,glob)inbox/folders/**",
+];
+pub(crate) const AUTO_COMMIT_MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 pub(crate) struct Output {
     pub(crate) status: ExitStatus,
@@ -98,9 +103,15 @@ pub(crate) fn ignored(root: &Path, paths: &[&Path]) -> BTreeSet<PathBuf> {
 }
 
 pub(crate) async fn run(root: &Path, args: &[&str], limit: usize) -> Result<Output> {
+    run_with_pathspecs(root, args, limit, true).await
+}
+
+async fn run_with_pathspecs(root: &Path, args: &[&str], limit: usize, literal: bool) -> Result<Output> {
     let mut command = Command::new("git");
+    if literal {
+        command.arg("--literal-pathspecs");
+    }
     command
-        .arg("--literal-pathspecs")
         .args(args)
         .current_dir(root)
         .env("LC_ALL", "C")
@@ -163,6 +174,7 @@ pub(crate) fn metadata_dir(project: &Path) -> Option<PathBuf> {
 pub(crate) struct Repo {
     pub(crate) root: PathBuf,
     read_only: bool,
+    state_inbox: Option<PathBuf>,
 }
 
 impl Repo {
@@ -171,6 +183,7 @@ impl Repo {
         let repo = Self {
             root,
             read_only: false,
+            state_inbox: None,
         };
         // --show-prefix is empty only at the top of the worktree.
         let prefix = repo
@@ -225,7 +238,11 @@ impl Repo {
     }
 
     pub(crate) async fn git(&self, args: &[&str]) -> Result<String> {
-        let output = run(&self.root, args, OUTPUT_LIMIT).await?;
+        self.git_with_pathspecs(args, true).await
+    }
+
+    async fn git_with_pathspecs(&self, args: &[&str], literal: bool) -> Result<String> {
+        let output = run_with_pathspecs(&self.root, args, OUTPUT_LIMIT, literal).await?;
         ensure!(output.status.success(), "{}", error(args[0], &output));
         ensure!(
             output.stdout.len() <= OUTPUT_LIMIT,
@@ -366,26 +383,52 @@ impl Repo {
                 .is_empty(),
             "未解決の競合がある"
         );
+        let is_inbox = |path: &Path| fuzukue_proto::is_inbox_upload_path(path)
+            || self.state_inbox.as_ref().is_some_and(|inbox| path.starts_with(inbox));
+        let state_exclude = self.state_inbox.as_ref()
+            .map(|path| format!(":(exclude,literal){}", path.display()));
+        let mut inbox_excludes = INBOX_EXCLUDES.to_vec();
+        inbox_excludes.extend(state_exclude.as_deref());
         let mut commit = vec!["commit", "--cleanup=whitespace", "-m", message];
+        let selected;
         if let Some(paths) = paths {
             ensure!(!paths.is_empty(), "コミットするパスを指定する");
             for path in paths {
                 self.path(path)?;
+                ensure!(!is_inbox(Path::new(path)),
+                    "{}", crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "upload-git-inbox-path", &[("path", path.to_string())]));
             }
-            // Register new paths without staging unrelated edits. Git itself
-            // updates the real index only for the paths committed with --only.
+            // Explicit paths remain literal even when the inbox exclusions use Git pathspecs.
+            selected = paths.iter().map(|path| format!(":(literal){path}")).collect::<Vec<_>>();
             let mut untracked = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
-            untracked.extend(paths.iter().map(String::as_str));
-            let untracked = self.git(&untracked).await?;
+            untracked.extend(selected.iter().map(String::as_str));
+            untracked.extend(inbox_excludes.iter().copied());
+            let untracked = self.git_with_pathspecs(&untracked, false).await?;
             if !untracked.is_empty() {
                 let mut add = vec!["add", "--intent-to-add", "--"];
                 add.extend(untracked.split_terminator('\0'));
                 self.git(&add).await?;
             }
             commit.extend(["--only", "--"]);
-            commit.extend(paths.iter().map(String::as_str));
+            commit.extend(selected.iter().map(String::as_str));
+            commit.extend(inbox_excludes.iter().copied());
         } else {
-            self.git(&["add", "-A", "--", "."]).await?;
+            let staged = self.git(&["diff", "--cached", "--name-only", "-z"]).await?;
+            ensure!(!staged.split_terminator('\0').any(|path| is_inbox(Path::new(path))),
+                "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-git-inbox-staged"));
+            // Keep large imports out of a broad commit even after they have left the inbox.
+            let large: Vec<_> = self.status().await?.files.into_iter()
+                .filter(|file| std::fs::symlink_metadata(self.root.join(&file.path))
+                    .is_ok_and(|meta| meta.is_file() && meta.len() > AUTO_COMMIT_MAX_FILE_BYTES))
+                .map(|file| file.path)
+                .collect();
+            ensure!(!staged.split_terminator('\0').any(|path| large.iter().any(|file| file == path)),
+                "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-git-large-staged"));
+            let exclusions: Vec<_> = large.iter().map(|path| format!(":(exclude,literal){path}")).collect();
+            let mut add = vec!["add", "-A", "--", "."];
+            add.extend(inbox_excludes);
+            add.extend(exclusions.iter().map(String::as_str));
+            self.git_with_pathspecs(&add, false).await?;
             ensure!(
                 !self
                     .git(&["diff", "--cached", "--name-only", "-z"])
@@ -394,7 +437,7 @@ impl Repo {
                 "コミットする変更がない"
             );
         }
-        self.git(&commit).await?;
+        self.git_with_pathspecs(&commit, paths.is_none()).await?;
         Ok(self.git(&["rev-parse", "HEAD"]).await?.trim_end().into())
     }
 
@@ -640,10 +683,10 @@ impl Workspace {
 
     pub(crate) async fn git_commit(&self, args: CommitArgs) -> Result<String> {
         let _guard = self.git_lock.lock().await;
-        let result = Repo::open(&self.project_dir)
-            .await?
-            .commit(args.paths.as_deref(), &args.message)
-            .await;
+        let mut repo = Repo::open(&self.project_dir).await?;
+        repo.state_inbox = self.state_dir.strip_prefix(&self.project_dir).ok()
+            .map(|path| path.join("inbox"));
+        let result = repo.commit(args.paths.as_deref(), &args.message).await;
         self.git_changed();
         result
     }
@@ -845,6 +888,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inbox_and_large_import_stay_out_of_broad_commits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mut repo = repo(root).await?;
+        repo.state_inbox = Some("state/inbox".into());
+        let inbox = "inbox/2026-11-19/large.bin";
+        let state_file = "state/inbox/2026-11-19/small.bin";
+        let imported = "imported.bin";
+        fs::create_dir_all(root.join("state/inbox/2026-11-19"))?;
+        fs::write(root.join(state_file), "saved outside the project inbox")?;
+        fs::create_dir_all(root.join("inbox/2026-11-19"))?;
+        fs::File::create(root.join(inbox))?.set_len(320 * 1024 * 1024)?;
+        fs::File::create(root.join(imported))?.set_len(320 * 1024 * 1024)?;
+        fs::write(root.join("note.txt"), "test\n")?;
+        repo.commit(None, "notes").await?;
+        let tree = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]).await?;
+        assert_eq!(tree, "note.txt\n");
+        fs::write(root.join("inbox/README.md"), "Inbox instructions\n")?;
+        repo.commit(Some(&["inbox".into()]), "inbox instructions").await?;
+        let tree = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]).await?;
+        assert_eq!(tree, "inbox/README.md\nnote.txt\n");
+        assert!(repo.commit(Some(&[inbox.into()]), "attachment").await.is_err());
+        assert!(repo.commit(Some(&[state_file.into()]), "state attachment").await.is_err());
+        assert!(root.join(state_file).is_file());
+        for path in [inbox, imported] {
+            assert_eq!(fs::metadata(root.join(path))?.len(), 320 * 1024 * 1024);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn status_diff_log_and_commit() -> Result<()> {
         let temp = TempDir::new()?;
         let repo = repo(temp.path()).await?;
@@ -1017,6 +1091,7 @@ mod tests {
         let bare = Repo {
             root: bare,
             read_only: false,
+            state_inbox: None,
         };
         let state = temp.path().join("state");
         let registry = crate::App::new(temp.path().into(), root.clone(), state.clone(), "".into(), None)?;

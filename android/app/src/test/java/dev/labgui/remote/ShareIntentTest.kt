@@ -29,6 +29,6 @@ class ShareIntentTest {
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(first, second))
         intent.clipData = ClipData(ClipDescription("images", arrayOf("image/*")), ClipData.Item(second))
             .apply { addItem(ClipData.Item(third)) }
-        assertEquals(SharedContent(images = listOf(first, second, third).map(Uri::toString)), readSharedContent(intent))
+        assertEquals(SharedContent(files = listOf(first, second, third).map(Uri::toString)), readSharedContent(intent))
     }
 }

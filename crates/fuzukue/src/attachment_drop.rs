@@ -1,5 +1,5 @@
 use std::fs::{self, File, Metadata};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
@@ -15,11 +15,11 @@ use super::attachment_image::attachment_image_format;
 use crate::conn::LocalFiles;
 
 const MAX_SCANNED_ENTRIES: usize = 50_000;
-const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(super) enum DropState {
     Inspecting(Arc<AtomicBool>),
     Linking(PathBuf),
+    Interrupted { transfer: Arc<Mutex<Transfer>>, total: u64 },
     Preview(Plan),
     Sending {
         transfer: Arc<Mutex<Transfer>>,
@@ -49,10 +49,12 @@ impl DropState {
     pub(super) fn label(&self, name: &str) -> String {
         match self {
             Self::Inspecting(_) | Self::Linking(_) => tr!("chat-loading-attachment", name = name.to_owned()),
+            Self::Interrupted { .. } => format!("{name}{STATUS_SEPARATOR}{}",
+                tr!("chat-attachment-transfer-interrupted")),
             Self::Preview(plan) => tr!("chat-folder-copy-preview", name = name.to_owned(),
                 size = size_label(plan.bytes), count = plan.items.len().to_string()),
             Self::Sending { acknowledged, total, .. } if *total > 0 => {
-                format!("{name}{STATUS_SEPARATOR}{}%", acknowledged * 100 / total)
+                format!("{name}{STATUS_SEPARATOR}{}%", u128::from(*acknowledged) * 100 / u128::from(*total))
             }
             Self::Sending { items: Some(items), completed, .. } => {
                 tr!("chat-folder-copy-progress", name = name.to_owned(),
@@ -122,18 +124,9 @@ fn inspect(path: &Path, local: Option<&LocalFiles>, folders: bool, cancel: &Atom
         return plan(root, cancel).map(Prepared::Copy);
     }
     ensure!(meta.is_file(), tr!("chat-choose-a-regular-file"));
-    ensure!(meta.len() <= MAX_ATTACHMENT_BYTES, tr!("chat-attachments-are-limited-to-50-mib-per-file"));
     let path = path.canonicalize()?;
     let mut transfer = FileTransfer::open(&path, meta.len())?;
-    let preview = if meta.len() <= MAX_PREVIEW_BYTES && attachment_image_format(path.to_str().unwrap_or("")).is_some() {
-        let mut bytes = vec![0; meta.len() as usize];
-        transfer.file.read_exact(&mut bytes)?;
-        use std::io::Seek as _;
-        transfer.file.rewind()?;
-        decode_attachment_image(path.to_str().unwrap_or(""), &bytes)
-    } else {
-        None
-    };
+    let preview = transfer.preview(path.to_str().unwrap_or(""))?;
     Ok(Prepared::File(transfer, preview))
 }
 
@@ -227,14 +220,34 @@ pub(super) struct FileTransfer {
     size: u64,
     offset: u64,
     modified: Option<std::time::SystemTime>,
+    key: String,
 }
 
 impl FileTransfer {
     fn open(path: &Path, size: u64) -> Result<Self> {
-        let file = open_regular(path)?;
+        let transfer = Self::from_file(open_regular(path)?)?;
+        ensure!(transfer.size == size, tr!("chat-folder-changed"));
+        Ok(transfer)
+    }
+
+    pub(super) fn from_file(file: File) -> Result<Self> {
         let meta = file.metadata()?;
-        ensure!(meta.is_file() && !is_link(&meta) && meta.len() == size, tr!("chat-folder-changed"));
-        Ok(Self { file, size, offset: 0, modified: meta.modified().ok() })
+        ensure!(meta.is_file() && !is_link(&meta), tr!("chat-choose-a-regular-file"));
+        Ok(Self {
+            file, size: meta.len(), offset: 0, modified: meta.modified().ok(),
+            key: format!("{:032x}", rand::random::<u128>()),
+        })
+    }
+
+    pub(super) fn preview(&mut self, name: &str) -> Result<Option<Arc<AttachmentImage>>> {
+        if self.size > fuzukue_proto::MAX_ATTACHMENT_PREVIEW_BYTES || attachment_image_format(name).is_none() {
+            return Ok(None);
+        }
+        self.file.rewind()?;
+        let mut bytes = vec![0; self.size as usize];
+        self.file.read_exact(&mut bytes)?;
+        self.file.rewind()?;
+        Ok(decode_attachment_image(name, &bytes))
     }
 
     fn chunk(&mut self) -> Result<(u64, String)> {
@@ -285,11 +298,17 @@ pub(super) struct FolderTransfer {
 }
 
 impl Transfer {
-    fn next(&mut self, id: u64, name: String, session: String) -> Result<(ClientMsg, (u64, usize))> {
+    fn next(&mut self, id: u64, name: String, session: String, acknowledged: u64) -> Result<(ClientMsg, (u64, usize))> {
         match self {
             Self::File(file) => {
+                if file.offset != acknowledged {
+                    file.file.seek(SeekFrom::Start(acknowledged))?;
+                    file.offset = acknowledged;
+                }
                 let (offset, data) = file.chunk()?;
-                let msg = ClientMsg::UploadAttachment { id, name, size: file.size, offset, data, session: Some(session) };
+                let msg = ClientMsg::UploadAttachment {
+                    id, name, size: file.size, offset, data, session: Some(session), upload_key: Some(file.key.clone()),
+                };
                 Ok((msg, (file.offset, 0)))
             }
             Self::Folder(folder) => {
@@ -346,7 +365,7 @@ impl Workbench {
         let session = session.to_owned();
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         self.chat(&session, cx).attachments.push(DraftAttachment {
-            id, name, session: session.clone(), state: AttachmentState::Reading, preview: None,
+            id, name, session: session.clone(), size: None, state: AttachmentState::Reading, preview: None,
         });
         self.inspect_drop(id, path, self.http.local_files().cloned(), cx);
     }
@@ -375,8 +394,7 @@ impl Workbench {
                     Ok(Prepared::Copy(plan)) => draft.state = AttachmentState::Drop(DropState::Preview(plan)),
                     Ok(Prepared::File(file, preview)) => {
                         draft.preview = preview;
-                        let size = file.size;
-                        draft.start_transfer(Transfer::File(file), size, None);
+                        draft.start_file_transfer(file);
                         this.advance_drop(id, 0, cx);
                     }
                     Err(error) => draft.state = AttachmentState::Failed(error.to_string()),
@@ -424,6 +442,22 @@ impl Workbench {
         self.chats.values_mut().find_map(|chat| chat.attachments.iter_mut().find(|draft| draft.id == id))
     }
 
+    pub(super) fn retry_attachment(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.chat_capabilities.is_none() {
+            return;
+        }
+        let Some(draft) = self.drop_draft(id) else { return };
+        let AttachmentState::Drop(DropState::Interrupted { transfer, total }) = &draft.state else { return };
+        let id = NEXT_ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed);
+        draft.id = id;
+        draft.state = AttachmentState::Drop(DropState::Sending {
+            transfer: transfer.clone(), total: *total, acknowledged: 0, expected: Some((0, 0)),
+            items: None, completed: 0,
+        });
+        self.advance_drop(id, 0, cx);
+        cx.notify();
+    }
+
     pub(super) fn advance_drop(&mut self, id: u64, offset: u64, cx: &mut Context<Self>) {
         let Some(draft) = self.drop_draft(id) else { return };
         let AttachmentState::Drop(DropState::Sending { transfer, acknowledged, expected, completed, .. }) = &mut draft.state else { return };
@@ -437,7 +471,7 @@ impl Workbench {
         let (transfer, name, session) = (transfer.clone(), draft.name.clone(), draft.session.clone());
         cx.spawn(async move |this, cx| {
             let step = transfer.clone();
-            let result = cx.background_executor().spawn(async move { step.lock().unwrap().next(id, name, session) }).await;
+            let result = cx.background_executor().spawn(async move { step.lock().unwrap().next(id, name, session, offset) }).await;
             let _ = this.update(cx, |this, cx| {
                 let out = this.out.clone();
                 let Some(draft) = this.drop_draft(id) else { return };
@@ -449,7 +483,7 @@ impl Workbench {
                     Ok((message, pending_offset)) => {
                         if out.send(message).is_ok() {
                             *expected = Some(pending_offset);
-                        } else {
+                        } else if !draft.interrupt_file_transfer() {
                             draft.state = AttachmentState::Failed(tr!("chat-cannot-send-attachments").into());
                         }
                     }
@@ -465,6 +499,20 @@ impl Workbench {
 }
 
 impl DraftAttachment {
+    pub(super) fn start_file_transfer(&mut self, file: FileTransfer) {
+        let size = file.size;
+        self.size = Some(size);
+        self.start_transfer(Transfer::File(file), size, None);
+    }
+
+    pub(super) fn interrupt_file_transfer(&mut self) -> bool {
+        let AttachmentState::Drop(DropState::Sending { transfer, total, items: None, .. }) = &self.state else {
+            return false;
+        };
+        self.state = AttachmentState::Drop(DropState::Interrupted { transfer: transfer.clone(), total: *total });
+        true
+    }
+
     fn start_transfer(&mut self, transfer: Transfer, total: u64, items: Option<usize>) {
         self.state = AttachmentState::Drop(DropState::Sending {
             transfer: Arc::new(Mutex::new(transfer)), acknowledged: 0, expected: Some((0, 0)),
@@ -485,6 +533,27 @@ mod tests {
         assert_eq!(wsl_server_path("Ubuntu", r"\\wsl$\Debian\home\repo"), None);
         assert_eq!(wsl_server_path("Ubuntu", r"\\server\share\repo"), None);
         assert_eq!(wsl_server_path("Ubuntu", r"C:\a\..\repo"), None);
+    }
+
+    #[test]
+    fn attachment_chunks_seek_past_four_gib_and_restart() -> Result<()> {
+        use std::io::Write as _;
+        let mut file = tempfile::tempfile()?;
+        let size = 5 * 1024 * 1024 * 1024 + 4;
+        file.set_len(size)?;
+        file.seek(SeekFrom::End(-4))?;
+        file.write_all(b"tail")?;
+        let mut transfer = Transfer::File(FileTransfer::from_file(file)?);
+        let (message, (next, _)) = transfer.next(1, "large.bin".into(), "thread".into(), size - 4)?;
+        let ClientMsg::UploadAttachment { data, offset, upload_key, .. } = message else { unreachable!() };
+        assert_eq!((offset, next), (size - 4, size));
+        assert_eq!(STANDARD.decode(data)?, b"tail");
+        let (message, (next, _)) = transfer.next(2, "large.bin".into(), "thread".into(), 0)?;
+        let ClientMsg::UploadAttachment { data, offset, upload_key: restarted_key, .. } = message else { unreachable!() };
+        assert_eq!((offset, next), (0, ATTACHMENT_CHUNK_BYTES as u64));
+        assert_eq!(upload_key, restarted_key);
+        assert_eq!(STANDARD.decode(data)?.len(), ATTACHMENT_CHUNK_BYTES);
+        Ok(())
     }
 
     #[test]

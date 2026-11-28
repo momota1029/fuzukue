@@ -13,6 +13,7 @@ use image::{ImageFormat, ImageReader};
 
 use super::{attachment_chip, status_speech};
 use crate::conn::HttpTarget;
+use fuzukue_view::source_file::PreviewError;
 
 pub(super) fn attachment_image_format(name: &str) -> Option<ImageFormat> {
     match Path::new(name)
@@ -53,10 +54,9 @@ fn decode_image(
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
-    if tool_image {
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-    }
+    let max_dimension = if tool_image { 4096 } else { 8192 };
+    limits.max_image_width = Some(max_dimension);
+    limits.max_image_height = Some(max_dimension);
     reader.limits(limits);
     let mut decoded = reader.decode().ok()?;
     let (width, height) = (decoded.width(), decoded.height());
@@ -94,7 +94,7 @@ struct SavedImage;
 
 impl Asset for SavedImage {
     type Source = (u64, HttpTarget, ImageSource);
-    type Output = Option<Arc<AttachmentImage>>;
+    type Output = Result<Option<Arc<AttachmentImage>>, PreviewError>;
 
     fn load(
         (_, http, source): Self::Source,
@@ -102,15 +102,9 @@ impl Asset for SavedImage {
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
         async move {
             match source {
-                ImageSource::Attachment(path) => {
-                    decode_attachment_image(&path, &http.fetch_attachment(&path)?)
-                }
-                ImageSource::ToolPreview(id) => {
-                    decode_image(&id, &http.fetch_tool_image(&id)?, Some((480, 320)), true)
-                }
-                ImageSource::ToolFull(id) => {
-                    decode_image(&id, &http.fetch_tool_image(&id)?, None, true)
-                }
+                ImageSource::Attachment(path) => Ok(decode_attachment_image(&path, &http.fetch_attachment(&path)?)),
+                ImageSource::ToolPreview(id) => Ok(http.fetch_tool_image(&id).and_then(|bytes| decode_image(&id, &bytes, Some((480, 320)), true))),
+                ImageSource::ToolFull(id) => Ok(http.fetch_tool_image(&id).and_then(|bytes| decode_image(&id, &bytes, None, true))),
             }
         }
     }
@@ -127,13 +121,19 @@ pub(super) struct AttachmentThumbnail {
 
 impl RenderOnce for AttachmentThumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let decoded = self.decoded.or_else(|| {
-            let source = self.saved.as_ref()?;
-            attachment_image_format(source.2.name())?;
-            window.use_asset::<SavedImage>(source, cx).flatten()
-        });
-        let Some(image) = decoded else {
-            return attachment_chip(&self.label, cx).into_any_element();
+        let preview = self.saved.as_ref().filter(|source| attachment_image_format(source.2.name()).is_some());
+        let rendered = if self.decoded.is_none() {
+            preview.and_then(|source| window.use_asset::<SavedImage>(source, cx))
+        } else {
+            None
+        };
+        let label = if matches!(rendered, Some(Err(PreviewError::TooLarge))) {
+            format!("{} · {}", tr!("chat-attachment-preview-too-large"), self.label)
+        } else {
+            self.label
+        };
+        let Some(image) = self.decoded.or_else(|| rendered.and_then(Result::ok).flatten()) else {
+            return attachment_chip(&label, cx).into_any_element();
         };
         let (width, height) = thumbnail_size(image.width, image.height);
         let name = self.name;
@@ -150,7 +150,7 @@ impl RenderOnce for AttachmentThumbnail {
             .max_w_full()
             .rounded_md()
             .overflow_hidden()
-            .tooltip(status_speech(&self.label))
+            .tooltip(status_speech(&label))
             .accessibility_label(tr!("chat-attachment-enlarge", name = name.as_str()))
             .child(
                 img(image.render.clone())
@@ -163,7 +163,7 @@ impl RenderOnce for AttachmentThumbnail {
                 window.open_dialog(cx, move |dialog, window, cx| {
                     let viewport = window.viewport_size();
                     let render = full_image.as_ref()
-                        .and_then(|source| window.use_asset::<SavedImage>(source, cx).flatten())
+                        .and_then(|source| window.use_asset::<SavedImage>(source, cx).and_then(Result::ok).flatten())
                         .map_or_else(|| render.clone(), |image| image.render.clone());
                     dialog
                         .title(name.clone())

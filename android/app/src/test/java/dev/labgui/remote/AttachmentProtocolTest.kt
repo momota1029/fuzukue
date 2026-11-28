@@ -7,8 +7,8 @@ import org.junit.Test
 class AttachmentProtocolTest {
     @Test fun uploadChunkAndCancelMatchRustClientMessages() {
         assertMessage(
-            ClientMessage.UploadAttachment(4, "screen.png", 3, 1, "YmM=", "s"),
-            """{"type":"upload_attachment","id":4,"name":"screen.png","size":3,"offset":1,"data":"YmM=","session":"s"}""",
+            ClientMessage.UploadAttachment(4, "screen.png", 3, 1, "YmM=", "s", "0123456789abcdef0123456789abcdef"),
+            """{"type":"upload_attachment","id":4,"name":"screen.png","size":3,"offset":1,"data":"YmM=","session":"s","upload_key":"0123456789abcdef0123456789abcdef"}""",
         )
         assertMessage(ClientMessage.CancelAttachment(4), """{"type":"cancel_attachment","id":4}""")
     }

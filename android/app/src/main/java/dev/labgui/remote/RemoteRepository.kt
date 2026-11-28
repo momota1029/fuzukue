@@ -758,7 +758,7 @@ internal class RemoteRepository(
                 return
             }
             is ServerEvent.AttachmentUploaded -> {
-                attachments.uploaded(event.id, event.path.takeIf { event.error == null })
+                attachments.uploaded(event.id, event.path, event.error)
                 return
             }
             is ServerEvent.WorkspaceSelected -> {

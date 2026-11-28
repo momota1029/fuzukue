@@ -32,6 +32,9 @@ mod section_math_blind;
 #[path = "integration_tests/model_settings.rs"]
 mod model_settings;
 
+#[path = "integration_tests/inbox_streaming.rs"]
+mod inbox_streaming;
+
 #[path = "integration_tests/reading_pages.rs"]
 mod reading_pages;
 

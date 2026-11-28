@@ -17,6 +17,6 @@ internal fun readSharedContent(intent: Intent): SharedContent? {
     }
     val text = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT) }.getOrNull()
         ?: items.firstNotNullOfOrNull { it.text }
-    return parseSharedContent(action, intent.type, text, streams.asSequence().map(Uri::toString),
+    return parseSharedContent(action, text, streams.asSequence().map(Uri::toString),
         items.mapNotNull { it.uri?.toString() })
 }

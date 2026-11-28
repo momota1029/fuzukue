@@ -1,12 +1,120 @@
 //! Chat uploads and filing into project collections.
 
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use fuzukue_proto::{InboxProposal, ServerEvent, ATTACHMENT_CHUNK_BYTES, MAX_ATTACHMENT_BYTES};
+use fuzukue_proto::{InboxProposal, ServerEvent, ATTACHMENT_CHUNK_BYTES};
+
+const FREE_SPACE_RESERVE: u64 = 16 * 1024 * 1024;
+const PARTIAL_PREFIX: &str = ".upload-";
+pub(crate) const UPLOAD_IDLE: Duration = Duration::from_secs(5 * 60);
+const RECEIPTS_DIR: &str = "upload-receipts";
+const RECEIPT_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[derive(Default)]
+pub(crate) struct Receipts(Mutex<Option<Instant>>);
+
+impl Receipts {
+    pub(crate) fn maybe_clean(&self, state: &Path) {
+        let mut last = self.0.lock().unwrap();
+        if last.is_none_or(|time| time.elapsed() >= UPLOAD_IDLE) {
+            *last = Some(Instant::now());
+            if let Err(error) = clean_partials(state) {
+                tracing::warn!(%error, "Could not clean partial inbox uploads");
+            }
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    name: String,
+    size: u64,
+    path: String,
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+}
+
+impl Receipt {
+    fn matches(&self, meta: &fs::Metadata) -> bool {
+        meta.is_file() && meta.dev() == self.device && meta.ino() == self.inode
+            && meta.len() == self.size && (meta.mtime(), meta.mtime_nsec()) == self.modified
+    }
+}
+
+fn disk_error(error: io::Error) -> anyhow::Error {
+    if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+        anyhow::anyhow!("{}", fuzukue_i18n::Locale::JAPANESE.text("upload-disk-full"))
+    } else {
+        error.into()
+    }
+}
+
+fn require_space(available: u64, bytes: u64) -> Result<()> {
+    ensure!(
+        bytes <= available.saturating_sub(FREE_SPACE_RESERVE),
+        "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-disk-reserve")
+    );
+    Ok(())
+}
+
+fn available_bytes(stat: rustix::fs::StatVfs) -> u64 {
+    stat.f_bavail.saturating_mul(stat.f_frsize)
+}
+
+/// Remove crash leftovers once the workspace is loaded. Locks protect other servers' uploads.
+pub(crate) fn clean_partials(state: &Path) -> Result<()> {
+    let inbox = match directory(state, "inbox", false) {
+        Ok(path) => path,
+        Err(error) if error.downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() == ErrorKind::NotFound) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let receipts = inbox.join(RECEIPTS_DIR);
+    if fs::symlink_metadata(&receipts).is_ok_and(|meta| meta.is_dir()) {
+        for entry in fs::read_dir(receipts)?.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && old_enough(&entry, RECEIPT_AGE)
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    for day in fs::read_dir(inbox)?.flatten() {
+        if !day.file_type().is_ok_and(|kind| kind.is_dir())
+            || chrono::NaiveDate::parse_from_str(&day.file_name().to_string_lossy(), "%Y-%m-%d").is_err()
+        {
+            continue;
+        }
+        for entry in fs::read_dir(day.path())?.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(PARTIAL_PREFIX)
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+                || !old_enough(&entry, UPLOAD_IDLE)
+            {
+                continue;
+            }
+            if let Ok(file) = crate::mcp::workspace_read::open_regular_source(&entry.path()) {
+                if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok() {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn old_enough(entry: &fs::DirEntry, age: Duration) -> bool {
+    entry.metadata().and_then(|meta| meta.modified()).ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|elapsed| elapsed >= age)
+}
 
 #[derive(Default)]
 pub(crate) struct Uploads {
@@ -19,11 +127,17 @@ struct Upload {
     name: String,
     size: u64,
     offset: u64,
+    key: Option<String>,
+    activity: Instant,
 }
 
 impl Uploads {
     pub(crate) fn cancel(&mut self, id: u64) {
         self.pending.remove(&id);
+    }
+
+    pub(crate) fn expire_idle(&mut self) {
+        self.pending.retain(|_, upload| upload.activity.elapsed() < UPLOAD_IDLE);
     }
 
     pub(crate) fn receive(
@@ -35,8 +149,9 @@ impl Uploads {
         size: u64,
         offset: u64,
         data: &str,
+        retry: Option<(&Receipts, &str)>,
     ) -> ServerEvent {
-        match self.chunk(project, state, id, name, size, offset, data) {
+        match self.chunk(project, state, id, name, size, offset, data, retry) {
             Ok(Ok(path)) => ServerEvent::AttachmentUploaded {
                 id,
                 path: Some(path),
@@ -65,11 +180,12 @@ impl Uploads {
         size: u64,
         offset: u64,
         data: &str,
+        retry: Option<(&Receipts, &str)>,
     ) -> Result<Result<String, u64>> {
-        ensure!(
-            size <= MAX_ATTACHMENT_BYTES,
-            "添付は 1 ファイル 50 MiB までです"
-        );
+        if let Some((_, key)) = retry {
+            ensure!(key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-retry-invalid"));
+        }
         ensure!(
             data.len() <= ATTACHMENT_CHUNK_BYTES.div_ceil(3) * 4,
             "添付チャンクが大きすぎます"
@@ -96,15 +212,24 @@ impl Uploads {
                 "一度に転送できる添付が多すぎます"
             );
             component(&name)?;
+            if let Some((receipts, key)) = retry {
+                let _guard = receipts.0.lock().unwrap();
+                if let Some(path) = receipt_path(state, key, &name, size)? {
+                    return Ok(Ok(path));
+                }
+            }
             let date = chrono::DateTime::from_timestamp(crate::usage::now(), 0)
                 .context("サーバー時刻が不正です")?
                 .format("%Y-%m-%d")
                 .to_string();
-            fs::create_dir_all(state)?;
+            fs::create_dir_all(state).map_err(disk_error)?;
             let dir = directory(&directory(state, "inbox", true)?, &date, true)?;
+            require_space(available_bytes(rustix::fs::statvfs(&dir)?), size)?;
             let temp = tempfile::Builder::new()
-                .prefix(".upload-")
-                .tempfile_in(&dir)?;
+                .prefix(PARTIAL_PREFIX)
+                .tempfile_in(&dir)
+                .map_err(disk_error)?;
+            rustix::fs::flock(temp.as_file(), rustix::fs::FlockOperation::LockExclusive)?;
             self.pending.insert(
                 id,
                 Upload {
@@ -113,6 +238,8 @@ impl Uploads {
                     name: name.clone(),
                     size,
                     offset: 0,
+                    key: retry.map(|(_, key)| key.to_owned()),
+                    activity: Instant::now(),
                 },
             );
         }
@@ -121,11 +248,19 @@ impl Uploads {
             .get_mut(&id)
             .context("添付転送が開始されていません")?;
         ensure!(
-            upload.offset == offset && upload.name == name && upload.size == size,
+            upload.offset == offset && upload.name == name && upload.size == size
+                && upload.key.as_deref() == retry.map(|(_, key)| key),
             "添付チャンクの順序またはファイル情報が一致しません"
         );
-        upload.temp.write_all(&bytes)?;
+        // Serialize the free-space check and write against other uploads in this process.
+        static WRITE: Mutex<()> = Mutex::new(());
+        {
+            let _write = WRITE.lock().unwrap();
+            require_space(available_bytes(rustix::fs::fstatvfs(upload.temp.as_file())?), bytes.len() as u64)?;
+            upload.temp.write_all(&bytes).map_err(disk_error)?;
+        }
         upload.offset = next;
+        upload.activity = Instant::now();
         if next != size {
             return Ok(Err(next));
         }
@@ -136,7 +271,21 @@ impl Uploads {
             name,
             ..
         } = self.pending.remove(&id).unwrap();
-        temp.as_file().sync_all()?;
+        temp.as_file().sync_all().map_err(disk_error)?;
+        // A retry can overlap the old connection's final chunk.
+        let _guard = retry.map(|(receipts, _)| receipts.0.lock().unwrap());
+        let receipt_dir = if let Some((_, key)) = retry {
+            let inbox = directory(state, "inbox", false)?;
+            let directory = directory(&inbox, RECEIPTS_DIR, true)?;
+            let lock = fs::File::open(&directory)?;
+            rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+            if let Some(path) = receipt_path(state, key, &name, size)? {
+                return Ok(Ok(path));
+            }
+            Some((directory, key, temp.as_file().metadata()?, lock))
+        } else {
+            None
+        };
         let stem = Path::new(&name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -152,17 +301,59 @@ impl Uploads {
             };
             let path = dir.join(candidate);
             let relative = path.strip_prefix(state)?;
-            if project != state && fs::symlink_metadata(project.join(relative)).is_ok() {
+            if fs::symlink_metadata(&path).is_ok()
+                || project != state && fs::symlink_metadata(project.join(relative)).is_ok()
+            {
                 continue;
             }
+            let relative = relative.to_string_lossy().into_owned();
+            if let Some((receipt_dir, key, meta, _lock)) = &receipt_dir {
+                // Commit the receipt first. It only resolves once this inode is published at the target.
+                let receipt = Receipt {
+                    name: name.clone(), size, path: relative.clone(),
+                    device: meta.dev(), inode: meta.ino(), modified: (meta.mtime(), meta.mtime_nsec()),
+                };
+                crate::durable::json(&receipt_dir.join(key), &receipt).map_err(|error| {
+                    if let Some(kind) = error.chain().find_map(|cause| {
+                        let kind = cause.downcast_ref::<io::Error>()?.kind();
+                        matches!(kind, ErrorKind::StorageFull | ErrorKind::QuotaExceeded).then_some(kind)
+                    }) {
+                        disk_error(io::Error::from(kind))
+                    } else {
+                        error
+                    }
+                })?;
+            }
             match temp.persist_noclobber(&path) {
-                Ok(_) => return Ok(Ok(relative.to_string_lossy().into_owned())),
+                Ok(_) => {
+                    crate::durable::sync_dir(&dir).map_err(disk_error)?;
+                    return Ok(Ok(relative));
+                }
                 Err(e) if e.error.kind() == ErrorKind::AlreadyExists => temp = e.file,
-                Err(e) => return Err(e.error.into()),
+                Err(e) => return Err(disk_error(e.error)),
             }
         }
         anyhow::bail!("添付の保存先に同名ファイルが多すぎます")
     }
+}
+
+fn receipt_path(state: &Path, key: &str, name: &str, size: u64) -> Result<Option<String>> {
+    let path = state.join("inbox").join(RECEIPTS_DIR).join(key);
+    let file = match crate::mcp::workspace_read::open_regular_source(&path) {
+        Ok(file) => file,
+        Err(error) if error.chain().any(|cause|
+            cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound)
+                || cause.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
+        ) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let receipt: Receipt = serde_json::from_reader(file.take(4096))?;
+    let published = attachment_at(state, &receipt.path).and_then(|path| Ok(fs::symlink_metadata(path)?));
+    if !published.is_ok_and(|meta| receipt.matches(&meta)) {
+        return Ok(None);
+    }
+    ensure!(receipt.name == name && receipt.size == size, "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-retry-mismatch"));
+    Ok(Some(receipt.path))
 }
 
 fn component(name: &str) -> Result<()> {
@@ -184,7 +375,7 @@ pub(crate) fn directory(parent: &Path, name: &str, create: bool) -> Result<PathB
         match fs::create_dir(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(disk_error(e)),
         }
     }
     ensure!(
@@ -201,6 +392,11 @@ pub(crate) fn attachment(project: &Path, state: &Path, path: &str) -> Result<Pat
             .is_some_and(|error| error.kind() == ErrorKind::NotFound) => attachment_at(project, path),
         result => result,
     }
+}
+
+pub(crate) fn open_attachment(project: &Path, state: &Path, path: &str) -> Result<fs::File> {
+    let full = attachment(project, state, path)?.canonicalize()?;
+    crate::mcp::workspace_read::open_regular_source(&full)
 }
 
 fn attachment_at(project: &Path, path: &str) -> Result<PathBuf> {
@@ -356,11 +552,16 @@ fn link_or_copy(source: &Path, dest: &Path) -> Result<()> {
     match fs::hard_link(source, dest) {
         Ok(()) => return Ok(()),
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {}
-        Err(error) => return Err(error.into()),
+        Err(error) if error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => return Err(disk_error(error)),
     }
-    let mut temp = tempfile::NamedTempFile::new_in(dest.parent().context("Missing destination folder")?)?;
-    std::io::copy(&mut fs::File::open(source)?, &mut temp)?;
-    temp.persist_noclobber(dest)?;
+    let parent = dest.parent().context("Missing destination folder")?;
+    let file = crate::mcp::workspace_read::open_regular_source(source)?;
+    require_space(available_bytes(rustix::fs::statvfs(parent)?), file.metadata()?.len())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(disk_error)?;
+    std::io::copy(&mut &file, &mut temp).map_err(disk_error)?;
+    temp.as_file().sync_all().map_err(disk_error)?;
+    temp.persist_noclobber(dest).map_err(|error| disk_error(error.error))?;
     Ok(())
 }
 
@@ -419,6 +620,9 @@ pub(crate) async fn proposal(
 
 async fn first_page(path: &Path) -> Option<String> {
     use tokio::io::AsyncReadExt as _;
+    if tokio::fs::metadata(path).await.ok()?.len() > fuzukue_proto::MAX_ATTACHMENT_MODEL_BYTES {
+        return None;
+    }
     let mut child = tokio::process::Command::new("pdftotext")
         .args(["-f", "1", "-l", "1", "-layout"])
         .arg(path)
@@ -587,29 +791,77 @@ mod tests {
         let mut uploads = Uploads::default();
         let p = root.path();
         for name in ["../secret", "a/b", "a\\b", "C:secret", ".hidden"] {
-            assert!(uploads.chunk(p, p, 1, name.into(), 0, 0, "").is_err());
+            assert!(uploads.chunk(p, p, 1, name.into(), 0, 0, "", None).is_err());
         }
-        assert!(uploads
-            .chunk(p, p, 1, "a".into(), MAX_ATTACHMENT_BYTES + 1, 0, "")
-            .is_err());
-        assert!(uploads.chunk(p, p, 1, "a".into(), 1, 0, "YWJj").is_err());
+        assert!(uploads.chunk(p, p, 1, "a".into(), 1, 0, "YWJj", None).is_err());
         let oversized = STANDARD.encode(vec![0; ATTACHMENT_CHUNK_BYTES + 1]);
         assert!(uploads
-            .chunk(p, p, 1, "a".into(), MAX_ATTACHMENT_BYTES, 0, &oversized)
+            .chunk(p, p, 1, "a".into(), ATTACHMENT_CHUNK_BYTES as u64 + 1, 0, &oversized, None)
             .is_err());
         assert_eq!(
-            uploads.chunk(p, p, 1, "file.txt".into(), 3, 0, "YQ==")?,
+            uploads.chunk(p, p, 1, "file.txt".into(), 3, 0, "YQ==", None)?,
             Err(1)
         );
         assert!(uploads
-            .chunk(p, p, 1, "file.txt".into(), 3, 2, "Yw==")
+            .chunk(p, p, 1, "file.txt".into(), 3, 2, "Yw==", None)
             .is_err());
         let path = uploads
-            .chunk(p, p, 1, "file.txt".into(), 3, 1, "YmM=")?
+            .chunk(p, p, 1, "file.txt".into(), 3, 1, "YmM=", None)?
             .unwrap();
         assert_eq!(fs::read(attachment(p, p, &path)?)?, b"abc");
-        let other = uploads.chunk(p, p, 2, "file.txt".into(), 0, 0, "")?.unwrap();
+        let other = uploads.chunk(p, p, 2, "file.txt".into(), 0, 0, "", None)?.unwrap();
         assert_ne!(other, path);
+        Ok(())
+    }
+
+    #[test]
+    fn upload_receipt_survives_a_server_restart() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let p = root.path();
+        let key = "0123456789abcdef0123456789abcdef";
+        let first = Receipts::default();
+        let path = Uploads::default()
+            .chunk(p, p, 1, "file.txt".into(), 3, 0, "YWJj", Some((&first, key)))?.unwrap();
+        drop(first);
+        let second = Receipts::default();
+        let recovered = Uploads::default()
+            .chunk(p, p, 1, "file.txt".into(), 3, 0, "YQ==", Some((&second, key)))?.unwrap();
+        assert_eq!(path, recovered);
+        assert_eq!(fs::read(attachment(p, p, &path)?)?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn reserves_disk_space_and_reports_storage_errors() {
+        assert!(require_space(FREE_SPACE_RESERVE + 1, 1).is_ok());
+        let error = require_space(FREE_SPACE_RESERVE + 1, 2).unwrap_err();
+        assert!(error.to_string().contains("\u{7a7a}\u{304d}\u{5bb9}\u{91cf}\u{304c}\u{4e0d}\u{8db3}"));
+        assert!(disk_error(io::Error::from_raw_os_error(libc::ENOSPC)).to_string().contains("\u{7a7a}\u{304d}\u{5bb9}\u{91cf}\u{304c}\u{4e0d}\u{8db3}"));
+    }
+
+    #[test]
+    fn cleans_idle_and_crash_leftovers_without_touching_active_uploads() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let p = root.path();
+        let mut uploads = Uploads::default();
+        assert_eq!(uploads.chunk(p, p, 1, "file.txt".into(), 3, 0, "YQ==", None)?, Err(1));
+
+        let upload = uploads.pending.get_mut(&1).unwrap();
+        let active = upload.temp.path().to_owned();
+        let orphan = upload.dir.join(".upload-orphan");
+        let saved = upload.dir.join("finished.txt");
+        let old = std::time::SystemTime::now() - UPLOAD_IDLE * 2;
+        fs::File::create(&orphan)?.set_modified(old)?;
+        fs::File::create(&saved)?.set_modified(old)?;
+        upload.temp.as_file().set_modified(old)?;
+        upload.activity -= UPLOAD_IDLE * 2;
+
+        clean_partials(p)?;
+        assert!(!orphan.exists());
+        assert!(active.exists());
+        assert!(saved.exists());
+        uploads.expire_idle();
+        assert!(!active.exists());
         Ok(())
     }
 
@@ -789,7 +1041,7 @@ mod tests {
         let outside = tempfile::tempdir()?;
         std::os::unix::fs::symlink(outside.path(), project.path().join("inbox"))?;
         assert!(Uploads::default()
-            .chunk(project.path(), project.path(), 1, "file".into(), 0, 0, "")
+            .chunk(project.path(), project.path(), 1, "file".into(), 0, 0, "", None)
             .is_err());
         fs::remove_file(project.path().join("inbox"))?;
         fs::create_dir_all(project.path().join("inbox/2026-11-19"))?;

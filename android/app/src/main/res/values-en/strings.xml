@@ -179,7 +179,9 @@
     <string name="attachment_preparing">Preparing…</string>
     <string name="attachment_remove">Remove attachment</string>
     <string name="attachment_retry">Retry attachment</string>
-    <string name="attachment_too_large">50 MiB limit per file</string>
+    <string name="attachment_storage_error">Not enough free space to save the attachment</string>
+    <string name="attachment_preview_too_large">Saved in the inbox. Too large to preview.</string>
+    <string name="attachment_model_too_large">Saved in the inbox. Too large to send to the model.</string>
     <string name="attachment_image_dimensions">Image is too large to remove its location metadata</string>
     <string name="attachment_invalid_image">Could not read image</string>
     <string name="attachment_unsupported_file">Unsupported file type</string>

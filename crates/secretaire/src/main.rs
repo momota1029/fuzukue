@@ -216,6 +216,7 @@ pub struct Workspace {
     session_records: Arc<std::sync::Mutex<std::collections::BTreeMap<String, state::SessionRecord>>>,
     preference_warnings: std::sync::Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
     state_dir: PathBuf,
+    upload_receipts: inbox::Receipts,
     screenshots: screenshots::Screenshots,
     mail: Option<Arc<mail::Store>>,
 }
@@ -229,6 +230,9 @@ impl Workspace {
 
     fn new_with_root(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path) -> Self {
         let id = workspaces::id_for(&project_dir);
+        if let Err(error) = inbox::clean_partials(&state_dir) {
+            tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
+        }
         hub.init_approval_queue(id.clone(), &state_dir);
         let research_issues = workshop::Queue::new(&project_dir, &state_dir, &id);
         let saved = hub.load_threads_with_root(&project_dir, &state_dir, root);
@@ -303,6 +307,7 @@ impl Workspace {
             todos: Default::default(),
             agent_settings: std::sync::Mutex::new(state::load_agent_settings(&state_dir)),
             state_dir,
+            upload_receipts: Default::default(),
             screenshots: Default::default(),
             mail: None,
         };
@@ -992,22 +997,16 @@ async fn file_handler(
 ) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
     let not_found = |e: anyhow::Error| (axum::http::StatusCode::NOT_FOUND, e.to_string());
     let app = app.route(query.workspace).await.map_err(not_found)?;
-    if fuzukue_proto::is_inbox_upload_path(Path::new(&path)) {
-        let file = tokio::task::spawn_blocking(move || {
-            let full = inbox::attachment(&app.project_dir, &app.state_dir, &path)?.canonicalize()?;
-            mcp::workspace_read::open_regular_source(&full)
-        }).await.map_err(|error| not_found(error.into()))?.map_err(not_found)?;
-        return file_browser::stream_file(file, fuzukue_proto::MAX_ATTACHMENT_BYTES)
-            .map_err(|status| (status, status.to_string()));
-    }
-    let full = safe_join(&app.project_dir, &path).map_err(not_found)?;
-    if fuzukue_proto::is_thread_save_artifact(Path::new(&path))
-        || fuzukue_proto::is_thread_save_artifact(&full)
-    {
-        return Err(not_found(anyhow::anyhow!("private thread save path")));
-    }
-    let bytes = tokio::fs::read(&full).await.map_err(|e| not_found(e.into()))?;
-    Ok(bytes.into_response())
+    let file = tokio::task::spawn_blocking(move || {
+        if fuzukue_proto::is_inbox_upload_path(Path::new(&path)) {
+            return inbox::open_attachment(&app.project_dir, &app.state_dir, &path);
+        }
+        let full = safe_join(&app.project_dir, &path)?;
+        anyhow::ensure!(!fuzukue_proto::is_thread_save_artifact(Path::new(&path))
+            && !fuzukue_proto::is_thread_save_artifact(&full), "private thread save path");
+        mcp::workspace_read::open_regular_source(&full)
+    }).await.map_err(|error| not_found(error.into()))?.map_err(not_found)?;
+    file_browser::stream_file(file).map_err(|status| (status, status.to_string()))
 }
 
 async fn client_loop(
@@ -2054,6 +2053,8 @@ async fn serve_workspace(
 
     let reader = async {
         let mut uploads = inbox::Uploads::default();
+        let mut upload_cleanup = tokio::time::interval(inbox::UPLOAD_IDLE / 2);
+        upload_cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut folder_upload = folder_attachment::FolderUpload::default();
         let mut lsp = app.lsp.connection(reply.clone());
         let mut scoped_paper = false;
@@ -2061,6 +2062,12 @@ async fn serve_workspace(
         loop {
             let msg = tokio::select! {
                 msg = rx.next() => msg,
+                _ = upload_cleanup.tick() => {
+                    uploads.expire_idle();
+                    let workspace = app.clone();
+                    tokio::task::spawn_blocking(move || workspace.upload_receipts.maybe_clean(&workspace.state_dir));
+                    continue;
+                }
                 update = async { approval_updates.as_mut().unwrap().recv().await }, if approval_updates.is_some() => {
                     // A lagging client reconnects and requests a fresh snapshot.
                     let Ok(approval) = update else { break };
@@ -2418,11 +2425,15 @@ async fn serve_workspace(
                         Err(_) => break,
                     }
                 }
-                Ok(ClientMsg::UploadAttachment { id, name, size, offset, data, session }) if supports_chat => {
-                    let project = app.project_dir.clone();
-                    let state = app.state_dir.clone();
+                Ok(ClientMsg::UploadAttachment { id, name, size, offset, data, session, upload_key }) if supports_chat => {
+                    let workspace = app.clone();
                     match tokio::task::spawn_blocking(move || {
-                        let event = uploads.receive(&project, &state, id, name, size, offset, &data);
+                        if offset == 0 {
+                            workspace.upload_receipts.maybe_clean(&workspace.state_dir);
+                        }
+                        let retry = upload_key.as_deref().map(|key| (&workspace.upload_receipts, key));
+                        let event = uploads.receive(&workspace.project_dir, &workspace.state_dir,
+                            id, name, size, offset, &data, retry);
                         (uploads, event)
                     }).await {
                         Ok((next, mut event)) => {
@@ -3601,7 +3612,12 @@ fn attachment_read_path(project: &Path, state: &Path, path: &str) -> anyhow::Res
     if fuzukue_proto::is_folder_attachment(path) {
         folder_attachment::resolve(state, path)
     } else {
-        inbox::attachment(project, state, path)?.canonicalize().map_err(Into::into)
+        let file = inbox::attachment(project, state, path)?.canonicalize()?;
+        let size = std::fs::metadata(&file)?.len();
+        anyhow::ensure!(size <= fuzukue_proto::MAX_ATTACHMENT_MODEL_BYTES, "{}",
+            crate::l10n::format(crate::l10n::harness_locale(), "upload-model-too-large", &[("path", path.to_string())])
+        );
+        Ok(file)
     }
 }
 

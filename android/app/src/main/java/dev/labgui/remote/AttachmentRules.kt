@@ -5,21 +5,14 @@ import java.io.OutputStream
 import kotlin.math.roundToInt
 
 internal const val MAX_ATTACHMENTS = 8
-internal const val MAX_ATTACHMENT_BYTES = 50L * 1024 * 1024
+internal const val MAX_ATTACHMENT_IMAGE_PROCESSING_BYTES = 50L * 1024 * 1024
+internal const val MAX_ATTACHMENT_MODEL_BYTES = 50L * 1024 * 1024
+internal const val MAX_ATTACHMENT_PREVIEW_BYTES = 4L * 1024 * 1024
+internal const val FREE_ATTACHMENT_CACHE_BYTES = 16L * 1024 * 1024
 internal const val ATTACHMENT_CHUNK_BYTES = 512 * 1024
-internal const val MAX_IMAGE_SOURCE_BYTES = 2 * MAX_ATTACHMENT_BYTES
 
 internal enum class AttachmentProblem(val retryable: Boolean = false) {
-    TooLarge, ImageDimensions, InvalidImage, UnsupportedFile, Read(true), Disconnected(true), Upload(true),
-}
-
-internal enum class AttachmentSizing { Original, Reencode, Downscale, Reject }
-
-internal fun attachmentSizing(size: Long, image: Boolean, hasLocation: Boolean = false) = when {
-    size > MAX_IMAGE_SOURCE_BYTES || (size > MAX_ATTACHMENT_BYTES && !image) -> AttachmentSizing.Reject
-    size > MAX_ATTACHMENT_BYTES -> AttachmentSizing.Downscale
-    image && hasLocation -> AttachmentSizing.Reencode
-    else -> AttachmentSizing.Original
+    Storage(true), ImageDimensions, InvalidImage, Read(true), Disconnected(true), Upload(true),
 }
 
 internal fun fitAttachmentImage(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> {
@@ -78,12 +71,7 @@ internal enum class AttachmentImage(val extension: String, vararg val mimeTypes:
 }
 
 internal val genericAttachmentMimes = setOf("application/octet-stream", "*/*")
-internal val documentAttachmentMimes = arrayOf(
-    "image/*", "application/pdf", "application/json", "text/*",
-)
-
-internal fun isDocumentAttachment(mime: String?): Boolean =
-    mime == "application/pdf" || mime == "application/json" || mime?.startsWith("text/") == true
+internal val documentAttachmentMimes = arrayOf("*/*")
 
 internal fun attachmentImage(header: ByteArray): AttachmentImage? {
     fun ascii(offset: Int, count: Int) =
@@ -108,22 +96,19 @@ internal fun attachmentImage(header: ByteArray): AttachmentImage? {
     }
 }
 
-// The extra byte distinguishes an exact limit from a provider that omitted or misstated its size.
-internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Long): Boolean {
+internal fun copyAttachment(input: InputStream, output: OutputStream, beforeWrite: (Int) -> Unit) {
     val buffer = ByteArray(64 * 1024)
-    var remaining = limit
-    while (remaining > 0) {
-        val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
-        if (count == -1) return true
+    while (true) {
+        val count = input.read(buffer)
+        if (count == -1) return
+        beforeWrite(count)
         output.write(buffer, 0, count)
-        remaining -= count
     }
-    return input.read() == -1
 }
 
 internal data class UploadCursor(val size: Long, val offset: Long = 0) {
     init {
-        require(size in 0..MAX_ATTACHMENT_BYTES && offset in 0..size)
+        require(size >= 0 && offset in 0..size)
     }
 
     val chunkSize: Int get() = minOf(size - offset, ATTACHMENT_CHUNK_BYTES.toLong()).toInt()
@@ -138,14 +123,14 @@ internal sealed interface AttachmentStatus {
     data object Pending : AttachmentStatus
     data class Uploading(val cursor: UploadCursor) : AttachmentStatus
     data class Done(val path: String) : AttachmentStatus
-    data class Failed(val problem: AttachmentProblem) : AttachmentStatus
+    data class Failed(val problem: AttachmentProblem, val detail: String? = null) : AttachmentStatus
 }
 
 internal sealed interface AttachmentEvent {
     data class Start(val size: Long) : AttachmentEvent
     data class Progress(val offset: Long) : AttachmentEvent
-    data class Uploaded(val path: String?) : AttachmentEvent
-    data class Fail(val problem: AttachmentProblem) : AttachmentEvent
+    data class Uploaded(val path: String?, val recovered: Boolean = false) : AttachmentEvent
+    data class Fail(val problem: AttachmentProblem, val detail: String? = null) : AttachmentEvent
     data object Retry : AttachmentEvent
     data object Remove : AttachmentEvent
 }
@@ -159,11 +144,13 @@ internal fun AttachmentStatus.advance(event: AttachmentEvent): AttachmentStatus?
     } else this
     is AttachmentEvent.Uploaded -> if (this is AttachmentStatus.Uploading) {
         val path = event.path
-        if (cursor.finalChunk && path != null && validInboxPath(path)) AttachmentStatus.Done(path.replace('\\', '/'))
+        if ((cursor.finalChunk || event.recovered && cursor.offset == 0L) && path != null && validInboxPath(path)) {
+            AttachmentStatus.Done(path.replace('\\', '/'))
+        }
         else AttachmentStatus.Failed(AttachmentProblem.Upload)
     } else this
     is AttachmentEvent.Fail ->
-        if (this is AttachmentStatus.Done) this else AttachmentStatus.Failed(event.problem)
+        if (this is AttachmentStatus.Done) this else AttachmentStatus.Failed(event.problem, event.detail)
     AttachmentEvent.Retry ->
         if (this is AttachmentStatus.Failed && problem.retryable) AttachmentStatus.Pending else this
     AttachmentEvent.Remove -> null

@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -10,7 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{
-    cache_dir, cache_part, checked_file, directory, manifest, required_root, stamp, Location,
+    cache_dir, cache_part, checked_file, directory, manifest, read_bounded_text, required_root, stamp, Location,
 };
 
 pub(crate) const DEFAULT_LIMIT: usize = 8;
@@ -56,7 +55,7 @@ pub(crate) fn search(project: &Path, query: &str, limit: usize) -> Result<Value>
             }
             let out = cache_dir(&corpus, key, cached.id)?.context("抽出ファイルがない")?;
             for part in 1..=cached.parts {
-                let text = fs::read_to_string(cache_part(&out, part)?)?;
+                let text = read_bounded_text(&cache_part(&out, part)?)?;
                 documents += 1;
                 if let Some((freq, first)) = query.scan(&text) {
                     count_document(&mut document_freq, &freq);

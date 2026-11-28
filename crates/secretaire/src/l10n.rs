@@ -3,6 +3,18 @@ use fuzukue_proto::{
     Actor, GitOutcome, LocalizedMessage, ServerEvent, DELEGATE_JOB, LOCALE_PROTOCOL, PLAN_NOTE,
 };
 
+pub(crate) fn harness_locale() -> Locale {
+    if crate::harness::japanese() { Locale::JAPANESE } else { Locale::supported("en").unwrap() }
+}
+
+pub(crate) fn format(locale: Locale, key: &str, values: &[(&str, String)]) -> String {
+    let mut args = FluentArgs::new();
+    for (name, value) in values {
+        args.set(*name, value.clone());
+    }
+    locale.format(key, &args)
+}
+
 pub(crate) fn negotiate(protocol: u32, tag: Option<&str>) -> Locale {
     tag.filter(|_| protocol >= LOCALE_PROTOCOL)
         .and_then(Locale::supported)

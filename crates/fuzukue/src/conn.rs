@@ -280,17 +280,12 @@ impl HttpTarget {
         }
     }
 
-    pub(super) fn fetch_attachment(&self, path: &str) -> Option<Vec<u8>> {
-        use io::Read as _;
-
-        let response = self.file_response("file", path).ok()?;
-        if !(200..300).contains(&response.status()) {
-            return None;
+    pub(super) fn fetch_attachment(&self, path: &str) -> Result<Vec<u8>, PreviewError> {
+        match self.file_response("file", path) {
+            Ok(response) => Self::read_bounded(response, fuzukue_proto::MAX_ATTACHMENT_PREVIEW_BYTES),
+            Err(ureq::Error::Status(413, _)) => Err(PreviewError::TooLarge),
+            Err(_) => Err(PreviewError::Unavailable),
         }
-        let cap = fuzukue_proto::MAX_ATTACHMENT_BYTES;
-        let mut bytes = Vec::new();
-        response.into_reader().take(cap + 1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 <= cap).then_some(bytes)
     }
 
     pub(super) fn fetch_tool_image(&self, id: &str) -> Option<Vec<u8>> {
@@ -322,9 +317,9 @@ impl HttpTarget {
     }
 
     pub(super) fn download_file(&self, path: &str, destination: &mut impl io::Write) -> Result<(), String> {
-        use io::Read as _;
-
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(120)).build();
+        let agent = ureq::AgentBuilder::new().redirects(0)
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(120)).build();
         let mut request = agent.get(&format!("{}/file", self.base)).query("path", path);
         if let Some(id) = &self.workspace {
             request = request.query("workspace", id);
@@ -336,15 +331,10 @@ impl HttpTarget {
             ureq::Error::Status(413, _) => tr!("file-browser-download-too-large").into(),
             error => error.to_string(),
         })?;
-        let cap = fuzukue_proto::MAX_OPEN_FILE_BYTES;
         if !(200..300).contains(&response.status()) {
             return Err(format!("HTTP {}", response.status()));
         }
-        let size = io::copy(&mut response.into_reader().take(cap + 1), destination)
-            .map_err(|error| error.to_string())?;
-        if size > cap {
-            return Err(tr!("file-browser-download-too-large").into());
-        }
+        io::copy(&mut response.into_reader(), destination).map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -383,7 +373,16 @@ impl HttpTarget {
     }
 
     fn fetch_route(&self, route: &str, path: &str) -> Result<Vec<u8>, String> {
-        Self::read_file_response(self.file_response(route, path))
+        let response = self.file_response(route, path).map_err(|error| error.to_string())?;
+        Self::read_bounded(response, fuzukue_proto::MAX_OPEN_FILE_BYTES).map_err(|error| {
+            if matches!(error, PreviewError::TooLarge)
+                && fuzukue_proto::is_inbox_upload_path(std::path::Path::new(path))
+            {
+                tr!("chat-attachment-preview-too-large").into()
+            } else {
+                tr!(error.message_key()).into()
+            }
+        })
     }
 
     fn file_response(&self, route: &str, path: &str) -> Result<ureq::Response, ureq::Error> {
@@ -470,9 +469,27 @@ impl HttpTarget {
         if !(200..300).contains(&response.status()) {
             return Err(format!("HTTP {}", response.status()));
         }
+        Self::read_bounded(response, fuzukue_proto::MAX_OPEN_FILE_BYTES)
+            .map_err(|error| tr!(error.message_key()).into())
+    }
+
+    fn read_bounded(response: ureq::Response, cap: u64) -> Result<Vec<u8>, PreviewError> {
+        use io::Read as _;
+
+        if !(200..300).contains(&response.status()) {
+            return Err(PreviewError::Unavailable);
+        }
+        if response.header("Content-Length").and_then(|size| size.parse::<u64>().ok())
+            .is_some_and(|size| size > cap)
+        {
+            return Err(PreviewError::TooLarge);
+        }
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes)
-            .map_err(|err| err.to_string())?;
+        response.into_reader().take(cap + 1).read_to_end(&mut bytes)
+            .map_err(|_| PreviewError::Unavailable)?;
+        if bytes.len() as u64 > cap {
+            return Err(PreviewError::TooLarge);
+        }
         Ok(bytes)
     }
 }

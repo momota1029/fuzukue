@@ -153,8 +153,6 @@ pub use extensions::*;
 pub const PLAN_NOTE: &str = "thread-plan:";
 pub const RESEARCH_ISSUE_APPROVAL: &str = "research-issue";
 
-pub const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
-
 /// Limits for raster images referenced in tool results.
 pub const MAX_TOOL_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_TOOL_IMAGES_PER_RESULT: usize = 4;
@@ -167,6 +165,8 @@ pub fn is_tool_image_ref(id: &str) -> bool {
             && matches!(ext, "png" | "jpg" | "gif" | "webp")
     })
 }
+pub const MAX_ATTACHMENT_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_ATTACHMENT_MODEL_BYTES: u64 = 50 * 1024 * 1024;
 pub const ATTACHMENT_CHUNK_BYTES: usize = 512 * 1024;
 pub const MAX_ATTACHMENTS: usize = 8;
 pub const MAX_FOLDER_ATTACHMENT_BYTES: u64 = 256 * 1024 * 1024;
@@ -1203,7 +1203,13 @@ pub enum ClientMsg {
     RolePrompt { session: String, text: String, paths: Vec<String>, to_worker: bool },
     SetChatSettings { session: String, settings: ChatSettings },
     /// チャンクは接続内で昇順に送る。最後のチャンクで受信済みパスを返す。
-    UploadAttachment { id: u64, name: String, size: u64, offset: u64, data: String, #[serde(default, skip_serializing_if = "Option::is_none")] session: Option<String> },
+    UploadAttachment {
+        id: u64, name: String, size: u64, offset: u64, data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload_key: Option<String>,
+    },
     FolderAttachment { id: u64, request: FolderAttachmentRequest },
     FileInbox { session: String, path: String, to: String },
     Ledger { request: u64, action: LedgerAction },

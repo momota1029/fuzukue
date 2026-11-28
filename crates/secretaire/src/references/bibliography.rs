@@ -1,14 +1,13 @@
 mod bibtex;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 pub(crate) fn check(project: &Path, bib: &str, path: &Path) -> Result<Value> {
-    let input = fs::read_to_string(path).with_context(|| format!("{bib} を読めない"))?;
+    let input = super::read_bounded_text(path).with_context(|| crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "upload-bib-read-error", &[("path", bib.to_string())]))?;
     let bibliography = bibtex::parse(&input).with_context(|| format!("{bib} の BibTeX が不正"))?;
     let root = super::root(project)?;
     let directories = root

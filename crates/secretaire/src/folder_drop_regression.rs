@@ -169,7 +169,7 @@ fn folder_drop_regular_android_wire_upload_keeps_legacy_paths_and_git_clean() ->
     let git = |args: &[&str]| Command::new("git").current_dir(project).args(args).output();
     assert!(git(&["init", "-q"])?.status.success());
     let mut uploads = crate::inbox::Uploads::default();
-    let path = received(uploads.receive(project, state, 1, "synthetic.bin".into(), 3, 0, "YWJj"));
+    let path = received(uploads.receive(project, state, 1, "synthetic.bin".into(), 3, 0, "YWJj", None));
     assert!(path.starts_with("inbox/") && path.split('/').count() == 3);
     assert_eq!(fs::read(crate::inbox::attachment(project, state, &path)?)?, b"abc");
     assert!(!project.join("inbox").exists());

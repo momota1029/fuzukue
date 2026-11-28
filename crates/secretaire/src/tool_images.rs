@@ -150,7 +150,7 @@ pub(crate) async fn download(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let mut response = crate::file_browser::stream_file(file, MAX_TOOL_IMAGE_BYTES)?;
+    let mut response = crate::file_browser::stream_file_with_limit(file, Some(MAX_TOOL_IMAGE_BYTES))?;
     response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     Ok(response)

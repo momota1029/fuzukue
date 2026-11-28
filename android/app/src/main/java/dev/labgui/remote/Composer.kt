@@ -88,7 +88,7 @@ internal fun Composer(
     val items = attachmentDraft.items
     val actions = composerActions(
         running, connected, text.isNotBlank(), items.isNotEmpty(),
-        isComposerCommand(text) || items.all { it.status is AttachmentStatus.Done },
+        isComposerCommand(text) || items.all { it.canSend },
     )
     val colors = MaterialTheme.colorScheme
     val placeholder = stringResource(R.string.message)
@@ -272,9 +272,15 @@ private fun DraftAttachmentChip(
                         modifier = Modifier.width(76.dp).padding(top = 2.dp),
                     )
                     is AttachmentStatus.Failed -> Text(
-                        stringResource(status.problem.label), color = colors.error, style = MaterialTheme.typography.labelSmall,
+                        status.detail ?: stringResource(status.problem.label), color = colors.error, style = MaterialTheme.typography.labelSmall,
                     )
-                    is AttachmentStatus.Done -> Unit
+                    is AttachmentStatus.Done -> {
+                        if (!item.canSend) {
+                            Text(stringResource(R.string.attachment_model_too_large), style = MaterialTheme.typography.labelSmall)
+                        } else if (preview?.previewTooLarge == true) {
+                            Text(stringResource(R.string.attachment_preview_too_large), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
             if (item.canRetry) {
@@ -343,10 +349,9 @@ private fun AttachmentPreview(file: PreparedAttachment?) {
 
 private val AttachmentProblem.label: Int
     get() = when (this) {
-        AttachmentProblem.TooLarge -> R.string.attachment_too_large
+        AttachmentProblem.Storage -> R.string.attachment_storage_error
         AttachmentProblem.ImageDimensions -> R.string.attachment_image_dimensions
         AttachmentProblem.InvalidImage -> R.string.attachment_invalid_image
-        AttachmentProblem.UnsupportedFile -> R.string.attachment_unsupported_file
         AttachmentProblem.Read -> R.string.attachment_read_error
         AttachmentProblem.Disconnected -> R.string.attachment_disconnected
         AttachmentProblem.Upload -> R.string.attachment_upload_error

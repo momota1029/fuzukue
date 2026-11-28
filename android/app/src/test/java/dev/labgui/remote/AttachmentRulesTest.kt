@@ -6,33 +6,35 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 class AttachmentRulesTest {
-    @Test fun chunksFollowAcknowledgementsUpToTheServerLimit() {
-        val size = MAX_ATTACHMENT_BYTES
-        var cursor = UploadCursor(size)
-        for (index in 0 until 99) {
-            assertEquals(index.toLong() * ATTACHMENT_CHUNK_BYTES, cursor.offset)
-            assertEquals(ATTACHMENT_CHUNK_BYTES, cursor.chunkSize)
-            assertFalse(cursor.finalChunk)
-            assertNull(cursor.acknowledge(cursor.offset))
-            assertNull(cursor.acknowledge(cursor.end + 1))
-            cursor = cursor.acknowledge(cursor.end)!!
-        }
-        assertTrue(cursor.finalChunk)
-        assertEquals(size, cursor.end)
-        assertNull(cursor.acknowledge(size))
+    @Test fun chunkOffsetsWorkPastFourGiB() {
+        val size = 5L * 1024 * 1024 * 1024 + 3
+        val cursor = UploadCursor(size, size - ATTACHMENT_CHUNK_BYTES - 3)
+        assertEquals(ATTACHMENT_CHUNK_BYTES, cursor.chunkSize)
+        assertFalse(cursor.finalChunk)
+        assertNull(cursor.acknowledge(cursor.offset))
+        assertNull(cursor.acknowledge(cursor.end + 1))
+        val last = cursor.acknowledge(cursor.end)!!
+        assertTrue(last.finalChunk)
+        assertEquals(3, last.chunkSize)
+        assertEquals(size, last.end)
+        assertNull(last.acknowledge(size))
         assertTrue(UploadCursor(0).finalChunk)
         assertEquals(0, UploadCursor(0).chunkSize)
-        assertEquals(3, UploadCursor(ATTACHMENT_CHUNK_BYTES + 3L, ATTACHMENT_CHUNK_BYTES.toLong()).chunkSize)
-        assertThrows(IllegalArgumentException::class.java) { UploadCursor(size + 1) }
+        assertThrows(IllegalArgumentException::class.java) { UploadCursor(size, size + 1) }
     }
 
-    @Test fun boundedCopyReadsAtMostOneBytePastItsLimit() {
-        val source = ByteArrayInputStream(byteArrayOf(1, 2, 3, 4, 5))
+    @Test fun copyChecksSpaceOrCancellationBeforeEachBoundedWrite() {
+        val source = ByteArrayInputStream(ByteArray(128 * 1024 + 1))
         val output = ByteArrayOutputStream()
-        assertFalse(copyAttachment(source, output, 3))
-        assertArrayEquals(byteArrayOf(1, 2, 3), output.toByteArray())
-        assertEquals(1, source.available())
-        assertTrue(copyAttachment(ByteArrayInputStream(byteArrayOf(1)), output, 1))
+        val seen = mutableListOf<Int>()
+        copyAttachment(source, output) { seen.add(it) }
+        assertEquals(listOf(64 * 1024, 64 * 1024, 1), seen)
+        assertEquals(128 * 1024 + 1, output.size())
+        val stopped = ByteArrayOutputStream()
+        assertThrows(IllegalStateException::class.java) {
+            copyAttachment(ByteArrayInputStream(byteArrayOf(1)), stopped) { error("cancel") }
+        }
+        assertEquals(0, stopped.size())
     }
 
     @Test fun attachmentNamesFitTheServersUtf8ComponentRule() {
@@ -48,13 +50,7 @@ class AttachmentRulesTest {
         assertFalse(validInboxPath("inbox/2026-11-23/../$name"))
     }
 
-    @Test fun scalesOnlyWhenTheByteLimitRequiresIt() {
-        assertEquals(AttachmentSizing.Original, attachmentSizing(MAX_ATTACHMENT_BYTES, image = true))
-        assertEquals(AttachmentSizing.Original, attachmentSizing(MAX_ATTACHMENT_BYTES, image = false))
-        assertEquals(AttachmentSizing.Reencode, attachmentSizing(100, image = true, hasLocation = true))
-        assertEquals(AttachmentSizing.Downscale, attachmentSizing(MAX_ATTACHMENT_BYTES + 1, image = true))
-        assertEquals(AttachmentSizing.Reject, attachmentSizing(MAX_ATTACHMENT_BYTES + 1, image = false))
-        assertEquals(AttachmentSizing.Reject, attachmentSizing(MAX_IMAGE_SOURCE_BYTES + 1, image = true))
+    @Test fun imageScalingKeepsTheAspectRatioAndAtLeastOnePixel() {
         assertEquals(3500 to 1750, fitAttachmentImage(8000, 4000, 3500))
         assertEquals(1 to 120, fitAttachmentImage(1, 30_000, 120))
         assertEquals(50 to 80, fitAttachmentImage(50, 80, 120))
@@ -79,6 +75,8 @@ class AttachmentRulesTest {
         val failed = AttachmentStatus.Failed(AttachmentProblem.Upload)
         assertEquals(failed, start.advance(AttachmentEvent.Progress(size)))
         assertEquals(failed, start.advance(AttachmentEvent.Uploaded("inbox/2026-11-23/a.png")))
+        assertEquals(AttachmentStatus.Done("inbox/2026-11-23/a.png"),
+            start.advance(AttachmentEvent.Uploaded("inbox/2026-11-23/a.png", recovered = true)))
         assertEquals(pending, failed.advance(AttachmentEvent.Retry))
         val disconnected = start.advance(AttachmentEvent.Fail(AttachmentProblem.Disconnected))!!
         assertEquals(pending, disconnected.advance(AttachmentEvent.Retry))

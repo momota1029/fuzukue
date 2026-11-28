@@ -178,7 +178,9 @@
     <string name="attachment_preparing">準備中…</string>
     <string name="attachment_remove">添付を外す</string>
     <string name="attachment_retry">添付を再試行</string>
-    <string name="attachment_too_large">1 ファイル 50 MiB まで</string>
+    <string name="attachment_storage_error">添付の保存に必要な空き容量が不足しています</string>
+    <string name="attachment_preview_too_large">受信箱に保存済みです。ファイルが大きいためプレビューを表示できません。</string>
+    <string name="attachment_model_too_large">受信箱に保存済みです。ファイルが大きいためモデルには送信できません。</string>
     <string name="attachment_image_dimensions">位置情報を削除するには画像が大きすぎます</string>
     <string name="attachment_invalid_image">画像を読み取れません</string>
     <string name="attachment_unsupported_file">対応していないファイル形式</string>
