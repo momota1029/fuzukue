@@ -9,6 +9,7 @@ mod screenshots;
 mod reply_components;
 mod capture;
 mod tool_images;
+mod tolab;
 
 mod l10n;
 mod auto_review;
@@ -643,6 +644,9 @@ fn canary_snapshot() -> fuzukue_proto::SelfUpdateStatus {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("tolab")) {
+        return tolab::cli(std::env::args_os().skip(2));
+    }
     #[cfg(not(test))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(mcp::workspace_read::jq::CHILD_COMMAND)) {
         return mcp::workspace_read::jq::child();

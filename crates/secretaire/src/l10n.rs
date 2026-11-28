@@ -15,6 +15,14 @@ pub(crate) fn format(locale: Locale, key: &str, values: &[(&str, String)]) -> St
     locale.format(key, &args)
 }
 
+pub(crate) fn cli_text(key: &str) -> &'static str {
+    harness_locale().text(key)
+}
+
+pub(crate) fn cli_format(key: &str, values: &[(&str, String)]) -> String {
+    format(harness_locale(), key, values)
+}
+
 pub(crate) fn negotiate(protocol: u32, tag: Option<&str>) -> Locale {
     tag.filter(|_| protocol >= LOCALE_PROTOCOL)
         .and_then(Locale::supported)

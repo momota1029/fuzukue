@@ -191,6 +191,7 @@ baseline=$(git -C "$project" rev-parse HEAD)
 [[ $(git -C "$project" log -1 --format=%ae) == fuzukue@users.noreply.invalid ]]
 [[ -z $(git -C "$project" status --porcelain) ]]
 [[ -d $HOME/fuzukue-project && -f $base/secretaire && $(< "$base/release") == "$tag" ]]
+"$base/secretaire" tolab --help
 [[ -s $app/Contents/Resources/fuzukue.icns && -x $app/Contents/MacOS/fuzukue ]]
 codesign --verify --strict "$app"
 # The Japanese-only fixture becomes blank if the packaged fallback is missing.

@@ -334,8 +334,39 @@ pub(crate) fn open_graph(project: &Path, deck: &Path) -> Result<fuzukue_cards::G
     fuzukue_cards::Graph::open_in_project(deck, &resolve(project)?.layers(project), Some(project))
 }
 
+// Ship the layout skill independently of any project and expose it through the
+// same rule layers used by Codex and Claude. The private directory lives for
+// the server process; no file is written to the user's original workspace.
+fn bundled_lab_rules() -> Result<&'static Path> {
+    static BUNDLED: std::sync::OnceLock<std::result::Result<TempDir, String>> = std::sync::OnceLock::new();
+    let result = BUNDLED.get_or_init(|| -> std::result::Result<TempDir, String> {
+        (|| -> Result<TempDir> {
+            let root = tempfile::Builder::new().prefix("fuzukue-lab-skill-").tempdir()?;
+            let skill = root.path().join("skills/lab-layout");
+            fs::create_dir_all(&skill)?;
+            fs::write(skill.join("SKILL.md"), include_str!("../../../skills/lab-layout/SKILL.md"))?;
+            let executable = std::env::current_exe()?;
+            let executable = executable.to_str().context("Server executable path is not UTF-8")?;
+            let command = shlex::try_quote(executable).context("Cannot quote server executable path")?;
+            fs::write(skill.join("command.md"), format!("Run this command prefix:\n\n        {command} tolab\n"))?;
+            fs::write(skill.join("book-harness.md"), include_str!("../../../skills/lab-layout/book-harness.md"))?;
+            fs::write(skill.join("reading-proof-review.md"), include_str!("../../../skills/lab-layout/reading-proof-review.md"))?;
+            let policy = root.path().join("policy");
+            fs::create_dir_all(&policy)?;
+            fs::write(policy.join("lab-layout.md"), format!(
+                "For requests to check lab layout or migrate from labo, read and follow the lab-layout skill at {}. Its command prefix is beside it. Show the dry-run and wait for approval before applying.",
+                skill.join("SKILL.md").display()
+            ))?;
+            Ok(root)
+        })().map_err(|e| format!("{e:#}"))
+    });
+    result.as_ref().map(|dir| dir.path()).map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 pub(crate) fn resolve(project: &Path) -> Result<Rules> {
-    resolve_with_cache(project, cache_dir)
+    let mut rules = resolve_with_cache(project, cache_dir)?;
+    rules.0.insert(0, bundled_lab_rules()?.to_path_buf());
+    Ok(rules)
 }
 
 fn resolve_with_cache(

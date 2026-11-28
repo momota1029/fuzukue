@@ -51,6 +51,9 @@ for binary in secretaire fuzukue; do
     build_info=$(xcrun vtool -show-build "$exe")
     printf '%s\n' "$build_info"
     [[ $(awk '$1 == "minos" { print $2 }' <<< "$build_info") == "$MACOSX_DEPLOYMENT_TARGET" ]]
+    if [[ $binary == secretaire ]]; then
+        env -u FUZUKUE_SERVICE "$exe" tolab --help
+    fi
     archive="$binary-$tag-$platform.tar.gz"
     tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"
     mv -f -- "$stage/$archive" "$out/$archive"

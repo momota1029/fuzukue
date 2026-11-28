@@ -33,6 +33,9 @@ for binary in secretaire fuzukue; do
     if [[ $binary == fuzukue ]]; then
         files+=("${client_notices[@]}")
     fi
+    if [[ $binary == secretaire ]]; then
+        env -u FUZUKUE_SERVICE "$stage/target/release/$binary" tolab --help
+    fi
     archive="$binary-$tag-linux-x86_64.tar.gz"
     tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"
     mv -f -- "$stage/$archive" "$out/$archive"

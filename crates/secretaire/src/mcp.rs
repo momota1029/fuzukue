@@ -632,7 +632,7 @@ impl Tool {
             Self::CreateResearch => (
                 harness_text!("Create a research deck and initial draft cards from the conversation. Attach it to the thread and tell the user its name and location.", "会話から研究のデッキと最初の下書きカードを作成し、スレッドに紐づける。作成したらユーザーに研究名と保存先を伝える。"),
                 json!({
-                    "slug": { "type": "string", "description": harness_text!("Directory name under research/ (letters, digits, -, _).", "research/ 以下のディレクトリ名（英数字、-、_）") },
+                    "slug": { "type": "string", "description": crate::l10n::cli_text("lab-research-directory") },
                     "title": { "type": "string" },
                     "summary": { "type": "string" },
                     "cards": {

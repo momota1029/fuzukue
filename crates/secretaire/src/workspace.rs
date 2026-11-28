@@ -43,8 +43,9 @@ fn papers_for(project: &Path, paths: &BTreeMap<PathBuf, usize>, pdfs: &[String])
                 .map(|e| rel(project, &e.path()))
                 .collect();
             decks.sort();
-            let prefix = format!("output/{name}");
-            let pdfs = pdfs.iter().filter(|p| p.starts_with(&prefix)
+            use unicode_normalization::UnicodeNormalization;
+            let prefix: String = format!("output/{name}").nfc().collect();
+            let pdfs = pdfs.iter().filter(|p| p.nfc().collect::<String>().starts_with(&prefix)
                 || decks.iter().any(|d| Path::new(p).starts_with(Path::new(d).join("build"))))
                 .cloned().collect();
             Some(PaperView { name, refs, decks, pdfs })
@@ -166,6 +167,59 @@ fn scan_decks(project: &Path, root: &Path) -> Vec<TabView> {
     tabs
 }
 
+// Compatibility notes contain paths in prose, Markdown links, and code spans.
+// Match a real directory name, including any spaces or punctuation in it.
+fn legacy_directories(project: &Path, category: &str) -> Vec<(String, String)> {
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut names: Vec<_> = std::fs::read_dir(project.join(category))
+        .into_iter().flatten().filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .map(|name| (name.nfc().collect(), name))
+        .collect();
+    names.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.1.cmp(&b.1)));
+    names
+}
+
+fn legacy_directory<'a>(suffix: &str, names: &'a [(String, String)]) -> Option<&'a str> {
+    use unicode_normalization::UnicodeNormalization;
+
+    let matches_name = |input: &str, name: &str| {
+        input.strip_prefix(name).is_some_and(|rest| {
+            rest.chars().next().is_none_or(|ch| {
+                ch.is_whitespace() || "/#`'\"),.:;!?]}>、。）」』】".contains(ch)
+            })
+        })
+    };
+    let suffix = suffix.split(['\n', '\r']).next().unwrap_or(suffix);
+    let normalized: String = suffix.nfc().collect();
+    let mut best = None;
+    let mut ambiguous = false;
+    for (nfc, name) in names.iter().filter(|(nfc, _)| matches_name(&normalized, nfc)) {
+        let rank = (nfc.len(), matches_name(suffix, name));
+        if best.is_none_or(|(score, _)| rank > score) {
+            best = Some((rank, name.as_str()));
+            ambiguous = false;
+        } else if best.is_some_and(|(score, _)| rank == score) {
+            ambiguous = true;
+        }
+    }
+    best.filter(|_| !ambiguous).map(|(_, name)| name)
+}
+
+pub(crate) fn portable_deck_name(name: &str) -> bool {
+    // The graph uses '#' and ':' as delimiters and TeX reserves several
+    // of these characters even on filesystems that accept them.
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && name.trim() == name
+        && !name.contains(['/', '#', ':', '\\', '%', '{', '}', '"', '<', '>', '|', '?', '*', '$', '~', '^', '&'])
+        && !name.chars().any(char::is_control)
+        && name.len() <= 255
+}
+
 pub fn scan(project: &Path, pdfs: &[String]) -> Vec<TabView> {
     // fuzukue.toml がある研究室ではすべてのデッキを探す。互換モードでは
     // research/ にあるデッキだけを見る（examples/ などのサンプルを拾わない）。
@@ -175,8 +229,8 @@ pub fn scan(project: &Path, pdfs: &[String]) -> Vec<TabView> {
             return unique_tab_ids(decks);
         }
     }
-    let paper_re = Regex::new(r"(?:papers|writing)/[A-Za-z0-9][A-Za-z0-9_-]*").unwrap();
-    let lean_re = Regex::new(r"lean/([A-Za-z0-9][A-Za-z0-9_-]*)").unwrap();
+    let path_prefix = Regex::new(r"papers/|writing/|lean/").unwrap();
+    let directories = ["papers", "writing", "lean"].map(|kind| (kind, legacy_directories(project, kind)));
     let research = project.join("research");
     let mut tabs = scan_decks(project, &research);
     let modern: BTreeSet<_> = tabs.iter().map(|t| t.id.clone()).collect();
@@ -210,12 +264,15 @@ pub fn scan(project: &Path, pdfs: &[String]) -> Vec<TabView> {
                 continue;
             }
             let text = std::fs::read_to_string(p).unwrap_or_default();
-            for path in paper_re.find_iter(&text) {
-                *paper_paths.entry(PathBuf::from(path.as_str())).or_default() += 1;
-            }
-            for c in lean_re.captures_iter(&text) {
-                if project.join("lean").join(&c[1]).is_dir() {
-                    lean.insert(c[1].to_string());
+            for prefix in path_prefix.find_iter(&text) {
+                let category = prefix.as_str().trim_end_matches('/');
+                let (_, names) = directories.iter().find(|(kind, _)| *kind == category).unwrap();
+                if let Some(name) = legacy_directory(&text[prefix.end()..], names) {
+                    if category == "lean" {
+                        lean.insert(name.to_owned());
+                    } else {
+                        *paper_paths.entry(Path::new(category).join(name)).or_default() += 1;
+                    }
                 }
             }
             if p.file_name().is_some_and(|n| n != "plan.md") {

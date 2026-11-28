@@ -65,10 +65,20 @@ fn theorems(number_within: &str) -> String {
 }
 
 fn input(path: &Path) -> String {
-    format!(
-        "\\input{{../{}}}\n",
-        path.to_string_lossy().replace('\\', "/")
-    )
+    let mut tex = String::from("\\input{../");
+    for ch in path.to_string_lossy().chars() {
+        if ch == std::path::MAIN_SEPARATOR {
+            tex.push('/');
+        } else if ch.is_ascii_control() || matches!(ch, ' ' | '\\' | '{' | '}' | '#' | '$' | '%' | '&' | '~' | '^') {
+            // Construct literal filename characters after tokenization so that
+            // TeX's comment and grouping characters cannot change the command.
+            write!(tex, "\\csname char_generate:nn\\endcsname{{{}}}{{12}}", ch as u32).unwrap();
+        } else {
+            tex.push(ch);
+        }
+    }
+    tex.push_str("}\n");
+    tex
 }
 
 fn card_input(card: &Card, stem: &str) -> Option<String> {
@@ -471,6 +481,11 @@ fn latexmk_command(cwd: &Path, source: &Path, mode: &LatexMode<'_>, extra: &[Str
                 .arg("-outdir=build");
         }
         LatexMode::Source(engine, out) => {
+            if out.is_relative() {
+                // Keep latexmk from substituting the absolute output path
+                // back into its shell command.
+                command.args(["-e", "$normalize_names = 0;"]);
+            }
             let mut outdir = OsString::from("-outdir=");
             outdir.push(out);
             command
@@ -487,15 +502,35 @@ fn latexmk_command(cwd: &Path, source: &Path, mode: &LatexMode<'_>, extra: &[Str
     command
 }
 
+pub(crate) fn latexmk_accepts_root_name(name: &str) -> bool {
+    // latexmk rejects some characters, strips quotes, and substitutes
+    // the filename inside double quotes in its commands to the shell.
+    !name.starts_with('&')
+        && !name.contains(['$', '%', '\\', '~', '"', '`'])
+        && !name.chars().any(char::is_control)
+}
+
 fn source_command(root: &Path, out: &Path, engine: Engine, extra: &[String]) -> Result<Command> {
     let cwd = root.parent().context("TeX root のディレクトリがない")?;
     let name = root.file_name().context("TeX root のファイル名がない")?;
-    // latexmk checks the source argument for TeX filename restrictions.
+    ensure!(
+        name.to_str().is_some_and(latexmk_accepts_root_name),
+        crate::l10n::cli_format("lab-latexmk-filename", &[("name", format!("{name:?}"))])
+    );
+    // Keep the normal absolute output path for tools that need TEXMFOUTPUT.
+    // Use a relative path when latexmk's double quotes would allow expansion.
+    let relative;
+    let output = if out.to_string_lossy().contains(['$', '"', '\\', '`', '\n', '\r']) {
+        relative = fuzukue_cards::workspace_paths::relative(cwd, out)?;
+        &relative
+    } else {
+        out
+    };
     let source = Path::new(".").join(name);
     Ok(latexmk_command(
         cwd,
         &source,
-        &LatexMode::Source(engine, out),
+        &LatexMode::Source(engine, output),
         extra,
     ))
 }
@@ -1162,4 +1197,25 @@ mod tests {
         assert_eq!(rollback["structuredContent"]["engine"], "uplatex-dvipdfmx");
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tolab_tex_input_renders_literal_unicode_path() -> Result<()> {
+    if !crate::test_support::tex::ready("uplatex", &["latexmk", "dvipdfmx"])? {
+        return Ok(());
+    }
+    let root = crate::test_support::TestDir::new();
+    let deck = "papers/節 $シェル";
+    let name = "節  (A) #%{/本文.tex";
+    root.write(&format!("{deck}/{name}"), "Synthetic input.\n");
+    root.write(&format!("{deck}/deck.toml"), "kind = 'paper'\n[build]\ntex_root = 'run/main.tex'\n");
+    root.write(&format!("{deck}/run/main.tex"), &format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n{}\\end{{document}}\n",
+        input(Path::new(name))
+    ));
+    let result = build(root.path(), deck).await?;
+    assert!(result.ok, "{}", result.log);
+    assert!(root.path().join(result.pdf).is_file());
+    Ok(())
 }

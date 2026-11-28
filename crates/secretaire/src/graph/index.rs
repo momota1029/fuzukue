@@ -440,7 +440,20 @@ impl Index {
         match self.aliases.get(deck).map(Vec::as_slice) {
             Some([key]) => Ok(key),
             Some(keys) => bail!("デッキ {deck} は曖昧: {}", keys.join(", ")),
-            None => bail!("デッキ {deck} が見つからない"),
+            None => {
+                use unicode_normalization::UnicodeNormalization;
+
+                let normalized: String = deck.nfc().collect();
+                let mut keys = self.decks.keys().filter(|key| {
+                    key.nfc().eq(normalized.chars())
+                        || key.rsplit('/').next().is_some_and(|slug| slug.nfc().eq(normalized.chars()))
+                });
+                match (keys.next(), keys.next()) {
+                    (Some(key), None) => Ok(key),
+                    (Some(_), Some(_)) => bail!(crate::l10n::cli_format("lab-ambiguous-deck", &[("deck", deck.to_string())])),
+                    _ => bail!(crate::l10n::cli_format("lab-deck-not-found", &[("deck", deck.to_string())])),
+                }
+            }
         }
     }
 

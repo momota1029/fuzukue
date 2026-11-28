@@ -745,6 +745,18 @@ fn range(value: &str, last: usize) -> Result<(usize, usize)> {
     Ok((first, end))
 }
 
+fn unique_reference_name<'a, T>(entries: &'a BTreeMap<String, T>, name: &str) -> Option<(&'a str, &'a T)> {
+    use unicode_normalization::UnicodeNormalization;
+
+    if let Some((key, value)) = entries.get_key_value(name) {
+        return Some((key, value));
+    }
+    let normalized: String = name.nfc().collect();
+    let mut matches = entries.iter().filter(|(key, _)| key.nfc().eq(normalized.chars()));
+    let (key, value) = matches.next()?;
+    matches.next().is_none().then_some((key, value))
+}
+
 pub(crate) fn read(
     project: &Path,
     key: &str,
@@ -753,29 +765,32 @@ pub(crate) fn read(
 ) -> Result<Value> {
     ensure!(entry_key(key), "資料のキーが不正: {key}");
     let root = required_root(project)?;
-    let dir = directory(&root, key, false)?.with_context(|| format!("資料 {key} がない"))?;
+    let registry = entries(&root)?;
+    let (key, dir) = unique_reference_name(&registry, key).with_context(|| crate::l10n::cli_format("lab-reference-not-found", &[("key", key.to_string())]))?;
     let default_file;
     let file = if let Some(file) = file {
         file
     } else {
-        default_file = files(&dir)?
+        default_file = files(dir)?
             .into_iter()
             .filter(|file| indexable(file))
             .min_by_key(|file| (extension(file) != "pdf", file == "reference.md"))
             .context("読める資料ファイルがない")?;
         &default_file
     };
-    let source = checked_file(&dir, file)?;
+    ensure!(relative(file), crate::l10n::cli_format("lab-reference-path", &[("file", file.to_string())]));
     ensure!(indexable(file), "コーパスの対象外: {file}");
     let corpus = directory(&root, ".corpus", false)?
         .context("コーパスがない。refresh_references を実行する")?;
     let data = manifest(&corpus)?;
-    let cached = data
-        .entries
-        .get(key)
-        .and_then(|files| files.get(file))
-        .filter(|cached| stamp(&source).is_ok_and(|stamp| stamp == cached.stamp))
-        .with_context(|| format!("{key}/{file} は未抽出。refresh_references を実行する"))?;
+    let (file, cached) = data.entries.get(key)
+        .and_then(|files| unique_reference_name(files, file))
+        .with_context(|| crate::l10n::cli_format("lab-reference-extract", &[("key", key.to_string()), ("file", file.to_string())]))?;
+    let source = checked_file(dir, file)?;
+    ensure!(
+        stamp(&source).is_ok_and(|stamp| stamp == cached.stamp),
+        crate::l10n::cli_format("lab-reference-extract", &[("key", key.to_string()), ("file", file.to_string())])
+    );
     let out = cache_dir(&corpus, key, cached.id)?.context("抽出ファイルがない")?;
     let last = cached.lines.unwrap_or(cached.parts);
     let (first, end) = pages

@@ -4277,7 +4277,10 @@ impl Store {
             .threads
             .get_mut(id)
             .context("create_research はスレッドから呼ぶ")?;
-        ensure!(slug(&args.slug), "研究の slug が不正");
+        use unicode_normalization::UnicodeNormalization;
+
+        let deck_name: String = args.slug.nfc().collect();
+        ensure!(crate::workspace::portable_deck_name(&deck_name), crate::l10n::cli_text("lab-invalid-research-slug"));
         ensure!(!args.title.trim().is_empty(), "研究の題を指定する");
         ensure!(!args.cards.is_empty(), "下書きのカードを指定する");
         let mut ids = HashSet::new();
@@ -4289,9 +4292,9 @@ impl Store {
             "threads/{}",
             thread.path.file_name().unwrap().to_string_lossy()
         );
-        let deck_path = format!("research/{}", args.slug);
+        let deck_path = format!("research/{deck_name}");
         let research = project_dir(&self.project, "research")?;
-        let destination = research.join(&args.slug);
+        let destination = research.join(&deck_name);
         ensure!(!destination.exists(), "{deck_path} は既にある");
         let stage = tempfile::Builder::new()
             .prefix(".fuzukue-research-")
@@ -4323,7 +4326,13 @@ impl Store {
                 ),
             )?;
         }
-        std::fs::rename(stage.path(), &destination)?;
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            stage.path(),
+            rustix::fs::CWD,
+            &destination,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
         let old = thread.front.clone();
         if !thread.front.attached.contains(&deck_path) {
             thread.front.attached.push(deck_path.clone());

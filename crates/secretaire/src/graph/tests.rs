@@ -442,3 +442,18 @@ fn symbols_update_changed_files_and_group_copies() {
     graph.invalidate_paths(&[project.path().join("review/cards/a.md")]);
     assert!(run(Tool::Definition, json!({"name":"a term"}))["definitions"][0]["alternates"].is_null());
 }
+
+#[test]
+fn tolab_unicode_deck_resolves_qualified_and_normalized_graph_keys() {
+    let project = TestDir::new();
+    let state = TestDir::new();
+    let deck = "papers/カ\u{3099}イド 原稿（案）!";
+    project.write("fuzukue.toml", "title = 'Graph fixture'");
+    project.write(&format!("{deck}/deck.toml"), "kind = 'paper'\ntitle = 'ガイド 原稿'");
+    project.write(&format!("{deck}/cards/lemma/card.md"), "---\nid: lemma\nkind: lemma\n---\nFixture.");
+    let graph = Graph::open(project.path(), state.path());
+    for requested in [deck, "papers/ガイド 原稿（案）!"] {
+        let result = call(&graph, Tool::Neighbors, json!({"card": format!("{requested}#lemma")}));
+        assert!(result.to_string().contains("lemma"), "{result}");
+    }
+}

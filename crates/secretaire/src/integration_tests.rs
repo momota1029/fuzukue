@@ -1199,8 +1199,8 @@ async fn create_research_mcp_attaches_a_thread_with_drafts_and_provenance() -> R
     assert_eq!(invalid["isError"], true);
     let outside = mcp_request_for(&app, "tab-project", "tools/call", request("outside")).await;
     assert_eq!(outside["isError"], true);
-    let result = mcp_request_for(&app, &id, "tools/call", request("product-metrics")).await;
-    let deck = "research/product-metrics";
+    let result = mcp_request_for(&app, &id, "tools/call", request("積距離 研究（案）")).await;
+    let deck = "research/積距離 研究（案）";
     assert_eq!(mcp_data(&result)["deck"], deck);
     let graph = fuzukue_cards::Graph::open(&project.path().join(deck))?;
     let config = fuzukue_cards::DeckConfig::read(&project.path().join(deck))?;
@@ -1209,7 +1209,7 @@ async fn create_research_mcp_attaches_a_thread_with_drafts_and_provenance() -> R
     assert_eq!(config.meta.summary, "距離と集中の関係");
     let path = app.hub.thread_path(&id)?;
     let from = format!("threads/{}", path.file_name().unwrap().to_string_lossy());
-    assert!(fs::read_to_string(path)?.contains("attached:\n- papers/prior\n- research/product-metrics"));
+    assert!(fs::read_to_string(path)?.contains("attached:\n- papers/prior\n- research/積距離 研究（案）"));
     for (card, kind) in [("q-metric", "question"), ("p-metric", "plan")] {
         let draft = &graph.cards[card];
         assert_eq!(draft.kind, kind);
@@ -1220,7 +1220,7 @@ async fn create_research_mcp_attaches_a_thread_with_drafts_and_provenance() -> R
     }
     let tabs = workspace::scan(project.path(), &[]);
     assert!(tabs.iter().any(|tab| tab.deck.as_deref() == Some(deck)));
-    let duplicate = mcp_request_for(&app, &id, "tools/call", request("product-metrics")).await;
+    let duplicate = mcp_request_for(&app, &id, "tools/call", request("積距離 研究（案）")).await;
     assert_eq!(duplicate["isError"], true);
     let hub = Hub::new();
     hub.load_threads(project.path(), &project.path().join("unused-state"));

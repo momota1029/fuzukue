@@ -356,3 +356,25 @@ fn layers_reviewers_style_lint_policy_and_skills() -> Result<()> {
     assert!(!project.path().join("fuzukue.lock").exists());
     Ok(())
 }
+
+#[test]
+fn bundled_lab_skill_reaches_rules_and_agents_without_project_writes() -> Result<()> {
+    let project = TestDir::new();
+    let rules = super::resolve(project.path())?;
+    let skills = rules.skills(project.path())?;
+    let staged = TestDir::new();
+    skills.copy_to(staged.path())?;
+    assert!(staged.path().join("lab-layout/SKILL.md").is_file());
+    let command = std::fs::read_to_string(staged.path().join("lab-layout/command.md"))?;
+    let executable = std::env::current_exe()?;
+    let words = shlex::split(command.lines().nth(2).unwrap()).unwrap();
+    assert_eq!(words, [executable.to_str().unwrap(), "tolab"]);
+    assert!(staged.path().join("lab-layout/book-harness.md").is_file());
+    assert!(staged.path().join("lab-layout/reading-proof-review.md").is_file());
+    let policy = rules.policy(project.path())?;
+    assert!(policy.contains("dry-run") && policy.contains("lab-layout"));
+    let agents = crate::agents::load(project.path(), &rules)?;
+    assert!(agents.contains_key("lab-layout"));
+    assert_eq!(std::fs::read_dir(project.path())?.count(), 0);
+    Ok(())
+}
