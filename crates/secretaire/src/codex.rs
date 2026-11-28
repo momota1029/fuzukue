@@ -32,7 +32,7 @@ struct ThreadInfo {
     session: String,
     parent_tool_use: Option<String>,
     read_only: bool,
-    worker_execution: Option<crate::worker_execution::Policy>,
+    worker_mode: Option<PermissionMode>,
     worker_external_approval: bool,
     worker_external_message: Arc<std::sync::atomic::AtomicBool>,
     /// Paths of a worker's applied patches, including move destinations, which
@@ -60,6 +60,13 @@ struct ThreadInfo {
     background_commands: crate::background_commands::Codex,
 }
 
+impl ThreadInfo {
+    fn plan_only(&self) -> bool {
+        self.worker_mode == Some(PermissionMode::Plan)
+            || self.partner.as_ref().is_some_and(|options| options.mode() == PermissionMode::Plan)
+    }
+}
+
 struct Compaction {
     complete: oneshot::Sender<Result<crate::commands::ContextCounts>>,
     cancel: Arc<crate::cancellation::Cancellation>,
@@ -84,35 +91,53 @@ impl PartnerOptions {
     }
 
     fn policy(&self) -> &'static str {
-        match self.mode() {
-            PermissionMode::Default => "untrusted",
-            PermissionMode::Plan => "never",
-            _ => "on-request",
-        }
+        approval_policy(self.mode())
     }
 
     fn sandbox(&self) -> &'static str {
         match self.mode() {
             PermissionMode::Default | PermissionMode::Plan => "read-only",
+            PermissionMode::AllowAll => "danger-full-access",
             _ => "workspace-write",
         }
     }
 
-    fn turn_params(&self, project: &Path, restricted: bool) -> Value {
+    fn turn_params(&self, project: &Path, restricted: bool, current_model: Option<&str>) -> Value {
         let sandbox = if restricted || self.sandbox() == "read-only" {
             json!({"type": "readOnly", "networkAccess": false})
+        } else if self.mode() == PermissionMode::AllowAll {
+            json!({"type": "dangerFullAccess"})
         } else {
             json!({"type": "workspaceWrite", "writableRoots": [project], "networkAccess": false})
         };
-        json!({
+        let mut params = json!({
             "model": self.settings.model,
             "effort": self.settings.effort,
             "approvalPolicy": if restricted && self.mode() != PermissionMode::Plan { "untrusted" } else { self.policy() },
             "approvalsReviewer": "user",
             "sandboxPolicy": sandbox,
             "summary": "auto",
-        })
+        });
+        if let Some(model) = self.settings.model.as_deref().or(current_model) {
+            params["collaborationMode"] = collaboration(self.mode(), model, self.settings.effort.as_deref());
+        }
+        params
     }
+}
+
+fn approval_policy(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default | PermissionMode::AllowAll => "untrusted",
+        PermissionMode::Plan => "never",
+        _ => "on-request",
+    }
+}
+
+fn collaboration(mode: PermissionMode, model: &str, effort: Option<&str>) -> Value {
+    json!({
+        "mode": if mode == PermissionMode::Plan { "plan" } else { "default" },
+        "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
+    })
 }
 
 fn model_entry(entry: &Value) -> Option<CodexModel> {
@@ -549,8 +574,16 @@ impl Codex {
                 && thread.partner.as_ref().is_some_and(|options| {
                     options.mcp_key == key && options.sandbox() != "read-only"
                         && !self.hub.external_approval_input(session)
-                        && !(options.mail_enabled && self.hub.desk_automatic(session, options.mode()).unwrap_or(true))
+                        && !(options.mail_enabled && !options.mode().host_access()
+                            && self.hub.desk_automatic(session, options.mode()).unwrap_or(true))
                 })
+        })
+    }
+
+    pub(crate) fn plan_only(&self, session: &str, key: &str) -> bool {
+        self.threads.lock().unwrap().values().any(|thread| {
+            thread.session == session && thread.waiter.is_some() && thread.plan_only()
+                && thread.partner.as_ref().is_some_and(|options| options.mcp_key == key)
         })
     }
 
@@ -562,7 +595,8 @@ impl Codex {
             thread.session == session && thread.partner.as_ref().is_some_and(|p| p.mcp_key == key)
         }).context("Codex の MCP セッションが見つからない")?;
         anyhow::ensure!(thread.waiter.is_some(), "MCP の道具は実行中の Codex ターンで利用する");
-        let mode = thread.partner.as_ref().unwrap().mode();
+        let options = thread.partner.as_ref().unwrap();
+        let mode = options.mode();
         anyhow::ensure!(!writes || mode != PermissionMode::Plan,
             "計画モードではプロジェクトを変更するツールを利用できない");
         let confirm = always_confirm || writes && mode == PermissionMode::Default;
@@ -577,11 +611,12 @@ impl Codex {
     }
 
     /// 新しい作業スレッドを指定されたファイルシステム範囲で開始する。
-    pub async fn start_thread(&self, session: &str, parent_tool_use: Option<String>, launch: &crate::delegate::WorkerLaunch, preferences: &str) -> Result<String> {
+    pub async fn start_thread(&self, session: &str, parent_tool_use: Option<String>, launch: &crate::delegate::WorkerLaunch, preferences: &str, mode: PermissionMode) -> Result<String> {
         anyhow::ensure!(launch.scope.is_some(), "worker filesystem scope is missing");
         // A legacy worker can start before its parent tool event arrives.
         let parent_tool_use = Some(parent_tool_use.unwrap_or_else(|| format!("codex-run:{}", crate::mail::session_key())));
-        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, None, None, Some(launch), preferences).await
+        let settings = ChatSettings { permission_mode: mode, ..Default::default() };
+        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, Some(settings), None, Some(launch), preferences).await
     }
 
     pub async fn run_worker(
@@ -772,7 +807,7 @@ impl Codex {
         if parent_tool_use.is_some() {
             instructions.push_str(&crate::rules::worker_voice());
         }
-        let (sandbox, approval_policy) = if read_only {
+        let (sandbox, initial_approval_policy) = if read_only {
             instructions.push_str(harness_text!("\n\nReview is read-only. Do not change the project or comment drafts, write to external services (including via MCP), or delegate edits.", "\n\n査読は読み取り専用。プロジェクトやコメントの下書きを変更しない。MCP を含む外部サービスへの書き込みや、変更作業の委任も行わない。"));
             ("read-only", "never")
         } else {
@@ -781,7 +816,7 @@ impl Codex {
         let mut params = json!({
             "cwd": project,
             "sandbox": sandbox,
-            "approvalPolicy": approval_policy,
+            "approvalPolicy": initial_approval_policy,
             "developerInstructions": instructions,
         });
         if !preferences.is_empty() {
@@ -797,9 +832,9 @@ impl Codex {
         }
         if let Some(worker) = &worker {
             let mode = worker.permission_mode;
-            if !read_only && mode == PermissionMode::Default {
+            if !read_only && matches!(mode, PermissionMode::Default | PermissionMode::Plan) {
                 params["sandbox"] = json!("read-only");
-                params["approvalPolicy"] = json!("untrusted");
+                params["approvalPolicy"] = json!(approval_policy(mode));
             }
             params["ephemeral"] = json!(true);
             params["model"] = json!(worker.model);
@@ -810,15 +845,10 @@ impl Codex {
         }
         let scope = launch.and_then(|launch| launch.scope.as_ref());
         let execution = launch.and_then(|launch| launch.execution);
-        if let Some(policy) = execution {
-            use crate::worker_execution::Approval;
-            // bubblewrap, when selected, already constrains the app-server and its subprocesses.
+        if execution.is_some() {
+            // Only the explicit host-access level reaches this path.
             params["sandbox"] = json!("danger-full-access");
-            // Hands-off work asks the server, which answers unless a person is needed.
-            params["approvalPolicy"] = json!(match policy.approval {
-                Approval::Never if !policy.full => "never",
-                _ => "untrusted",
-            });
+            params["approvalPolicy"] = json!("untrusted");
             params["config"]["features"] = json!({
                 "hooks": false, "plugins": false, "multi_agent": false, "multi_agent_v2": false,
                 "skill_mcp_dependency_install": false,
@@ -862,7 +892,7 @@ impl Codex {
             params.as_object_mut().unwrap().remove("sandbox");
             params["permissions"] = json!(WORKER_PERMISSIONS);
             params["runtimeWorkspaceRoots"] = json!([scope.cwd]);
-            params["approvalPolicy"] = json!("never");
+            params["approvalPolicy"] = json!(if read_only { "never" } else { approval_policy(mode.unwrap_or_default()) });
             params["config"]["default_permissions"] = json!(WORKER_PERMISSIONS);
             params["config"]["permissions"] = json!({
                 (WORKER_PERMISSIONS): {
@@ -898,6 +928,7 @@ impl Codex {
                 }
             });
         }
+        let requested_approval = params["approvalPolicy"].clone();
         let r = if let Some(id) = saved.filter(|_| scope.is_some()) {
             anyhow::ensure!(!self.threads.lock().unwrap().contains_key(id), "Codex thread is already attached in fuzukue");
             params["threadId"] = json!(id);
@@ -923,16 +954,15 @@ impl Codex {
         };
         drop(skill_roots);
         if scope.is_some() && execution.is_none() && (r["activePermissionProfile"]["id"] != WORKER_PERMISSIONS
-            || r["approvalPolicy"] != "never")
+            || r["approvalPolicy"] != requested_approval)
         {
             if let Some(thread) = r["thread"]["id"].as_str() {
                 self.close_worker(thread).await;
             }
             bail!("Codex did not activate the worker filesystem permissions profile");
         }
-        if let Some(policy) = execution {
-            let expected = if policy.approval == crate::worker_execution::Approval::Never && !policy.full { "never" } else { "untrusted" };
-            if r["sandbox"]["type"] != "dangerFullAccess" || r["approvalPolicy"] != expected {
+        if execution.is_some() {
+            if r["sandbox"]["type"] != "dangerFullAccess" || r["approvalPolicy"] != requested_approval {
                 if let Some(thread) = r["thread"]["id"].as_str() {
                     self.close_worker(thread).await;
                 }
@@ -941,7 +971,7 @@ impl Codex {
         }
         let id = self.register_thread(&r, session, parent_tool_use, read_only, None)?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&id) {
-            thread.worker_execution = execution;
+            thread.worker_mode = worker.filter(|_| !read_only).map(|settings| settings.permission_mode);
         }
         Ok(id)
     }
@@ -967,7 +997,7 @@ impl Codex {
                 session: session.into(),
                 parent_tool_use,
                 read_only,
-                worker_execution: None,
+                worker_mode: None,
                 worker_external_approval: false,
                 worker_external_message: Default::default(),
                 worker_edits: Default::default(),
@@ -1056,6 +1086,9 @@ impl Codex {
             if t.waiter.is_some() || t.compaction.is_some() {
                 bail!("codex thread {thread_id} is already running a turn");
             }
+            let chosen_model = t.partner.as_ref().and_then(|options| options.settings.model.as_deref())
+                .or(t.observed.model.as_deref());
+            anyhow::ensure!(!t.plan_only() || chosen_model.is_some(), "Codex app-server did not identify a model for Plan mode");
             before_submit()?;
             let previous = t.desk_preference_hash.take();
             let guidance = preferences.map(|preferences| {
@@ -1082,8 +1115,13 @@ impl Codex {
                     self.session_stats.update(&self.hub, &t.session, "codex", |s| stats.apply_metadata(s));
                 }
                 let restricted = matches!(kind, TurnKind::ExternalInput) || self.hub.external_approval_input(&t.session)
-                    || options.mail_enabled && self.hub.desk_automatic(&t.session, options.mode()).unwrap_or(false);
-                options.turn_params(&self.project_dir, restricted)
+                    || options.mail_enabled && !options.mode().host_access()
+                         && self.hub.desk_automatic(&t.session, options.mode()).unwrap_or(false);
+                options.turn_params(&self.project_dir, restricted, t.observed.model.as_deref())
+            }).or_else(|| {
+                let mode = t.worker_mode.filter(|mode| *mode == PermissionMode::Plan)?;
+                let model = t.observed.model.as_deref()?;
+                Some(json!({"collaborationMode": collaboration(mode, model, t.observed.effort.as_deref())}))
             });
             (overrides, guidance)
         };
@@ -1412,12 +1450,28 @@ impl Codex {
             self.request_user_input(id, thread_id, p).await;
             return;
         }
+        let plan = self.threads.lock().unwrap().get(thread_id).is_some_and(ThreadInfo::plan_only);
+        if plan {
+            let permissions = (method == "item/permissions/requestApproval").then(|| p["permissions"].clone());
+            let result = approval_result(permissions, "decline");
+            let _ = self.write(json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
+            return;
+        }
         let thread = self.thread_context(thread_id);
         if matches!(thread, Some((_, _, true))) {
             tracing::debug!(thread_id, method, params = %p, "Codex reviewer request");
         }
+        let allow_all = self.threads.lock().unwrap().get(thread_id).is_some_and(|thread| {
+            if let Some(partner) = &thread.partner {
+                thread.trusted_approval_turn && partner.mode().host_access()
+                    && !self.hub.external_approval_input(&thread.session)
+            } else {
+                thread.worker_mode.is_some_and(PermissionMode::host_access) && !thread.worker_external_approval
+                    && !thread.worker_external_message.load(Ordering::Acquire)
+            }
+        });
         let guard_input = self.guard_input(thread_id, method, p);
-        if method == "item/fileChange/requestApproval"
+        if !allow_all && method == "item/fileChange/requestApproval"
             && matches!(&thread, Some((_, Actor::Codex { parent_tool_use: Some(_), .. }, _)))
         {
             let cwd = guard_input["cwd"].as_str().map(Path::new).unwrap_or(&self.project_dir);
@@ -1432,7 +1486,7 @@ impl Codex {
             }
         }
         let mut reason = p["reason"].as_str().map(|reason| format!(" · {reason}")).unwrap_or_default();
-        let guarded = self.hub.guarded(method, &guard_input);
+        let guarded = self.hub.guarded_for_mode(method, &guard_input, allow_all);
         if method == "item/commandExecution/requestApproval" && guarded.is_some_and(|reason| reason.may_push()) {
             if let Some(state) = self.hub.state_dir() {
                 reason.push_str(&crate::privacy_findings::push_note(&self.project_dir, &state).await);
@@ -1465,10 +1519,9 @@ impl Codex {
         }
         let mut full = None;
         if let (Some(_), Some((session, Actor::Codex { parent_tool_use: Some(job), .. }, false))) = (&summary, &thread) {
-            let (execution, external) = self.threads.lock().unwrap().get(thread_id)
-                .map(|thread| (thread.worker_execution, thread.worker_external_approval
-                    || thread.worker_external_message.load(Ordering::Acquire)))
-                .unwrap_or_default();
+            let external = self.threads.lock().unwrap().get(thread_id)
+                .is_some_and(|thread| thread.worker_external_approval
+                    || thread.worker_external_message.load(Ordering::Acquire));
             let request = format!("{thread_id}:{id}");
             let mut registration = crate::full_approval::worker_registration(session, job, "codex", method, &request, p);
             registration.tool_item = p["itemId"].as_str().map(str::to_owned);
@@ -1481,7 +1534,6 @@ impl Codex {
             let accept = match decision {
                 Ok(Granted) => Some(true),
                 Ok(AlreadyConsumed) => return,
-                Ok(Human) if !external && execution.is_some_and(|policy| !policy.full && policy.approval != crate::worker_execution::Approval::Ask) => Some(true),
                 Ok(Human) => None,
                 Err(error) => {
                     tracing::warn!(%error, %job, "Codex worker approval not granted");
@@ -1660,7 +1712,7 @@ impl Codex {
                 self.hub.guarded(tool, &self.guard_input(thread_id, tool, item)).is_some()
             });
             let full = self.threads.lock().unwrap().get(thread_id)
-                .is_some_and(|thread| thread.worker_execution.is_some_and(|policy| policy.full));
+                .is_some_and(|thread| thread.worker_mode.is_some_and(PermissionMode::host_access));
             // An operation that needs a person is recorded by that decision alone.
             if full && !guarded {
                 if let (Some(tool), Actor::Codex { parent_tool_use: Some(job), .. }) = (native, &actor) {
@@ -1681,6 +1733,8 @@ impl Codex {
         }
         let delegated = matches!(&actor, Actor::Codex { parent_tool_use: Some(job), .. }
             if job.starts_with(fuzukue_proto::DELEGATE_JOB));
+        let plan = matches!(method, "item/plan/delta" | "item/completed")
+            && self.threads.lock().unwrap().get(thread_id).is_some_and(ThreadInfo::plan_only);
         if !read_only && !delegated
             && matches!(method, "item/started" | "item/completed" | "turn/completed" | "thread/reverted")
         {
@@ -1755,7 +1809,7 @@ impl Codex {
                 });
             }
             "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/plan/delta"
-                if !read_only && (method != "item/plan/delta" || delegated) => {
+                if !read_only && (method != "item/plan/delta" || delegated || plan) => {
                 let item = p["itemId"].as_str().unwrap_or("");
                 let summary = method == "item/reasoning/summaryTextDelta";
                 let item = if summary {
@@ -1828,11 +1882,25 @@ impl Codex {
                 }
             }
             "item/completed" if !read_only => match item["type"].as_str() {
-                Some("plan") if delegated => {
+                Some("plan") if delegated || plan => {
                     let item_id = format!("plan:{item_id}");
-                    let streamed = self.threads.lock().unwrap().get(thread_id)
-                        .is_some_and(|t| t.streamed.contains(&item_id));
-                    if let Some(text) = item["text"].as_str().filter(|text| !streamed && !text.is_empty()) {
+                    let Some(text) = item["text"].as_str().filter(|text| !text.is_empty()) else { return };
+                    let streamed = {
+                        let mut threads = self.threads.lock().unwrap();
+                        let Some(t) = threads.get_mut(thread_id) else { return };
+                        if plan && t.last_answer.is_empty() {
+                            t.last_answer = text.into();
+                        }
+                        let streamed = t.streamed.contains(&item_id);
+                        if let Some(reply) = &mut t.relay_reply {
+                            if !streamed {
+                                reply.push(item_id, text.into());
+                            }
+                            return;
+                        }
+                        streamed
+                    };
+                    if !streamed {
                         self.hub.publish(ServerEvent::TextDelta { session, item: item_id, actor, text: text.into() });
                     }
                 }
@@ -2002,7 +2070,125 @@ mod tests {
             execution: None, scope: Some(scope), instructions: String::new(),
             mcp_url: None, key: String::new(), tools: Vec::new(),
         };
-        codex.start_thread("owner", Some(parent.into()), &launch, "").await
+        codex.start_thread("owner", Some(parent.into()), &launch, "", PermissionMode::AcceptEdits).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn allow_all_approval_matrix_codex() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let state = project.path().join("state");
+        let hub = Arc::new(Hub::with_timeline(&state));
+        hub.init_approval_queue("fixture".into(), &state);
+        hub.load_threads(project.path(), &state);
+        let session = hub.edit_threads(|store| store.create(None))?;
+        let mode = PermissionMode::AllowAll;
+        hub.edit_threads(|store| store.set_partner_permission(&session, mode))?;
+        let fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
+            Arc::new(Usage::new(hub.clone())), Default::default()).await?;
+        let scope = crate::worker_scope::Scope::open(project.path(), project.path(), project.path())?;
+        let launch = crate::delegate::WorkerLaunch {
+            execution: crate::worker_execution::for_mode(mode), scope: Some(scope),
+            instructions: String::new(), mcp_url: None, key: String::new(), tools: Vec::new(),
+        };
+        let (desk, _) = codex.open_partner(&session, None, PartnerOptions {
+            settings: ChatSettings { permission_mode: mode, ..Default::default() },
+            context: String::new(), mcp_url: "http://127.0.0.1:1/mcp".into(), mcp_key: "key".into(),
+            agent_settings: Default::default(), mail_enabled: false,
+        }).await?;
+        let worker = codex.start_thread(&session, Some("delegate:matrix".into()), &launch, "", mode).await?;
+
+        for thread in [&desk, &worker] {
+            let mut events = hub.subscribe(u64::MAX).1;
+            let approve = async {
+                let cards = crate::integration_tests::allow_all_matrix_cards(&mut events).await?;
+                for id in cards {
+                    assert!(!codex.resolve(&id, "accept", true).await?);
+                    assert!(codex.resolve(&id, "decline", false).await?);
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (_, answer) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::try_join!(approve, codex.run_turn(thread, "allow-all approval matrix fixture"))
+            }).await??;
+            assert_eq!(answer, "Matrix complete.");
+        }
+        codex.close_worker(&worker).await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn permission_modes_reach_the_codex_backend() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let log = project.path().join("rpc.jsonl");
+        let hub = Arc::new(Hub::new());
+        let mut fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        fixture.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
+        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
+            Arc::new(Usage::new(hub)), Default::default()).await?;
+        let scope = crate::worker_scope::Scope::open(project.path(), project.path(), project.path())?;
+        for mode in PermissionMode::LEVELS {
+            let launch = crate::delegate::WorkerLaunch {
+                execution: crate::worker_execution::for_mode(mode), scope: Some(scope.clone()),
+                instructions: String::new(), mcp_url: None, key: String::new(), tools: Vec::new(),
+            };
+            let partner = PartnerOptions {
+                settings: ChatSettings { permission_mode: mode, ..Default::default() },
+                context: String::new(), mcp_url: "http://127.0.0.1:1/mcp".into(),
+                mcp_key: String::new(), agent_settings: Default::default(), mail_enabled: false,
+            };
+            let (desk, _) = codex.open_partner("owner", None, partner).await?;
+            let worker = codex.start_thread("owner", Some("delegate:matrix".into()), &launch, "", mode).await?;
+            for thread in [&desk, &worker] {
+                let answer = codex.run_turn(thread, "permission-mode matrix fixture").await?;
+                assert_eq!(answer, if mode == PermissionMode::Plan { "Draft plan" } else { "Ready" });
+            }
+            codex.close_worker(&worker).await;
+        }
+
+        let requests: Vec<Value> = std::fs::read_to_string(log)?.lines()
+            .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
+        let starts = requests.iter().filter(|request| request["method"] == "thread/start");
+        let turns = requests.iter().filter(|request| request["method"] == "turn/start");
+        assert_eq!(starts.clone().count(), 10);
+        assert_eq!(turns.clone().count(), 10);
+        for (mode, ((desk, worker), (desk_turn, worker_turn))) in PermissionMode::LEVELS.into_iter()
+            .zip(starts.clone().step_by(2).zip(starts.skip(1).step_by(2))
+                .zip(turns.clone().step_by(2).zip(turns.skip(1).step_by(2))))
+        {
+            let policy = approval_policy(mode);
+            assert_eq!(desk["params"]["approvalPolicy"], policy);
+            let worker_policy = if mode == PermissionMode::AllowAll { "untrusted" } else { policy };
+            assert_eq!(worker["params"]["approvalPolicy"], worker_policy);
+            assert_eq!(desk_turn["params"]["approvalsReviewer"], "user");
+            assert_eq!(desk_turn["params"]["approvalPolicy"], policy);
+            let desk_sandbox = match mode {
+                PermissionMode::Default | PermissionMode::Plan => "readOnly",
+                PermissionMode::AllowAll => "dangerFullAccess",
+                _ => "workspaceWrite",
+            };
+            assert_eq!(desk_turn["params"]["sandboxPolicy"]["type"], desk_sandbox);
+            if mode == PermissionMode::AllowAll {
+                assert_eq!(desk["params"]["sandbox"], "danger-full-access");
+                assert!(desk_turn["params"]["sandboxPolicy"].get("networkAccess").is_none());
+            } else {
+                assert_eq!(desk_turn["params"]["sandboxPolicy"]["networkAccess"], false);
+            }
+            assert_eq!(desk_turn["params"]["collaborationMode"]["mode"],
+                if mode == PermissionMode::Plan { "plan" } else { "default" });
+            if mode == PermissionMode::AllowAll {
+                assert_eq!(worker["params"]["sandbox"], "danger-full-access");
+            } else {
+                assert_eq!(worker["params"]["permissions"], WORKER_PERMISSIONS);
+                assert_eq!(worker["params"]["config"]["permissions"][WORKER_PERMISSIONS]["network"]["enabled"], false);
+            }
+            if mode == PermissionMode::Plan {
+                assert_eq!(worker_turn["params"]["collaborationMode"]["mode"], "plan");
+            }
+        }
+        Ok(())
     }
 
     #[cfg(unix)]

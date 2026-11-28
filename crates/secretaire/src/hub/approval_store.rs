@@ -182,12 +182,13 @@ impl Store {
             .filter(|mode| mode.settings.expires_at.is_none_or(|deadline| now < deadline))
     }
 
-    fn grant_pending(&mut self, now: i64, mode: &ActiveMode) -> Vec<ApprovalSummary> {
+    fn grant_pending(&mut self, now: i64, mode: &ActiveMode, eligible: impl Fn(&ApprovalOwner) -> bool) -> Vec<ApprovalSummary> {
         let mut changed = Vec::new();
         for index in 0..self.records.len() {
             let record = &self.records[index];
             let summary = &record.summary;
             if summary.state != ApprovalState::Pending || summary.expires_at <= now
+                || !eligible(&summary.owner)
                 || !eligible_for_full(&summary.owner, summary.unattended, &record.action.tool)
             {
                 continue;
@@ -282,6 +283,18 @@ impl Queue {
         serde_json::from_slice(&bytes).context("could not decode full approval settings")
     }
 
+    pub(super) fn sweep_restored_mode(&self, eligible: impl Fn(&ApprovalOwner) -> bool) -> Result<()> {
+        self.with_store(now, |store, at| {
+            let Some(mode) = store.active_mode(at).cloned() else { return Ok(()) };
+            let mut next = store.clone();
+            let changed = next.grant_pending(at, &mode, eligible);
+            if !changed.is_empty() {
+                self.commit(store, next, changed)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn set_full_mode(
         &self,
         change: FullApprovalChange,
@@ -289,16 +302,17 @@ impl Queue {
         legacy: Vec<(String, Registration)>,
         folders: Vec<FolderGrant>,
     ) -> Result<(Option<FullApprovalMode>, HashSet<String>)> {
-        self.set_full_mode_at(change, principal, now, legacy, folders)
+        self.set_full_mode_at(change, principal, now, legacy, folders, |_| true)
     }
 
-    fn set_full_mode_at(
+    pub(super) fn set_full_mode_at(
         &self,
         change: FullApprovalChange,
         principal: &str,
         clock: impl FnOnce() -> i64,
         legacy: Vec<(String, Registration)>,
         folders: Vec<FolderGrant>,
+        eligible: impl Fn(&ApprovalOwner) -> bool,
     ) -> Result<(Option<FullApprovalMode>, HashSet<String>)> {
         self.with_store(clock, |store, at| {
             let active = match change {
@@ -325,7 +339,7 @@ impl Queue {
             let mut changed = Vec::new();
             let mut granted = HashSet::new();
             if let Some(mode) = &active {
-                changed = next.grant_pending(at, mode);
+                changed = next.grant_pending(at, mode, eligible);
                 for (id, mut registration) in legacy {
                     if next.records.iter().any(|previous| {
                         previous.same_operation(&registration.owner, &registration.action) && previous.was_granted()
@@ -456,13 +470,6 @@ impl Queue {
             let mut loaded = self.load()?;
             if loaded.full_mode.is_none() {
                 loaded.full_mode = self.load_full_mode()?.map(|mode| ModeState { active: Some(mode) });
-            }
-            if let Some(mode) = loaded.active_mode(now).cloned() {
-                let mut next = loaded.clone();
-                let changed = next.grant_pending(now, &mode);
-                if !changed.is_empty() {
-                    self.commit(&mut loaded, next, changed)?;
-                }
             }
             *store = Some(loaded);
         }

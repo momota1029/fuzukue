@@ -424,7 +424,7 @@ async fn adopts_same_codex_thread_and_reports_missing_rollout_without_starting_a
             .find(|r| r["method"] == "thread/resume" && r["params"]["threadId"] == id)
             .unwrap();
         assert_eq!(request["params"]["cwd"], worktree.to_str().unwrap());
-        assert_eq!(request["params"]["approvalPolicy"], "never");
+        assert_eq!(request["params"]["approvalPolicy"], "on-request");
     }
     assert!(requests
         .iter()

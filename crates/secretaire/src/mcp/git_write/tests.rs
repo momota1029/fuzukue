@@ -48,6 +48,7 @@ async fn run_commit(
             message: message.into(),
             paths: paths.iter().map(|path| (*path).into()).collect(),
         },
+        false,
     )
     .await
 }

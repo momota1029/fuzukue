@@ -31,7 +31,11 @@ const RECOVERY: &str = "delegate-recovery";
 pub(super) const AUDIT_LIMIT: IntegerRange = IntegerRange::new(1, 100);
 pub(super) static COMMIT: Mutex<()> = Mutex::new(());
 
-pub(crate) const GUIDANCE: &str = "\n\nUse fuzukue fs_write, fs_edit, or fs_apply_patch for worktree edits, including large files: fs_edit and fs_apply_patch change files up to 4 MiB, and fs_write with append=true adds to the end. Missing parent directories are created, so mkdir is unnecessary. Avoid shell redirection, heredocs, sed -i, and Python or other scripts for writing files. Use a worktree-relative path or an absolute path inside your job scratch. Outside the assigned checkout and scratch, changes beyond the job's touches require approval.";
+pub(crate) const SCOPED_GUIDANCE: &str = " Changes beyond the job's touches require approval.";
+
+pub(crate) const HOST_GUIDANCE: &str = " You may also use absolute paths for local files outside the checkout.";
+
+pub(crate) const GUIDANCE: &str = "\n\nUse fuzukue fs_write, fs_edit, or fs_apply_patch for worktree edits, including large files: fs_edit and fs_apply_patch change files up to 4 MiB, and fs_write with append=true adds to the end. Missing parent directories are created, so mkdir is unnecessary. Avoid shell redirection, heredocs, sed -i, and Python or other scripts for writing files. Use a worktree-relative path or an absolute path inside your job scratch.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Tool {
@@ -100,6 +104,25 @@ impl Tool {
         args: &Value,
     ) -> Result<Value> {
         let (scope, cancel) = app.delegates.workspace_write_scope(session, job)?;
+        let host = super::exec::worker_host_access(app, session, job);
+        self.write(app, session, Some(job), scope, host.as_ref().map_or(cancel, |worker| worker.cancel.clone()), host.is_some(), args).await
+    }
+
+    pub(super) async fn call_desk(
+        self, app: &Workspace, session: &str, cancel: Arc<Cancellation>, args: &Value,
+    ) -> Result<Value> {
+        let root = app.project_dir.canonicalize()?;
+        let writes = Arc::new(WriteSet::new(&root, None, "", || None)?);
+        let scope = Scope::new_with_recovery(root, writes, &app.state_dir,
+            app.state_dir.join("desk-write-recovery").join(digest(session.as_bytes())))?;
+        self.write(app, session, None, Arc::new(scope), cancel, true, args).await
+    }
+
+    async fn write(
+        self, app: &Workspace, session: &str, job: Option<&str>, scope: Arc<Scope>,
+        cancel: Arc<Cancellation>, host_access: bool, args: &Value,
+    ) -> Result<Value> {
+        cancel.check()?;
         let (path, operation) = match self {
             Self::Write => {
                 let args: WriteArgs = super::parse_args(args)?;
@@ -126,13 +149,14 @@ impl Tool {
         };
         let staged = {
             let scope = scope.clone();
-            tokio::task::spawn_blocking(move || scope.prepare(path, operation)).await??
+            tokio::task::spawn_blocking(move || scope.prepare(path, operation, host_access)).await??
         };
-        let needs_approval = staged.changed() && !scope.in_scope(&staged.path);
+        let needs_approval = !host_access && staged.changed() && !scope.in_scope(&staged.path);
         if needs_approval {
             scope.check_running(&cancel)?;
         }
         if needs_approval {
+            let job = job.context("Scoped writes require a worker job")?;
             let mut full = crate::full_approval::registration(
                 fuzukue_proto::ApprovalOwner { thread: session.into(), job: job.into(), requester: "worker".into() },
                 self.name(),
@@ -169,7 +193,7 @@ impl Tool {
             };
             ensure!(decision == "accept", "The out-of-scope write was declined");
         }
-        tokio::task::spawn_blocking(move || scope.commit(self, staged, &cancel, needs_approval))
+        tokio::task::spawn_blocking(move || scope.commit(self, staged, &cancel, needs_approval, host_access))
             .await?
     }
 }
@@ -223,6 +247,12 @@ impl Scope {
         state: &Path,
         job: &str,
     ) -> Result<Self> {
+        Self::new_with_recovery(root, writes, state, recovery_dir(state, job)?)
+    }
+
+    fn new_with_recovery(
+        root: PathBuf, writes: Arc<WriteSet>, state: &Path, recovery: PathBuf,
+    ) -> Result<Self> {
         ensure!(
             root == writes.root(),
             "The assigned worktree has changed since the job was queued"
@@ -235,7 +265,7 @@ impl Scope {
             writes,
             protected,
             memory,
-            recovery: recovery_dir(state, job)?,
+            recovery,
             closed: Cancellation::default(),
             scratch: None,
             checkouts: Vec::new(),
@@ -295,11 +325,11 @@ impl Scope {
         Ok(guard)
     }
 
-    pub(super) fn check_commit_path(&self, relative: &Path) -> Result<()> {
+    pub(super) fn check_commit_path(&self, relative: &Path, host_access: bool) -> Result<()> {
         ensure!(!fuzukue_proto::is_inbox_upload_path(relative),
             "Inbox attachments cannot be committed: {relative:?}");
         let (parent, name) = self.destination(relative)?;
-        ensure!(self.writes.contains(relative),
+        ensure!(host_access || self.writes.contains(relative),
             "Commit path {relative:?} is outside the job's touches. Ask the front desk to authorize the expanded scope.");
         match unix::statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => ensure!(unix::FileType::from_raw_mode(stat.st_mode) == unix::FileType::RegularFile
@@ -316,27 +346,28 @@ impl Scope {
     }
 
     fn destination(&self, relative: &Path) -> Result<(File, PathBuf)> {
-        let (directory, missing, name) = self.locate(relative)?;
+        let (directory, missing, name) = self.locate(relative, false)?;
         ensure!(missing.is_empty(), "The destination parent does not exist");
         Ok((directory, name))
     }
 
     /// The deepest existing directory of a permitted destination, the names
     /// still to be created below it, and the file name.
-    fn locate(&self, relative: &Path) -> Result<(File, Vec<OsString>, PathBuf)> {
+    fn locate(&self, relative: &Path, host_access: bool) -> Result<(File, Vec<OsString>, PathBuf)> {
         let scratch = self.scratch.as_ref().filter(|scratch| {
             relative.strip_prefix(scratch).is_ok_and(worktree_relative)
         });
-        ensure!(scratch.is_some() || worktree_relative(relative),
-            "Use a worktree-relative UTF-8 path or an absolute path inside your job scratch without ..");
-        let absolute = scratch.map_or_else(|| self.root.join(relative), |_| relative.to_owned());
+        let host_path = host_access && relative.strip_prefix("/").is_ok_and(worktree_relative);
+        ensure!(host_path || scratch.is_some() || worktree_relative(relative),
+            "Use a worktree-relative UTF-8 path or an allowed absolute path without ..");
+        let absolute = self.root.join(relative);
         ensure!(
             !denied(&absolute) && !crate::preferences::protected_write(&absolute)
                 && !self.memory.iter().any(|path| absolute.starts_with(path))
                 && (scratch.is_some() || !self.protected.iter().any(|path| absolute.starts_with(path))),
             "Access denied to a protected write path"
         );
-        let base = scratch.map_or(self.root.as_path(), |scratch| scratch.as_path());
+        let base = if host_path { Path::new("/") } else { scratch.map_or(self.root.as_path(), |scratch| scratch.as_path()) };
         let mut parent = absolute.parent().context("Missing parent directory")?;
         let mut missing = Vec::new();
         while parent != base
@@ -361,9 +392,9 @@ impl Scope {
         ))
     }
 
-    fn prepare(&self, path: PathBuf, operation: Operation) -> Result<Staged> {
+    fn prepare(&self, path: PathBuf, operation: Operation, host_access: bool) -> Result<Staged> {
         self.closed.check()?;
-        let (directory, missing, name) = self.locate(&path)?;
+        let (directory, missing, name) = self.locate(&path, host_access)?;
         let before = if missing.is_empty() { read(&directory, &name)? } else { None };
         let after = match operation {
             Operation::Write(content) => content,
@@ -403,11 +434,12 @@ impl Scope {
         staged: Staged,
         cancel: &Cancellation,
         approved: bool,
+        host_access: bool,
     ) -> Result<Value> {
         let _lock = self.commit_guard(cancel)?;
         let content_hash = digest(staged.after.as_bytes());
         let changed = staged.changed();
-        let (mut directory, missing, name) = self.locate(&staged.path)?;
+        let (mut directory, missing, name) = self.locate(&staged.path, host_access)?;
         ensure!(
             identity(&directory)? == staged.parent && missing == staged.missing
                 && (!missing.is_empty() || read(&directory, &name)? == staged.before),
@@ -923,13 +955,13 @@ mod tests {
         let writes = Arc::new(WriteSet::new(&root, Some(vec!["**".into()]), "", || None)?);
         let scope = Scope::new(root.clone(), writes, &state, "delegate:preferences")?;
         for path in [".fuzukue/rules/style.md", "memos/style/card.md", "memos/style/notes.md"] {
-            let error = scope.locate(Path::new(path)).unwrap_err();
+            let error = scope.locate(Path::new(path), false).unwrap_err();
             assert!(error.to_string().contains("protected write path"), "{error}");
         }
-        assert!(scope.locate(Path::new("memos/regular/card.md")).is_ok());
+        assert!(scope.locate(Path::new("memos/regular/card.md"), false).is_ok());
         let home_rules = root.join("home/.fuzukue/rules/style.md");
         assert!(crate::preferences::protected_write(&home_rules));
-        assert!(scope.locate(&home_rules).is_err());
+        assert!(scope.locate(&home_rules, false).is_err());
         Ok(())
     }
 
@@ -942,7 +974,7 @@ mod tests {
         fs::create_dir(&state)?;
         let writes = Arc::new(WriteSet::new(&root, Some(vec!["**".into()]), "", || None)?);
         let scope = Scope::new(root, writes, &state, "delegate:memory-test")?;
-        assert!(scope.prepare(".fuzukue/memory/index.jsonl".into(), Operation::Write("bad".into())).is_err());
+        assert!(scope.prepare(".fuzukue/memory/index.jsonl".into(), Operation::Write("bad".into()), false).is_err());
         Ok(())
     }
 
@@ -984,14 +1016,14 @@ mod tests {
         ] {
             assert!(
                 scope
-                    .prepare(path.into(), Operation::Write("new".into()))
+                    .prepare(path.into(), Operation::Write("new".into()), false)
                     .is_err(),
                 "{path}"
             );
         }
-        let in_scope = scope.prepare("src/new".into(), Operation::Write("new".into()))?;
+        let in_scope = scope.prepare("src/new".into(), Operation::Write("new".into()), false)?;
         assert!(scope.writes.contains(&in_scope.path));
-        let out = scope.prepare("other".into(), Operation::Write("new".into()))?;
+        let out = scope.prepare("other".into(), Operation::Write("new".into()), false)?;
         assert!(!scope.writes.contains(&out.path));
         assert_eq!(
             fs::read_to_string(fixture.path().join("outside"))?,

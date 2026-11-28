@@ -1,9 +1,9 @@
 //! Operations that stay with a person while a thread or workspace runs hands-off.
 //!
 //! Shell commands are parsed, and the programs they name and the arguments of
-//! known programs are checked. A line that cannot be read, a program name taken
-//! from a variable or substitution, and a wrapper that is not understood ask a
-//! person. The check catches honest mistakes only. A script file, an interpreter
+//! known programs are checked. Automatic mode asks about commands it cannot
+//! classify. Allow All checks for recognizable protected operations and lets
+//! ordinary commands run. The check catches honest mistakes only. A script file, an interpreter
 //! one-liner or a build step runs unexamined, so it is not isolation.
 
 use std::path::{Component, Path, PathBuf};
@@ -65,18 +65,43 @@ pub(crate) fn automatic_tool(tool: &str) -> bool {
 /// Check one backend tool request. `protected` are the server's state and
 /// configuration directories.
 pub(crate) fn request(tool: &str, input: &Value, protected: &[PathBuf]) -> Option<Reason> {
+    check_request(tool, input, protected, false)
+}
+
+pub(crate) fn request_allow_all(tool: &str, input: &Value, protected: &[PathBuf]) -> Option<Reason> {
+    let reason = check_request(tool, input, protected, true);
+    if reason == Some(Reason::Unclassified) && matches!(tool, "Bash" | "exec" | "Monitor" | "item/commandExecution/requestApproval")
+        && (input["command"].is_string() || input["command"].as_array().is_some_and(|words| words.iter().all(Value::is_string)))
+    {
+        None
+    } else {
+        reason
+    }
+}
+
+fn check_request(tool: &str, input: &Value, protected: &[PathBuf], host_access: bool) -> Option<Reason> {
     let paths = ["file_path", "notebook_path", "path", "cwd", "grantRoot"];
-    if paths.iter().filter_map(|key| input[*key].as_str()).any(|path| location(path, protected))
+    let locations = || paths.iter().filter_map(|key| input[*key].as_str())
+        .map(|path| path_from_cwd(path, input));
+    if locations().any(|path| location(&path, protected))
         || tool == "Glob" && input["pattern"].as_str().is_some_and(|path| credential(path, protected))
     {
         return Some(Reason::Credentials);
+    }
+    if host_access && matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
+        && locations().any(|path| git_metadata(Path::new(&path)) || resolve(Path::new(&path)).is_some_and(|path| git_metadata(&path)))
+    {
+        return Some(Reason::DestructiveGit);
     }
     match tool {
         "item/permissions/requestApproval" => permissions(&input["permissions"], protected),
         "item/fileChange/requestApproval" => file_changes(input, protected),
         // A file's content can quote any command, so only commands are scanned.
         "Bash" | "exec" | "Monitor" | "item/commandExecution/requestApproval" => {
-            let network = (!input["networkApprovalContext"].is_null()).then_some(Reason::ExternalWrite);
+            // A network approval context names the destination, but does not tell
+            // us whether the command reads or writes there.
+            let network = (!input["networkApprovalContext"].is_null()
+                && (!host_access || input["command"].is_null())).then_some(Reason::ExternalWrite);
             let found = match &input["command"] {
                 Value::String(text) => command(text, protected),
                 Value::Array(words) => {
@@ -99,24 +124,35 @@ fn file_changes(input: &Value, protected: &[PathBuf]) -> Option<Reason> {
     let Some(changes) = input["changes"].as_array().filter(|changes| !changes.is_empty()) else {
         return Some(Reason::Unclassified);
     };
-    let git = |path: &Path| path.components().any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
     for change in changes {
         let Some(path) = change["path"].as_str() else { return Some(Reason::Unclassified) };
         let moved = [&change["kind"]["move_path"], &change["kind"]["movePath"], &change["move_path"]]
             .into_iter().filter_map(Value::as_str);
         for path in std::iter::once(path).chain(moved) {
-            let full = input["cwd"].as_str().filter(|_| Path::new(path).is_relative())
-                .map_or_else(|| PathBuf::from(path), |cwd| Path::new(cwd).join(path));
-            let Some(text) = full.to_str() else { return Some(Reason::Unclassified) };
-            if location(text, protected) {
+            let full = path_from_cwd(path, input);
+            if location(&full, protected) {
                 return Some(Reason::Credentials);
             }
-            if git(&full) || resolve(&full).is_some_and(|real| git(&real)) {
+            let full = Path::new(&full);
+            if git_metadata(full) || resolve(full).is_some_and(|real| git_metadata(&real)) {
                 return Some(Reason::DestructiveGit);
             }
         }
     }
     None
+}
+
+fn path_from_cwd(path: &str, input: &Value) -> String {
+    if Path::new(path).is_relative() && !path.starts_with('~') {
+        if let Some(cwd) = input["cwd"].as_str() {
+            return Path::new(cwd).join(path).to_string_lossy().into_owned();
+        }
+    }
+    path.into()
+}
+
+fn git_metadata(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
 }
 
 /// The path after following the links among its existing parts.

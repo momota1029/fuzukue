@@ -26,6 +26,7 @@ pub(crate) struct ReadScope {
     access: Option<Access>,
     results: Option<result_spill::Owner>,
     attachments: Vec<(PathBuf, bool)>,
+    host_access: bool,
 }
 
 impl ReadScope {
@@ -52,6 +53,7 @@ impl ReadScope {
             access: None,
             results: None,
             attachments: Vec::new(),
+            host_access: false,
         })
     }
 
@@ -89,8 +91,13 @@ impl ReadScope {
         self
     }
 
+    pub(in crate::mcp) fn with_host_access(mut self, enabled: bool) -> Self {
+        self.host_access = enabled;
+        self
+    }
+
     pub(super) fn in_scope(&self, path: &Path) -> bool {
-        self.roots.iter().any(|root| path.starts_with(root))
+        self.host_access || self.roots.iter().any(|root| path.starts_with(root))
     }
 
     fn check_protected(&self, path: &Path) -> Result<()> {
@@ -159,7 +166,7 @@ impl ReadScope {
 
     pub(super) fn resolve_checked(&self, path: &Path, audit: bool) -> Result<PathBuf> {
         ensure!(
-            !path.components().any(|part| part == Component::ParentDir),
+            self.host_access || !path.components().any(|part| part == Component::ParentDir),
             "Parent-directory components (..) are outside the workspace path policy"
         );
         let absolute = if path.is_relative() && result_spill::is_spill_path(path) {

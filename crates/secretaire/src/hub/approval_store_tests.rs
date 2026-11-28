@@ -159,7 +159,7 @@ fn full_approval_expiry_and_until_disabled() -> Result<()> {
     let change = FullApprovalChange::Full {
         duration: FullApprovalDuration::EightHours,
     };
-    queue.set_full_mode_at(change, "test-user", || 0, vec![], vec![])?;
+    queue.set_full_mode_at(change, "test-user", || 0, vec![], vec![], |_| true)?;
     queue.with_store(|| 8 * HOUR_MS - 1, |store, now| {
         assert!(store.active_mode(now).is_some());
         assert!(store.active_mode(now + 1).is_none());
@@ -225,7 +225,7 @@ fn full_sweep_and_human_decision_record_one_winner() -> Result<()> {
 }
 
 #[test]
-fn full_approval_restores_and_sweeps_queue_from_previous_server() -> Result<()> {
+fn full_approval_preserves_an_active_legacy_lease() -> Result<()> {
     let dir = TestDir::new();
     let queue = Queue::new("workspace".into(), dir.path());
     let eligible = queue.register(request())?;
@@ -233,7 +233,7 @@ fn full_approval_restores_and_sweeps_queue_from_previous_server() -> Result<()> 
     control_plane.owner = crate::full_approval::desk_owner("thread-1");
     control_plane.action.tool = "self_update".into();
     let human = queue.register(control_plane)?;
-    queue.write_json(FULL_MODE_FILE, &Some(ActiveMode {
+    queue.write_json("full-approval-mode.json", &Some(ActiveMode {
         id: "saved-mode".into(),
         settings: FullApprovalMode {
             duration: FullApprovalDuration::UntilDisabled,
@@ -253,15 +253,8 @@ fn full_approval_restores_and_sweeps_queue_from_previous_server() -> Result<()> 
     let pending = restarted.pending_approvals()?.0;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].approval_id, human);
-    restarted.set_full_approval(FullApprovalChange::Off, &crate::remote::SettingsPrincipal::fixture())?;
     let request = request();
     assert!(restarted.consume_once_approval(&eligible, &request.owner, &request.action)?);
-    assert!(!restarted.consume_once_approval(&eligible, &request.owner, &request.action)?);
-    drop(restarted);
-
-    let restarted = hub(dir.path());
-    assert!(restarted.full_approval_settings(None)?.active.is_none());
-    assert_eq!(restarted.full_approval_settings(None)?.audit.len(), 1);
     Ok(())
 }
 

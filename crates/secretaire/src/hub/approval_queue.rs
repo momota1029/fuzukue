@@ -184,7 +184,12 @@ impl Hub {
             (grant.id.clone(), super::folder_grants::full_registration(&grant.session, None, &grant.path, &grant.id))
         }));
         let legacy_ids: Vec<_> = legacy.iter().map(|(id, _)| id.clone()).collect();
-        let (mode, granted) = queue.set_full_mode(change, principal.as_str(), legacy, folders)?;
+        let (mode, granted) = queue.set_full_mode_at(
+            change, principal.as_str(), || chrono::Utc::now().timestamp_millis(), legacy, folders,
+            |owner| inner.threads.as_ref().is_none_or(|store| {
+                !store.contains(&owner.thread) || store.uses_legacy_permission_lease(&owner.thread)
+            }),
+        )?;
         for id in legacy_ids {
             if let Some(full) = inner.approvals.get_mut(&id).and_then(|pending| pending.full.take()) {
                 let granted = granted.contains(&id);
@@ -207,8 +212,13 @@ impl Hub {
     }
 
     pub(crate) fn restore_full_approval(&self) -> Result<()> {
-        // Loading the queue sweeps durable pending requests before clients can access it.
-        self.finish_folder_sweep_locked(&mut self.inner.lock().unwrap())
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(queue) = self.approval_queue.get() {
+            queue.sweep_restored_mode(|owner| inner.threads.as_ref().is_none_or(|store| {
+                !store.contains(&owner.thread) || store.uses_legacy_permission_lease(&owner.thread)
+            }))?;
+        }
+        self.finish_folder_sweep_locked(&mut inner)
     }
 
     pub(super) fn finish_folder_sweep_locked(&self, inner: &mut Inner) -> Result<()> {
@@ -260,23 +270,17 @@ impl Hub {
 
     /// Whether full mode, and whether the thread's automatic choice, may decide this request.
     pub(super) fn automatic_modes(inner: &Inner, registration: &Registration) -> (bool, bool) {
-        let mode = inner.threads.as_ref()
-            .and_then(|store| store.role_settings(&registration.owner.thread))
-            .map(|(settings, _)| settings.permission_mode);
-        if !registration.thread_auto {
-            // Delegated work follows its thread's automatic choice as well as full mode.
-            let worker = registration.owner.job != "front_desk";
-            return (true, worker && mode == Some(PermissionMode::BypassPermissions));
-        }
-        if registration.owner.requester == "front_desk"
-            && inner.partner_started.get(&registration.owner.thread).is_some_and(|turn| turn.external_approval_input)
+        let session = &registration.owner.thread;
+        let store = inner.threads.as_ref();
+        let mode = store.and_then(|store| store.role_settings(session)).map(|(settings, _)| settings.permission_mode);
+        if mode == Some(PermissionMode::Plan)
+            || inner.partner_started.get(session).is_some_and(|turn| turn.external_approval_input)
         {
             return (false, false);
         }
-        (
-            !matches!(mode, Some(PermissionMode::Default | PermissionMode::Plan)),
-            mode == Some(PermissionMode::BypassPermissions),
-        )
+        let allow_lease = store.is_none_or(|store| mode.is_none() || store.uses_legacy_permission_lease(session));
+        let applies_to_thread = registration.thread_auto || registration.owner.job != "front_desk";
+        (allow_lease, applies_to_thread && mode.is_some_and(PermissionMode::automatic))
     }
 
     pub(super) fn authorize_automatic_locked(
@@ -351,6 +355,15 @@ impl Hub {
         }
     }
 
+    pub(crate) fn clear_permission_lease(&self) -> Result<()> {
+        if let Some(queue) = self.approval_queue.get() {
+            if queue.full_mode_lease()?.is_some() {
+                queue.set_full_mode(FullApprovalChange::Off, "permission_mode", Vec::new(), Vec::new())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn full_approval_settings(&self, before: Option<usize>) -> Result<FullApprovalSettings> {
         self.approval_queue()?.full_settings(before)
     }
@@ -363,12 +376,7 @@ impl Hub {
         if crate::canary() {
             return Ok(false);
         }
-        let mode = self.role_settings(session).map_or(fallback, |(settings, _)| settings.permission_mode);
-        Ok(match mode {
-            PermissionMode::Default | PermissionMode::Plan => false,
-            PermissionMode::AcceptEdits => self.full_approval_lease()?.is_some(),
-            PermissionMode::BypassPermissions => true,
-        })
+        Ok(self.role_settings(session).map_or(fallback, |(settings, _)| settings.permission_mode).automatic())
     }
 
     pub(crate) fn state_dir(&self) -> Option<std::path::PathBuf> {
@@ -377,10 +385,20 @@ impl Hub {
 
     /// Why a backend tool request stays with a person in every automatic mode.
     pub(crate) fn guarded(&self, tool: &str, input: &serde_json::Value) -> Option<crate::full_approval::guard::Reason> {
+        self.guarded_for_mode(tool, input, false)
+    }
+
+    pub(crate) fn guarded_for_mode(
+        &self, tool: &str, input: &serde_json::Value, allow_all: bool,
+    ) -> Option<crate::full_approval::guard::Reason> {
         let protected = self.approval_queue.get()
             .map(|queue| crate::worker_scope::protected_roots(queue.state_dir()))
             .unwrap_or_default();
-        crate::full_approval::guard::request(tool, input, &protected)
+        if allow_all {
+            crate::full_approval::guard::request_allow_all(tool, input, &protected)
+        } else {
+            crate::full_approval::guard::request(tool, input, &protected)
+        }
     }
 
     pub(crate) fn pending_approvals(

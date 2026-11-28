@@ -3,7 +3,6 @@
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::OnceLock,
     time::Duration,
 };
 
@@ -41,6 +40,7 @@ pub(crate) struct Policy {
     pub full: bool,
 }
 
+#[cfg(test)]
 impl Settings {
     pub(crate) fn effective(self, full: bool) -> Option<Policy> {
         if !full && self.sandbox.is_none() && self.approval.is_none() {
@@ -60,7 +60,7 @@ pub(crate) struct Capability {
     bwrap: Option<PathBuf>,
     user_namespace: Option<bool>,
     user_namespace_error: Option<String>,
-    workspace_write: bool,
+    pub(crate) workspace_write: bool,
     unshare_net: Option<bool>,
     error: Option<String>,
     network_error: Option<String>,
@@ -249,29 +249,50 @@ impl Policy {
     }
 }
 
-pub(crate) type StoredSettings = OnceLock<std::sync::Mutex<Settings>>;
-
-pub(crate) fn settings(workspace: &crate::Workspace) -> Result<&std::sync::Mutex<Settings>> {
-    if let Some(settings) = workspace.worker_execution.get() {
-        return Ok(settings);
+pub(crate) fn legacy_permission_default(dir: &Path) -> fuzukue_proto::PermissionMode {
+    use fuzukue_proto::PermissionMode;
+    match std::fs::read(dir.join("worker-execution.json")) {
+        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes)
+            .map(|settings| settings.permission_mode(crate::state::load_worker_approval_policy(dir)))
+            .unwrap_or(PermissionMode::default()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Settings::default().permission_mode(crate::state::load_worker_approval_policy(dir))
+        }
+        Err(_) => PermissionMode::default(),
     }
-    let settings = match std::fs::read(workspace.state_dir.join("worker-execution.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == ErrorKind::NotFound => Settings::default(),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(workspace.worker_execution.get_or_init(|| std::sync::Mutex::new(settings)))
 }
 
-pub(crate) fn set(workspace: &crate::Workspace, change: Settings) -> Result<()> {
-    use std::io::Write;
-    let mut current = settings(workspace)?.lock().unwrap();
-    std::fs::create_dir_all(&workspace.state_dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(&workspace.state_dir)?;
-    file.write_all(&serde_json::to_vec(&change)?)?;
-    crate::durable::persist(file, workspace.state_dir.join("worker-execution.json"))?;
-    *current = change;
-    Ok(())
+impl Settings {
+    pub(crate) fn permission_mode(self, shell: fuzukue_proto::WorkerApprovalPolicy) -> fuzukue_proto::PermissionMode {
+        use fuzukue_proto::{PermissionMode, WorkerApprovalPolicy};
+        match (self.sandbox, self.approval) {
+            (Some(Sandbox::ReadOnly), _) => PermissionMode::Plan,
+            (Some(Sandbox::FullAccess), _) => PermissionMode::AllowAll,
+            (_, Some(Approval::Auto | Approval::Never)) => PermissionMode::Auto,
+            (_, Some(Approval::Ask)) => PermissionMode::AcceptEdits,
+            (_, None) if shell != WorkerApprovalPolicy::Ask => PermissionMode::Auto,
+            _ => PermissionMode::AcceptEdits,
+        }
+    }
+
+    pub(crate) fn from_mode(mode: fuzukue_proto::PermissionMode) -> Self {
+        use fuzukue_proto::PermissionMode;
+        match mode {
+            PermissionMode::Plan => Self { sandbox: Some(Sandbox::ReadOnly), approval: Some(Approval::Never) },
+            mode if mode.host_access() => Self { sandbox: Some(Sandbox::FullAccess), approval: Some(Approval::Ask) },
+            PermissionMode::Auto => Self { sandbox: Some(Sandbox::WorkspaceWrite), approval: Some(Approval::Auto) },
+            PermissionMode::AcceptEdits => Self { sandbox: Some(Sandbox::WorkspaceWrite), approval: Some(Approval::Ask) },
+            _ => Self::default(),
+        }
+    }
+}
+
+pub(crate) fn for_mode(mode: fuzukue_proto::PermissionMode) -> Option<Policy> {
+    mode.host_access().then_some(Policy {
+        sandbox: Sandbox::FullAccess,
+        approval: Approval::Ask,
+        full: true,
+    })
 }
 
 #[cfg(test)]

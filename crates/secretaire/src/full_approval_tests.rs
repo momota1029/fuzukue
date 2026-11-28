@@ -73,7 +73,8 @@ from pathlib import Path
 args = sys.argv[1:]
 assert args[args.index("--permission-mode") + 1] == "acceptEdits"
 settings = json.loads(args[args.index("--settings") + 1])
-assert "hooks" not in settings and settings["permissions"]["ask"] == ["Bash"]
+assert "hooks" not in settings and settings["sandbox"]["enabled"] is False
+assert {"Bash", "Read", "Write"} <= set(settings["permissions"]["ask"])
 json.loads(sys.stdin.readline())
 
 command = "printf full > ../native-write"

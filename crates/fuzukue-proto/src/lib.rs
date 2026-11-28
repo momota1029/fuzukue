@@ -77,7 +77,8 @@ pub const WORKSPACE_REQUEST_RECOVERY_PROTOCOL: u32 = 72;
 pub const THREAD_WINDOW_PROTOCOL: u32 = 73;
 pub const JOB_SUMMARY_PROTOCOL: u32 = 74;
 pub const TOOL_DETAILS_PROTOCOL: u32 = 75;
-pub const PROTOCOL_VERSION: u32 = TODO_PROTOCOL;
+pub const PERMISSION_MODE_PROTOCOL: u32 = 77;
+pub const PROTOCOL_VERSION: u32 = PERMISSION_MODE_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -289,22 +290,50 @@ pub enum PermissionMode {
     #[default]
     AcceptEdits,
     Plan,
+    Auto,
+    AllowAll,
+    // Read old settings and client messages. New clients send AllowAll.
     BypassPermissions,
 }
 
 impl PermissionMode {
+    pub const LEVELS: [Self; 5] = [Self::Default, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
+
+    pub fn automatic(self) -> bool {
+        matches!(self, Self::Auto | Self::AllowAll | Self::BypassPermissions)
+    }
+
+    pub fn host_access(self) -> bool {
+        matches!(self, Self::AllowAll | Self::BypassPermissions)
+    }
+
+    pub fn from_legacy_client(self) -> Self {
+        match self {
+            Self::BypassPermissions => Self::AllowAll,
+            mode => mode,
+        }
+    }
+
+    pub fn for_legacy_client(self) -> Self {
+        match self {
+            Self::Auto | Self::AllowAll => Self::BypassPermissions,
+            mode => mode,
+        }
+    }
+
     pub fn cli_value(self) -> &'static str {
         match self {
-            Self::Default => "default",
+            Self::Default => "manual",
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
-            Self::BypassPermissions => "bypassPermissions",
+            Self::Auto => "auto",
+            Self::AllowAll | Self::BypassPermissions => "acceptEdits",
         }
     }
 
     pub fn effective(self, mail_configured: bool) -> Self {
         match (mail_configured, self) {
-            (true, Self::AcceptEdits | Self::BypassPermissions) => Self::Default,
+            (true, Self::AcceptEdits | Self::Auto | Self::AllowAll | Self::BypassPermissions) => Self::Default,
             _ => self,
         }
     }
@@ -1154,6 +1183,8 @@ pub enum ClientMsg {
     Prompt { session: String, text: String },
     SetDelegateSettings { settings: DelegateSettings },
     SetWorkerApprovalPolicy { policy: WorkerApprovalPolicy },
+    /// A missing session sets the workspace default. A missing mode clears a thread override.
+    SetPermissionMode { session: Option<String>, mode: Option<PermissionMode> },
     ListFolderGrants {
         session: String,
         audit_before: Option<u64>,

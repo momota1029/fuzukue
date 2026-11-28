@@ -42,7 +42,15 @@ const MISMATCH: &str =
     "The saved request does not match the approved record. Nothing was changed. Request it again if it is still needed.";
 
 /// Tools whose approvals use this module.
-pub(crate) const TOOLS: [&str; 1] = [crate::mcp::git_write::integrate::NAME];
+pub(crate) const TOOLS: [&str; 3] = [
+    crate::mcp::git_write::integrate::NAME, crate::mcp::exec::NAME, crate::git::PUSH_TOOL,
+];
+
+/// How an approved snapshot ended. An error means nothing was written.
+pub(crate) enum Execution {
+    Completed(Value),
+    NeedsReview(Value),
+}
 
 #[derive(Default)]
 pub(crate) struct Runner {
@@ -103,6 +111,8 @@ pub(crate) fn binding(tool: &str, session: &str, payload: &Value) -> String {
 fn snapshot_action(tool: &str, payload: &Value) -> Result<Action> {
     match tool {
         crate::mcp::git_write::integrate::NAME => crate::mcp::git_write::integrate::snapshot_action(payload),
+        crate::mcp::exec::NAME => crate::mcp::exec::snapshot_action(payload),
+        crate::git::PUSH_TOOL => crate::git::push_snapshot_action(payload),
         _ => bail!("Unsupported deferred approval"),
     }
 }
@@ -382,7 +392,7 @@ fn finished(status: Status, result: Value) -> Phase {
 async fn run(
     app: &Arc<Workspace>, dir: &Path, entry: &mut Entry, owner: &ApprovalOwner, action: &Action,
 ) -> Result<Option<Outcome>> {
-    use crate::mcp::git_write::integrate::{self, Execution};
+    use crate::mcp::git_write::integrate;
     // Hold the mutation admission for the execution only. Waiting for the human holds nothing.
     let session = entry.session.clone();
     let mutation = match crate::mutations::Mutation::new(app, &session, "Approved operation".into()) {
@@ -402,6 +412,8 @@ async fn run(
     };
     let result = match entry.tool.as_str() {
         integrate::NAME => integrate::execute_snapshot(app, &mutation, &entry.payload, claim).await,
+        crate::mcp::exec::NAME => crate::mcp::exec::execute_snapshot(app, &mutation, &entry.payload, claim).await,
+        crate::git::PUSH_TOOL => crate::git::execute_push_snapshot(app, &mutation, &entry.payload, claim).await,
         _ => Err(anyhow::anyhow!("Unsupported deferred approval")),
     };
     if claimed.load(Ordering::Relaxed) {

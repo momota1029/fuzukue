@@ -62,7 +62,8 @@ server-invalid-message = Invalid request: { $detail }
 server-codex-error = Codex error: { $detail }
 server-full-approval-until = Full approval is on until { $at }{ "\u000A" }Runs without asking: shell commands, file edits, local tools, delegated work, commits and patch integration, including privacy findings (listed again before a push).{ "\u000A" }Still asks: push, publishing and other outside writes, web access, history-destroying Git, administrator installs, server credentials, commands that cannot be checked, and turns driven by outside input. Threads set to ask every time or to plan keep asking.{ "\u000A" }Exception: workers started before automatic approval with approval explicitly set to auto or never keep that setting and may not ask.{ "\u000A" }Command checks only catch honest mistakes and do not isolate work. Edits may continue after an outside message.
 server-full-approval-until-disabled = Full approval is on until turned off{ "\u000A" }Runs without asking: shell commands, file edits, local tools, delegated work, commits and patch integration, including privacy findings (listed again before a push).{ "\u000A" }Still asks: push, publishing and other outside writes, web access, history-destroying Git, administrator installs, server credentials, commands that cannot be checked, and turns driven by outside input. Threads set to ask every time or to plan keep asking.{ "\u000A" }Exception: workers started before automatic approval with approval explicitly set to auto or never keep that setting and may not ask.{ "\u000A" }Command checks only catch honest mistakes and do not isolate work. Edits may continue after an outside message.
-server-full-approval-off = Full approval is off{ "\u000A" }A thread set to approve automatically still runs its own work without asking.
+server-worker-sandbox-unavailable = Bubblewrap process isolation is unavailable for this worker. Work can continue with the CLI’s permission prompts.
+server-full-approval-off = The temporary Allow all setting is off.
 
 server-parallel-limit = Parallel limit reached ({ $running } of { $limit } running; this thread's setting: { $setting ->
     [normal] normal
@@ -76,3 +77,5 @@ server-parallel-start-delay = Waiting between job starts ({ $running } of { $lim
     [economy] economy
    *[full] full
     })
+
+server-git-agent-guidance = Use git_status and git_diff to show changes. When the user asks for a commit or the agreed changes are complete, use git_commit at meaningful checkpoints with messages that capture the changes. Use git_push only when the user asks. Follow the current turn's permission instructions for branch merges. Outside Allow All, ask the user to approve the branch and cleanup choice before calling merge_branch.

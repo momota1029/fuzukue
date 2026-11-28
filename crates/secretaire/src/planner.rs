@@ -28,7 +28,7 @@ use crate::usage::pacing::Cause;
 use crate::{delegate, front_desk::TurnKind, usage, Workspace};
 
 mod consult;
-pub(crate) use consult::{consult, worker_approval, CONSULT_ROLE};
+pub(crate) use consult::{consult, CONSULT_ROLE};
 
 pub(crate) const ROLE: &str = "planner";
 pub(crate) const GOAL_DECISION_DELAY: Duration = Duration::from_secs(60);

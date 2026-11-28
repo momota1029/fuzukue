@@ -164,9 +164,8 @@ pub struct Workspace {
     front_desk_nudge: bool,
     hold_planner_during_update: bool,
     delegates: delegate::Workers,
-    worker_approval_policy: std::sync::Mutex<fuzukue_proto::WorkerApprovalPolicy>,
-    worker_execution: worker_execution::StoredSettings,
     worker_codex: std::sync::Mutex<Vec<std::sync::Weak<Codex>>>,
+    worker_sandbox_notice: std::sync::atomic::AtomicBool,
     shell_approval_rules: worker_scope::shell_rules::Rules,
     drain: self_update::drain::Journal,
     deferred: deferred_approvals::Runner,
@@ -295,9 +294,8 @@ impl Workspace {
             session_records: Arc::new(std::sync::Mutex::new(saved)),
             preference_warnings: std::sync::Mutex::new(HashMap::new()),
             delegates: delegate::Workers::new(),
-            worker_approval_policy: std::sync::Mutex::new(state::load_worker_approval_policy(&state_dir)),
-            worker_execution: Default::default(),
             worker_codex: Default::default(),
+            worker_sandbox_notice: Default::default(),
             shell_approval_rules: worker_scope::shell_rules::Rules::load(&state_dir),
             drain: Default::default(),
             drain_codex: Default::default(),
@@ -415,7 +413,13 @@ impl Workspace {
         let requests = self.registry.upgrade()
             .map(|registry| registry.workspace_requests.front_desk_context(self, session))
             .unwrap_or_default();
-        let automatic = if self.hands_off(session) { full_approval::desk_notice() } else { "" };
+        let mut automatic = String::new();
+        if !external && self.hands_off(session) {
+            automatic.push_str(full_approval::desk_notice());
+            if self.chat_settings(session).permission_mode.host_access() {
+                automatic.push_str(full_approval::allow_all_notice());
+            }
+        }
         // Turns acting on external input see no TODOs, and screen changes stay pending.
         let (todos, notices) = if !external && mcp::exec::trusted_session(self, session) {
             let (text, notices) = todo::turn_context(self, session);
@@ -451,8 +455,15 @@ impl Workspace {
 
     fn chat_settings(&self, session: &str) -> fuzukue_proto::ChatSettings {
         self.hub.role_settings(session).map(|(settings, _)| settings).unwrap_or_else(|| {
-            self.session_records.lock().unwrap().get(session)
-                .map(|record| record.chat_settings.clone()).unwrap_or_default()
+            let mut settings = self.session_records.lock().unwrap().get(session)
+                .map(|record| record.chat_settings.clone()).unwrap_or_default();
+            settings.permission_mode = settings.permission_mode.from_legacy_client();
+            if settings.permission_mode == fuzukue_proto::PermissionMode::AcceptEdits
+                && self.hub.full_approval_lease().ok().flatten().is_some()
+            {
+                settings.permission_mode = fuzukue_proto::PermissionMode::AllowAll;
+            }
+            settings
         })
     }
 
@@ -464,9 +475,35 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Whether the thread's chat mode asks for hands-off work.
-    fn automatic_thread(&self, session: &str) -> bool {
-        self.chat_settings(session).permission_mode == fuzukue_proto::PermissionMode::BypassPermissions
+    fn worker_permission(&self, session: &str, external: bool) -> fuzukue_proto::PermissionMode {
+        let mode = self.chat_settings(session).permission_mode;
+        mode.effective(external || canary() || !mcp::exec::trusted_session(self, session))
+    }
+
+    async fn notice_worker_sandbox(&self, session: &str, mode: fuzukue_proto::PermissionMode) {
+        use fuzukue_proto::PermissionMode;
+        use std::sync::atomic::Ordering;
+        if matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto)
+            && !self.worker_sandbox_notice.load(Ordering::Relaxed)
+            && !worker_execution::capability().await.workspace_write
+            && !self.worker_sandbox_notice.swap(true, Ordering::Relaxed)
+        {
+            let localized = fuzukue_proto::LocalizedMessage::new("server-worker-sandbox-unavailable", []);
+            self.hub.publish(ServerEvent::LocalNotice {
+                session: session.into(), item: mail::session_key(),
+                text: l10n::render(fuzukue_i18n::Locale::JAPANESE, &localized), localized: Some(localized),
+            });
+        }
+    }
+
+    fn worker_permission_lease(
+        &self, session: &str, mode: fuzukue_proto::PermissionMode,
+    ) -> anyhow::Result<Option<(fuzukue_proto::FullApprovalMode, tokio::sync::watch::Receiver<()>)>> {
+        if mode.host_access() && self.hub.read_threads(|store| !store.contains(session) || store.uses_legacy_permission_lease(session)) {
+            self.hub.full_approval_lease()
+        } else {
+            Ok(None)
+        }
     }
 
     /// Whether a trusted front-desk turn of this thread runs hands-off, by its
@@ -1146,6 +1183,27 @@ fn wire_welcome(event: &ServerEvent, capabilities: fuzukue_proto::WelcomeCapabil
         .unwrap_or_else(|| wire_event(&snapshot(fallback), 0, None, fuzukue_i18n::Locale::JAPANESE))
 }
 
+fn legacy_permission_event(event: &ServerEvent) -> Option<ServerEvent> {
+    let mut event = match event {
+        ServerEvent::ChatSettingsChanged { .. } | ServerEvent::PartnerDefaultChanged { .. }
+        | ServerEvent::Threads { .. } => event.clone(),
+        _ => return None,
+    };
+    let adapt = |settings: &mut fuzukue_proto::ChatSettings| {
+        settings.permission_mode = settings.permission_mode.for_legacy_client();
+    };
+    match &mut event {
+        ServerEvent::ChatSettingsChanged { settings, .. } | ServerEvent::PartnerDefaultChanged { settings } => adapt(settings),
+        ServerEvent::Threads { threads } => {
+            for settings in threads.iter_mut().filter_map(|thread| thread.partner_settings.as_mut()) {
+                adapt(settings);
+            }
+        }
+        _ => unreachable!(),
+    }
+    Some(event)
+}
+
 fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fuzukue_i18n::Locale) -> Message {
     #[derive(serde::Serialize)]
     struct Wire<'a> {
@@ -1155,8 +1213,10 @@ fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fu
         event: &'a ServerEvent,
     }
     let localized = l10n::event(&env.event, locale, protocol);
+    let legacy = (protocol < fuzukue_proto::PERMISSION_MODE_PROTOCOL)
+        .then(|| legacy_permission_event(localized.as_ref().unwrap_or(&env.event))).flatten();
     let converted;
-    let event = match localized.as_ref().unwrap_or(&env.event) {
+    let event = match legacy.as_ref().or(localized.as_ref()).unwrap_or(&env.event) {
         ServerEvent::SelfUpdateStatus { status } if status.wait.is_some() || status.cancelled => {
             let mut status = status.clone();
             if protocol >= fuzukue_proto::SELF_UPDATE_WAIT_PROTOCOL {
@@ -2723,6 +2783,7 @@ async fn serve_workspace(
                 Ok(mut prompt @ (ClientMsg::Prompt { .. } | ClientMsg::PromptWithAttachments { .. })) if protocol >= 4 => {
                     let (session, text) = prompt_text(&prompt);
                     if let commands::Input::Command { name: "full-approval", args } = commands::parse(text) {
+                        let _start = app.prompt_start.lock().await;
                         let result = full_approval::command(&app.hub, args, settings);
                         let message = match result {
                             Ok(Some(mode)) => match mode.expires_at.and_then(chrono::DateTime::from_timestamp_millis) {
@@ -2914,6 +2975,11 @@ async fn serve_workspace(
                 Ok(ClientMsg::SetReviewSettings { .. }) if protocol < 13 => {}
                 Ok(ClientMsg::SetWorkerApprovalPolicy { .. })
                     if protocol < fuzukue_proto::WORKER_APPROVAL_PROTOCOL || !github_report_client => {}
+                Ok(ClientMsg::SetPermissionMode { .. })
+                    if protocol < fuzukue_proto::PERMISSION_MODE_PROTOCOL || !github_report_client
+                        || (settings.is_none() && grant_principal != "local_user") || canary() => {
+                    let _ = reply.send(ServerEvent::Error { message: "Permission settings require an authenticated native client".into() });
+                }
                 Ok(ClientMsg::RememberShellApproval { .. } | ClientMsg::RevokeShellApproval { .. })
                     if protocol < fuzukue_proto::WORKER_APPROVAL_PROTOCOL || !github_report_client => {
                     let _ = reply.send(ServerEvent::Error { message: "Saved shell approvals require an authenticated native client".into() });
@@ -3797,27 +3863,75 @@ async fn set_chat_settings(app: &Workspace, session: &str, settings: fuzukue_pro
     let selected = settings.model.as_deref();
     delegate::validate_model(app, selected, settings.effort.as_deref()).await?;
     let previous = app.chat_settings(session);
-    app.hub.edit_threads(|store| {
-        if previous.model == settings.model && previous.effort == settings.effort
-            && previous.permission_mode != settings.permission_mode {
-            store.set_partner_permission(session, settings.permission_mode)
-        } else {
-            store.set_roles(session, Some(settings.clone()), None)
-        }
-    })?;
-    app.record_session(session, |record| record.chat_settings = settings.clone());
-    app.hub.sweep_thread_approvals(session)?;
-    app.hub.publish_snapshot(ServerEvent::ChatSettingsChanged { session: session.into(), settings });
+    use fuzukue_proto::PermissionMode;
+    let requested = settings.permission_mode.from_legacy_client();
+    let model_changed = previous.model != settings.model || previous.effort != settings.effort;
+    // Older clients sent a default permission value when selecting a model.
+    let permission_changed = !matches!(settings.permission_mode, PermissionMode::Auto | PermissionMode::AllowAll)
+        && !(model_changed && settings.permission_mode == PermissionMode::default())
+        && settings.permission_mode != previous.permission_mode.for_legacy_client() && requested != previous.permission_mode;
+    if !permission_changed || model_changed {
+        app.hub.edit_threads(|store| store.set_roles(session, Some(settings.clone()), None))?;
+        app.record_session(session, |record| {
+            record.chat_settings.model = settings.model.clone();
+            record.chat_settings.effort = settings.effort.clone();
+        });
+    }
+    if permission_changed {
+        return app.change_permission_mode(Some(session), Some(requested)).await;
+    }
+    app.publish_chat_settings(session);
     Ok(())
 }
 
 impl Workspace {
+    fn publish_chat_settings(&self, session: &str) {
+        self.hub.publish_snapshot(ServerEvent::ChatSettingsChanged {
+            session: session.into(), settings: self.chat_settings(session),
+        });
+    }
+
+    pub(crate) async fn set_permission_mode(
+        &self, session: Option<&str>, mode: Option<fuzukue_proto::PermissionMode>,
+    ) -> anyhow::Result<()> {
+        let _start = self.prompt_start.lock().await;
+        self.change_permission_mode(session, mode).await
+    }
+
+    async fn change_permission_mode(
+        &self, session: Option<&str>, mode: Option<fuzukue_proto::PermissionMode>,
+    ) -> anyhow::Result<()> {
+        use fuzukue_proto::PermissionMode;
+        let mode = mode.map(PermissionMode::from_legacy_client);
+        if let Some(session) = session {
+            self.hub.edit_threads(|store| store.set_permission_override(session, mode))?;
+            self.record_session(session, |record| record.chat_settings.permission_mode = PermissionMode::Default);
+            self.hub.sweep_thread_approvals(session)?;
+            self.publish_chat_settings(session);
+        } else {
+            let mode = mode.ok_or_else(|| anyhow::anyhow!("A workspace permission mode is required"))?;
+            self.save_workspace_permission(mode, true)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_workspace_permission(&self, mode: fuzukue_proto::PermissionMode, clear_lease: bool) -> anyhow::Result<()> {
+        self.hub.edit_threads(|store| store.set_permission_default(mode))?;
+        if clear_lease {
+            self.hub.clear_permission_lease()?;
+        }
+        let (settings, _) = self.hub.role_defaults();
+        self.hub.publish_snapshot(ServerEvent::PartnerDefaultChanged { settings });
+        Ok(())
+    }
+
     async fn set_partner_default(&self, mut settings: fuzukue_proto::ChatSettings) -> anyhow::Result<()> {
         settings.permission_mode = Default::default();
         delegate::validate_model(self, settings.model.as_deref(), settings.effort.as_deref()).await?;
         let _start = self.prompt_start.lock().await;
         self.hub.edit_threads(|store| {
             state::save_partner_default(&self.state_dir, &settings)?;
+            settings.permission_mode = store.partner_default.permission_mode;
             store.partner_default = settings.clone();
             Ok(())
         })?;
@@ -3854,14 +3968,16 @@ async fn handle_from_client(
         ClientMsg::DetachThread { id, deck } => { app.hub.edit_threads(|store| store.detach(&id, &deck))?; }
         ClientMsg::SetDelegateSettings { settings } => delegate::set_settings(app, settings).await?,
         ClientMsg::SetWorkerApprovalPolicy { policy } => {
-            let mut current = app.worker_approval_policy.lock().unwrap();
-            if *current != policy {
-                state::save_worker_approval_policy(&app.state_dir, policy)?;
-                *current = policy;
-                drop(current);
-                app.publish_approval_settings();
-            }
+            use fuzukue_proto::{PermissionMode, WorkerApprovalPolicy};
+            let mode = match policy {
+                WorkerApprovalPolicy::Ask => PermissionMode::AcceptEdits,
+                WorkerApprovalPolicy::Advisor | WorkerApprovalPolicy::Auto => PermissionMode::Auto,
+            };
+            let _start = app.prompt_start.lock().await;
+            app.save_workspace_permission(mode, false)?;
+            app.publish_approval_settings();
         }
+        ClientMsg::SetPermissionMode { session, mode } => app.set_permission_mode(session.as_deref(), mode).await?,
         ClientMsg::RememberShellApproval { request_id, prefix } => {
             remember_shell_approval(app, &request_id, prefix.as_deref()).await?;
         }
@@ -4180,7 +4296,11 @@ async fn handle_from_client(
 
 impl Workspace {
     fn approval_settings(&self) -> ServerEvent {
-        let policy = *self.worker_approval_policy.lock().unwrap();
+        let policy = if self.hub.role_defaults().0.permission_mode.automatic() {
+            fuzukue_proto::WorkerApprovalPolicy::Auto
+        } else {
+            fuzukue_proto::WorkerApprovalPolicy::Ask
+        };
         ServerEvent::WorkerApprovalPolicyChanged {
             policy,
             shell_rules: (!canary()).then(|| self.shell_approval_rules.list()),

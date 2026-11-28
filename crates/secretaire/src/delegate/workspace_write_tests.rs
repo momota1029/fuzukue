@@ -22,7 +22,6 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
         state.clone(),
         Arc::new(crate::Hub::new()),
     ));
-    *app.worker_approval_policy.lock().unwrap() = fuzukue_proto::WorkerApprovalPolicy::Auto;
     let session = &app.hub.edit_threads(|store| store.create(None))?;
     let job = "delegate:scoped-write";
     let key = "test-worker-key";
@@ -64,7 +63,6 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
         exec: Default::default(),
         exec_revoked: false.into(),
         workspace_read_scope: Default::default(),
-        approval_scope: Default::default(),
         workspace_write_scope: Mutex::new(Some(scope)),
     });
     app.delegates
@@ -275,10 +273,10 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     assert_eq!(route(path, &token, None).await?.1["active"]["duration"], "24h");
 
     let (status, result) = route(crate::full_approval::EXECUTION_PATH, &token, Some(json!({
-        "sandbox": "full-access", "approval": "ask"
+        "sandbox": "workspace-write", "approval": "ask"
     }))).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["settings"]["sandbox"], "full-access");
+    assert_eq!(result["settings"]["sandbox"], "workspace-write");
     assert_eq!(result["settings"]["approval"], "ask");
     assert!(result["bubblewrap"]["checked_at"].is_i64());
     assert_eq!(route(crate::full_approval::EXECUTION_PATH, key, None).await?.0, StatusCode::FORBIDDEN);

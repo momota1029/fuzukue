@@ -217,17 +217,14 @@ impl ClaudeLaunch {
             cmd.args(["--effort", effort]);
         }
         let canary = crate::canary();
-        let mode = match settings.permission_mode {
-            PermissionMode::BypassPermissions => PermissionMode::AcceptEdits,
-            mode => mode,
-        };
+        let mode = settings.permission_mode;
         cmd.args([
             "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--setting-sources", if self.mail_enabled || canary { "" } else { "project,local" },
+            "--setting-sources", if self.mail_enabled || canary || mode.automatic() || mode == PermissionMode::Plan { "" } else { "project,local" },
             "--mcp-config", &self.mcp_config,
             "--permission-mode", mode.cli_value(),
             "--permission-prompt-tool", "stdio",
@@ -235,21 +232,28 @@ impl ClaudeLaunch {
             // Task is the former name of Agent. SendMessage can resume an old subagent.
             "--disallowedTools", "Agent", "Task", "SendMessage",
         ]);
-        if self.mail_enabled || canary {
+        if self.mail_enabled || canary || mode.automatic() || mode == PermissionMode::Plan {
             cmd.arg("--strict-mcp-config");
         }
-        if canary {
+        if mode == PermissionMode::Plan {
+            cmd.args(["--tools", "Read,Grep,Glob"]);
+        } else if canary {
             cmd.args(["--tools", "Read,Grep,Glob,Edit,Write"]);
         }
-        if mode == PermissionMode::AcceptEdits {
-            // Put shell calls and inbox moves through server review.
-            let ask = json!({"permissions":{"ask":["Bash", crate::mcp::Tool::FileInbox.claude_name()]}});
-            cmd.arg("--settings").arg(ask.to_string());
+        if matches!(mode, PermissionMode::AcceptEdits) || mode.automatic() {
+            let mut ask = vec!["Bash".to_owned(), crate::mcp::Tool::FileInbox.claude_name()];
+            if mode.automatic() {
+                ask.extend(["Monitor".to_owned(), "Skill".to_owned()]);
+            }
+            cmd.arg("--settings").arg(approval_settings(mode, ask).to_string());
         }
         cmd.arg("--allowedTools");
         let confirm_writes = matches!(settings.permission_mode, PermissionMode::Default | PermissionMode::Plan);
-        cmd.args(crate::mcp::claude_tool_names(self.mail_enabled, confirm_writes))
-            .arg("--append-system-prompt")
+        cmd.args(crate::mcp::claude_tool_names(self.mail_enabled, confirm_writes));
+        if mode.host_access() {
+            cmd.args(crate::mcp::workspace_write::Tool::ALL.map(|tool| format!("mcp__fuzukue__{}", tool.name())));
+        }
+        cmd.arg("--append-system-prompt")
             .arg(&self.system)
             // Codex のターンは長くなるので MCP の待ち時間を 1 時間にする。
             .env("MCP_TOOL_TIMEOUT", (crate::capture::mcp_tool_timeout() * 1000).to_string());
@@ -280,6 +284,17 @@ pub(crate) fn cli_efforts() -> Option<&'static [String]> {
     }).as_deref()
 }
 
+fn approval_settings(mode: PermissionMode, mut ask: Vec<String>) -> Value {
+    if mode.host_access() {
+        ask.extend(["Read", "Grep", "Glob", "Edit", "MultiEdit", "Write", "NotebookRead", "NotebookEdit"].map(str::to_owned));
+    }
+    let mut settings = json!({"permissions": {"ask": ask}});
+    if mode.host_access() {
+        settings["sandbox"] = json!({"enabled": false});
+    }
+    settings
+}
+
 struct PendingApproval {
     request_id: String,
     tool_use_id: Option<String>,
@@ -303,29 +318,26 @@ fn shell_can_be_reviewed(request: &Value) -> bool {
 }
 
 fn automatic_shell_mode(mode: PermissionMode) -> bool {
-    matches!(mode, PermissionMode::AcceptEdits | PermissionMode::BypassPermissions)
+    mode == PermissionMode::AcceptEdits || mode.automatic()
 }
 
 fn worker_shell(
-    app: &Workspace, scope: &crate::worker_scope::Scope, request: &Value,
+    app: &Workspace, scope: &crate::worker_scope::Scope, request: &Value, mode: PermissionMode,
 ) -> Option<(crate::worker_scope::shell::ApprovedShell, &'static str)> {
-    use fuzukue_proto::WorkerApprovalPolicy;
-    if !shell_can_be_reviewed(request) {
+    if mode == PermissionMode::Plan || !shell_can_be_reviewed(request) {
         return None;
     }
-    let policy = *app.worker_approval_policy.lock().unwrap();
     let roots = crate::worker_scope::protected_roots(&app.state_dir);
     let approved = crate::worker_scope::shell::check(scope, &request["input"], &roots)?;
     let who = if !crate::canary() && app.shell_approval_rules.matches(scope, &approved) {
         "Saved workspace shell rule"
     } else {
-        match policy {
-            WorkerApprovalPolicy::Ask if approved.own_files => "Worker read of its own job files",
-            WorkerApprovalPolicy::Ask if approved.basic => "Basic read command (ask policy)",
-            WorkerApprovalPolicy::Ask if approved.creates_directories => "New directories in the job's own area",
-            WorkerApprovalPolicy::Ask => return None,
-            WorkerApprovalPolicy::Advisor => "Workspace shell allowlist (advisor policy)",
-            WorkerApprovalPolicy::Auto => "Workspace shell allowlist (auto policy)",
+        match mode {
+            mode if mode.automatic() => "Workspace shell allowlist (auto policy)",
+            _ if approved.own_files => "Worker read of its own job files",
+            _ if approved.basic => "Basic read command (ask policy)",
+            _ if approved.creates_directories => "New directories in the job's own area",
+            _ => return None,
         }
     };
     Some((approved, who))
@@ -370,7 +382,7 @@ pub(crate) fn partner_system(
     }
     system.push_str(&crate::graph::prompt());
     system.push_str(crate::review_reports::prompt());
-    system.push_str(crate::git::prompt());
+    system.push_str(&crate::git::prompt());
     if mail_enabled {
         system.push_str(crate::mail::prompt());
     }
@@ -705,7 +717,8 @@ impl ClaudeSession {
             launch.effective(settings)
         };
         if settings.permission_mode != PermissionMode::Plan
-            && (external || launch.mail_enabled && app.hub.desk_automatic(&self.id, settings.permission_mode)?)
+            && (external || launch.mail_enabled && !settings.permission_mode.host_access()
+                && app.hub.desk_automatic(&self.id, settings.permission_mode)?)
         {
             settings.permission_mode = PermissionMode::Default;
         }
@@ -1482,6 +1495,10 @@ impl ClaudeSession {
         Some((turn.exec.id.clone(), turn.exec.cancel.clone()))
     }
 
+    pub(crate) async fn plan_only(&self) -> bool {
+        self.process.lock().await.settings.permission_mode == PermissionMode::Plan
+    }
+
     pub(crate) async fn check_mcp(&self, reads_mail: bool, writes: bool) -> Result<bool> {
         let turns = self.state.lock().await;
         anyhow::ensure!(!reads_mail || turns.active.is_some(), "メールは実行中の Claude ターンで利用する");
@@ -1675,14 +1692,13 @@ impl ClaudeSession {
                 let external = turns.active.as_ref().is_some_and(|turn| matches!(turn.kind, TurnKind::ExternalInput))
                     || self.app.upgrade().is_some_and(|app| !crate::mcp::exec::trusted_session(&app, &self.id));
                 let trusted = !external && turns.active.as_ref().is_some_and(|turn| !turn.interrupted);
-                let guarded = self.hub.guarded(tool, &input);
-                // Only listed local tools of this CLI are granted automatically. Outbound
-                // tools and those of other MCP servers stay with a person.
+                let allow_all = trusted && mode.host_access();
+                let guarded = self.hub.guarded_for_mode(tool, &input, allow_all);
                 let eligible = trusted && !request.get("human_only").is_some_and(|value| value != &Value::Bool(false))
                     && guarded.is_none()
                     && match tool.strip_prefix("mcp__fuzukue__") {
                         Some(name) => crate::mcp::desk_tool_auto_eligible(name),
-                        None => crate::full_approval::guard::automatic_tool(tool),
+                        None => crate::full_approval::guard::automatic_tool(tool) || allow_all && matches!(tool, "WebFetch" | "WebSearch"),
                     };
                 let audit_tool = match tool.strip_prefix("mcp__fuzukue__") {
                     Some(name) => format!("mcp/{name}"),
@@ -1691,7 +1707,7 @@ impl ClaudeSession {
                 };
                 let mut shell_directory = None;
                 let mut shell_prefix = None;
-                if tool == "Bash" && !external && mode != PermissionMode::Plan && shell_can_be_reviewed(request)
+                if tool == "Bash" && !external && !allow_all && mode != PermissionMode::Plan && shell_can_be_reviewed(request)
                     && !(trusted && self.hub.desk_automatic(&self.id, mode)?) {
                     if let Some(app) = self.app.upgrade() {
                         if let Ok(scope) = crate::worker_scope::Scope::open(&app.project_dir, &self.project, &self.project) {
@@ -2024,32 +2040,34 @@ pub(crate) async fn run_worker(
     }));
     let config = json!({"mcpServers": servers}).to_string();
     let scope = launch.scope.as_ref().context("worker filesystem scope is missing")?;
-    use crate::worker_execution::Approval;
     let execution = launch.execution;
-    // Hands-off work still sends every shell command to the server, which answers
-    // at once unless the command needs a person.
-    let scope_settings = match execution {
-        Some(policy) if policy.approval == Approval::Never && !policy.full => json!({}),
-        Some(_) => json!({"permissions": {"ask": ["Bash"]}}),
+    let mode = settings.permission_mode;
+    let sandbox_preferred = matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto);
+    let mut scope_settings = match execution {
+        Some(_) => approval_settings(mode, vec!["Bash".into()]),
         None => scope.claude_settings(&std::env::current_exe()?),
-    }.to_string();
+    };
+    if sandbox_preferred {
+        // Keep the CLI's native prompt flow when its Bash sandbox is unavailable.
+        scope_settings["sandbox"] = json!({
+            "enabled": true,
+            "autoAllowBashIfSandboxed": false,
+            "filesystem": {"denyRead": scope.memory_roots, "denyWrite": scope.memory_roots},
+        });
+    }
+    let scope_settings = scope_settings.to_string();
     let instructions = format!("{}{}", launch.instructions, crate::rules::worker_voice());
-    let (mut cmd, mode) = if let Some(policy) = execution {
+    let mut cmd = if let Some(policy) = execution {
         let mut command = policy.command(&program, scope).await?;
         policy.backend_home(&mut command, &scope.scratch, "CLAUDE_CONFIG_DIR", ".claude", &[".credentials.json"])?;
-        let mode = match policy.approval {
-            _ if policy.full => PermissionMode::AcceptEdits,
-            Approval::Never => PermissionMode::BypassPermissions,
-            Approval::Auto => PermissionMode::AcceptEdits,
-            Approval::Ask => PermissionMode::Default,
-        };
-        (command, mode)
+        command
     } else {
-        let mode = match settings.permission_mode {
-            PermissionMode::BypassPermissions => PermissionMode::AcceptEdits,
-            mode => mode,
-        };
-        (Command::new(program), mode)
+        Command::new(program)
+    };
+    let tools = if mode == PermissionMode::Plan {
+        "Read,Grep,Glob"
+    } else {
+        "Read,Grep,Glob,Edit,MultiEdit,Write,NotebookEdit,Bash,TodoWrite"
     };
     #[cfg(target_os = "linux")]
     crate::worker_scope::lower_child_cpu_priority(&mut cmd);
@@ -2058,7 +2076,7 @@ pub(crate) async fn run_worker(
         "--include-partial-messages",
         "--setting-sources", "", "--disable-slash-commands",
         "--settings", &scope_settings,
-        "--tools", "Read,Grep,Glob,Edit,MultiEdit,Write,NotebookEdit,Bash,TodoWrite",
+        "--tools", tools,
         "--strict-mcp-config", "--mcp-config", &config,
         "--permission-mode", mode.cli_value(), "--permission-prompt-tool", "stdio",
         "--append-system-prompt", &instructions, "--no-session-persistence",
@@ -2112,7 +2130,7 @@ pub(crate) async fn run_worker(
                         pending += 1;
                         continue;
                     }
-                    line = lines.next_line() => line?.context("Claude の作業者が報告を返す前に終了した")?,
+                    line = lines.next_line() => line?.context("The Claude worker exited before returning its report")?,
                     Some(resolved) = approvals.next() => {
                         let resolved: std::result::Result<(String, Result<Option<Value>>), _> = resolved;
                         if let Ok((backend_id, response)) = resolved {
@@ -2193,7 +2211,8 @@ pub(crate) async fn run_worker(
                             // Outbound tools, those of other MCP servers and requests the
                             // CLI reserves for a person are never granted automatically.
                             let reserved = human_only(request, tool);
-                            let automatic = trusted && !reserved && app.hub.guarded(tool, &request["input"]).is_none()
+                            let automatic = trusted && !reserved
+                                && app.hub.guarded_for_mode(tool, &request["input"], mode.host_access()).is_none()
                                 && crate::full_approval::guard::automatic_tool(tool);
                             let authorization = if automatic {
                                 crate::full_approval::authorize_worker(&app.hub, session, job, "claude", tool, backend_id,
@@ -2207,12 +2226,6 @@ pub(crate) async fn run_worker(
                                     continue;
                                 }
                                 Ok(AlreadyConsumed) => continue,
-                                Ok(Human) if trusted && !reserved
-                                    && execution.is_some_and(|policy| !policy.full && policy.approval != Approval::Ask) =>
-                                {
-                                    write_worker_approval(stdin, backend_id, Some(request["input"].clone())).await?;
-                                    continue;
-                                }
                                 Ok(Human) => {}
                                 Err(error) => {
                                     tracing::warn!(%error, %job, "Claude worker approval not granted");
@@ -2231,18 +2244,19 @@ pub(crate) async fn run_worker(
                             write_worker_approval(stdin, backend_id, None).await?;
                             continue;
                         }
-                        if tool == "Read" && !human_only(request, tool) && app.delegates.worker_approval_trusted(session, job)
+                        if tool == "Read" && !mode.host_access() && !human_only(request, tool) && app.delegates.worker_approval_trusted(session, job)
                             && scope.reads_own_file(cwd, &request["input"])
                         {
                             write_worker_approval(stdin, backend_id, Some(request["input"].clone())).await?;
                             continue;
                         }
-                        if tool == "Bash" && app.delegates.worker_approval_trusted(session, job) {
+                        if tool == "Bash" && !mode.host_access() && app.delegates.worker_approval_trusted(session, job) {
                             // Configured execution policies keep their own rules, except that a
                             // writable sandbox may always create directories in the job's area.
-                            if let Some((approved, who)) = worker_shell(app, scope, request).filter(|(approved, _)| {
-                                execution.is_none_or(|policy| approved.creates_directories
-                                    && policy.sandbox != crate::worker_execution::Sandbox::ReadOnly)
+                            if let Some((approved, who)) = worker_shell(app, scope, request, mode).filter(|(approved, _)| {
+                                app.hub.guarded(tool, &request["input"]).is_none()
+                                    && execution.is_none_or(|policy| approved.creates_directories
+                                        && policy.sandbox != crate::worker_execution::Sandbox::ReadOnly)
                             }) {
                                 write_worker_approval(stdin, backend_id, Some(approved.input.clone())).await?;
                                 let id = format!("{job}:{}", crate::mail::session_key());
@@ -2250,7 +2264,7 @@ pub(crate) async fn run_worker(
                                 continue;
                             }
                         }
-                        if tool == "Bash" && !crate::canary() && shell_can_be_reviewed(request)
+                        if tool == "Bash" && !mode.host_access() && !crate::canary() && shell_can_be_reviewed(request)
                             && app.delegates.worker_approval_trusted(session, job)
                         {
                             let guarded = app.hub.guarded(tool, &request["input"]);
@@ -2260,8 +2274,9 @@ pub(crate) async fn run_worker(
                                 continue;
                             }
                         }
-                        let human_only = human_only(request, tool);
-                        let can_remember_shell = tool == "Bash" && !crate::canary() && shell_can_be_reviewed(request)
+                        let human_only = human_only(request, tool) || mode.host_access()
+                            && app.hub.guarded_for_mode(tool, &request["input"], true).is_some();
+                        let can_remember_shell = tool == "Bash" && !mode.host_access() && !crate::canary() && shell_can_be_reviewed(request)
                             && app.delegates.worker_approval_trusted(session, job);
                         let (abort, registration) = AbortHandle::new_pair();
                         pending_approvals.insert(backend_id.into(), abort);
@@ -3119,6 +3134,31 @@ finally:
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn permission_modes_reach_the_claude_backend() -> Result<()> {
+        let launch = ClaudeLaunch {
+            program: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/claude"),
+            system: String::new(), mcp_config: r#"{"mcpServers":{}}"#.into(), mail_enabled: false,
+        };
+        for (mode, native) in PermissionMode::LEVELS.into_iter().zip(["manual", "acceptEdits", "plan", "auto", "acceptEdits"]) {
+            let settings = ChatSettings { permission_mode: mode, ..Default::default() };
+            let output = launch.command(&settings, None)
+                .env("FUZUKUE_CLAUDE_FIXTURE_PRINT_ARGS", "1").output().await?;
+            assert!(output.status.success());
+            let args: Vec<String> = serde_json::from_slice(&output.stdout)?;
+            let arg = |key: &str| args.windows(2).find(|pair| pair[0] == key).map(|pair| pair[1].as_str());
+            assert_eq!(arg("--permission-mode"), Some(native));
+            if mode == PermissionMode::Plan {
+                assert_eq!(arg("--tools"), Some("Read,Grep,Glob"));
+            } else if mode != PermissionMode::Default {
+                let settings: Value = serde_json::from_str(arg("--settings").unwrap())?;
+                assert!(settings["permissions"]["ask"].as_array().unwrap().contains(&json!("Bash")));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn resumed_command_keeps_session_permission_mode_with_mail() {
         let settings = ChatSettings {
@@ -3138,7 +3178,10 @@ finally:
         assert!(has("--model", "claude-sonnet-5-5"));
         assert!(has("--permission-mode", "acceptEdits"));
         let cli_settings: Value = serde_json::from_str(&command[command.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
-        assert_eq!(cli_settings["permissions"]["ask"], json!(["Bash", "mcp__fuzukue__file_inbox"]));
+        for tool in ["Bash", "Write", "Read", "mcp__fuzukue__file_inbox"] {
+            assert!(cli_settings["permissions"]["ask"].as_array().unwrap().contains(&json!(tool)));
+        }
+        assert_eq!(cli_settings["sandbox"]["enabled"], false);
         assert!(!command.contains(&"mcp__fuzukue__file_inbox".into()));
         assert!(command.contains(&"mcp__fuzukue__fetch_reference".into()));
 
@@ -3159,27 +3202,27 @@ finally:
         let app = Workspace::new(root.clone(), String::new(), state.clone(), Arc::new(Hub::new()));
         let scope = crate::worker_scope::Scope::open(&root, &root, &root)?;
         let basic = json!({"input": {"command": "cat notes.md"}});
-        assert_eq!(worker_shell(&app, &scope, &basic).unwrap().1, "Basic read command (ask policy)");
+        assert_eq!(worker_shell(&app, &scope, &basic, PermissionMode::Default).unwrap().1, "Basic read command (ask policy)");
         let input = json!({"command": "head notes.md"});
         let mut request = json!({"input": input});
-        assert!(worker_shell(&app, &scope, &request).is_none());
+        let check = |request: &Value| worker_shell(&app, &scope, request, PermissionMode::Default);
+        assert!(check(&request).is_none());
         app.shell_approval_rules.remember(&state, &scope, &request["input"], Some("head"))?;
         request["input"]["command"] = json!("head -n1 notes.md");
-        assert_eq!(worker_shell(&app, &scope, &request).unwrap().1, "Saved workspace shell rule");
+        assert_eq!(check(&request).unwrap().1, "Saved workspace shell rule");
 
         request["human_only"] = json!(true);
-        assert!(worker_shell(&app, &scope, &request).is_none());
+        assert!(check(&request).is_none());
         request["human_only"] = json!(false);
         std::fs::remove_file(&file)?;
         std::os::unix::fs::symlink(state.join("shell-approval-rules.json"), &file)?;
-        assert!(worker_shell(&app, &scope, &request).is_none());
+        assert!(check(&request).is_none());
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn worker_creates_directories_in_its_own_area_under_every_policy() -> Result<()> {
-        use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask, Auto};
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?.join("worktree");
         let state = tmp.path().canonicalize()?.join("state");
@@ -3190,9 +3233,8 @@ finally:
         std::os::unix::fs::symlink(&state, root.join("escape"))?;
         let app = Workspace::new(root.clone(), String::new(), state.clone(), Arc::new(Hub::new()));
         let scope = crate::worker_scope::Scope::open(&root, &root, &scratch)?;
-        let shell = |command: String| worker_shell(&app, &scope, &json!({"input": {"command": command}}));
-        for policy in [Ask, Advisor, Auto] {
-            *app.worker_approval_policy.lock().unwrap() = policy;
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::AllowAll] {
+            let shell = |command: String| worker_shell(&app, &scope, &json!({"input": {"command": command}}), mode);
             for command in [
                 "mkdir -p target/new/deeper".to_owned(), "mkdir notes".into(),
                 format!("mkdir {}/tmp", scratch.display()),
@@ -3214,7 +3256,6 @@ finally:
     #[cfg(target_os = "linux")]
     #[test]
     fn worker_reads_its_own_job_files_under_every_policy() -> Result<()> {
-        use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask, Auto};
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?.join("worktree");
         let state = tmp.path().canonicalize()?.join("state");
@@ -3233,15 +3274,14 @@ finally:
         let app = Workspace::new(root.clone(), String::new(), state.clone(), Arc::new(Hub::new()));
         let scope = crate::worker_scope::Scope::open(&root, &root, &scratch)?;
         let quoted = |path: &Path| shlex::try_quote(path.to_str().unwrap()).unwrap().into_owned();
-        for policy in [Ask, Advisor, Auto] {
-            *app.worker_approval_policy.lock().unwrap() = policy;
-            let shell = |command: String| worker_shell(&app, &scope, &json!({"input": {"command": command}}));
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::AllowAll] {
+            let shell = |command: String| worker_shell(&app, &scope, &json!({"input": {"command": command}}), mode);
             for command in [
                 format!("sleep 60 && cat {}", quoted(&output)),
                 format!("tail -n 20 {}", quoted(&output)),
             ] {
                 let who = shell(command.clone()).unwrap_or_else(|| panic!("{command}")).1;
-                if policy == Ask {
+                if !mode.automatic() {
                     assert_eq!(who, "Worker read of its own job files");
                 }
             }
@@ -3256,7 +3296,7 @@ finally:
                 assert!(shell(command.clone()).is_none(), "{command}");
             }
             assert_eq!(shell("cat notes.md".into()).is_some(), true);
-            assert_eq!(shell("head notes.md".into()).is_some(), policy != Ask);
+            assert_eq!(shell("head notes.md".into()).is_some(), mode.automatic());
         }
         let read = |path: &Path| scope.reads_own_file(&root, &json!({"file_path": path, "offset": 1}));
         assert!(read(&output));
@@ -3273,7 +3313,6 @@ finally:
     #[cfg(target_os = "linux")]
     #[test]
     fn worker_shell_policy_matrix_and_audit() -> Result<()> {
-        use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask, Auto};
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("worktree");
         let state = tmp.path().join("state");
@@ -3287,8 +3326,7 @@ finally:
         let mut scope = crate::worker_scope::Scope::open(&root, &root, &scratch)?;
         scope.read_roots.push(state.canonicalize()?);
         let safe = "ps -eo pid,lstart,args | grep -Ei '/some/path|secretaire'";
-        for policy in [Ask, Advisor, Auto] {
-            *app.worker_approval_policy.lock().unwrap() = policy;
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::AllowAll] {
             for (command, eligible) in [
                 (safe.to_owned(), true),
                 ("git push".into(), false),
@@ -3297,15 +3335,15 @@ finally:
             ] {
                 for human in [false, true] {
                     let request = json!({"input": {"command": command}, "human_only": human});
-                    let decision = worker_shell(&app, &scope, &request);
-                    assert_eq!(decision.is_some(), policy != Ask && eligible && !human);
+                    let decision = worker_shell(&app, &scope, &request, mode);
+                    assert_eq!(decision.is_some(), mode.automatic() && eligible && !human);
                     if let Some((approved, who)) = decision {
                         approved.audit(&hub, "owner", Some("delegate:job"), "request", who);
                     }
                 }
             }
             let blocked = json!({"input":{"command":safe}, "blocked_path": state});
-            assert!(worker_shell(&app, &scope, &blocked).is_none());
+            assert!(worker_shell(&app, &scope, &blocked, mode).is_none());
         }
         let restored = Hub::with_timeline(&state);
         let (events, _) = restored.subscribe(0);
@@ -3315,7 +3353,7 @@ finally:
         }).collect();
         assert_eq!(rows.len(), 2);
         for (row, who) in rows.iter().zip([
-            "Workspace shell allowlist (advisor policy)",
+            "Workspace shell allowlist (auto policy)",
             "Workspace shell allowlist (auto policy)",
         ]) {
             assert_eq!(row["decided_by"], who);

@@ -3080,7 +3080,8 @@ async fn thread_replay_and_settings_are_compatible_with_v4_and_v5() -> Result<()
     };
     handle(&app, ClientMsg::SetChatSettings { session: thread.clone(), settings: settings.clone() }).await?;
     let saved = crate::state::load_sessions(&app.state_dir);
-    assert_eq!(saved[&thread].chat_settings, settings);
+    assert_eq!(saved[&thread].chat_settings.model, settings.model);
+    assert_eq!(app.chat_settings(&thread).permission_mode, settings.permission_mode);
 
     let (incoming, connections) = mpsc::channel(1);
     let access = crate::remote::Access::new(project.path(), Default::default())?;
@@ -4854,14 +4855,14 @@ async fn front_desk_hands_off_asks_only_for_guarded_requests_and_redirects_unver
 
     for (mode, script, cards) in [
         (PermissionMode::BypassPermissions, r#"
-ask("WebFetch", {"url": "https://example.test"}, "deny")
+ask("WebFetch", {"url": "https://example.test"}, "allow")
 ask("Bash", {"command": "cargo build && git commit -m x"}, "allow")
 ask("Bash", {"command": "git push"}, "deny")
 ask("Monitor", {"command": "tail -f log"}, "allow")
 ask("Monitor", {"command": "true # it's\ngit push"}, "deny")
 ask("SendMessage", {"to": "x", "message": "y"}, "deny")
 ask("mcp__outside__send", {"text": "x"}, "deny")
-"#, vec!["WebFetch:", "Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
+"#, vec!["Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
         (PermissionMode::Default, r#"
 for _ in range(2):
     assert "fs_search" in ask("Bash", {"command": "rg -n 'a|b' . ; rg c ."}, "deny")
@@ -4895,7 +4896,7 @@ sys.stdin.readline()
         let app = Arc::new(app);
         let id = app.hub.edit_threads(|threads| threads.create(None))?;
         let settings = ChatSettings { permission_mode: mode, ..Default::default() };
-        app.hub.edit_threads(|store| store.set_roles(&id, Some(settings.clone()), None))?;
+        app.hub.edit_threads(|store| store.set_partner_permission(&id, mode))?;
         let session = crate::ClaudeSession::spawn(id.clone(), project.path().into(), "http://127.0.0.1:1",
             None, None, settings, Box::new(|_| {}), &app).await?;
         app.sessions.lock().await.insert(id, session.clone());
@@ -4959,7 +4960,7 @@ sys.stdin.readline()
     let app = Arc::new(app);
     let id = app.hub.edit_threads(|threads| threads.create(None))?;
     let settings = ChatSettings { permission_mode: PermissionMode::Default, ..Default::default() };
-    app.hub.edit_threads(|store| store.set_roles(&id, Some(settings.clone()), None))?;
+    app.hub.edit_threads(|store| store.set_partner_permission(&id, PermissionMode::Default))?;
     let session = crate::ClaudeSession::spawn(id.clone(), project.path().into(), "http://127.0.0.1:1",
         None, None, settings, Box::new(|_| {}), &app).await?;
     app.sessions.lock().await.insert(id, session.clone());
@@ -6332,9 +6333,9 @@ async fn front_desk_cancels_queued_and_running_delegates_through_approval() -> R
     fs::create_dir_all(&app.state_dir)?;
     stub_codex(&app, &app.state_dir.join("codex.jsonl"), Some(&gate)).await?;
     let session = app.hub.edit_threads(|threads| threads.create(None))?;
-    app.hub.edit_threads(|threads| threads.set_roles(&session, Some(fuzukue_proto::ChatSettings {
-        permission_mode: fuzukue_proto::PermissionMode::Default, ..Default::default()
-    }), None))?;
+    app.hub.edit_threads(|threads| {
+        threads.set_partner_permission(&session, fuzukue_proto::PermissionMode::Default)
+    })?;
     crate::claude_session(&app, &session, None).await?;
     app.hub.publish(ServerEvent::TurnActivity { session: session.clone(), running: true });
 
@@ -7298,7 +7299,7 @@ done
         }
         assert!(config["tools"].get("git_push").is_none());
         assert!(config["tools"].get("add_memo").is_none());
-        assert_eq!(params["approvalPolicy"], "never");
+        assert_eq!(params["approvalPolicy"], "on-request");
         let permissions = &params["config"]["permissions"]["labo-worker"];
         assert_eq!(permissions["network"]["enabled"], false);
         let filesystem = permissions["filesystem"].as_object().unwrap();
@@ -10396,110 +10397,265 @@ command = ["sh", "-c", "grep -qx 'from worker' sample.txt"]
 
 #[cfg(unix)]
 #[tokio::test]
-async fn worker_approval_policy_config_and_desktop_override_are_per_workspace() -> Result<()> {
-    use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask, Auto};
-    let project = TempProject::new()?;
-    let root = project.path().canonicalize()?;
-    let state = tempfile::tempdir()?;
-    let open = |dir: &Path| Arc::new(Workspace::new(root.clone(), String::new(), dir.into(), Arc::new(Hub::new())));
-    let current = |app: &Workspace| *app.worker_approval_policy.lock().unwrap();
-    let config = state.path().join("fuzukue.toml");
-    fs::write(root.join("fuzukue.toml"), "[delegate]\nworker_approvals = 'auto'\n")?;
-    assert_eq!(current(&open(state.path())), Ask);
-    for (value, expected) in [("ask", Ask), ("advisor", Advisor), ("auto", Auto), ("invalid", Ask)] {
-        fs::write(&config, format!("[delegate]\nworker_approvals = '{value}'\n"))?;
-        assert_eq!(current(&open(state.path())), expected);
-    }
-    fs::remove_file(&config)?;
-    std::os::unix::fs::symlink(root.join("fuzukue.toml"), &config)?;
-    assert_eq!(current(&open(state.path())), Ask);
-    fs::remove_file(&config)?;
+async fn allow_all_approval_matrix_claude() -> Result<()> {
+    use fuzukue_proto::{AgentBackend, AgentSelection, ChatSettings, PermissionMode};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
-    fs::write(&config, "[delegate]\nworker_approvals = 'advisor'\n")?;
-    let app = open(state.path());
-    let (_, mut events) = app.hub.subscribe(u64::MAX);
-    handle(&app, ClientMsg::SetWorkerApprovalPolicy { policy: Auto }).await?;
-    assert!(matches!(events.recv().await?.event, ServerEvent::WorkerApprovalPolicyChanged { policy: Auto, .. }));
-    assert_eq!(current(&open(state.path())), Auto);
-    let other = tempfile::tempdir()?;
-    assert_eq!(current(&open(other.path())), Ask);
-    handle(&app, ClientMsg::SetWorkerApprovalPolicy { policy: Ask }).await?;
-    assert_eq!(current(&open(state.path())), Ask);
-    fs::write(state.path().join("worker-approval-policy.json"), "invalid JSON")?;
-    assert_eq!(current(&open(state.path())), Ask);
-    assert!(!mcp::worker_tool_names(&[]).iter().any(|tool| tool == "set_worker_approval_policy"));
+    let project = TempProject::new()?;
+    let state = tempfile::tempdir()?;
+    let fixture = project.path().join("claude-approval-matrix");
+    fs::write(&fixture, include_str!("../../../tests/shots/approval-matrix-claude.py"))?;
+    fs::write(project.path().join("approval-matrix.json"), include_str!("../../../tests/shots/approval-matrix.json"))?;
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
+    let mut app = Workspace::new(project.path().into(), String::new(), state.path().into(),
+        Arc::new(Hub::with_timeline(state.path())));
+    app.claude_program = Some(fixture);
+    let app = Arc::new(app);
+    let session = app.hub.edit_threads(|store| store.create(None))?;
+    let mode = PermissionMode::AllowAll;
+    app.set_permission_mode(Some(&session), Some(mode)).await?;
+    let settings = ChatSettings { permission_mode: mode, ..Default::default() };
+    let desk = crate::ClaudeSession::spawn(session.clone(), project.path().into(),
+        "http://127.0.0.1:1", None, None, settings, Box::new(|_| {}), &app).await?;
+    app.sessions.lock().await.insert(session.clone(), desk.clone());
+
+    let mut events = app.hub.subscribe(u64::MAX).1;
+    desk.prompt("allow-all approval matrix fixture").await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for id in allow_all_matrix_cards(&mut events).await? {
+            assert!(!desk.resolve_auto(&id).await?);
+            assert!(desk.resolve(&id, "decline").await?);
+        }
+        loop {
+            if matches!(events.recv().await?.event, ServerEvent::TurnEnded { .. }) {
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+
+    let mut events = app.hub.subscribe(u64::MAX).1;
+    let decide = async {
+        for id in allow_all_matrix_cards(&mut events).await? {
+            // Automatic replies are handled without consuming a worker card.
+            assert!(app.delegates.resolve_approval(&id, "accept", true)?);
+            assert!(app.delegates.resolve_approval(&id, "decline", false)?);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let selection = AgentSelection { backend: AgentBackend::Claude, model: None, effort: None };
+    let (_, report) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(decide, crate::delegate::run_in(&app, &session,
+            "allow-all approval matrix fixture".into(), None, Some(selection)))
+    }).await??;
+    assert!(report.contains("Matrix complete."), "{report}");
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) async fn allow_all_matrix_cards(
+    events: &mut tokio::sync::broadcast::Receiver<fuzukue_proto::Envelope>,
+) -> Result<Vec<String>> {
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/shots/approval-matrix.json"))?;
+    let protected = cases["protected"].as_array().unwrap();
+    let mut cards = std::collections::BTreeMap::new();
+    loop {
+        match events.recv().await?.event {
+            ServerEvent::ApprovalRequested { request_id, summary, .. } => {
+                let command = protected.iter().filter_map(Value::as_str).find(|command| summary.contains(command))
+                    .with_context(|| format!("unexpected approval: {summary}"))?;
+                assert!(cards.insert(command, request_id).is_none(), "duplicate card for {command}");
+            }
+            ServerEvent::TextDelta { text, .. } if text.contains("Matrix local requests accepted.") => {
+                assert_eq!(cards.len(), protected.len());
+                return Ok(cards.into_values().collect());
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn allow_all_mcp_local_operations_continue_with_pending_approvals() -> Result<()> {
+    use fuzukue_proto::{AgentBackend, ApprovalDecision, ChatSettings, PermissionMode};
+    use std::time::Duration;
+
+    let fixture = BranchReviewFixture::new("work/allow-all")?;
+    let app = fixture.app.clone();
+    let root = fixture.project.path();
+    fs::write(root.join(".git/info/exclude"), "/threads/\n")?;
+    let outside = tempfile::tempdir()?;
+    let remote = outside.path().join("upstream.git");
+    BranchReviewFixture::git(outside.path(), &["init", "-q", "--bare", remote.to_str().unwrap()])?;
+    fixture.git_main(&["remote", "add", "origin", remote.to_str().unwrap()])?;
+    fixture.git_main(&["config", "branch.main.remote", "origin"])?;
+    fixture.git_main(&["config", "branch.main.merge", "refs/heads/main"])?;
+    fixture.git_main(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let log = outside.path().join("codex-rpc.jsonl");
+    let gate = outside.path().join("finish-turn");
+    stub_codex(&app, &log, Some(&gate)).await?;
+    let session = app.hub.edit_threads(|store| store.create(None))?;
+    handle(&app, ClientMsg::SetPermissionMode { session: Some(session.clone()), mode: Some(PermissionMode::AllowAll) }).await?;
+    handle(&app, ClientMsg::SetChatSettings {
+        session: session.clone(), settings: ChatSettings { model: Some("gpt-6.2-sol".into()), ..Default::default() },
+    }).await?;
+    assert_eq!(app.chat_settings(&session).permission_mode, PermissionMode::AllowAll);
+    handle(&app, ClientMsg::Prompt { session: session.clone(), text: "Check local operations.".into() }).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fs::read_to_string(&log).unwrap_or_default().contains("turn/start") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await?;
+    let start: Value = fs::read_to_string(&log)?.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|entry| entry["method"] == "thread/start").context("missing Codex launch")?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::AUTHORIZATION,
+        start["params"]["config"]["mcp_servers"]["fuzukue"]["http_headers"]["Authorization"]
+            .as_str().context("missing Codex MCP key")?.parse()?);
+    let call = |name: &str, arguments: Value| {
+        let (name, session, headers, app) = (name.to_owned(), session.clone(), headers.clone(), app.clone());
+        async move {
+            let response = mcp::handler(State(app), Query(mcp::McpQuery {
+                session, backend: Some(AgentBackend::Codex), workspace: None, job: None,
+            }), headers, Json(json!({"jsonrpc": "2.0", "id": crate::mail::session_key(),
+                "method": "tools/call", "params": {"name": name, "arguments": arguments}}))).await;
+            anyhow::ensure!(response.status() == StatusCode::OK, "{name}: {}", response.status());
+            let response: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
+            anyhow::ensure!(response["result"]["isError"] == false, "{name}: {response}");
+            Ok::<_, anyhow::Error>(mcp_data(&response["result"]).clone())
+        }
+    };
+    let pending = call("exec", json!({"command":"git reset --hard HEAD"})).await?;
+    assert_eq!(pending["status"], "pending");
+    let push = call("git_push", json!({})).await?;
+    assert_eq!(push["status"], "pending");
+
+    let path = outside.path().join("new-dir/result.txt");
+    let wrote = call("fs_write", json!({"path": path, "content": "first"})).await?;
+    assert_eq!(wrote["changed"], true);
+    call("fs_edit", json!({"path": path, "old": "first", "new": "second"})).await?;
+    call("fs_read", json!({"path": path})).await?;
+    assert_eq!(fs::read_to_string(&path)?, "second");
+    let ran = call("exec", json!({"command":"pwd -P", "cwd": outside.path()})).await?;
+    assert_eq!(ran["stdout"]["text"], format!("{}\n", outside.path().canonicalize()?.display()));
+    let status = fixture.git_main(&["status", "--porcelain"])?;
+    assert!(status.is_empty(), "Unexpected fixture changes: {status}");
+    call("merge_branch", json!({"branch": fixture.branch, "cleanup": false})).await?;
+    assert_eq!(fs::read_to_string(root.join("sample.txt"))?, "from worker\n");
+
+    assert_eq!(app.hub.pending_approvals()?.0.len(), 2);
+    for id in [pending["approval_id"].as_str().unwrap(), push["approval_id"].as_str().unwrap()] {
+        app.hub.decide_approval(id, ApprovalDecision::Deny, "fixture", None)?;
+        crate::deferred_approvals::process(&app, id).await?;
+    }
+    fs::write(&gate, "")?;
+    assert!(BranchReviewFixture::git(&remote, &["for-each-ref"])?.is_empty());
     Ok(())
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn delegated_claude_delivers_a_stub_advisor_verdict_to_the_original_backend_id() -> Result<()> {
-    use fuzukue_proto::{AgentBackend, AgentSelection, WorkerApprovalPolicy};
+async fn permission_modes_reach_the_claude_worker() -> Result<()> {
+    use fuzukue_proto::{AgentBackend, AgentSelection, PermissionMode};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
+
     let project = TempProject::new()?;
-    let root = project.path().canonicalize()?;
     let state = tempfile::tempdir()?;
-    fs::write(root.join("notes.md"), "worker fixture")?;
-    let claude = root.join("fixture-claude");
-    fs::write(&claude, r#"#!/usr/bin/python3
+    let fixture = project.path().join("claude-permission-fixture");
+    fs::write(&fixture, r#"#!/usr/bin/python3
 import json, sys
-from pathlib import Path
-def emit(value):
-    print(json.dumps(value), flush=True)
-if "--system-prompt" in sys.argv:
-    evidence = json.loads(sys.argv[-1])
-    assert evidence["operation"] == "Read"
-    assert evidence["path"] == str(Path.cwd() / "notes.md")
-    assert evidence["request_id"].startswith(evidence["job"] + ":")
-    emit({"type":"result", "result":json.dumps({"decision":"decline", "reason":"Already reviewed."})})
+if "--help" in sys.argv:
     sys.exit(0)
 json.loads(sys.stdin.readline())
-if sys.platform.startswith("linux"):
-    emit({"type":"control_request", "request_id":"fixture-shell-rpc", "request": {
-        "subtype":"can_use_tool", "tool_name":"Bash", "input":{"command":"cat notes.md | head -n 1"}
-    }})
-    shell = json.loads(sys.stdin.readline())["response"]
-    assert shell["request_id"] == "fixture-shell-rpc"
-    assert shell["response"]["behavior"] == "allow"
-    assert "/usr/bin/cat" in shell["response"]["updatedInput"]["command"]
-emit({"type":"control_request", "request_id":"fixture-original-rpc", "request": {
-    "subtype":"can_use_tool", "tool_name":"Read", "input":{"file_path":"notes.md"}
-}})
-reply = json.loads(sys.stdin.readline())["response"]
-assert reply["request_id"] == "fixture-original-rpc"
-assert reply["response"]["behavior"] == "deny"
-emit({"type":"result", "result":"The read was declined."})
+if "--tools" not in sys.argv:
+    print(json.dumps({"type": "result", "result": "Worker report received."}), flush=True)
+    sys.exit(0)
+mode = sys.argv[sys.argv.index("--permission-mode") + 1]
+tools = sys.argv[sys.argv.index("--tools") + 1]
+settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+assert "Bash" in settings["permissions"]["ask"]
+assert settings.get("sandbox", {}).get("failIfUnavailable", False) is False
+print(json.dumps({"type": "result", "result": mode + " " + tools}), flush=True)
 "#)?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
-    let mut app = Workspace::new(root.clone(), String::new(), state.path().into(), Arc::new(Hub::with_timeline(state.path())));
-    app.claude_program = Some(claude);
-    let selection = AgentSelection { backend: AgentBackend::Claude, model: None, effort: None };
-    app.agent_settings.lock().unwrap().overrides.insert("planner".into(), selection.clone());
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
+    let mut app = Workspace::new(project.path().into(), String::new(), state.path().into(), Arc::new(Hub::new()));
+    app.claude_program = Some(fixture);
     let app = Arc::new(app);
-    handle(&app, ClientMsg::SetWorkerApprovalPolicy { policy: WorkerApprovalPolicy::Advisor }).await?;
-    let session = app.hub.edit_threads(|threads| threads.create(None))?;
-    super::auto_approve(app.clone());
-    let (_, mut live) = app.hub.subscribe(u64::MAX);
-    let work = crate::delegate::run_in(&app, &session, "Read notes.md".into(), None, Some(selection));
-    let report = tokio::time::timeout(Duration::from_secs(10), work).await??;
-    assert_eq!(report.lines().next(), Some("The read was declined."));
-    let id = std::iter::from_fn(|| live.try_recv().ok()).find_map(|env| match env.event {
-        ServerEvent::ApprovalRequested { request_id, .. } => Some(request_id),
-        _ => None,
-    }).context("missing delegated approval")?;
-    let reopened = Hub::with_timeline(state.path());
-    reopened.load_threads(&root, state.path());
-    let (events, _) = reopened.subscribe_client(0, true);
-    assert!(events.iter().any(|event| matches!(&event.event, ServerEvent::ToolCall { session: owner, name, input, .. }
-        if owner == &session && name == "worker_approval" && input["request_id"] == id
-            && input["decision"] == "decline" && input["reason"] == "Already reviewed.")));
-    if cfg!(target_os = "linux") {
-        assert!(events.iter().any(|event| matches!(&event.event, ServerEvent::ToolCall { session: owner, name, input, .. }
-            if owner == &session && name == "worker_approval" && input["decision"] == "accept"
-                && input["rule"] == "cat + head" && input["decided_by"] == "Workspace shell allowlist (advisor policy)")));
+    let session = app.hub.edit_threads(|store| store.create(None))?;
+    let selection = AgentSelection { backend: AgentBackend::Claude, model: None, effort: None };
+    for (mode, expected) in PermissionMode::LEVELS.into_iter().zip(["manual", "acceptEdits", "plan", "auto", "acceptEdits"]) {
+        app.set_permission_mode(Some(&session), Some(mode)).await?;
+        let report = tokio::time::timeout(std::time::Duration::from_secs(10),
+            crate::delegate::run_in(&app, &session, "Report your available tools.".into(), None, Some(selection.clone())),
+        ).await??;
+        let first = report.lines().next().context("missing worker report")?;
+        let (native, tools) = first.split_once(' ').context("missing worker CLI arguments")?;
+        assert_eq!(native, expected);
+        assert_eq!(tools.contains("Bash"), mode != PermissionMode::Plan);
     }
-    assert!(app.hub.live_approval_threads().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_mode_is_shared_and_persists_with_thread_overrides() -> Result<()> {
+    use fuzukue_proto::PermissionMode::{AcceptEdits, Auto, Default, Plan};
+
+    let project = TempProject::new()?;
+    let state = tempfile::tempdir()?;
+    let open = || Arc::new(Workspace::new(project.path().into(), String::new(),
+        state.path().into(), Arc::new(Hub::new())));
+    let app = open();
+    let first = app.hub.edit_threads(|store| store.create(None))?;
+    let second = app.hub.edit_threads(|store| store.create(None))?;
+    assert_eq!(app.chat_settings(&first).permission_mode, AcceptEdits);
+    let lease = app.hub.set_full_approval(fuzukue_proto::FullApprovalChange::Full {
+        duration: fuzukue_proto::FullApprovalDuration::OneHour,
+    }, &crate::remote::SettingsPrincipal::fixture())?.context("missing lease")?;
+    let restored = open();
+    assert_eq!(restored.chat_settings(&first).permission_mode, fuzukue_proto::PermissionMode::AllowAll);
+    assert_eq!(restored.hub.full_approval_settings(None)?.active.unwrap().expires_at, lease.expires_at);
+    drop(restored);
+    handle(&app, ClientMsg::SetPermissionMode { session: None, mode: Some(AcceptEdits) }).await?;
+    assert!(app.hub.full_approval_settings(None)?.active.is_none());
+    handle(&app, ClientMsg::SetPermissionMode { session: Some(first.clone()), mode: Some(Auto) }).await?;
+    assert_eq!(app.chat_settings(&first).permission_mode, Auto);
+    assert_eq!(app.worker_permission(&first, false), Auto);
+    assert_eq!(app.worker_permission(&first, true), Default);
+    assert_eq!(app.worker_permission(&second, false), AcceptEdits);
+
+    let restarted = open();
+    assert_eq!(restarted.chat_settings(&first).permission_mode, Auto);
+    assert_eq!(restarted.chat_settings(&second).permission_mode, AcceptEdits);
+    handle(&restarted, ClientMsg::SetPermissionMode { session: None, mode: Some(Plan) }).await?;
+    assert_eq!(restarted.chat_settings(&first).permission_mode, Auto);
+    handle(&restarted, ClientMsg::SetPermissionMode { session: Some(first.clone()), mode: None }).await?;
+    assert_eq!(restarted.chat_settings(&first).permission_mode, Plan);
+    assert_eq!(restarted.worker_permission(&first, true), Plan);
+    assert_eq!(open().chat_settings(&first).permission_mode, Plan);
+    Ok(())
+}
+
+#[test]
+fn permission_mode_migrates_legacy_worker_settings() -> Result<()> {
+    use crate::state;
+    use fuzukue_proto::PermissionMode::{AcceptEdits, AllowAll, Auto, Plan};
+    let state = tempfile::tempdir()?;
+    let execution = state.path().join("worker-execution.json");
+    fs::write(state.path().join("worker-approval-policy.json"), r#""auto""#)?;
+    assert_eq!(state::load_permission_default(state.path()), Auto);
+    for (legacy, expected) in [
+        (r#"{"sandbox":"full-access","approval":"auto"}"#, AllowAll),
+        (r#"{"sandbox":"read-only","approval":"auto"}"#, Plan),
+        (r#"{"sandbox":"workspace-write","approval":"ask"}"#, AcceptEdits),
+        (r#"{"sandbox":"workspace-write","approval":"auto"}"#, Auto),
+        (r#"{"approval":"never"}"#, Auto),
+        ("invalid", AcceptEdits),
+    ] {
+        fs::write(&execution, legacy)?;
+        assert_eq!(state::load_permission_default(state.path()), expected);
+    }
     Ok(())
 }
 
@@ -10673,7 +10829,7 @@ print(json.dumps({"type": "result", "result": "worker completed"}), flush=True)
     let fs = &start["config"]["permissions"][profile]["filesystem"];
     assert_eq!(start["cwd"], json!(issue));
     assert_eq!(start["runtimeWorkspaceRoots"], json!([issue]));
-    assert_eq!(start["approvalPolicy"], "never");
+    assert_eq!(start["approvalPolicy"], "on-request");
     assert!(start.get("sandbox").is_none());
     assert_eq!(fs[":minimal"], "read");
     assert_eq!(fs[issue.to_str().unwrap()], "write");

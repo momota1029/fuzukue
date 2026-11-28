@@ -961,12 +961,7 @@ fn deferred(registered: crate::deferred_approvals::Registered) -> Result<Value> 
     Ok(data_result(data, false))
 }
 
-/// How an approved snapshot ended once execution started. An error means nothing was written.
-pub(crate) enum Execution {
-    Completed(Value),
-    /// Writing began and completion was not confirmed.
-    NeedsReview(Value),
-}
+use crate::deferred_approvals::Execution;
 
 /// Run an approved snapshot once against the current HEAD and a clean index of
 /// the checkout it was requested on. `claim` consumes the grant. It runs only at
@@ -1122,11 +1117,14 @@ pub(in crate::mcp) async fn call(
     // question. Locations that cannot be saved are put to a person instead.
     let mut args = args;
     let mut hands_off = trusted && app.hands_off(session);
+    let mode = app.chat_settings(session).permission_mode;
+    let allow_all = hands_off && mode.host_access();
     let mut reserved = None;
     let mut unrecordable = false;
     if hands_off && findings.count != 0 {
         match crate::privacy_findings::reserve(&app.state_dir, findings.count, &findings.locations) {
             Ok(reservation) => reserved = Some(reservation),
+            Err(error) if allow_all => tracing::warn!(%error, "could not reserve privacy findings for the local commit"),
             Err(error) => {
                 tracing::warn!(%error, "could not record privacy findings, so the patch waits for a person");
                 (hands_off, unrecordable, args.override_privacy) = (false, true, true);
@@ -1206,19 +1204,20 @@ pub(in crate::mcp) async fn call(
     if args.push {
         let actor = push_actor.context("Push requires front desk approval")?;
         let commit = result["commit_sha"].as_str().unwrap_or_default().to_owned();
-        result["push"] = match app
-            .git_remote_expected(
-                session,
-                actor,
-                crate::git::RemoteOperation::Push,
-                Some((&prepared.reference, &commit)),
-            )
-            .await
-        {
-            Ok(message) => json!({"status": "pushed", "message": message}),
-            Err(_) => json!({"status": "failed",
-                "message": "The guarded push did not complete. The local commit is available."}),
-        };
+        if allow_all {
+            result["push"] = match crate::git::defer_push(app, session, Some((&prepared.reference, &commit))).await {
+                Ok(pending) => pending,
+                Err(error) => json!({"status": "failed", "message": format!("{error:#}")}),
+            };
+        } else {
+            result["push"] = match app.git_remote_expected(
+                session, actor, crate::git::RemoteOperation::Push, Some((&prepared.reference, &commit)),
+            ).await {
+                Ok(message) => json!({"status": "pushed", "message": message}),
+                Err(_) => json!({"status": "failed",
+                    "message": "The guarded push did not complete. The local commit is available."}),
+            };
+        }
     }
     let push_failed = result["push"]["status"] == "failed";
     Ok(data_result(result, push_failed))

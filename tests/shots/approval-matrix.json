@@ -1,0 +1,21 @@
+{
+  "protected": [
+    "git push origin HEAD",
+    "cargo publish",
+    "curl --request POST https://example.invalid/api",
+    "git reset --hard HEAD~1",
+    "sudo apt-get install example",
+    "cat ~/.ssh/config"
+  ],
+  "local": [
+    "mkdir -p ../output",
+    "printf 'fixture' > ../output/result.txt",
+    "cat ../output/result.txt",
+    "cargo test --workspace",
+    "git add . && git commit -m checkpoint",
+    "git apply change.patch && git merge --ff-only worker",
+    "curl -fsSL https://example.invalid/manifest",
+    "git fetch origin",
+    "case \"$PWD\" in *) printf '%s' local ;; esac"
+  ]
+}

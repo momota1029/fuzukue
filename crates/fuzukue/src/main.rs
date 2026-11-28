@@ -156,7 +156,6 @@ struct Workbench {
     chat_capabilities: Option<chat::ChatCapabilities>,
     codex_models: Vec<fuzukue_proto::CodexModel>,
     delegate_settings: Option<fuzukue_proto::DelegateSettings>,
-    worker_approval_policy: Option<fuzukue_proto::WorkerApprovalPolicy>,
     agent_settings: fuzukue_proto::AgentSettings,
     agent_management: agent_management::AgentManagement,
     agent_models: agent_models::ModelSettings,
@@ -712,7 +711,6 @@ impl Workbench {
             chat_capabilities: None,
             codex_models: Vec::new(),
             delegate_settings: None,
-            worker_approval_policy: None,
             agent_settings: Default::default(),
             agent_management: Default::default(),
             agent_models,
@@ -1817,7 +1815,6 @@ impl Workbench {
         self.chat("", cx);
         self.stats.clear();
         self.delegate_settings = None;
-        self.worker_approval_policy = None;
         self.agent_settings = Default::default();
         self.agent_management = Default::default();
         self.agent_models.disconnect();
@@ -1933,7 +1930,6 @@ impl Workbench {
                 self.agent_models.connected(claude_available, codex_available, front_desk_configured);
             }
             ServerEvent::DelegateSettingsChanged { settings } => self.delegate_settings = Some(settings),
-            ServerEvent::WorkerApprovalPolicyChanged { policy, .. } => self.worker_approval_policy = Some(policy),
             ServerEvent::ReviewSettingsChanged { settings } => self.review_settings = Some(settings),
             ServerEvent::ClientCommand { command } => self.on_client_command(command, cx),
             event @ (ServerEvent::ChatCapabilities { .. } | ServerEvent::ChatSettingsChanged { .. }

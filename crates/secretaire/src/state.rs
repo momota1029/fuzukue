@@ -331,7 +331,6 @@ pub fn save_delegate_settings(dir: &Path, settings: &fuzukue_proto::DelegateSett
 
 pub(crate) fn load_worker_approval_policy(dir: &Path) -> fuzukue_proto::WorkerApprovalPolicy {
     use fuzukue_proto::WorkerApprovalPolicy;
-    use serde::Deserialize;
 
     #[derive(Deserialize)]
     struct Config {
@@ -345,8 +344,6 @@ pub(crate) fn load_worker_approval_policy(dir: &Path) -> fuzukue_proto::WorkerAp
         worker_approvals: WorkerApprovalPolicy,
     }
 
-    // Configuration here is owned by the server. Do not follow a file alias into
-    // a checkout a delegated worker can edit.
     fn read(path: &Path) -> std::io::Result<Vec<u8>> {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.is_file() {
@@ -364,10 +361,9 @@ pub(crate) fn load_worker_approval_policy(dir: &Path) -> fuzukue_proto::WorkerAp
 
     match read(&dir.join("worker-approval-policy.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             read(&dir.join("fuzukue.toml")).ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .and_then(|text| toml::from_str::<Config>(&text).ok())
+                .and_then(|bytes| toml::from_str::<Config>(std::str::from_utf8(&bytes).ok()?).ok())
                 .map(|config| config.delegate.worker_approvals)
                 .unwrap_or_default()
         }
@@ -375,10 +371,20 @@ pub(crate) fn load_worker_approval_policy(dir: &Path) -> fuzukue_proto::WorkerAp
     }
 }
 
-pub(crate) fn save_worker_approval_policy(
-    dir: &Path, policy: fuzukue_proto::WorkerApprovalPolicy,
-) -> anyhow::Result<()> {
-    crate::durable::json(&dir.join("worker-approval-policy.json"), &policy)
+pub(crate) fn load_permission_default(dir: &Path) -> fuzukue_proto::PermissionMode {
+    use fuzukue_proto::PermissionMode;
+    match std::fs::read(dir.join("permission-mode.json")) {
+        Ok(bytes) => serde_json::from_slice::<PermissionMode>(&bytes).map(PermissionMode::from_legacy_client)
+            .unwrap_or(PermissionMode::Plan),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::worker_execution::legacy_permission_default(dir)
+        }
+        Err(_) => PermissionMode::Plan,
+    }
+}
+
+pub(crate) fn save_permission_default(dir: &Path, mode: fuzukue_proto::PermissionMode) -> anyhow::Result<()> {
+    crate::durable::json(&dir.join("permission-mode.json"), &mode)
 }
 
 pub fn load_partner_default(dir: &Path) -> fuzukue_proto::ChatSettings {

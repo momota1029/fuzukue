@@ -390,7 +390,7 @@ impl Workbench {
                 .label(tr!("thread-details-review-plan"))
                 .on_click(cx.listener(|this, _, _, _| {
                     let _ = this.out.send(ClientMsg::Replan {
-                        session: this.active.clone(), reason: "Replan requested from the policy screen".into(),
+                        session: this.active.clone(), reason: tr!("thread-details-review-request").into(),
                     });
                 })))
             .child(div().id("thread-goal-title").min_w_0().truncate()

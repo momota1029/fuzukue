@@ -383,12 +383,9 @@ fn seed_composer_context(view: &mut Workbench, cx: &mut Context<Workbench>) {
         resets_at: Some(crate::unix_now() + 7200), rejected: false, recent_pace: None,
     }];
     view.chats.get_mut(&session).unwrap().settings.permission_mode =
-        fuzukue_proto::PermissionMode::BypassPermissions;
+        fuzukue_proto::PermissionMode::Auto;
     view.on_event(ServerEvent::ChatCapabilities {
         effort_levels: vec![], mail_restricted: false, mcp_tools: vec![], folder_attachments: false,
-    }, cx);
-    view.on_event(ServerEvent::WorkerApprovalPolicyChanged {
-        policy: fuzukue_proto::WorkerApprovalPolicy::Auto, shell_rules: None,
     }, cx);
     let model = "gpt-fixture-model-with-a-long-provider-identifier-and-release-suffix";
     let started_at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -2611,8 +2608,8 @@ mod tests {
     }
 
     #[test]
-    fn worker_approval_picker_uses_the_saved_workspace_snapshot() {
-        use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask};
+    fn permission_picker_uses_the_saved_thread_snapshot() {
+        use fuzukue_proto::{ChatSettings, PermissionMode};
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
@@ -2623,18 +2620,18 @@ mod tests {
                 view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                 view.status = crate::ConnectionStatus::Connected;
                 view.out = out.into();
-                view.switch_session("worker-approval".into(), cx);
+                view.switch_session("permission-mode".into(), cx);
                 view.on_event(ServerEvent::ChatCapabilities {
                     effort_levels: Vec::new(), mail_restricted: false, mcp_tools: Vec::new(), folder_attachments: false,
                 }, cx);
-                view.on_event(ServerEvent::WorkerApprovalPolicyChanged { policy: Ask, shell_rules: None }, cx);
             });
             cx.spawn(async move |cx| {
                 let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
                 let outcome: Result<()> = async {
                     let steps: Scenario = serde_json::from_str(r#"{"steps":[
                         {"action":"wait_element","id":"permission-picker"},
-                        {"action":"click","id":"worker-approval-picker"},
+                        {"action":"click","id":"permission-picker"},
+                        {"action":"key","key":"down"},
                         {"action":"key","key":"down"},
                         {"action":"key","key":"down"},
                         {"action":"key","key":"enter"}
@@ -2643,18 +2640,16 @@ mod tests {
                         runner.step(step, cx).await?;
                     }
                     assert!(messages.try_iter().any(|message| matches!(message,
-                        ClientMsg::SetWorkerApprovalPolicy { policy: Advisor })));
-                    runner.update(cx, |view, window, cx| {
-                        assert_eq!(view.worker_approval_policy, Some(Ask));
-                        view.on_event(ServerEvent::WorkerApprovalPolicyChanged { policy: Advisor, shell_rules: None }, cx);
-                        assert_eq!(view.worker_approval_policy, Some(Advisor));
-                        view.clear_workspace(window, cx);
-                        assert_eq!(view.worker_approval_policy, None);
-                        view.switch_session("worker-approval".into(), cx);
-                        view.on_event(ServerEvent::WorkerApprovalPolicyChanged { policy: Advisor, shell_rules: None }, cx);
+                        ClientMsg::SetPermissionMode { session: Some(session), mode: Some(PermissionMode::Plan) }
+                            if session == "permission-mode")));
+                    runner.update(cx, |view, _, cx| {
+                        assert_eq!(view.chats["permission-mode"].settings.permission_mode, PermissionMode::AcceptEdits);
+                        view.on_event(ServerEvent::ChatSettingsChanged {
+                            session: "permission-mode".into(),
+                            settings: ChatSettings { permission_mode: PermissionMode::Plan, ..Default::default() },
+                        }, cx);
+                        assert_eq!(view.chats["permission-mode"].settings.permission_mode, PermissionMode::Plan);
                     })?;
-                    runner.step(Step::WaitElement { id: "worker-approval-picker".into() }, cx).await?;
-                    assert!(runner.update(cx, |view, _, _| view.worker_approval_policy == Some(Advisor))?);
                     Ok(())
                 }.await;
                 result.send(outcome).unwrap();
@@ -5622,7 +5617,6 @@ mod tests {
                                     let button = bounds("composer-context-ring")?;
                                     let stop = bounds("stop-prompt")?;
                                     let permission = bounds("permission-picker")?;
-                                    let worker = bounds("worker-approval-picker")?;
                                     let composer = bounds("composer-input-frame")?;
                                     let tooltip = bounds("composer-context-tooltip")?;
                                     ensure!((button.center().x - stop.center().x).abs() <= px(1.)
@@ -5630,9 +5624,8 @@ mod tests {
                                             && (ring.center().y - button.center().y).abs() <= px(1.),
                                         "context ring must be centered in its circular target and aligned under Stop");
                                     ensure!(composer.left() <= permission.left()
-                                            && permission.right() <= worker.left() && worker.right() <= button.left()
-                                            && (permission.center().y - button.center().y).abs() <= px(1.)
-                                            && (worker.center().y - button.center().y).abs() <= px(1.),
+                                            && permission.right() <= button.left()
+                                            && (permission.center().y - button.center().y).abs() <= px(1.),
                                         "composer status controls must fit side by side at {width}px");
                                     ensure!(tooltip.bottom() < composer.top() && tooltip.right() <= stop.right()
                                             && tooltip.top() >= px(0.) && tooltip.left() >= px(0.),

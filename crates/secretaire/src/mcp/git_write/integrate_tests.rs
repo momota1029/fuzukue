@@ -695,17 +695,26 @@ mod deferred {
     }
 
     #[tokio::test]
-    async fn hands_off_turns_ask_when_findings_cannot_be_recorded() -> Result<()> {
+    async fn only_allow_all_commits_locally_when_findings_cannot_be_recorded() -> Result<()> {
         let fixture = Fixture::new()?;
         let (app, session) = setup(&fixture, &modification("tracked.txt", SECRET))?;
         app.hub.edit_threads(|threads| {
-            threads.set_partner_permission(&session, fuzukue_proto::PermissionMode::BypassPermissions)
+            threads.set_partner_permission(&session, fuzukue_proto::PermissionMode::Auto)
         })?;
         // The record file cannot be read or replaced.
         std::fs::create_dir_all(app.state_dir.join("privacy-findings.json"))?;
         let response = request(&app, &session, args(), Some(Actor::Claude), true).await?;
         assert_eq!(response["structuredContent"]["status"], "pending", "{response}");
         assert_eq!(head(&fixture)?, fixture.head);
+        assert_eq!(app.hub.pending_approvals()?.0.len(), 1);
+
+        app.hub.edit_threads(|threads| {
+            threads.set_partner_permission(&session, fuzukue_proto::PermissionMode::AllowAll)
+        })?;
+        let response = request(&app, &session, args(), Some(Actor::Claude), true).await?;
+        assert_eq!(response["structuredContent"]["commit_sha"], head(&fixture)?);
+        assert_ne!(head(&fixture)?, fixture.head);
+        assert_eq!(response["structuredContent"]["privacy_findings"]["recorded"], false);
         assert_eq!(app.hub.pending_approvals()?.0.len(), 1);
         Ok(())
     }

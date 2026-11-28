@@ -134,7 +134,6 @@ struct RunningJob {
     exec: Mutex<Option<crate::mcp::exec::Worker>>,
     exec_revoked: std::sync::atomic::AtomicBool,
     workspace_read_scope: Mutex<Option<crate::mcp::workspace_read::ReadScope>>,
-    approval_scope: Mutex<Option<Arc<approval::JobScope>>>,
     workspace_write_scope: Mutex<Option<Arc<crate::mcp::workspace_write::Scope>>>,
 }
 
@@ -524,13 +523,6 @@ impl Workers {
         Ok((scope.context("Worker workspace write scope is unavailable")?, job.cancel.clone()))
     }
 
-    fn approval_scope(&self, session: &str, id: &str) -> Option<Arc<approval::JobScope>> {
-        let jobs = self.running.lock().unwrap();
-        let job = jobs.get(id).filter(|job| job.session == session && job.cancel.check().is_ok())?;
-        let scope = job.approval_scope.lock().unwrap().clone();
-        scope
-    }
-
     pub fn escalate(&self, session: &str, id: &str, reason: crate::tiers::Retry) -> Result<()> {
         let jobs = self.running.lock().unwrap();
         let job = jobs.get(id).filter(|job| job.session == session).context("Job not found")?;
@@ -543,16 +535,7 @@ impl Workers {
         if automatic {
             return Ok(self.approvals.lock().unwrap().contains_key(id));
         }
-        self.complete_approval(id, decision, None)
-    }
-
-    fn complete_approval(&self, id: &str, decision: &str, review: Option<approval::Decision>) -> Result<bool> {
         let mut approvals = self.approvals.lock().unwrap();
-        if let Some(review) = &review {
-            if review.request_id() != id || approvals.get(id).is_none_or(|pending| pending.worker.as_ref() != Some(review.owner())) {
-                return Ok(false);
-            }
-        }
         let Some(pending) = approvals.get(id) else {
             return Ok(false);
         };
@@ -560,7 +543,7 @@ impl Workers {
             return Ok(false);
         }
         let approval = approvals.remove(id).unwrap();
-        Self::finish_approval(id, approval, decision, review, None)?;
+        Self::finish_approval(id, approval, decision, None)?;
         Ok(true)
     }
 
@@ -570,7 +553,8 @@ impl Workers {
         let shell = pending.shell.as_ref().context("This request is ineligible for a saved shell approval")?;
         ensure!(pending.reply.lock().unwrap().as_ref().is_some_and(|reply| !reply.is_closed())
             && pending.worker.as_ref().is_some_and(|owner| {
-            self.approval_scope(owner.session(), owner.job()).is_some()
+            self.running.lock().unwrap().get(owner.job())
+                .is_some_and(|job| job.session == owner.session() && job.cancel.check().is_ok())
         }), "The worker approval has ended");
         let Some(approved) = pending.hub.claim_legacy_approval_with(id, || {
             app.shell_approval_rules.remember(&app.state_dir, &shell.scope, &shell.input, prefix)
@@ -578,7 +562,7 @@ impl Workers {
             return Ok(false);
         };
         let pending = approvals.remove(id).expect("approval is locked");
-        let delivered = Self::finish_approval(id, pending, "accept", None, Some(approved.input));
+        let delivered = Self::finish_approval(id, pending, "accept", Some(approved.input));
         drop(approvals);
         app.publish_approval_settings();
         delivered?;
@@ -586,7 +570,7 @@ impl Workers {
     }
 
     fn finish_approval(
-        id: &str, approval: LocalApproval, decision: &str, review: Option<approval::Decision>,
+        id: &str, approval: LocalApproval, decision: &str,
         shell_input: Option<serde_json::Value>,
     ) -> Result<()> {
         let refused = decision == "accept" && approval.authorize.is_some_and(|authorize| !authorize());
@@ -595,15 +579,10 @@ impl Workers {
             shell_input,
             mode_grant: false,
         }).is_ok());
-        if delivered {
-            if let Some(review) = &review {
-                review.audit(&approval.hub);
-            }
-        }
         approval.hub.publish(ServerEvent::ApprovalResolved {
             request_id: id.into(),
             decision: if delivered && !refused { decision } else { "cancelled" }.into(),
-            automatic: delivered && review.is_some(),
+            automatic: false,
         });
         ensure!(delivered, "委譲の承認待ちは終了した");
         Ok(())
@@ -868,11 +847,10 @@ async fn launch_assignment(
         classified.0.reason.clone_from(reason);
     }
     app.hub.refresh_model_defaults();
-    let (partner, worker) = app.hub.role_settings(session)
+    let (_, worker) = app.hub.role_settings(session)
         .unwrap_or_else(|| (app.chat_settings(session), app.hub.role_defaults().1));
     let locked = selection.is_some() || (agent.is_none() && app.hub.read_threads(|store| store.worker_pinned(session)));
     let selection = selection.unwrap_or_else(|| crate::agents::worker_default(app, agent.as_ref().map(|agent| agent.info.default_selection()), worker));
-    let permission_mode = if worktree.is_some() { fuzukue_proto::PermissionMode::AcceptEdits } else { partner.permission_mode };
     let role = adopted.as_ref().map(|worker| worker.role.clone())
         .unwrap_or_else(|| agent.as_ref().map_or(if blind { blind::ROLE } else { "worker" }, |agent| agent.info.name.as_str()).to_owned());
     let mut route = crate::tiers::Route::new(app, session, &role, selection, locked, classified);
@@ -921,7 +899,6 @@ async fn launch_assignment(
         exec_revoked: false.into(),
         workspace_read_scope: Default::default(),
         workspace_write_scope: Default::default(),
-        approval_scope: Default::default(),
     });
     let app = app.clone();
     let session = session.to_owned();
@@ -1110,19 +1087,11 @@ async fn launch_assignment(
                 attempts.push(attempt);
                 return Ok((timer, result, None));
             }
-            let lease = if crate::canary() || input.job.external_approval { None } else { app.hub.full_approval_lease()? };
-            let execution = if crate::canary() {
-                None
-            } else {
-                let hands_off = lease.is_some() || !input.job.external_approval && app.automatic_thread(&session);
-                crate::worker_execution::settings(&app)?.lock().unwrap().effective(hands_off).map(|mut policy| {
-                    if input.job.external_approval {
-                        policy.approval = crate::worker_execution::Approval::Ask;
-                    }
-                    policy
-                })
-            };
-            let read_only = execution.is_some_and(|policy| policy.sandbox == crate::worker_execution::Sandbox::ReadOnly);
+            let permission_mode = app.worker_permission(&session, input.job.external_approval);
+            app.notice_worker_sandbox(&session, permission_mode).await;
+            let lease = app.worker_permission_lease(&session, permission_mode)?;
+            let execution = crate::worker_execution::for_mode(permission_mode);
+            let read_only = permission_mode == fuzukue_proto::PermissionMode::Plan;
             let hands_off = execution.is_some_and(|policy| policy.full);
             let tools = if read_only { crate::mcp::read_only_worker_tools(tools) } else { tools };
             let mut tools = tools;
@@ -1201,8 +1170,13 @@ async fn launch_assignment(
                 }
                 if can_edit {
                     instructions.push_str(crate::mcp::workspace_write::GUIDANCE);
+                    instructions.push_str(if hands_off { crate::mcp::workspace_write::HOST_GUIDANCE }
+                        else { crate::mcp::workspace_write::SCOPED_GUIDANCE });
                 }
                 instructions.push_str("\n\nIf tests still fail, verification rejects the change, or two attempts leave you at the same blocker or with contradictory evidence, report escalation needed with escalate (trigger tests, rejected, or confidence). Include what you tried and the concrete evidence, then end the turn so the job can take its bounded tier retry. If escalation is unavailable, report the blocker to the front desk.");
+                if exec_allowed {
+                    instructions.push_str(crate::full_approval::allow_all_notice());
+                }
                 instructions.push_str(worker_tests());
                 instructions.push_str(crate::references::ledger::worker_hint());
                 if can_search {
@@ -1220,9 +1194,6 @@ async fn launch_assignment(
             *input.job.capture_scope.lock().unwrap() = Some(crate::capture::WorkerStorage {
                 cwd: scope.cwd.clone(), scratch: scope.scratch.clone(),
             });
-            *input.job.approval_scope.lock().unwrap() = Some(Arc::new(approval::JobScope {
-                title: admission_label.clone(), prompt: prompt.clone(), root: scope.cwd.clone(), writes: writes.clone(),
-            }));
             let prompt = if worktree.is_some() {
                 prompt
             } else {
@@ -2771,13 +2742,10 @@ pub async fn run_legacy_codex(
     let run = tokio::spawn(async move {
         let _worker = admission.acquire(|_| {}).await;
         let _work = app.admit_work()?;
-        let lease = if crate::canary() { None } else { app.hub.full_approval_lease()? };
-        let execution = if crate::canary() {
-            None
-        } else {
-            let hands_off = lease.is_some() || app.automatic_thread(&session) && crate::mcp::exec::trusted_session(&app, &session);
-            crate::worker_execution::settings(&app)?.lock().unwrap().effective(hands_off)
-        };
+        let mode = app.worker_permission(&session, false);
+        app.notice_worker_sandbox(&session, mode).await;
+        let lease = app.worker_permission_lease(&session, mode)?;
+        let execution = crate::worker_execution::for_mode(mode);
         let scratch = tempfile::Builder::new().prefix("worker-").tempdir_in(&app.state_dir)?;
         let scope = crate::worker_scope::Scope::open(&app.project_dir, &app.project_dir, scratch.path())?;
         let launch = WorkerLaunch {
@@ -2793,7 +2761,7 @@ pub async fn run_legacy_codex(
             Some(selection) => selection.load(&app, &session).await?,
             None => String::new(),
         };
-        let thread = codex.start_thread(&session, parent.clone(), &launch, &preferences).await?;
+        let thread = codex.start_thread(&session, parent.clone(), &launch, &preferences, mode).await?;
         let history = app.history.turn(&app.project_dir, "agent:codex".into(), &session, parent).await;
         let before_project = app.project_dir.clone();
         let before = tokio::task::spawn_blocking(move || Files::read(&before_project)).await;
@@ -3342,7 +3310,6 @@ async fn mcp_review_findings_respect_authenticated_worker_access() -> Result<()>
         exec_revoked: false.into(),
             workspace_read_scope: Default::default(),
             workspace_write_scope: Default::default(),
-            approval_scope: Default::default(),
         }),
     );
     let request = async |token: &str, method: &str, params: serde_json::Value| {
@@ -3458,7 +3425,6 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
         exec_revoked: false.into(),
             workspace_read_scope: Default::default(),
             workspace_write_scope: Default::default(),
-            approval_scope: Default::default(),
         }),
     );
     let request = async |token: &str, method: &str, params: serde_json::Value| {

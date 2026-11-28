@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use fuzukue_proto::{Actor, GitCommit, GitFile, GitOutcome, GitRequest, GitStatus, ServerEvent};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -20,11 +20,9 @@ use crate::Workspace;
 use crate::cancellation::ProcessGroup;
 use crate::mutations::Mutation;
 
-pub(crate) fn prompt() -> &'static str {
-    harness_text!(
-        "\n\nUse git_status and git_diff to show changes. When the user asks for a commit or the agreed changes are complete, use git_commit at meaningful checkpoints with messages that capture the changes. Use git_push only when the user asks. Before calling merge_branch, ask the user to approve the specific branch and cleanup choice. Call it only after the user confirms.",
-        "\n\n変更を示すときは git_status と git_diff を使う。利用者から頼まれたときや合意した変更が完了したときは、作業の区切りごとに要点が伝わるメッセージを書いて git_commit する。プッシュは利用者から頼まれたときだけ git_push で行う。merge_branch の前に対象ブランチの取り込みと作業場所の削除を利用者に確認し、承認を受けてから呼ぶ。",
-    )
+pub(crate) fn prompt() -> String {
+    let locale = harness_text!(fuzukue_i18n::Locale::supported("en").unwrap(), fuzukue_i18n::Locale::JAPANESE);
+    format!("\n\n{}", locale.text("server-git-agent-guidance"))
 }
 
 const DIFF_LIMIT: usize = 64 * 1024;
@@ -612,13 +610,120 @@ pub(crate) enum RemoteOperation {
     Pull,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct Upstream {
     head: String,
     tip: String,
     remote: String,
     target: String,
     urls: String,
+}
+
+pub(crate) const PUSH_TOOL: &str = "git_push";
+
+#[derive(Serialize, Deserialize)]
+struct PushSnapshot {
+    root: PathBuf,
+    upstream_hash: String,
+    findings: Option<String>,
+}
+
+impl PushSnapshot {
+    fn action(&self) -> crate::hub::approval_store::Action {
+        crate::hub::approval_store::Action {
+            tool: PUSH_TOOL.into(),
+            args: json!({"upstream_hash": self.upstream_hash}),
+            scope: json!({"workspace": self.root}),
+        }
+    }
+}
+
+pub(crate) async fn defer_push(
+    app: &Arc<Workspace>, session: &str, expected: Option<(&str, &str)>,
+) -> Result<Value> {
+    use crate::deferred_approvals::{Registered, Request, owner, register};
+
+    let root = app.project_dir.canonicalize()?;
+    let upstream = {
+        let _guard = app.git_lock.lock().await;
+        Repo::open(&root).await?.upstream(RemoteOperation::Push).await?
+    };
+    if let Some((branch, commit)) = expected {
+        ensure!(upstream.head == branch && upstream.tip.trim_end() == commit,
+            "The branch or commit changed before push approval");
+    }
+    let findings = crate::privacy_findings::unpublished(&root, &app.state_dir).await;
+    let snapshot = PushSnapshot {
+        root, findings, upstream_hash: crate::full_approval::fingerprint(&serde_json::to_value(&upstream)?),
+    };
+    let action = snapshot.action();
+    let mut registration = crate::full_approval::registration(
+        owner(session), PUSH_TOOL, fuzukue_proto::ApprovalRisk::High, action.args, action.scope,
+    );
+    crate::full_approval::require_person(&mut registration);
+    registration.expires_at = fuzukue_proto::APPROVAL_NO_EXPIRY;
+    registration.reason = format!("Push {} to {}/{}", upstream.tip.trim_end(), upstream.remote, upstream.target);
+    if let Some(findings) = &snapshot.findings {
+        registration.reason.push_str(&format!("\n{findings}"));
+    }
+    registration.display_args = json!({"branch": upstream.head, "commit": upstream.tip.trim_end(),
+        "remote": upstream.remote, "target": upstream.target, "urls": display_urls(&upstream.urls)});
+    let request = Request {
+        registration, payload: serde_json::to_value(&snapshot)?, reviewed: &["findings"],
+    };
+    let (id, status) = match register(app, session, request).await? {
+        Registered::Pending { id, .. } => (id, "pending"),
+        Registered::Decided { id, .. } => (id, "decided"),
+    };
+    Ok(json!({"status": status, "approval_id": id,
+        "message": "Continue independent work. The push result will arrive in this thread."}))
+}
+
+pub(crate) fn push_snapshot_action(payload: &Value) -> Result<crate::hub::approval_store::Action> {
+    Ok(serde_json::from_value::<PushSnapshot>(payload.clone())?.action())
+}
+
+pub(crate) async fn execute_push_snapshot(
+    app: &Workspace, mutation: &Mutation<'_>, payload: &Value,
+    claim: impl FnOnce() -> Result<()>,
+) -> Result<crate::deferred_approvals::Execution> {
+    use crate::deferred_approvals::Execution;
+
+    let snapshot: PushSnapshot = serde_json::from_value(payload.clone())?;
+    ensure!(app.project_dir.canonicalize()? == snapshot.root, "The workspace moved after push approval");
+    let result = mutation.run_from_write(async {
+        let _guard = app.git_lock.lock().await;
+        let repo = Repo::open(&snapshot.root).await?;
+        let upstream = repo.upstream(RemoteOperation::Push).await?;
+        ensure!(crate::full_approval::fingerprint(&serde_json::to_value(&upstream)?) == snapshot.upstream_hash,
+            "The branch, commit or destination changed after push approval");
+        ensure!(crate::privacy_findings::unpublished(&snapshot.root, &app.state_dir).await == snapshot.findings,
+            "The privacy findings changed after push approval");
+        claim()?;
+        mutation.begin_write();
+        repo.sync(RemoteOperation::Push, &upstream).await
+    }).await;
+    match result {
+        Ok(()) => {
+            app.git_changed();
+            Ok(Execution::Completed(json!({"status": "pushed"})))
+        }
+        Err(error) if mutation.wrote() => Ok(Execution::NeedsReview(json!({"message": format!("{error:#}")}))),
+        Err(error) => Err(error),
+    }
+}
+
+fn display_urls(urls: &str) -> String {
+    urls.lines().map(|url| {
+        // The approval is recorded in the thread. Avoid persisting URL credentials.
+        if let Ok(mut url) = url::Url::parse(url) {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            return url.to_string();
+        }
+        url.to_owned()
+    }).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Deserialize)]
@@ -756,22 +861,7 @@ impl Workspace {
             RemoteOperation::Push => (branch.to_owned(), format!("{}/{target}", upstream.remote)),
             RemoteOperation::Pull => (format!("{}/{target}", upstream.remote), branch.to_owned()),
         };
-        let urls = upstream
-            .urls
-            .lines()
-            .map(|url| {
-                // The approval is recorded in the thread. Avoid persisting URL credentials.
-                if let Ok(mut url) = url::Url::parse(url) {
-                    let _ = url.set_username("");
-                    let _ = url.set_password(None);
-                    url.set_query(None);
-                    url.to_string()
-                } else {
-                    url.to_owned()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let urls = display_urls(&upstream.urls);
         let findings = match operation {
             RemoteOperation::Push => crate::privacy_findings::unpublished(&self.project_dir, &self.state_dir).await,
             RemoteOperation::Pull => None,

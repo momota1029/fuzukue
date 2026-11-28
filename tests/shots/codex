@@ -141,6 +141,7 @@ lake build: ok
 configs = {}
 workers = {}
 questions = {}
+approval_replies = {}
 next_thread = 0
 next_turn = 0
 default_model = "gpt-6.2-sol"
@@ -150,6 +151,17 @@ for line in sys.stdin:
     if log:
         with Path(log).open("a") as file:
             file.write(line)
+    if "method" not in request and request.get("id") in approval_replies:
+        expected, matrix = approval_replies.pop(request["id"])
+        assert request["result"] == {"decision": expected}, request
+        matrix[expected] -= 1
+        if expected == "accept" and matrix["accept"] == 0:
+            assert matrix["decline"] == matrix["protected"]
+            notify("item/agentMessage/delta", matrix["thread"], itemId="matrix-progress",
+                   delta="Matrix local requests accepted.")
+        if matrix["accept"] == matrix["decline"] == 0:
+            finish(matrix["thread"], matrix["turn"], "Matrix complete.")
+        continue
     if "method" not in request and request.get("id") in questions:
         thread_id, turn_id, dismiss = questions.pop(request["id"])
         expected = {} if dismiss else {
@@ -185,6 +197,9 @@ for line in sys.stdin:
             result["cwd"] = params["cwd"]
             result["activePermissionProfile"] = {"id": params["permissions"]}
             result["approvalPolicy"] = params["approvalPolicy"]
+        elif params.get("sandbox") == "danger-full-access":
+            result["sandbox"] = {"type": "dangerFullAccess"}
+            result["approvalPolicy"] = params["approvalPolicy"]
     elif method == "turn/start":
         thread_id = params["threadId"]
         prompt = " ".join(value["text"] for value in params["input"])
@@ -204,7 +219,34 @@ for line in sys.stdin:
         config = configs[thread_id]
         if not config.get("ephemeral"):
             wait_for_gate()
-        if config.get("ephemeral") and "方針の撮影用" in prompt and any(marker in config["developerInstructions"] for marker in ("Return one JSON object", "返すのは次の形")):
+        if "allow-all approval matrix fixture" in prompt:
+            assert config["sandbox"] == "danger-full-access" and config["approvalPolicy"] == "untrusted"
+            if not config.get("ephemeral"):
+                assert params["sandboxPolicy"] == {"type": "dangerFullAccess"}
+                assert params["approvalPolicy"] == "untrusted"
+            cases = json.loads(Path(__file__).with_name("approval-matrix.json").read_text())
+            matrix = {"thread": thread_id, "turn": turn_id, "accept": len(cases["local"]) + 1,
+                      "decline": len(cases["protected"]), "protected": len(cases["protected"])}
+            for group, expected in (("protected", "decline"), ("local", "accept")):
+                for index, command in enumerate(cases[group]):
+                    rpc_id = f"{turn_id}-{group}-{index}"
+                    approval_replies[rpc_id] = (expected, matrix)
+                    send(id=rpc_id, method="item/commandExecution/requestApproval",
+                         params={"threadId": thread_id, "itemId": rpc_id, "command": command,
+                                 "cwd": config["cwd"]})
+            patch_id = f"{turn_id}-outside-patch"
+            notify("item/started", thread_id, item={"id": patch_id, "type": "fileChange",
+                   "changes": [{"path": str(Path(config["cwd"]).parent / "outside.txt")}]})
+            approval_replies[patch_id] = ("accept", matrix)
+            send(id=patch_id, method="item/fileChange/requestApproval",
+                 params={"threadId": thread_id, "itemId": patch_id})
+        elif "permission-mode matrix fixture" in prompt:
+            if (params.get("collaborationMode") or {}).get("mode") == "plan":
+                notify("item/completed", thread_id, item={"id": "plan-item", "type": "plan", "text": "Draft plan"})
+                notify("turn/completed", thread_id, turn={"id": turn_id, "status": "completed"})
+            else:
+                finish(thread_id, turn_id, "Ready")
+        elif config.get("ephemeral") and "方針の撮影用" in prompt and any(marker in config["developerInstructions"] for marker in ("Return one JSON object", "返すのは次の形")):
             plan = {
                 "done_condition": "本文のすべての引用を出典と照合できた",
                 "status": "active",

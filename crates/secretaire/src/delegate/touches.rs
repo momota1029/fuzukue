@@ -165,10 +165,6 @@ impl WriteSet {
         })
     }
 
-    pub(super) fn declared_globs(&self) -> Option<Vec<String>> {
-        (self.source == DelegateWriteSetSource::Declared).then(|| self.globs()).flatten()
-    }
-
     /// The active job's conflicting glob, or an unknown write set.
     pub(crate) fn overlap<'a>(&self, active: &'a Self) -> Option<Option<&'a str>> {
         let patterns = self.patterns.as_deref()?;

@@ -80,3 +80,4 @@ folder-grant-audit-empty = No reads using folder grants
 folder-grant-audit-latest = Latest
 folder-grant-audit-older = Older
 server-folder-access-request = Read-only access to { $path }
+thread-details-review-request = Review request from the plan view

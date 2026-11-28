@@ -121,7 +121,6 @@ async fn full_attach_and_drain_follow_the_worker_approval_waiter() -> Result<()>
     let (_, mut live) = workspace.hub.subscribe(u64::MAX);
     let worker = workspace.clone();
     let thread = session.clone();
-    *workspace.worker_approval_policy.lock().unwrap() = fuzukue_proto::WorkerApprovalPolicy::Advisor;
     let pending = tokio::spawn(async move {
         delegate::request_worker_approval(&worker, &thread, "delegate:fixture", "fixture-rpc", "Bash",
             &serde_json::json!({"command":"cargo test"}), false, None).await

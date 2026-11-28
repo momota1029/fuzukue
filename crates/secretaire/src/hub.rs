@@ -1266,7 +1266,15 @@ impl Hub {
     }
 
     pub fn role_settings(&self, id: &str) -> Option<(fuzukue_proto::ChatSettings, fuzukue_proto::DelegateSettings)> {
-        self.inner.lock().unwrap().threads.as_ref()?.role_settings(id)
+        let inner = self.inner.lock().unwrap();
+        let store = inner.threads.as_ref()?;
+        let (mut partner, worker) = store.role_settings(id)?;
+        if store.uses_legacy_permission_lease(id)
+            && self.full_approval_lease().ok().flatten().is_some()
+        {
+            partner.permission_mode = fuzukue_proto::PermissionMode::AllowAll;
+        }
+        Some((partner, worker))
     }
 
     pub fn agent_override(&self, id: &str, name: &str) -> Option<fuzukue_proto::AgentSelection> {
@@ -1290,7 +1298,11 @@ impl Hub {
     pub fn role_defaults(&self) -> (fuzukue_proto::ChatSettings, fuzukue_proto::DelegateSettings) {
         let inner = self.inner.lock().unwrap();
         let store = inner.threads.as_ref().expect("Workspace initializes the thread store");
-        (store.partner_default.clone(), store.worker_default.clone())
+        let mut partner = store.partner_default.clone();
+        if self.full_approval_lease().ok().flatten().is_some() {
+            partner.permission_mode = fuzukue_proto::PermissionMode::AllowAll;
+        }
+        (partner, store.worker_default.clone())
     }
 
     pub(crate) fn recover_thread_metadata(&self, id: Option<&str>) {

@@ -3,13 +3,13 @@ use crate::{Workspace, cancellation::Cancellation};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fuzukue_proto::{ApprovalOwner, ApprovalRisk, FullApprovalMode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::future::{Future, pending, ready};
 use std::io::ErrorKind;
-use std::os::unix::process::ExitStatusExt;
-use std::path::{Component, Path, PathBuf};
+use std::os::unix::{fs::MetadataExt, process::ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ pub(super) fn definition() -> Value {
             "properties": {
                 "command": {"type": "string", "maxLength": MAX_COMMAND_BYTES},
                 "cwd": {"type": "string", "description": harness_text!(
-                    "Existing directory relative to the workspace (required at the front desk) or assigned checkout (defaults to its root for workers). Use . for the root.",
+                    "Working directory. Accepts absolute paths and paths relative to the workspace or worker checkout, which is also the default.",
                     "受付ではワークスペースからの相対パスを指定する。作業役ではチェックアウトからの相対パスで、既定はそのルート。ルートは . で指定できる。"
                 )},
                 "timeout_ms": {"type": "integer", "default": DEFAULT_TIMEOUT_MS, "minimum": 1, "maximum": MAX_TIMEOUT_MS}
@@ -59,20 +59,27 @@ pub(super) fn definition() -> Value {
 
 type Lease = (FullApprovalMode, watch::Receiver<()>);
 
-pub(super) fn lease(app: &Workspace, session: &str, front_desk: bool) -> Result<Option<Lease>> {
+pub(super) fn lease(app: &Workspace, session: &str, _front_desk: bool) -> Result<Option<Lease>> {
     ensure!(!crate::canary(), "{FULL_REQUIRED}");
     ensure!(trusted_session(app, session), "{TRUST_REQUIRED}");
-    match app.chat_settings(session).permission_mode {
-        fuzukue_proto::PermissionMode::BypassPermissions => return Ok(None),
-        fuzukue_proto::PermissionMode::Default | fuzukue_proto::PermissionMode::Plan if front_desk => bail!("{FULL_REQUIRED}"),
-        _ => {}
+    let mode = app.chat_settings(session).permission_mode;
+    ensure!(mode.host_access(), "{FULL_REQUIRED}");
+    if app.hub.read_threads(|store| !store.contains(session) || store.uses_legacy_permission_lease(session)) {
+        return app.hub.full_approval_lease();
     }
-    Ok(Some(app.hub.full_approval_lease()?.context(FULL_REQUIRED)?))
+    Ok(None)
 }
 
 pub(crate) fn trusted_session(app: &Workspace, session: &str) -> bool {
     !app.issue_threads.intake_turn(session) && app.issue_threads.automatic_policy(session).is_none()
         && !app.hub.external_approval_input(session)
+}
+
+pub(super) fn worker_host_access(app: &Workspace, session: &str, job: &str) -> Option<Worker> {
+    if crate::canary() || !trusted_session(app, session) || !app.chat_settings(session).permission_mode.host_access() {
+        return None;
+    }
+    app.delegates.exec_scope(job).ok()
 }
 
 pub(crate) struct Turn {
@@ -144,22 +151,11 @@ impl Group {
     }
 }
 
-fn directory(root: &Path, cwd: Option<&Path>) -> Result<File> {
-    let cwd = cwd.unwrap_or_else(|| Path::new("."));
-    ensure!(
-        cwd.components()
-            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
-        "exec cwd must be relative to the assigned root and contain no parent traversal"
-    );
-    let root = root.canonicalize()?;
-    let cwd = root.join(cwd).canonicalize()?;
-    ensure!(
-        cwd.starts_with(&root),
-        "exec cwd is outside the assigned root"
-    );
+fn directory(root: &Path, cwd: Option<&Path>) -> Result<(PathBuf, File)> {
+    let cwd = root.join(cwd.unwrap_or_else(|| Path::new("."))).canonicalize()?;
     let dir = super::workspace_read::open_exec_directory(&cwd)?;
     ensure!(dir.metadata()?.is_dir(), "exec cwd must be a directory");
-    Ok(dir)
+    Ok((cwd, dir))
 }
 
 fn command(args: &str, cwd: File, scratch: &Path) -> Command {
@@ -376,7 +372,7 @@ impl Caller {
 }
 
 pub(super) async fn call(
-    app: &Workspace,
+    app: &Arc<Workspace>,
     session: &str,
     request: &Value,
     args: &Value,
@@ -398,15 +394,11 @@ pub(super) async fn call(
     let _work = app.admit_work()?;
     caller.cancel.check()?;
     let project = app.project_dir.canonicalize()?;
-    ensure!(
-        caller.worker.is_some() || args.cwd.is_some(),
-        "The front desk must specify exec cwd relative to the workspace. Use . for its root."
-    );
     let root = caller
         .worker
         .as_ref()
         .map_or(project.as_path(), |worker| worker.cwd.as_path());
-    let cwd = directory(root, args.cwd.as_deref())?;
+    let (absolute_cwd, cwd) = directory(root, args.cwd.as_deref())?;
     let scratch;
     let scratch_path = match &caller.worker {
         Some(worker) => worker.scratch.as_path(),
@@ -418,7 +410,7 @@ pub(super) async fn call(
             scratch.path()
         }
     };
-    let scope = json!({"cwd": args.cwd.as_deref().unwrap_or_else(|| Path::new(".")), "timeout_ms": timeout});
+    let scope = json!({"cwd": absolute_cwd, "timeout_ms": timeout});
     let identity = json!({
         "turn": caller.turn, "request": request,
         "fingerprint": crate::full_approval::fingerprint(&json!([args.command, &scope]))
@@ -432,21 +424,17 @@ pub(super) async fn call(
     );
     registration.thread_auto = caller.worker.is_none();
     ensure!(lease.as_ref().is_none_or(|(_, changes)| !changes.has_changed().unwrap_or(true)), "{FULL_REQUIRED}");
-    if let Some(reason) = app.hub.guarded(NAME, &json!({"command": args.command})) {
+    if let Some(reason) = app.hub.guarded_for_mode(NAME, &json!({"command": args.command, "cwd": absolute_cwd}), true) {
         let mut summary = format!("exec ({}): {}", reason.describe(), args.command);
         if reason.may_push() {
             summary.push_str(&crate::privacy_findings::push_note(&app.project_dir, &app.state_dir).await);
         }
-        let decision = tokio::select! {
-            biased;
-            _ = caller.cancelled() => return Err(crate::cancellation::Cancelled.into()),
-            decision = crate::delegate::request_approval(app, session, "exec-guard", fuzukue_proto::Actor::System, summary) => decision?,
-        };
-        ensure!(decision == "accept", "The user declined this command");
-        ensure!(lease.as_ref().is_none_or(|(_, changes)| !changes.has_changed().unwrap_or(true)), "{FULL_REQUIRED}");
-    } else if !crate::full_approval::authorize(&app.hub, registration)? {
-        bail!("{FULL_REQUIRED}");
+        caller.cancel.check()?;
+        ensure!(trusted_session(app, session), "{TRUST_REQUIRED}");
+        let snapshot = Snapshot::new(args.command, absolute_cwd, &cwd, timeout, &caller.owner)?;
+        return snapshot.defer(app, session, summary).await;
     }
+    ensure!(crate::full_approval::authorize(&app.hub, registration)?, "{FULL_REQUIRED}");
     let start = Instant::now();
     let output = execute(
         command(&args.command, cwd, scratch_path),
@@ -456,8 +444,13 @@ pub(super) async fn call(
         caller.worker.as_ref().map(|worker| &worker.processes),
     )
     .await?;
+    report(output, &project, session, start.elapsed()).await
+}
+
+async fn report(output: Output, project: &Path, session: &str, duration: Duration) -> Result<Value> {
     let owner = result_spill::Owner::thread(session);
-    let duration_ms = start.elapsed().as_millis() as u64;
+    let project = project.to_owned();
+    let duration_ms = duration.as_millis() as u64;
     tokio::task::spawn_blocking(move || {
         let status = match (output.status, output.exit) {
             ("exited", Some(exit)) if exit.signal().is_some() => "signalled",
@@ -473,6 +466,84 @@ pub(super) async fn call(
         }))
     })
     .await?
+}
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    command: String,
+    cwd: PathBuf,
+    device: u64,
+    inode: u64,
+    timeout_ms: u64,
+    requester: ApprovalOwner,
+}
+
+impl Snapshot {
+    fn new(command: String, cwd: PathBuf, directory: &File, timeout_ms: u64, requester: &ApprovalOwner) -> Result<Self> {
+        let metadata = directory.metadata()?;
+        Ok(Self { command, cwd, device: metadata.dev(), inode: metadata.ino(), timeout_ms, requester: requester.clone() })
+    }
+
+    fn action(&self) -> crate::hub::approval_store::Action {
+        let scope = json!({"cwd": self.cwd, "timeout_ms": self.timeout_ms, "requester": self.requester});
+        crate::hub::approval_store::Action {
+            tool: NAME.into(),
+            args: json!({"fingerprint": crate::full_approval::fingerprint(&json!(self.command))}),
+            scope,
+        }
+    }
+
+    async fn defer(self, app: &Arc<Workspace>, session: &str, reason: String) -> Result<Value> {
+        use crate::deferred_approvals::{Registered, Request, owner, register};
+        let action = self.action();
+        let mut registration = crate::full_approval::registration(
+            owner(session), NAME, ApprovalRisk::High, action.args, action.scope,
+        );
+        crate::full_approval::require_person(&mut registration);
+        registration.reason = reason;
+        registration.display_args = json!({"command": self.command});
+        registration.expires_at = fuzukue_proto::APPROVAL_NO_EXPIRY;
+        let request = Request {
+            registration, payload: serde_json::to_value(&self)?, reviewed: &["device", "inode"],
+        };
+        let (id, status) = match register(app, session, request).await? {
+            Registered::Pending { id, .. } => (id, "pending"),
+            Registered::Decided { id, .. } => (id, "decided"),
+        };
+        Ok(json!({"status": status, "approval_id": id,
+            "message": "Continue independent work. The approval result will arrive in this thread."}))
+    }
+}
+
+pub(crate) fn snapshot_action(payload: &Value) -> Result<crate::hub::approval_store::Action> {
+    Ok(serde_json::from_value::<Snapshot>(payload.clone())?.action())
+}
+
+pub(crate) async fn execute_snapshot(
+    app: &Workspace, mutation: &crate::mutations::Mutation<'_>, payload: &Value,
+    claim: impl FnOnce() -> Result<()>,
+) -> Result<crate::deferred_approvals::Execution> {
+    use crate::deferred_approvals::Execution;
+
+    let snapshot: Snapshot = serde_json::from_value(payload.clone())?;
+    ensure!(snapshot.requester.thread == mutation.session(), "The command belongs to another thread");
+    let cwd = super::workspace_read::open_exec_directory(&snapshot.cwd)?;
+    let metadata = cwd.metadata()?;
+    ensure!(metadata.is_dir() && metadata.dev() == snapshot.device && metadata.ino() == snapshot.inode,
+        "The command's working directory has changed");
+    let scratch = tempfile::Builder::new().prefix("exec-").tempdir_in(&app.state_dir)?;
+    let start = Instant::now();
+    let run = mutation.run_from_write(async {
+        claim()?;
+        mutation.begin_write();
+        execute(command(&snapshot.command, cwd, scratch.path()),
+            Duration::from_millis(snapshot.timeout_ms), pending(), None, None).await
+    }).await;
+    match run {
+        Ok(output) => Ok(Execution::Completed(report(output, &app.project_dir, mutation.session(), start.elapsed()).await?)),
+        Err(error) if mutation.wrote() => Ok(Execution::NeedsReview(json!({"message": format!("{error:#}")}))),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

@@ -97,6 +97,10 @@ struct Front {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     partner_settings: Option<ChatSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_override: Option<fuzukue_proto::PermissionMode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    permission_inherited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     partner_pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_settings: Option<DelegateSettings>,
@@ -2114,6 +2118,8 @@ pub struct Store {
     pages: RefCell<VecDeque<(PageKey, HistoryPage)>>,
     pending_metadata: BTreeSet<String>,
     pub partner_default: ChatSettings,
+    permission_default: fuzukue_proto::PermissionMode,
+    legacy_read_only: bool,
     pub worker_default: DelegateSettings,
     pub worker_default_configured: bool,
 }
@@ -2148,6 +2154,8 @@ impl Store {
             migrations: std::fs::read(state_dir.join("removed-thread-migrations.json")).ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
             partner_default: state::load_partner_default(state_dir),
+            permission_default: state::load_permission_default(state_dir),
+            legacy_read_only: crate::worker_execution::legacy_permission_default(state_dir) == fuzukue_proto::PermissionMode::Plan,
             worker_default: state::load_delegate_settings(state_dir),
             worker_default_configured: state_dir.join("delegate-settings.json").is_file(),
         };
@@ -3425,6 +3433,8 @@ impl Store {
                 completed_partner_turns: Some(0),
                 artifacts: Vec::new(),
                 partner_settings: None,
+                permission_override: None,
+                permission_inherited: true,
                 partner_pinned: Some(false),
                 worker_settings: None,
                 worker_pinned: false,
@@ -3611,13 +3621,14 @@ impl Store {
     }
 
     pub(crate) fn reload_model_defaults(&mut self) -> bool {
-        let (partner, worker, worker_configured) = match state::model_defaults(&self.state_dir) {
+        let (mut partner, worker, worker_configured) = match state::model_defaults(&self.state_dir) {
             Ok(defaults) => defaults,
             Err(error) => {
                 tracing::warn!("Keep the previous model defaults: {error:#}");
                 return false;
             }
         };
+        partner.permission_mode = self.permission_default;
         if partner == self.partner_default && worker == self.worker_default && worker_configured == self.worker_default_configured {
             return false;
         }
@@ -3628,27 +3639,65 @@ impl Store {
     pub fn role_settings(&self, id: &str) -> Option<(ChatSettings, DelegateSettings)> {
         let thread = self.threads.get(id)?;
         let saved = thread.front.partner_settings.as_ref();
-        let partner = if thread.front.partner_pinned == Some(true) {
+        let mut partner = if thread.front.partner_pinned == Some(true) {
             saved.cloned().unwrap_or_default()
         } else {
-            ChatSettings {
-                permission_mode: saved.map_or(self.partner_default.permission_mode, |settings| settings.permission_mode),
-                ..self.partner_default.clone()
-            }
+            self.partner_default.clone()
         };
+        partner.permission_mode = self.thread_permission(thread).unwrap_or(self.permission_default);
         let worker = thread.front.worker_settings.as_ref().filter(|_| thread.front.worker_pinned)
             .unwrap_or(&self.worker_default).clone();
         Some((partner, worker))
     }
 
+    fn thread_permission(&self, thread: &Thread) -> Option<fuzukue_proto::PermissionMode> {
+        use fuzukue_proto::PermissionMode;
+        thread.front.permission_override.or_else(|| {
+            if thread.front.permission_inherited {
+                return None;
+            }
+            thread.front.partner_settings.as_ref().map(|settings| {
+                if self.legacy_read_only {
+                    PermissionMode::Plan
+                } else {
+                    settings.permission_mode.from_legacy_client()
+                }
+            })
+        })
+    }
+
+    pub(crate) fn uses_legacy_permission_lease(&self, id: &str) -> bool {
+        use fuzukue_proto::PermissionMode;
+        self.threads.get(id).is_some_and(|thread| {
+            thread.front.permission_override.is_none()
+                && matches!(self.thread_permission(thread), None | Some(PermissionMode::AcceptEdits | PermissionMode::AllowAll))
+        })
+    }
+
+    #[cfg(test)]
     pub fn set_partner_permission(&mut self, id: &str, mode: fuzukue_proto::PermissionMode) -> Result<()> {
+        self.set_permission_override(id, Some(mode))
+    }
+
+    pub(crate) fn set_permission_override(&mut self, id: &str, mode: Option<fuzukue_proto::PermissionMode>) -> Result<()> {
         let thread = self.threads.get_mut(id).context("スレッドが見つからない")?;
-        let previous = thread.front.partner_settings.clone();
-        thread.front.partner_settings.get_or_insert_with(Default::default).permission_mode = mode;
-        if let Err(error) = thread.save("partner_permission") {
-            thread.front.partner_settings = previous;
+        let previous = thread.front.clone();
+        thread.front.permission_override = mode;
+        thread.front.permission_inherited = mode.is_none();
+        if let Some(settings) = &mut thread.front.partner_settings {
+            settings.permission_mode = Default::default();
+        }
+        if let Err(error) = thread.save("permission_override") {
+            thread.front = previous;
             return Err(error);
         }
+        Ok(())
+    }
+
+    pub(crate) fn set_permission_default(&mut self, mode: fuzukue_proto::PermissionMode) -> Result<()> {
+        state::save_permission_default(&self.state_dir, mode)?;
+        self.permission_default = mode;
+        self.partner_default.permission_mode = mode;
         Ok(())
     }
 
@@ -3686,10 +3735,15 @@ impl Store {
     }
 
     pub fn set_roles(&mut self, id: &str, partner: Option<ChatSettings>, worker: Option<DelegateSettings>) -> Result<()> {
-        let thread = self.threads.get_mut(id).context("スレッドが見つからない")?;
+        let thread = self.threads.get(id).context("Thread not found")?;
+        let mode = self.thread_permission(thread);
+        let thread = self.threads.get_mut(id).unwrap();
         let previous = thread.front.clone();
-        if partner.is_some() {
-            thread.front.partner_settings = partner;
+        if let Some(mut partner) = partner {
+            thread.front.permission_override = mode;
+            thread.front.permission_inherited = mode.is_none();
+            partner.permission_mode = Default::default();
+            thread.front.partner_settings = Some(partner);
             thread.front.partner_pinned = Some(true);
         }
         if worker.is_some() {

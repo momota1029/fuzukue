@@ -16,6 +16,10 @@ def emit(kind, **fields):
     print(json.dumps(dict(type=kind, **fields), ensure_ascii=False), flush=True)
 
 
+if os.environ.get("FUZUKUE_CLAUDE_FIXTURE_PRINT_ARGS"):
+    print(json.dumps(sys.argv[1:]))
+    sys.exit(0)
+
 if "--help" in sys.argv:
     print("--effort <level>  low, medium, high, xhigh, max")
     sys.exit(0)

@@ -56,6 +56,7 @@ pub(crate) async fn set(
     Json(change): Json<FullApprovalChange>,
 ) -> Response {
     let app = settings_workspace(&registry, &query.workspace, principal.as_ref(), &headers).await?;
+    let _start = app.prompt_start.lock().await;
     app.hub.set_full_approval(change, &principal.unwrap().0).map_err(settings_error)?;
     app.hub.full_approval_settings(query.before).map(Json).map_err(settings_error)
 }
@@ -78,14 +79,16 @@ pub(crate) async fn set_execution(
     Json(change): Json<crate::worker_execution::Settings>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let app = settings_workspace(&registry, &query.workspace, principal.as_ref(), &headers).await?;
-    crate::worker_execution::set(&app, change).map_err(settings_error)?;
+    let _start = app.prompt_start.lock().await;
+    app.save_workspace_permission(change.permission_mode(fuzukue_proto::WorkerApprovalPolicy::Ask), false)
+        .map_err(settings_error)?;
     execution_status(&app).await
 }
 
 async fn execution_status(app: &crate::Workspace) -> Result<Json<Value>, (StatusCode, String)> {
-    let settings = *crate::worker_execution::settings(app).map_err(settings_error)?.lock().unwrap();
-    let active = app.hub.full_approval_lease().map_err(settings_error)?.is_some();
-    let effective = settings.effective(active);
+    let saved = app.hub.read_threads(|store| store.partner_default.permission_mode);
+    let settings = crate::worker_execution::Settings::from_mode(saved);
+    let effective = crate::worker_execution::for_mode(app.hub.role_defaults().0.permission_mode);
     Ok(Json(json!({
         "settings": settings,
         "effective": effective,
@@ -222,6 +225,10 @@ pub(crate) fn desk_notice() -> &'static str {
         "\n\nThis turn runs hands-off. Do local, reversible work, including commits, patch integration and merging a reviewed branch (confirm=true), without asking the user for permission. Pushing, publishing, other external writes, history-destroying Git operations, administrator installs and server credentials still wait for the user: request them through the normal tool and its card appears.",
         "\n\nこのターンは確認なしで進める。手元でやり直せる作業は、コミット、パッチの取り込み、確認済みブランチのマージ（confirm=true）まで、利用者に許可を聞かずに進める。プッシュ、公開、そのほかの外部への書き込み、履歴を失う Git 操作、管理者権限の要るインストール、サーバーの認証情報は利用者の判断を待つ。いつもの道具で依頼すれば確認の札が出る。"
     )
+}
+
+pub(crate) fn allow_all_notice() -> &'static str {
+    "\n\nUse MCP exec for commands that need a human decision. The front desk can use git_push for a workspace push. When a tool returns pending with an approval ID, continue independent work and report the queued request. The outcome will arrive in this thread."
 }
 
 /// Leave a request that needs a person to a person, now and after later mode changes.

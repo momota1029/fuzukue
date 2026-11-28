@@ -38,7 +38,7 @@ use fuzukue_proto::{
     Actor, AgentBackend, AgentSelection, ChatSettings, ClientMsg, CommentApplication, CommentApplicationState, MathMacro, PermissionMode, ServerEvent, ATTACHMENT_CHUNK_BYTES,
     ApprovalReceipt, ApprovalState, BackgroundCommand, BackgroundCommandState,
     ChatWaitReason, ChatWaiting, DeckRoute, GoalTail, InboxProposal, ThreadView, CLAUDE_MODELS, DelegateJob, DelegateReport, DELEGATE_JOB, MAX_ATTACHMENTS,
-    JobStatus, JobSummary, WorkerApprovalPolicy,
+    JobStatus, JobSummary,
 };
 use fuzukue_view::chat::{
     is_json_document, paper_batch_failure_summary, tool_result_summary, tool_summary, ChatGrouping,
@@ -3947,7 +3947,8 @@ pub(super) fn permission_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Default => tr!("chat-ask-every-time"),
         PermissionMode::AcceptEdits => tr!("chat-approve-edits-automatically"),
         PermissionMode::Plan => tr!("chat-plan-only"),
-        PermissionMode::BypassPermissions => tr!("chat-approve-everything"),
+        PermissionMode::Auto => tr!("chat-permission-auto"),
+        PermissionMode::AllowAll | PermissionMode::BypassPermissions => tr!("chat-permission-allow-all"),
     }
 }
 
@@ -5196,7 +5197,6 @@ impl Workbench {
                         + (COMPOSER_ACTION_SIZE - COMPOSER_FOOTER_HEIGHT.to_pixels(window.rem_size())) / 2.)
                     .child(h_flex().max_w_full().justify_end().flex_wrap().gap_1()
                         .children(self.chat_permission_menu(cx))
-                        .children(self.worker_approval_menu(cx))
                         .children(self.composer_context_ring(cx))),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -5595,7 +5595,10 @@ impl Workbench {
     fn change_role(&mut self, target: &RoleSettings, settings: ChatSettings, cx: &mut Context<Self>) {
         let message = match target {
             RoleSettings::PartnerThread(session) => {
-                self.update_chat_settings(session, |current| *current = settings, cx);
+                self.update_chat_settings(session, |current| {
+                    current.model = settings.model;
+                    current.effort = settings.effort;
+                }, cx);
                 return;
             }
             RoleSettings::PartnerDefault => ClientMsg::SetPartnerDefault { settings },
@@ -5736,31 +5739,23 @@ impl Workbench {
         }
         let mail = self.chat_capabilities.as_ref()?.mail_restricted;
         let session = self.active.clone();
-        let current = self.chats[&session]
-            .settings
-            .permission_mode
-            .effective(mail);
-        let codex = self.chats[&session].codex_selected();
-        let tooltip = if current == PermissionMode::BypassPermissions {
-            tr!("chat-approve-everything-help")
-        } else if codex {
-            tr!("chat-codex-approval-mode-help")
-        } else if mail {
+        let current = self.chats[&session].settings.permission_mode.from_legacy_client();
+        let unified = self.protocol >= fuzukue_proto::PERMISSION_MODE_PROTOCOL;
+        let workspace_mode = self.partner_default.as_ref().map(|settings| settings.permission_mode);
+        let tooltip = if mail {
             tr!("mail-approval-mode-help")
+        } else if self.chats[&session].codex_selected() {
+            tr!("chat-permission-codex-help")
         } else {
-            tr!("chat-approval-mode-applies-next-turn")
+            tr!("chat-permission-help")
         };
         let entity = cx.weak_entity();
         Some(
-            composer_picker("permission-picker", permission_label(current), cx)
+            composer_picker("permission-picker", permission_label(current.effective(mail)), cx)
                 .tooltip(tooltip)
-                .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                    for mode in [
-                        PermissionMode::Default,
-                        PermissionMode::AcceptEdits,
-                        PermissionMode::Plan,
-                        PermissionMode::BypassPermissions,
-                    ] {
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, window, cx| {
+                    let levels = PermissionMode::LEVELS.into_iter().filter(|mode| unified || *mode != PermissionMode::Auto);
+                    for mode in levels {
                         let entity = entity.clone();
                         let session = session.clone();
                         menu = menu.item(
@@ -5769,51 +5764,43 @@ impl Workbench {
                                 .disabled(mode.effective(mail) != mode)
                                 .on_click(move |_, _, cx| {
                                     let _ = entity.update(cx, |this, cx| {
-                                        this.update_chat_settings(
-                                            &session,
-                                            |s| s.permission_mode = mode,
-                                            cx,
-                                        );
+                                        if unified {
+                                            let _ = this.out.send(ClientMsg::SetPermissionMode {
+                                                session: Some(session.clone()), mode: Some(mode),
+                                            });
+                                        } else {
+                                            this.update_chat_settings(&session, |s| s.permission_mode = mode.for_legacy_client(), cx);
+                                        }
                                     });
                                 }),
                         );
+                    }
+                    if unified {
+                        let (thread_entity, session) = (entity.clone(), session.clone());
+                        menu = menu.separator().item(PopupMenuItem::new(tr!("chat-permission-inherit"))
+                            .on_click(move |_, _, cx| {
+                                let _ = thread_entity.update(cx, |this, _| {
+                                    let _ = this.out.send(ClientMsg::SetPermissionMode { session: Some(session.clone()), mode: None });
+                                });
+                            }));
+                        let entity = entity.clone();
+                        menu = menu.submenu(tr!("chat-permission-workspace-default"), window, cx, move |mut menu, _, _| {
+                            for mode in PermissionMode::LEVELS {
+                                let entity = entity.clone();
+                                menu = menu.item(PopupMenuItem::new(permission_label(mode)).checked(workspace_mode == Some(mode))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = entity.update(cx, |this, _| {
+                                            let _ = this.out.send(ClientMsg::SetPermissionMode { session: None, mode: Some(mode) });
+                                        });
+                                    }));
+                            }
+                            menu
+                        });
                     }
                     menu
                 })
                 .into_any_element(),
         )
-    }
-
-    fn worker_approval_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let current = self.worker_approval_policy?;
-        if self.active.is_empty() || self.protocol < fuzukue_proto::WORKER_APPROVAL_PROTOCOL {
-            return None;
-        }
-        let entity = cx.weak_entity();
-        let label = tr!("chat-worker-approval-selection", policy = worker_approval_label(current));
-        Some(composer_picker("worker-approval-picker", label, cx)
-            .tooltip(tr!("chat-worker-approval-help"))
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                for policy in [WorkerApprovalPolicy::Ask, WorkerApprovalPolicy::Advisor, WorkerApprovalPolicy::Auto] {
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(worker_approval_label(policy))
-                        .checked(policy == current)
-                        .on_click(move |_, _, cx| {
-                            let _ = entity.update(cx, |this, _| {
-                                let _ = this.out.send(ClientMsg::SetWorkerApprovalPolicy { policy });
-                            });
-                        }));
-                }
-                menu
-            }).into_any_element())
-    }
-}
-
-fn worker_approval_label(policy: WorkerApprovalPolicy) -> &'static str {
-    match policy {
-        WorkerApprovalPolicy::Ask => tr!("chat-worker-approval-ask"),
-        WorkerApprovalPolicy::Advisor => tr!("chat-worker-approval-advisor"),
-        WorkerApprovalPolicy::Auto => tr!("chat-worker-approval-auto"),
     }
 }
 

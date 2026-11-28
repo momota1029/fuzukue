@@ -77,3 +77,4 @@ folder-grant-audit-empty = フォルダー許可を使った読み取りはあ�
 folder-grant-audit-latest = 最新
 folder-grant-audit-older = 以前
 server-folder-access-request = { $path } の読み取り許可
+thread-details-review-request = 方針画面からの見直し依頼

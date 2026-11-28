@@ -566,7 +566,7 @@ impl Tool {
                 json!({"branch":{"type":"string"}}), &["branch"],
             ),
             Self::MergeBranch => (
-                harness_text!("Ask the user to approve this specific branch merge and cleanup choice before calling. Set confirm=true only after the user approves. Use tip and base_tip from branch_diff to pin the reviewed revisions. Cleanup defaults to true.", "呼び出す前に、対象ブランチの取り込みと作業ツリー・ブランチの削除について利用者に確認する。利用者が承認したあとだけ confirm=true を渡す。branch_diff の tip と base_tip で確認済みの版を指定できる。cleanup は既定で true。"),
+                "Use tip and base_tip from branch_diff to pin the reviewed revisions. Cleanup defaults to true. In Allow All, proceed with the reviewed branch and cleanup choice. In other modes, ask the user and set confirm=true after approval.",
                 json!({
                     "branch":{"type":"string"}, "confirm":{"type":"boolean"},
                     "tip":{"type":"string"}, "base_tip":{"type":"string"},
@@ -1048,12 +1048,14 @@ pub(crate) fn worker_tool_names(allow: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn read_only_worker_tools(tools: Vec<String>) -> Vec<String> {
-    tools.into_iter().filter(|name| {
-        worker_tools().chain([Tool::Escalate]).any(|tool| {
-            tool.name() == name && !tool.writes()
-                && !matches!(tool, Tool::Recipe(_) | Tool::BuildPaper | Tool::CaptureScreenshot | Tool::LeanDocCheck | Tool::Lsp(_))
-        })
-    }).collect()
+    tools.into_iter().filter(|name| read_only_worker_tool(name)).collect()
+}
+
+fn read_only_worker_tool(name: &str) -> bool {
+    worker_tools().chain([Tool::Escalate]).any(|tool| {
+        tool.name() == name && !tool.writes()
+            && !matches!(tool, Tool::Recipe(_) | Tool::BuildPaper | Tool::CaptureScreenshot | Tool::LeanDocCheck | Tool::Lsp(_))
+    })
 }
 
 const PLANNER_TOOLS: [Tool; 3] = [Tool::ListAgents, Tool::AgentStats, Tool::TierStats];
@@ -1096,6 +1098,9 @@ pub(crate) fn codex_desk_tool_policy() -> Value {
     let approved = policy.as_object_mut().unwrap();
     // The office server issues and audits approvals for its own tools.
     for tool in Tool::available(true).filter(|tool| desk_tool_auto_eligible(tool.name())) {
+        approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
+    }
+    for tool in workspace_write::Tool::ALL {
         approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
     }
     for tool in crate::memory::Tool::ALL {
@@ -1192,10 +1197,33 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
     }
     let authenticated_desk = codex.is_some() || authorized.is_some()
         && authorized == claude.as_ref().and_then(|s| s.mcp_key());
+    let desk_host = authenticated_desk && !crate::canary()
+        && exec::trusted_session(&app, &q.session) && app.chat_settings(&q.session).permission_mode.host_access();
     let desk_codex = codex.as_ref().map(|(codex, key)| (codex.as_ref(), *key));
     let spill_owner = result_spill::Owner::thread(&q.session);
     let method = req["method"].as_str().unwrap_or("");
     let params = &req["params"];
+    if method == "tools/call" && !planner {
+        let plan = app.chat_settings(&q.session).permission_mode == fuzukue_proto::PermissionMode::Plan
+            || codex.as_ref().is_some_and(|(codex, key)| codex.plan_only(&q.session, key))
+            || if let Some(claude) = &claude { claude.plan_only().await } else { false };
+        if plan {
+            let name = params["name"].as_str().unwrap_or_default();
+            let watch = (worker.is_none() && name == Tool::Watch.name()).then_some(&params["arguments"]);
+            let publishes = watch.is_some_and(|args| args["action"] == "protocol_publish");
+            let reads_watch = !publishes && watch.is_some_and(|args| !crate::watch::writes(args));
+            if !read_only_worker_tool(name)
+                && !matches!(name, "list_agents" | "agent_stats" | "tier_stats")
+                && name != Tool::ReadSectionReview.name()
+                && !reads_watch
+            {
+                let reason = if publishes { PROTOCOL_PUBLISH_WRITE_TURN } else { "Plan mode permits read-only tools" };
+                return Json(json!({"jsonrpc": "2.0", "id": id,
+                    "result": text_result(reason.into(), true),
+                })).into_response();
+            }
+        }
+    }
     if method == "tools/call" && !planner {
         let name = params["name"].as_str().unwrap_or_default();
         if let Some(refusal) = app.hub.record_tool_call(&q.session, q.job.as_deref(), &format!("{SERVER_NAME}.{name}"), None) {
@@ -1283,6 +1311,16 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             // A memory result must never spill into a workspace file.
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
         }
+        "tools/call" if worker.is_none() && params["name"].as_str().and_then(workspace_write::Tool::named).is_some() => {
+            let result = Box::pin(async {
+                let tool = workspace_write::Tool::named(params["name"].as_str().unwrap()).unwrap();
+                ensure!(desk_host && !planner, "Front-desk file writes require a trusted Allow All turn");
+                let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex).await
+                    .context(exec::TRUST_REQUIRED)?;
+                Ok::<_, anyhow::Error>(data_result(tool.call_desk(&app, &q.session, cancel, &params["arguments"]).await?, false))
+            }).await;
+            Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
+        }
         "tools/call" if params["name"] == exec::NAME => {
             let result = Box::pin(async {
                 let lease = exec::lease(&app, &q.session, worker.is_none())?;
@@ -1325,6 +1363,12 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                     .map(Tool::definition).collect(),
                 None => Tool::available(app.mail.is_some()).map(Tool::definition).collect::<Vec<_>>(),
             };
+            if desk_host {
+                list.extend(workspace_write::Tool::ALL.map(|tool| tool.definition()));
+                if let Some(merge) = list.iter_mut().find(|tool| tool["name"] == Tool::MergeBranch.name()) {
+                    merge["inputSchema"]["required"] = json!(["branch"]);
+                }
+            }
             if exec::lease(&app, &q.session, worker.is_none()).is_err() {
                 list.retain(|tool| tool["name"] != exec::NAME);
             }
@@ -1390,7 +1434,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 }.await
             } else if let Some(tool) = workspace_read::Tool::named(name) {
                 async {
-                    let scope = app.delegates.workspace_read_scope(job)?.with_results(spill_owner.clone());
+                    let scope = app.delegates.workspace_read_scope(job)?.with_results(spill_owner.clone())
+                        .with_host_access(exec::worker_host_access(&app, &q.session, job).is_some());
                     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     Ok(data_result(call_read_tool(&app, &q.session, Some(job), tool, scope, &args).await?, false))
                 }.await
@@ -1880,6 +1925,8 @@ async fn exec_front_turn(
     codex.exec_turn(session, key)
 }
 
+const PROTOCOL_PUBLISH_WRITE_TURN: &str = "work protocol publication requires an active front desk turn with write access";
+
 async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>, requester: Option<crate::self_update::RequestingTurn>, params: &Value) -> Result<Value> {
     let name = params["name"].as_str().context("ツール名を指定する")?;
     let trusted = exec::trusted_session(app, session)
@@ -1889,6 +1936,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             codex.is_some_and(|(codex, key)| codex.trusted_approval_turn(session, key))
         };
     let external = (claude.is_some() || codex.is_some()) && !exec::trusted_session(app, session);
+    let allow_all = trusted && !crate::canary() && app.chat_settings(session).permission_mode.host_access();
     if name.contains('.') {
         let (text, error) = crate::extensions::invoke(app.clone(), name.into(), params["arguments"].clone()).await?;
         return Ok(text_result(text, error));
@@ -1912,7 +1960,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
     if matches!(tool, Tool::Watch) && args["action"] == "protocol_publish" {
         ensure!(trusted, "work protocol publication requires a trusted front desk turn");
         let (_, cancel) = exec_front_turn(session, claude, codex).await
-            .context("work protocol publication requires an active front desk turn with write access")?;
+            .context(PROTOCOL_PUBLISH_WRITE_TURN)?;
         let authorize = || {
             cancel.check()?;
             ensure!(exec::trusted_session(app, session), "front desk turn changed");
@@ -1997,6 +2045,9 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
     // Box the larger tool futures so their state stays out of the shared dispatcher.
     if let Some(operation) = remote {
         let _: NoArgs = parse_args(args)?;
+        if allow_all && operation == crate::git::RemoteOperation::Push {
+            return Ok(data_result(Box::pin(crate::git::defer_push(app, session, None)).await?, false));
+        }
         let actor = approval.context("Git の承認を表示するパートナーがいない")?;
         let full = auto_eligible.then(automatic_approval);
         let message = Box::pin(app.git_remote_with_approval(session, actor, operation, full)).await?;
@@ -2103,6 +2154,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             }).await?;
             let scope = workspace_read::ReadScope::new(project, &app.state_dir, None)?
                 .with_attachments(attachments)
+                .with_host_access(allow_all)
                 .with_results(result_spill::Owner::thread(session))
                 .with_grants(crate::folder_grants::Access { hub: app.hub.clone(), session: session.into(), worker_grants: None });
             Box::pin(call_read_tool(app, session, None, tool, scope, args)).await?
@@ -2304,6 +2356,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             #[serde(deny_unknown_fields)]
             struct MergeArgs {
                 branch: String,
+                #[serde(default)]
                 confirm: bool,
                 cleanup: Option<bool>,
                 tip: Option<String>,
@@ -2318,6 +2371,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                 Tool::BranchDiff => Request::Diff { branch: parse_args::<DiffArgs>(args)?.branch },
                 _ => {
                     let MergeArgs { branch, confirm, cleanup, tip, base_tip } = parse_args(args)?;
+                    let confirm = confirm || allow_all;
                     ensure!(confirm, "取り込みには利用者の確認が必要");
                     if automatic == Some(fuzukue_proto::GitHubPolicy::Ask) {
                         let actor = if claude.is_some() { Actor::Claude } else { Actor::System };

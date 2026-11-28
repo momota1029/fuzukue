@@ -54,7 +54,7 @@ struct Args {
 }
 
 impl Args {
-    fn validate(&self, scope: &Scope) -> Result<()> {
+    fn validate(&self, scope: &Scope, host_access: bool) -> Result<()> {
         ensure!(
             !self.message.trim().is_empty()
                 && !self.message.contains('\0')
@@ -73,7 +73,7 @@ impl Args {
                 "Commit paths must be distinct and at most 4096 bytes each"
             );
             bytes += path.len();
-            scope.check_commit_path(Path::new(path))?;
+            scope.check_commit_path(Path::new(path), host_access)?;
         }
         ensure!(
             bytes <= MAX_PATH_BYTES,
@@ -86,12 +86,16 @@ impl Args {
 pub(super) async fn call(app: &Workspace, session: &str, job: &str, args: &Value) -> Result<Value> {
     let args = super::parse_args(args)?;
     let (scope, cancel) = app.delegates.workspace_write_scope(session, job)?;
+    let host = super::exec::worker_host_access(app, session, job);
+    let host_access = host.is_some();
+    let cancel = host.map_or(cancel, |worker| worker.cancel);
+    let _git_lock = if host_access { Some(app.git_lock.lock().await) } else { None };
     let workspace = app.project_dir.canonicalize()?;
     let state = app.state_dir.clone();
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let _guard = scope.commit_guard(&cancel)?;
-        runtime.block_on(commit(&workspace, &state, &scope, &cancel, args))
+        runtime.block_on(commit(&workspace, &state, &scope, &cancel, args, host_access))
     })
     .await?
 }
@@ -345,6 +349,7 @@ async fn prepare_commit(
     args: &Args,
     scope: &Scope,
     lock: &mut IndexLock,
+    host_access: bool,
 ) -> Result<Option<Prepared>> {
     let stage = git.view.path().join("commit-index");
     let read_tree = ["read-tree", head.unwrap_or("--empty")];
@@ -391,7 +396,7 @@ async fn prepare_commit(
         "The staged tree contains an unrequested path"
     );
     for path in &args.paths {
-        scope.check_commit_path(Path::new(path))?;
+        scope.check_commit_path(Path::new(path), host_access)?;
     }
 
     // Build an updated copy of the real index. Remove all stages for each named
@@ -464,13 +469,14 @@ async fn commit(
     scope: &Scope,
     cancel: &Cancellation,
     args: Args,
+    host_access: bool,
 ) -> Result<Value> {
     let root = scope.root();
     ensure!(
-        root != workspace,
+        host_access || root != workspace,
         "Scoped Git commits require a separate worker checkout"
     );
-    args.validate(scope)?;
+    args.validate(scope, host_access)?;
     let git = Git::open(workspace, root)?;
     for marker in [
         "MERGE_HEAD",
@@ -494,11 +500,11 @@ async fn commit(
         git.prepare_config().await?;
         let identity = Identity::load(state, &git).await?;
         let reference = symbolic_head(git.command()).await?;
-        protect_shared_head(&git, workspace, &reference).await?;
+        if root != workspace { protect_shared_head(&git, workspace, &reference).await?; }
         check_ref_paths(&git, &reference)?;
         let head = current_commit(&git).await?;
         let prepared =
-            prepare_commit(&git, &identity, head.as_deref(), &args, scope, &mut lock).await?;
+            prepare_commit(&git, &identity, head.as_deref(), &args, scope, &mut lock, host_access).await?;
         Ok::<_, anyhow::Error>((identity, reference, head, prepared))
     })
     .await
@@ -518,7 +524,7 @@ async fn commit(
         symbolic_head(git.command()).await? == reference,
         "The checkout's HEAD changed"
     );
-    protect_shared_head(&git, workspace, &reference).await?;
+    if root != workspace { protect_shared_head(&git, workspace, &reference).await?; }
     check_ref_paths(&git, &reference)?;
     scope.check_running(cancel)?;
     ensure!(lock.still_owned(), "The checkout's index lock changed");

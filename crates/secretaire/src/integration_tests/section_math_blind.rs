@@ -118,8 +118,10 @@ impl Desk {
             model: (backend == AgentBackend::Codex).then(|| "gpt-6.2-sol".into()),
             ..Default::default()
         };
-        app.hub
-            .edit_threads(|threads| threads.set_roles(&session, Some(settings.clone()), None))?;
+        app.hub.edit_threads(|threads| {
+            threads.set_partner_permission(&session, settings.permission_mode)?;
+            threads.set_roles(&session, Some(settings.clone()), None)
+        })?;
         let authorization = match backend {
             AgentBackend::Claude => {
                 let (claude, _) = crate::claude_session(&app, &session, None).await?;
