@@ -78,7 +78,8 @@ pub const THREAD_WINDOW_PROTOCOL: u32 = 73;
 pub const JOB_SUMMARY_PROTOCOL: u32 = 74;
 pub const TOOL_DETAILS_PROTOCOL: u32 = 75;
 pub const PERMISSION_MODE_PROTOCOL: u32 = 77;
-pub const PROTOCOL_VERSION: u32 = PERMISSION_MODE_PROTOCOL;
+pub const NEW_DOCUMENT_PROTOCOL: u32 = 78;
+pub const PROTOCOL_VERSION: u32 = NEW_DOCUMENT_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1176,6 +1177,7 @@ pub enum ClientMsg {
     ListFiles { request: u64, dir: String, hidden: bool },
     FindFiles { request: u64, query: String, hidden: bool, recent: Vec<String> },
     ResolveFile { request: u64, path: String, lookup_deck: bool },
+    NewDocument { request: u64, name: String },
     CreateWorkspace { request: u64, parent: String, name: String, kind: WorkspaceKind },
     /// 切り替え前にキューへ入った操作が、切り替え先へ届くのを防ぐ。
     InWorkspace { id: String, request: Box<ClientMsg> },
@@ -2718,6 +2720,7 @@ pub enum ServerEvent {
     FileList { request: u64, result: Result<FilePage, String> },
     FileMatches { request: u64, result: Result<FilePage, String> },
     FileResolved { request: u64, result: Result<ResolvedFile, String> },
+    DocumentCreated { request: u64, result: Result<String, String> },
     WorkspaceCreated { request: u64, result: Result<String, String> },
     Threads { threads: Vec<ThreadView> },
     OpenPaper { session: String, deck: String, card: Option<String> },

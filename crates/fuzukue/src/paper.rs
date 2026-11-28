@@ -1182,6 +1182,12 @@ impl Workbench {
         let all_open = proofs.iter().all(|card| self.proof_is_open(card));
         let reviews = self.reviews_visible();
         let pdf = self.paper_pdf_visible();
+        let origin = self.material_return_pdf().or_else(|| {
+            self.pdf.as_ref().filter(|_| self.from_pdf).map(|(path, _)| path.as_str())
+        });
+        let return_to_pdf = origin.filter(|_| !pdf && !reviews);
+        let show_pdf_switch = return_to_pdf.is_none()
+            || self.paper_pdf_path().as_deref() != return_to_pdf;
         let toolbar = h_flex()
             .flex_1()
             .min_w_0()
@@ -1190,19 +1196,16 @@ impl Workbench {
             .child(pill("paper-show-cards", tr!("paper-card-view"), !pdf && !reviews, cx).on_click(
                 cx.listener(|this, _, _, cx| { this.close_reviews(); this.set_paper_pdf(false, cx); }),
             ))
-            .child(pill("paper-show-pdf", tr!("paper-pdf-view"), pdf, cx).on_click(
+            .when(show_pdf_switch, |bar| bar.child(pill("paper-show-pdf", tr!("paper-pdf-view"), pdf, cx).on_click(
                 cx.listener(|this, _, _, cx| { this.close_reviews(); this.set_paper_pdf(true, cx); }),
-            ));
+            )));
         let toolbar = toolbar.when(self.review_reports_available(), |bar| bar.child(
             pill("paper-show-reviews", tr!("review-title"), reviews, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.open_reviews(this.deck.clone(), None, cx);
             })),
         ));
         let toolbar = toolbar.children(self.deck_findings_control("paper-review-findings", cx));
-        let origin = self.material_return_pdf().or_else(|| {
-            self.pdf.as_ref().filter(|_| self.from_pdf).map(|(path, _)| path.as_str())
-        });
-        let return_to_pdf = origin.filter(|_| !pdf && !reviews).map(|path| {
+        let return_to_pdf = return_to_pdf.map(|path| {
             let path = path.to_owned();
             icon_pill("return-source-pdf", Symbol::ArrowLeft, tr!("paper-back-to-pdf"), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.return_to_material_pdf(path.clone(), window, cx)))

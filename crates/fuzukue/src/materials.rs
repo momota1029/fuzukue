@@ -20,6 +20,7 @@ pub(super) enum Material {
     Pdf { path: String },
     Card { deck: String, id: String },
     Tex { path: String },
+    File { path: String },
 }
 
 impl Material {
@@ -34,7 +35,7 @@ impl Material {
     fn name(&self) -> &str {
         match self {
             Self::Card { id, .. } => id,
-            Self::Pdf { path } | Self::Tex { path } => Path::new(path)
+            Self::Pdf { path } | Self::Tex { path } | Self::File { path } => Path::new(path)
                 .file_name().and_then(|name| name.to_str()).unwrap_or(path),
         }
     }
@@ -42,7 +43,7 @@ impl Material {
     fn location(&self) -> &str {
         match self {
             Self::Card { deck, .. } => if deck.is_empty() { "." } else { deck },
-            Self::Pdf { path } | Self::Tex { path } => path,
+            Self::Pdf { path } | Self::Tex { path } | Self::File { path } => path,
         }
     }
 
@@ -50,7 +51,7 @@ impl Material {
         match self {
             Self::Pdf { .. } => Symbol::FileText,
             Self::Card { .. } => Symbol::BookOpen,
-            Self::Tex { .. } => Symbol::FilePenLine,
+            Self::Tex { .. } | Self::File { .. } => Symbol::FilePenLine,
         }
     }
 }
@@ -194,6 +195,9 @@ impl Materials {
                 item, thread: thread.into(), title, latest, proof: false, card_position: None,
                 pdf_position: None, tex_line: None, from_pdf: None,
             });
+        if !thread.is_empty() {
+            tab.thread = thread.into();
+        }
         tab.latest = latest;
         self.tabs.open.push(tab);
         self.tabs.open.last_mut().unwrap()
@@ -265,10 +269,17 @@ impl Workbench {
         self.materials.tabs.tex.is_some()
     }
 
+    pub(super) fn chat_material_pane(&self) -> bool {
+        match self.right {
+            RightPane::Pdf | RightPane::Read | RightPane::Card => true,
+            RightPane::Source => matches!(self.materials.tabs.chat.as_ref(),
+                Some(Material::File { path }) if self.source.active_path() == Some(path)),
+            _ => false,
+        }
+    }
+
     pub(super) fn single_material_pane(&self, window: &Window) -> bool {
-        split_hidden(window) && self.materials.narrow_chat
-            && matches!(self.right, RightPane::Pdf | RightPane::Read | RightPane::Card)
-            && !self.settings_open
+        split_hidden(window) && self.materials.narrow_chat && self.chat_material_pane() && !self.settings_open
     }
 
     pub(super) fn material_generation(&self) -> u64 {
@@ -452,6 +463,20 @@ impl Workbench {
         self.schedule_material_save(cx);
     }
 
+    pub(super) fn remember_source_material(&mut self, path: &str, reveal: bool, cx: &mut Context<Self>) {
+        if relative_path(path).as_deref() != Some(path) {
+            return;
+        }
+        let item = Material::File { path: path.into() };
+        self.materials.open(item.clone(), &self.active, item.name().into());
+        if reveal {
+            self.material_navigation_changed();
+            self.materials.tabs.chat = Some(item);
+            self.materials.narrow_chat = true;
+        }
+        self.schedule_material_save(cx);
+    }
+
     fn use_unique_tex_output(&mut self, source: &str) {
         if self.materials.tabs.pdf.is_some() {
             return;
@@ -474,10 +499,26 @@ impl Workbench {
         &mut self, path: String, lines: Option<std::ops::RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        let item = relative_path(&path).map(|path| {
+            if is_pdf(&path) { Material::Pdf { path } }
+            else if is_tex(&path) { Material::Tex { path } }
+            else { Material::File { path } }
+        });
         if is_pdf(&path) {
             self.open_pdf(path, Some(window), cx);
         } else {
             self.open_source_file(path, lines, window, cx);
+        }
+        if let Some(item) = item {
+            self.assign_material_to_thread(&item, cx);
+        }
+    }
+
+    pub(super) fn assign_material_to_thread(&mut self, item: &Material, cx: &mut Context<Self>) {
+        let Some(tab) = self.materials.tab_mut(item) else { return };
+        if !self.active.is_empty() && tab.thread != self.active {
+            tab.thread.clone_from(&self.active);
+            self.schedule_material_save(cx);
         }
     }
 
@@ -573,6 +614,7 @@ impl Workbench {
         match item {
             Material::Pdf { path } => self.open_pdf(path, Some(window), cx),
             Material::Card { deck, id } => self.open_card_material(deck, id, false, None, cx),
+            Material::File { path } => self.open_source_file(path, None, window, cx),
             Material::Tex { path } => {
                 let line = self.materials.tab(&Material::tex(&path)).or_else(|| {
                     self.materials.tabs.closed.iter().find(|tab| tab.item == Material::tex(&path))
@@ -620,8 +662,8 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn close_tex_material(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let item = Material::tex(path);
+    pub(super) fn close_source_material(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let item = if is_tex(path) { Material::tex(path) } else { Material::File { path: path.into() } };
         let selected = self.materials.tabs.tex.as_ref() == Some(&item);
         self.materials.close(&item);
         if selected && self.materials.tabs.editing {
@@ -632,14 +674,14 @@ impl Workbench {
 
     fn close_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
         self.capture_material_positions(cx);
-        if let Material::Tex { path } = &item {
+        if let Material::Tex { path } | Material::File { path } = &item {
             if self.source.material_dirty(path) {
                 self.activate_material(item.clone(), window, cx);
             }
             if self.close_source_path(path, window, cx) {
                 return;
             }
-            self.close_tex_material(path, window, cx);
+            self.close_source_material(path, window, cx);
             return;
         }
         let editing = self.tex_screen();
@@ -679,7 +721,16 @@ impl Workbench {
         let duplicate = self.materials.tabs.open.iter().any(|other| {
             other.item != tab.item && (other.title == tab.title || other.item.name() == tab.item.name())
         });
-        if duplicate { format!("{} · {}", tab.title, tab.item.location()) } else { tab.title.clone() }
+        if !duplicate {
+            return tab.title.clone();
+        }
+        let location = match &tab.item {
+            Material::Card { .. } => tab.item.location(),
+            Material::Pdf { path } | Material::Tex { path } | Material::File { path } => {
+                path.rsplit_once('/').map_or(".", |(dir, _)| dir)
+            }
+        };
+        format!("{} · {location}", tab.title)
     }
 
     pub(super) fn render_material_tabs(&self, thread: &str, cx: &Context<Self>) -> Div {
@@ -693,9 +744,10 @@ impl Workbench {
                         [&self.materials.tabs.tex, &self.materials.tabs.pdf].into_iter().any(|selected| selected.as_ref() == Some(&tab.item))
                     } else {
                         self.materials.tabs.chat.as_ref() == Some(&tab.item)
-                            && matches!(self.right, RightPane::Pdf | RightPane::Read | RightPane::Card)
+                            && matches!(self.right, RightPane::Pdf | RightPane::Read | RightPane::Card | RightPane::Source)
                     };
-                    let dirty = matches!(&tab.item, Material::Tex { path } if self.source.material_dirty(path));
+                    let dirty = matches!(&tab.item, Material::Tex { path } | Material::File { path } if self.source.material_dirty(path));
+                    let session = thread.to_owned();
                     let item = tab.item.clone();
                     let close = item.clone();
                     let label = self.material_label(tab);
@@ -709,7 +761,13 @@ impl Workbench {
                             .child(tab.item.icon().tinted(if selected { theme.link } else { theme.muted_foreground }).flex_none())
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .when(dirty, |row| row.child(crate::source::editing::dirty_dot(cx)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.activate_material(item.clone(), window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active != session {
+                                    this.select_thread(session.clone(), cx);
+                                }
+                                this.sidebar.mobile_open = false;
+                                this.activate_material(item.clone(), window, cx);
+                            })))
                         .child(Button::new(format!("material-close-{index}")).ghost().xsmall().icon(Symbol::X.icon())
                             .accessibility_label(tr!("editor-close-tab")).tooltip(tr!("editor-close-tab"))
                             .on_click(cx.listener(move |this, _, window, cx| this.close_material(close.clone(), window, cx))))
@@ -721,7 +779,7 @@ impl Workbench {
         let title = sidebar_hidden(window).then(|| self.threads.iter().find(|thread| thread.id == self.active))
             .flatten().map(|thread| crate::thread_title(thread).to_owned());
         let editing = self.tex_screen();
-        let dual = editing || matches!(self.right, RightPane::Pdf | RightPane::Read | RightPane::Card);
+        let dual = editing || self.chat_material_pane();
         let single = self.materials.narrow_chat;
         let theme = cx.theme().clone();
         let entity = cx.weak_entity();
@@ -732,6 +790,14 @@ impl Workbench {
             (tab.item.clone(), self.material_label(tab))
         }).collect();
         h_flex().flex_1().min_w_0().h_full().gap_1().px_2().overflow_hidden().text_color(theme.foreground)
+            .children(sidebar_hidden(window).then(|| {
+                Button::new("sidebar-mobile-toggle").ghost().xsmall().icon(Symbol::PanelsTopLeft.icon())
+                    .tooltip(tr!("sidebar-navigation")).accessibility_label(tr!("sidebar-navigation"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar.mobile_open = !this.sidebar.mobile_open;
+                        cx.notify();
+                    }))
+            }))
             .child(crate::pill("material-chat-screen", if editing || (narrow && single && dual) {
                 tr!("material-chat-return")
             } else {

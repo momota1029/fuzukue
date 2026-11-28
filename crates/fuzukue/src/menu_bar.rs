@@ -605,6 +605,9 @@ impl Workbench {
             );
         }
         items.extend([
+            item(view, "tool-memos", tr!("menu-memos"), None, |this, window, cx| {
+                this.show_memos(window, cx);
+            }).disabled(self.protocol < fuzukue_proto::MEMOS_PROTOCOL),
             item(
                 view,
                 "tool-paper",
@@ -617,6 +620,11 @@ impl Workbench {
                 },
             )
             .disabled(paper_disabled),
+            item(view, "tool-collection", tr!("sidebar-edit-collection"), None, |this, _, cx| {
+                if let Some(deck) = this.collection_edit_target().map(str::to_owned) {
+                    this.open_attachment(&deck, cx);
+                }
+            }).disabled(self.collection_edit_target().is_none()),
             PopupMenuItem::separator(),
         ]);
         if self.protocol >= fuzukue_proto::HANDOFF_PROTOCOL {
@@ -875,9 +883,9 @@ mod tests {
             (Menu::Edit, 2, 0, 62.),
             (
                 Menu::View,
-                crate::sidebar::ViewDestination::ALL.len() + 2,
+                crate::sidebar::ViewDestination::ALL.len() + 4,
                 1,
-                238.,
+                294.,
             ),
             (Menu::Thread, 2, 0, 62.),
             (Menu::Help, 6, 1, 182.),

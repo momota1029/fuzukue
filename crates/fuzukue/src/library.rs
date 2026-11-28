@@ -103,6 +103,21 @@ impl Workbench {
             self.close_right_pane(cx);
             return;
         }
+        self.open_library(window, cx);
+    }
+
+    pub(super) fn show_memos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.library.kinds = vec![LibraryKind::Memo];
+        self.library.query.clear();
+        self.library.deck = None;
+        self.library.ledger.open = false;
+        if let Some(input) = &self.library.input {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.open_library(window, cx);
+    }
+
+    fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.protocol < LIBRARY_PROTOCOL {
             return;
         }
@@ -142,6 +157,7 @@ impl Workbench {
         self.close_palette(window, cx);
         self.settings_open = false;
         self.pending_paper_open = None;
+        self.sidebar.mobile_open = false;
         self.right = RightPane::Library;
         if self.ledger_open() {
             self.open_ledger(cx);

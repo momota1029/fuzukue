@@ -181,6 +181,20 @@ fn name_order(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+pub(crate) fn new_document(project: &Path, mut name: String) -> Result<String> {
+    name = name.trim().to_owned();
+    ensure!(!name.is_empty() && valid_path(&name) && !hidden_path(&name)
+        && !name.contains('/') && !name.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch)),
+        "invalid document name");
+    if !Path::new(&name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md")) {
+        name.push_str(".md");
+    }
+    let root = Root::new(project)?;
+    openat(&root.fd, name.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
+        Mode::from_bits_truncate(0o666))?;
+    Ok(name)
+}
+
 pub(crate) fn list(project: &Path, dir: &str, hidden: bool) -> Result<FilePage> {
     let root = Root::new(project)?;
     let physical = root.resolve(dir, hidden)?;
@@ -412,6 +426,20 @@ async fn download_chunk(
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    #[test]
+    fn creates_a_markdown_document_without_overwriting_or_following_links() {
+        let dir = TestDir::new();
+        assert_eq!(new_document(dir.path(), "Notes".into()).unwrap(), "Notes.md");
+        assert_eq!(std::fs::read(dir.path().join("Notes.md")).unwrap(), b"");
+        dir.write("Notes.md", "existing");
+        assert!(new_document(dir.path(), "Notes.md".into()).is_err());
+        assert_eq!(std::fs::read(dir.path().join("Notes.md")).unwrap(), b"existing");
+        assert!(new_document(dir.path(), "../outside.md".into()).is_err());
+        std::os::unix::fs::symlink(dir.path().join("other.md"), dir.path().join("link.md")).unwrap();
+        assert!(new_document(dir.path(), "link.md".into()).is_err());
+        assert!(!dir.path().join("other.md").exists());
+    }
 
     #[test]
     fn streaming_limit_applies_only_when_requested() {

@@ -183,6 +183,9 @@ impl Workbench {
             if self.pane_resize.drag.get().is_some_and(|drag| drag.kind == SplitKind::Sidebar) {
                 self.pane_resize.drag.set(None);
             }
+            if self.sidebar.mobile_open {
+                return div().size_full().child(div().id("workbench-sidebar").size_full().child(self.render_sidebar(cx)));
+            }
             return self.render_workbench_columns(chat, available, window, cx);
         }
         let layout = PaneLayout {
@@ -253,9 +256,7 @@ impl Workbench {
                 kind: SplitKind::RightPane, available, default_width: pane_width(0.50),
             }, cx);
         }
-        if crate::materials::split_hidden(window) && !self.settings_open
-            && matches!(self.right, RightPane::Read | RightPane::Pdf | RightPane::Card)
-        {
+        if crate::materials::split_hidden(window) && !self.settings_open && self.chat_material_pane() {
             self.cancel_hidden_pane_drag(None);
             if !self.single_material_pane(window) {
                 return row.child(chat);
@@ -263,6 +264,7 @@ impl Workbench {
             let pane = match self.right {
                 RightPane::Read => self.render_read_pane(window, cx).into_any_element(),
                 RightPane::Card => self.render_card_detail(window, cx).into_any_element(),
+                RightPane::Source => self.render_source_pane(cx).into_any_element(),
                 _ => self.render_pdf_pane(cx).into_any_element(),
             };
             return row.child(div().size_full().child(pane).text_selection_region(self.reader_selection_scope));

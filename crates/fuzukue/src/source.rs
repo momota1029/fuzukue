@@ -170,6 +170,10 @@ impl SourcePane {
         self.tabs.iter().any(|tab| tab.path == path && tab.document.as_ref().is_some_and(|doc| doc.dirty))
     }
 
+    pub(super) fn active_path(&self) -> Option<&str> {
+        self.active_tab().map(|tab| tab.path.as_str())
+    }
+
     pub(super) fn has_open_path(&self, path: &str) -> bool {
         self.tabs.iter().any(|tab| tab.path == path)
     }
@@ -289,6 +293,7 @@ impl Workbench {
             if reveal {
                 self.leave_tex_screen();
             }
+            self.remember_source_material(&path, reveal, cx);
             path
         };
         if reveal {
@@ -646,9 +651,7 @@ impl Workbench {
                 self.reset_library_search(false, cx);
             }
         }
-        if crate::materials::is_tex(&tab.path) {
-            self.close_tex_material(&tab.path, window, cx);
-        }
+        self.close_source_material(&tab.path, window, cx);
         cx.notify();
     }
 

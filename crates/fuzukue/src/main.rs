@@ -1761,6 +1761,7 @@ impl Workbench {
                         ServerEvent::FileList { request, result } => self.on_file_list(request, result),
                         ServerEvent::FileMatches { request, result } => self.on_file_matches(request, result),
                         ServerEvent::FileResolved { request, result } => self.on_file_resolved(request, result, window, cx),
+                        ServerEvent::DocumentCreated { request, result } => self.on_document_created(request, result, window, cx),
                         ServerEvent::WorkspaceCreated { request, result } => self.workspace_created(request, result, window, cx),
                         ServerEvent::WorkspaceError { message } => {
                             self.cancel_notification_route();
@@ -1848,7 +1849,7 @@ impl Workbench {
         self.clear_scoped_workspace();
         self.dismiss_screenshot_preview(window, cx);
         self.screenshots = Default::default();
-        self.files.reset();
+        self.reset_workspace_files(window, cx);
         self.clear_materials(cx);
         self.source.clear(window);
         self.tests = Default::default();

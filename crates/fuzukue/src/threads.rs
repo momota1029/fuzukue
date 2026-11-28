@@ -192,7 +192,7 @@ impl Workbench {
         if waiting {
             self.reveal_approval_dock();
         }
-        if sidebar_focused && (self.thread_needs_input(&id, cx) || self.thread_group_open(group)) {
+        if sidebar_focused && (group != ThreadSection::Archived || self.thread_needs_input(&id, cx) || self.thread_group_open(group)) {
             if let Some(focus) = self.sidebar.thread_focus.get(&id) {
                 focus.focus(window, cx);
             }
@@ -212,6 +212,7 @@ impl Workbench {
         }
         self.thread_title_edit = None;
         self.settings_open = false;
+        self.sidebar.mobile_open = false;
         self.switch_session(id, cx);
     }
 
@@ -487,43 +488,19 @@ impl Workbench {
         let is_dragged = |thread: &ThreadView| active_drag.as_ref().is_some_and(|drag| drag.id == thread.id);
         let needs_input: std::collections::HashSet<_> = threads.iter()
             .filter(|thread| self.thread_needs_input(&thread.id, cx))
-            .map(|thread| thread.id.clone())
+            .map(|thread| thread.id.as_str())
             .collect();
-        let section = |section| threads.iter().copied()
-            .filter(|thread| !needs_input.contains(&thread.id))
-            .filter(move |thread| ThreadSection::of(thread) == section);
-        let pinned = section(ThreadSection::Pinned);
-        let current = section(ThreadSection::Current);
-        let archived = section(ThreadSection::Archived);
-        let mut list = v_flex().gap_0p5();
-        if !needs_input.is_empty() {
-            list = list.child(sidebar_row()
-                .id("needs-response-header")
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(tr!("threads-needs-response")))
-                .children(threads.iter().copied()
-                    .filter(|thread| needs_input.contains(&thread.id))
-                    .map(|thread| self.render_thread(thread, is_dragged(thread), cx)));
-        }
-        if pinned.clone().next().is_some() {
-            let open = self.thread_group_open(ThreadSection::Pinned);
-            list = list.child(section_header("pinned-threads-toggle", tr!("threads-pinned"), open, cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let group = ThreadSection::Pinned;
-                    this.set_thread_group_open(group, !this.thread_group_open(group), cx);
-                })))
-                .when(open, |list| list.children(pinned.map(|thread| self.render_thread(thread, is_dragged(thread), cx))));
-        }
-        if current.clone().next().is_some() {
-            let open = self.thread_group_open(ThreadSection::Current);
-            list = list.child(section_header("recent-threads-toggle", tr!("threads-threads"), open, cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let group = ThreadSection::Current;
-                    this.set_thread_group_open(group, !this.thread_group_open(group), cx);
-                })))
-                .when(open, |list| list.children(current.map(|thread| self.render_thread(thread, is_dragged(thread), cx))));
-        }
+        let current = threads.iter().copied().filter(|thread| {
+            !thread.archived || needs_input.contains(thread.id.as_str())
+        });
+        let archived = threads.iter().copied().filter(|thread| {
+            thread.archived && !needs_input.contains(thread.id.as_str())
+        });
+        let mut list = v_flex().gap_0p5()
+            .children(current.clone().filter(|thread| needs_input.contains(thread.id.as_str()))
+                .chain(current.clone().filter(|thread| thread.pinned && !needs_input.contains(thread.id.as_str())))
+                .chain(current.filter(|thread| !thread.pinned && !needs_input.contains(thread.id.as_str())))
+                .map(|thread| self.render_thread(thread, is_dragged(thread), cx)));
         let workspace = self.workspaces.active.as_deref();
         let archive = archive_section(
             archived.clone().next().is_some(),
@@ -607,12 +584,6 @@ impl Workbench {
             Symbol::MessageSquare
         };
         let id = thread.id.clone();
-        let attachments = thread
-            .attached
-            .iter()
-            .map(|deck| self.deck_title(deck))
-            .collect::<Vec<_>>()
-            .join(" · ");
         if let Some((_, input)) = self
             .thread_title_edit
             .as_ref()
@@ -667,7 +638,8 @@ impl Workbench {
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                     .child("⚑")
             });
-        let mark_icon = mark.tinted(theme.muted_foreground).flex_none();
+        let needs_input = self.thread_needs_input(&thread.id, cx);
+        let mark_icon = mark.tinted(if needs_input { theme.link } else { theme.muted_foreground }).flex_none();
         let mark_icon = if matches!(mark, Symbol::CircleDot) {
             super::chat::activity_spinner(SharedString::from(format!("thread-busy-{id}")), theme.muted_foreground).into_any_element()
         } else {
@@ -689,13 +661,13 @@ impl Workbench {
             } else {
                 "Ctrl+Shift+↑/↓"
             }))
-            .child(sidebar_icon(mark_icon).id(SharedString::from(format!("thread-row-icon-{id}"))))
+            .child(sidebar_icon(mark_icon).id(SharedString::from(format!("thread-row-icon-{id}")))
+                .when(needs_input, |icon| icon.tooltip(|window, cx| {
+                    Tooltip::new(tr!("threads-needs-response")).build(window, cx)
+                })))
             .child(v_flex().min_w_0().flex_1().line_height(UI_LINE_HEIGHT)
                 .child(div().id(SharedString::from(format!("thread-row-title-{id}")))
-                    .text_sm().truncate().child(title))
-                .when(!attachments.is_empty(), |row| {
-                    row.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(attachments))
-                }))
+                    .text_sm().truncate().child(title)))
             .on_click(cx.listener(move |this, _, _, cx| this.select_thread(select_id.clone(), cx)))
             .on_drag(drag, move |drag, cursor_offset, window, cx| {
                 drag_focus.focus(window, cx);
@@ -805,6 +777,7 @@ impl Workbench {
                 ))
                 .child(content)
                 .children(indicators)
+                .children(self.file_browser_supported().then(|| self.thread_documents_button(&id, cx)))
                 .child(menu)
                 .children(drop_targets),
         ).child(self.render_material_tabs(&id, cx))

@@ -14,7 +14,7 @@ const CARD: &str = "shared";
 const QUOTE: &str = "Keep the observation point fixed.";
 const DRAFT: &str = "Ask about the examples.";
 
-fn documents() -> [(String, Vec<u8>); 3] {
+fn documents() -> [(String, Vec<u8>); 4] {
     [
         (format!("/file/{MAIN_PDF}"), super::tests::test_pdf_pages(&[
             ("Book page one", 1100, 1000), ("Book page two", 1100, 1000), ("Book page three", 1100, 1000),
@@ -23,6 +23,7 @@ fn documents() -> [(String, Vec<u8>); 3] {
             ("Supplement page one", 1100, 1000), ("Supplement page two", 1100, 1000),
         ])),
         (format!("/editor/{TEX}"), b"\\section{Observations}\nFixed point.\nTemperature record.\n".to_vec()),
+        ("/editor/field-notes.md".into(), b"".to_vec()),
     ]
 }
 
@@ -218,6 +219,26 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 click(&mut runner, cx, "material-tex-screen").await?;
                 runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
                 assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).map(|(line, _)| line))?, Some(1));
+
+                let (out, sent) = mpsc::channel();
+                runner.update(cx, |view, _, _| view.out = out.into())?;
+                click(&mut runner, cx, "sidebar-mobile-toggle").await?;
+                click(&mut runner, cx, "thread-documents-planning").await?;
+                click(&mut runner, cx, "thread-new-document").await?;
+                click(&mut runner, cx, "document-name").await?;
+                runner.step(Step::Type { text: "field-notes".into() }, cx).await?;
+                click(&mut runner, cx, "document-create").await?;
+                let ClientMsg::NewDocument { request, name } = sent.try_recv()? else {
+                    bail!("expected a document creation request");
+                };
+                assert_eq!(name, "field-notes");
+                runner.update(cx, |view, window, cx| {
+                    view.on_document_created(request, Ok("field-notes.md".into()), window, cx);
+                })?;
+                runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
+                assert!(runner.update(cx, |view, _, _| {
+                    view.active == "planning" && view.source.active_path() == Some("field-notes.md")
+                })?);
                 Ok(())
             }.await;
             let _ = result.send(outcome);

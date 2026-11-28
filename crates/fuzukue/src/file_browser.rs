@@ -16,9 +16,9 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::{PopupMenu, PopupMenuItem},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement as _,
-        v_flex, ActiveTheme as _, Side, Sizable as _,
+        v_flex, ActiveTheme as _, Side, Sizable as _, WindowExt as _,
     },
     div, point,
     prelude::*,
@@ -41,11 +41,23 @@ pub(super) struct Files {
     recent: VecDeque<String>,
     browser: Option<Browser>,
     artifact: Option<(u64, u64, String)>,
+    sidebar_expanded: HashSet<String>,
+    sidebar_opening: Option<(u64, u64, FileEntry)>,
+    sidebar_error: Option<String>,
+    document: Option<DocumentForm>,
     pub(super) paper_file: Option<(String, String)>,
     downloads: Vec<DownloadedFile>,
 }
 
+struct DocumentForm {
+    input: Entity<InputState>,
+    session: String,
+    request: Option<u64>,
+    error: Option<String>,
+}
+
 struct Browser {
+    as_material: bool,
     previous: RightPane,
     previous_settings: bool,
     previous_focus: Option<FocusHandle>,
@@ -316,6 +328,7 @@ impl Workbench {
         if !self.file_browser_supported() {
             return;
         }
+        self.sidebar.mobile_open = false;
         self.close_palette(window, cx);
         if self.right == RightPane::Files {
             self.settings_open = false;
@@ -342,6 +355,7 @@ impl Workbench {
         })
         .detach();
         self.files.browser = Some(Browser {
+            as_material: false,
             previous: self.right,
             previous_settings: self.settings_open,
             previous_focus: window.focused(cx),
@@ -674,6 +688,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.files.sidebar_opening.as_ref().is_some_and(|(pending, _, _)| *pending == request) {
+            let (_, generation, entry) = self.files.sidebar_opening.take().unwrap();
+            if generation == self.material_generation() {
+                match result {
+                    Ok(resolved) => {
+                        self.sidebar.mobile_open = false;
+                        match open_target(&entry.path) {
+                            OpenTarget::InApp(_) => self.open_resolved_material(entry.path, resolved, window, cx),
+                            OpenTarget::External => self.open_workspace_file_externally(entry.path, entry.name, resolved, cx),
+                        }
+                    }
+                    Err(error) => {
+                        self.files.sidebar_error = Some(tr!("workbench-cannot-open", path = entry.path, e = error));
+                    }
+                }
+                cx.notify();
+            }
+            return;
+        }
         if self.files.artifact.as_ref().is_some_and(|(pending, _, _)| *pending == request) {
             let (_, generation, path) = self.files.artifact.take().unwrap();
             if generation == self.material_generation() {
@@ -725,9 +758,14 @@ impl Workbench {
             OpenTarget::InApp(target) => {
                 let transfer_focus = browser.owns_focus(window, cx) || self.view_focus.is_focused(window);
                 let previous = browser.previous;
+                let as_material = browser.as_material;
                 self.files.browser = None;
                 if transfer_focus {
                     self.view_focus.focus(window, cx);
+                }
+                if as_material {
+                    self.open_resolved_material(path, resolved, window, cx);
+                    return;
                 }
                 match (target, resolved.deck) {
                     (InApp::Pdf, _) => self.open_pdf(path, Some(window), cx),
@@ -747,38 +785,53 @@ impl Workbench {
                     }
                 }
             }
-            OpenTarget::External => {
-                let http = self.http.clone();
-                let epoch = self.connection_epoch;
-                let display_path = path.clone();
-                cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            open_external(&http, &path, &entry.name, resolved.absolute.as_deref())
-                        })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        match result {
-                            Ok(Some(download)) => this.files.downloads.push(download),
-                            Ok(None) => {}
-                            Err(error) if this.connection_epoch == epoch => {
-                                let error =
-                                    tr!("workbench-cannot-open", path = display_path, e = error);
-                                if let Some(browser) = &mut this.files.browser {
-                                    browser.error = Some(error);
-                                } else {
-                                    this.notice = Some(error.into());
-                                }
-                            }
-                            Err(_) => {}
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
+            OpenTarget::External => self.open_workspace_file_externally(path, entry.name, resolved, cx),
         }
+    }
+}
+
+impl Workbench {
+    fn open_resolved_material(&mut self, path: String, resolved: ResolvedFile, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((deck, id)) = resolved.deck.and_then(|deck| deck.card.map(|id| (deck.path, id))) {
+            self.open_card_material(deck.clone(), id.clone(), false, None, cx);
+            self.assign_material_to_thread(&crate::materials::Material::Card {
+                deck: crate::wire_deck(&deck).into(), id,
+            }, cx);
+        } else {
+            self.open_material_file(path, None, window, cx);
+        }
+    }
+
+    fn open_workspace_file_externally(&mut self, path: String, name: String, resolved: ResolvedFile, cx: &mut Context<Self>) {
+        let http = self.http.clone();
+        let epoch = self.connection_epoch;
+        let display_path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    open_external(&http, &path, &name, resolved.absolute.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(download)) => this.files.downloads.push(download),
+                    Ok(None) => {}
+                    Err(error) if this.connection_epoch == epoch => {
+                        let error =
+                            tr!("workbench-cannot-open", path = display_path, e = error);
+                        if let Some(browser) = &mut this.files.browser {
+                            browser.error = Some(error);
+                        } else {
+                            this.notice = Some(error.into());
+                        }
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -812,6 +865,193 @@ fn file_size(bytes: u64) -> String {
 }
 
 impl Workbench {
+    pub(super) fn thread_documents_button(&self, session: &str, cx: &Context<Self>) -> impl IntoElement {
+        let session = session.to_owned();
+        let entity = cx.weak_entity();
+        let create = self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL;
+        Button::new(format!("thread-documents-{session}")).ghost().xsmall().icon(Symbol::Plus.icon())
+            .tooltip(tr!("thread-documents")).accessibility_label(tr!("thread-documents"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                use crate::menu_bar::item;
+                if create {
+                    let session = session.clone();
+                    menu = menu.item(item(&entity, "thread-new-document", tr!("thread-new-document"), None,
+                        move |this, window, cx| this.start_new_document(session.clone(), window, cx)));
+                }
+                let session = session.clone();
+                menu.item(item(&entity, "thread-open-document", tr!("menu-open-file"), None, move |this, window, cx| {
+                    this.select_thread(session.clone(), cx);
+                    this.open_file_browser(window, cx);
+                    if let Some(browser) = &mut this.files.browser {
+                        browser.as_material = true;
+                    }
+                }))
+            })
+    }
+
+    fn start_new_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("thread-document-name")));
+        cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && !crate::composing(input, window, cx) {
+                this.request_new_document(cx);
+            }
+        }).detach();
+        self.files.document = Some(DocumentForm { input: input.clone(), session, request: None, error: None });
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let body = view.update(cx, |this, cx| {
+                let form = this.files.document.as_ref()?;
+                Some(v_flex().gap_3()
+                    .child(Input::new(&input).id("document-name"))
+                    .children(form.error.as_ref().map(|error| div().text_sm().text_color(cx.theme().danger).child(error.clone())))
+                    .child(h_flex().justify_end().gap_2()
+                        .child(Button::new("document-cancel").ghost().label(tr!("threads-cancel"))
+                            .disabled(form.request.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.files.document = None;
+                                window.close_dialog(cx);
+                            })))
+                        .child(Button::new("document-create").label(tr!("thread-document-create"))
+                            .disabled(form.request.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.request_new_document(cx))))))
+            }).ok().flatten();
+            let view = view.clone();
+            dialog.title(tr!("thread-new-document")).w(px(380.)).overlay_closable(false).close_button(false)
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, _, cx| {
+                    view.update(cx, |this, _| {
+                        if this.files.document.as_ref().is_some_and(|form| form.request.is_some()) {
+                            return false;
+                        }
+                        this.files.document = None;
+                        true
+                    }).unwrap_or(true)
+                })
+                .children(body)
+        });
+        if let Some(form) = &self.files.document {
+            form.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn request_new_document(&mut self, cx: &mut Context<Self>) {
+        let request = self.files.request();
+        let Some(form) = self.files.document.as_mut().filter(|form| form.request.is_none()) else { return };
+        let name = form.input.read(cx).value().trim().to_owned();
+        form.error = if name.is_empty() {
+            Some(tr!("thread-document-name-required").into())
+        } else if self.out.send(ClientMsg::NewDocument { request, name }).is_ok() {
+            form.request = Some(request);
+            None
+        } else {
+            Some(tr!("file-browser-disconnected").into())
+        };
+        cx.notify();
+    }
+
+    pub(super) fn on_document_created(
+        &mut self, request: u64, result: Result<String, String>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.files.document.as_mut().filter(|form| form.request == Some(request)) else { return };
+        match result {
+            Ok(path) => {
+                let session = form.session.clone();
+                self.files.document = None;
+                self.files.listings.remove("");
+                window.close_dialog(cx);
+                self.select_thread(session, cx);
+                self.open_material_file(path, None, window, cx);
+            }
+            Err(error) => {
+                form.request = None;
+                form.error = Some(tr!("thread-document-create-error", detail = error));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh_sidebar_folder_list(&mut self) {
+        self.files.listings.remove("");
+        for dir in &self.files.sidebar_expanded {
+            self.files.listings.remove(dir);
+        }
+    }
+
+    pub(super) fn render_workspace_file_tree(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.request_file_list("", cx);
+        for dir in self.files.sidebar_expanded.clone() {
+            self.request_file_list(&dir, cx);
+        }
+        v_flex().min_w_0()
+            .children(self.files.sidebar_error.as_ref().map(|error| {
+                div().px_2().text_xs().text_color(cx.theme().danger).child(error.clone())
+            }))
+            .child(self.workspace_folder_contents("", cx))
+    }
+
+    fn workspace_folder_contents(&self, dir: &str, cx: &Context<Self>) -> gpui_kit::Div {
+        let theme = cx.theme();
+        let folder = v_flex().min_w_0().ml_3().gap_0p5();
+        match self.files.listings.get(dir) {
+            Some(Ok(page)) if page.entries.is_empty() => folder.child(
+                div().px_2().py_1().text_xs().text_color(theme.muted_foreground)
+                    .child(tr!("file-browser-empty-folder"))),
+            Some(Ok(page)) => folder.children(page.entries.iter().map(|entry| {
+                let is_dir = entry.kind == FileKind::Directory;
+                let expanded = is_dir && self.files.sidebar_expanded.contains(&entry.path);
+                let target = entry.clone();
+                let selected = (self.right == RightPane::Pdf && self.pdf_path.as_deref() == Some(&entry.path))
+                    || (self.right == RightPane::Source && self.source.active_path() == Some(&entry.path));
+                let icon = if !is_dir { Symbol::FileText } else if expanded { Symbol::ChevronDown } else { Symbol::ChevronRight };
+                v_flex().min_w_0()
+                    .child(Button::new(format!("workspace-file-{}", entry.path)).ghost().small()
+                        .w_full().h_auto().p_0().min_w_0()
+                        .when(selected, |button| button.bg(theme.accent))
+                        .accessibility_label(entry.name.clone()).tooltip(entry.path.clone())
+                        .child(crate::sidebar::sidebar_row().w_full().min_w_0()
+                            .child(crate::sidebar::sidebar_icon(icon.tinted(theme.muted_foreground)))
+                            .child(div().flex_1().min_w_0().truncate().child(entry.name.clone())))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.files.sidebar_error = None;
+                            if target.kind == FileKind::Directory {
+                                if !this.files.sidebar_expanded.remove(&target.path) {
+                                    this.files.sidebar_expanded.insert(target.path.clone());
+                                    this.files.listings.remove(&target.path);
+                                    this.request_file_list(&target.path, cx);
+                                }
+                            } else {
+                                let request = this.files.request();
+                                let lookup_deck = open_target(&target.path) == OpenTarget::InApp(InApp::DeckOrSource);
+                                if this.out.send(ClientMsg::ResolveFile { request, path: target.path.clone(), lookup_deck }).is_ok() {
+                                    this.files.sidebar_opening = Some((request, this.material_generation(), target.clone()));
+                                } else {
+                                    this.files.sidebar_error = Some(tr!("file-browser-disconnected").into());
+                                }
+                            }
+                            cx.notify();
+                        })))
+                    .when(expanded, |row| row.child(self.workspace_folder_contents(&entry.path, cx)))
+            })).children(page.truncated.then(|| {
+                Button::new(format!("workspace-search-files-{dir}")).ghost().small()
+                    .label(tr!("menu-open-file"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar.mobile_open = false;
+                        this.open_file_browser(window, cx);
+                    }))
+            })),
+            Some(Err(error)) => folder.child(div().px_2().text_xs().text_color(theme.danger).child(error.clone())),
+            None => folder.child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground)
+                .child(tr!("file-browser-reading-folders"))),
+        }
+    }
+
+    pub(super) fn reset_workspace_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.document.is_some() {
+            window.close_dialog(cx);
+        }
+        self.files.reset();
+    }
+
     pub(super) fn file_browser_disconnected(
         &mut self,
         window: &mut Window,
@@ -819,6 +1059,12 @@ impl Workbench {
     ) {
         self.files.listings.clear();
         self.files.pending.clear();
+        self.files.sidebar_expanded.clear();
+        self.files.sidebar_opening = None;
+        if let Some(form) = &mut self.files.document {
+            form.request = None;
+            form.error = Some(tr!("file-browser-disconnected").into());
+        }
         if self.right == RightPane::Files {
             self.close_file_browser(window, cx);
         }
@@ -837,13 +1083,24 @@ impl Workbench {
         id: &'static str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if !self.file_browser_supported()
-            || path.starts_with('/')
-            || path.split('/').any(|part| part == "..")
-        {
-            return div().id(id).truncate().child(path.to_owned()).into_any_element();
-        }
-        self.render_file_breadcrumb(id, parent(path), Some(path), cx)
+        let theme = cx.theme();
+        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let label = div().id(id).flex_1().min_w_0().truncate().text_sm()
+            .tooltip({
+                let path = path.to_owned();
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
+            }).child(name);
+        let relative = self.file_browser_supported()
+            && !path.starts_with('/') && !path.split('/').any(|part| part == "..");
+        h_flex().min_w_0().gap_1().child(label)
+            .children(relative.then(|| {
+                let dir = parent(path).to_owned();
+                Button::new(format!("{id}-folder")).ghost().xsmall().icon(Symbol::Folder.icon())
+                    .tooltip(tr!("file-browser-folder-contents"))
+                    .accessibility_label(tr!("file-browser-folder-contents"))
+                    .text_color(theme.muted_foreground)
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_file_browser_at(dir.clone(), window, cx)))
+            }))
             .into_any_element()
     }
 

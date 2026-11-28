@@ -1,8 +1,8 @@
 use std::{collections::{HashMap, HashSet}, path::PathBuf};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
-use fuzukue_proto::{ClientMsg, GitStatus, TabView, WorkspaceInfo};
-use gpui_kit::base::{Disableable as _, Popover, Selectable as _, StyledExt as _};
+use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
+use gpui_kit::base::{Popover, StyledExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -10,7 +10,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::*, px, relative, Anchor, Context, Div, ElementId, FocusHandle, Pixels,
+    div, prelude::*, px, Anchor, Context, Div, ElementId, FocusHandle, Pixels,
     SharedString, Stateful, WeakEntity, Window,
 };
 use toml::{Table, Value};
@@ -38,7 +38,8 @@ pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
 pub(super) struct Sidebar {
     workspace_popover_open: bool,
     pub server_settings: bool,
-    pub workspaces_collapsed: bool,
+    show_files: bool,
+    pub(super) mobile_open: bool,
     preferences: SidebarPreferences,
     pub(super) thread_focus: HashMap<String, FocusHandle>,
     pub(super) thread_drag: Option<WeakEntity<ThreadDragPreview>>,
@@ -47,7 +48,6 @@ pub(super) struct Sidebar {
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 struct SidebarPreferences {
-    more_open: Option<bool>,
     manual_order: HashMap<String, Vec<String>>,
     group_open: HashMap<String, HashMap<String, bool>>,
     #[serde(skip)]
@@ -63,7 +63,6 @@ impl SidebarPreferences {
         // Older clients stored sidebar preferences together with appearance settings.
         let mut preferences = settings_path.and_then(read).unwrap_or_default();
         if let Some(state) = state_path.as_deref().and_then(read) {
-            preferences.more_open = state.more_open.or(preferences.more_open);
             preferences.manual_order.extend(state.manual_order);
             preferences.group_open.extend(state.group_open);
         }
@@ -131,6 +130,7 @@ impl ViewDestination {
     }
 
     pub(super) fn run(self, view: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+        view.sidebar.mobile_open = false;
         match self {
             Self::Library => view.toggle_library(window, cx),
             Self::BranchReview => view.toggle_branch_review(cx),
@@ -333,6 +333,18 @@ impl Workbench {
         }
     }
 
+    pub(super) fn collection_edit_target(&self) -> Option<&str> {
+        let attached = self.threads.iter().find(|thread| thread.id == self.active)
+            .map_or(&[][..], |thread| thread.attached.as_slice());
+        card_collection_target(
+            attached,
+            matches!(self.right, RightPane::Overview | RightPane::DeckCards | RightPane::Card)
+                .then_some(self.deck.as_str()),
+            &self.tabs,
+            |deck| self.paper_deck(deck),
+        )
+    }
+
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_sidebar_preferences();
         let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();
@@ -342,99 +354,45 @@ impl Workbench {
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let theme = cx.theme().clone();
-        let paper = self.paper_edit_target();
-        let attached = self.threads.iter().find(|thread| thread.id == self.active)
-            .map_or(&[][..], |thread| thread.attached.as_slice());
-        let collection = card_collection_target(
-            attached,
-            matches!(self.right, RightPane::Overview | RightPane::DeckCards | RightPane::Card).then_some(self.deck.as_str()),
-            &self.tabs,
-            |deck| self.paper_deck(deck),
-        );
-
-        // An empty block would still take a gap above the thread list.
-        let has_navigation = self.protocol >= 4 || paper.is_some() || collection.is_some();
-        let navigation = v_flex()
-            .flex_none()
-            .gap_0p5()
-            .when(self.protocol >= 4, |rows| {
-                rows.child(
-                    action("new-thread", Symbol::Plus, tr!("sidebar-new"), false, cx).on_click(
-                        cx.listener(|this, _, _, _| {
-                            let _ = this.out.send(ClientMsg::NewThread);
-                        }),
-                    ),
-                )
-            })
-            .children(paper.map(|deck| {
-                let deck = deck.to_owned();
-                action("sidebar-edit-paper", Symbol::FilePenLine, tr!("sidebar-edit-paper"),
-                    !self.settings_open && self.right == RightPane::Read && self.deck == deck, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_paper_deck(deck.clone(), cx)))
-            }))
-            .children(collection.map(|deck| {
-                let deck = deck.to_owned();
-                action("sidebar-edit-collection", Symbol::FilePenLine, tr!("sidebar-edit-collection"),
-                    !self.settings_open && matches!(self.right, RightPane::Overview | RightPane::DeckCards) && self.deck == deck, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&deck, cx)))
-            }));
+        let files = self.file_browser_supported() && self.sidebar.show_files;
 
         v_flex()
             .id("workspace-sidebar")
             .size_full()
+            .min_w_0()
             .bg(theme.sidebar)
-            .p_3()
+            .p_2()
             .gap_2()
-            .when(has_navigation, |sidebar| sidebar.child(navigation))
-            .child(
-                div()
-                    .id("workspace-navigation")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scrollbar()
-                    .when(self.protocol >= 4, |list| {
-                        list.child(self.render_threads(cx))
-                    }),
-            )
-            .child(self.render_sidebar_more(cx))
-            .when(self.protocol >= 11, |sidebar| {
-                sidebar.child(self.render_workspace_tabs(cx))
-            })
-            .child(self.render_sidebar_footer(cx))
-    }
-
-    fn render_sidebar_more(&self, cx: &mut Context<Self>) -> Div {
-        let open = self.sidebar.preferences.more_open.unwrap_or(false);
-        v_flex().flex_none().min_h_0().max_h(relative(0.42))
-            .child(section_header("sidebar-more-toggle", tr!("sidebar-more"), open, cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let more_open = !this.sidebar.preferences.more_open.unwrap_or(false);
-                    this.sidebar.preferences.more_open = Some(more_open);
-                    this.save_sidebar_preference(|settings| {
-                        settings.insert("more_open".into(), Value::Boolean(more_open));
-                        Ok(())
-                    });
-                    cx.notify();
-                })))
-            .when(open, |group| group.child(
-                v_flex().id("sidebar-more-items").min_h_0().overflow_y_scrollbar()
-                    .children(ViewDestination::ALL.map(|destination| {
-                        let (id, label, icon, protocol) = destination.item();
-                        let selected = !self.settings_open && self.right == destination.pane(self.right);
-                        Button::new(SharedString::from(format!("sidebar-{id}")))
-                            .ghost().small().w_full().h_auto().p_0().disabled(self.protocol < protocol)
-                            .selected(selected)
-                            .accessibility_label(label)
-                            .child(sidebar_row().w_full()
-                                .child(sidebar_icon(icon.icon().size(SIDEBAR_ICON_SIZE)))
-                                .child(div().min_w_0().truncate().child(label)))
-                            .on_click(cx.listener(move |this, _, window, cx| destination.run(this, window, cx)))
-                    })),
+            .when(self.file_browser_supported(), |sidebar| sidebar.child(
+                h_flex().gap_1()
+                    .child(crate::pill("sidebar-threads", tr!("threads-threads"), !files, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar.show_files = false;
+                            cx.notify();
+                        })))
+                    .child(crate::pill("sidebar-files", tr!("sidebar-files"), files, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar.show_files = true;
+                            this.refresh_sidebar_folder_list();
+                            cx.notify();
+                        }))),
             ))
+            .child(div().id("workspace-navigation").flex_1().min_h_0().w_full().overflow_y_scrollbar()
+                .child(v_flex().min_w_0().gap_1()
+                    .child(h_flex().min_w_0().gap_1()
+                        .child(div().flex_1().min_w_0().child(self.render_sidebar_workspace(cx)))
+                        .children((self.protocol >= 4).then(|| self.workspace_new_thread_button(None, cx))))
+                    .when(files, |list| list.child(self.render_workspace_file_tree(cx)))
+                    .when(!files && self.protocol >= 4, |list| {
+                        list.child(div().ml_3().child(self.render_threads(cx)))
+                    })
+                    .when(!files && self.protocol >= 11, |list| {
+                        list.child(self.render_workspace_tabs(cx))
+                    }),
+                ))
     }
 
-    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let workspace = self.workspaces.current();
         let title = workspace
@@ -453,9 +411,6 @@ impl Workbench {
             || status.to_owned(),
             |branch| format!("{status} · {branch}"),
         );
-        let border_width = px(1.);
-        let tile_size = px(24.);
-        let tile_offset = (SIDEBAR_ICON_SIZE - tile_size) * 0.5;
         let popover = Popover::new("workspace-connection-popover")
             .anchor(Anchor::BottomLeft)
             .offset(px(4.))
@@ -468,24 +423,14 @@ impl Workbench {
                     .w_full()
                     .h_auto()
                     .p_0()
-                    .rounded_lg()
-                    .border(border_width)
-                    .border_color(theme.border)
+                    .rounded_md()
                     .accessibility_label(format!("{title} · {summary}"))
                     .tooltip(tr!("settings-workspace-details"))
                     .child(
                         sidebar_row()
                             .w_full()
                             .min_w_0()
-                            .min_h(px(44.))
-                            .py_0p5()
-                            .px(SIDEBAR_ROW_INSET - border_width)
-                            .child(
-                                sidebar_icon(div().absolute().top(tile_offset).left(tile_offset)
-                                    .size(tile_size).rounded_md().bg(theme.background))
-                                    .relative()
-                                    .child(Symbol::PanelsTopLeft.tinted(theme.foreground)),
-                            )
+                            .child(sidebar_icon(Symbol::PanelsTopLeft.tinted(theme.foreground)))
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -685,15 +630,12 @@ mod workspace_popover_tests {
         let read = |settings: &Table| -> SidebarPreferences {
             settings["sidebar"].clone().try_into().unwrap()
         };
-        assert_eq!(read(&settings).more_open, None);
         let sidebar = preference_table(&mut settings, "sidebar").unwrap();
-        sidebar.insert("more_open".into(), Value::Boolean(true));
         preference_table(sidebar, "manual_order").unwrap()
             .insert("lab".into(), Value::try_from(vec!["b", "a"]).unwrap());
         let groups = preference_table(sidebar, "group_open").unwrap();
         preference_table(groups, "lab").unwrap().insert("current".into(), Value::Boolean(false));
         let preferences = read(&settings);
-        assert_eq!(preferences.more_open, Some(true));
         assert_eq!(preferences.manual_order["lab"], ["b", "a"]);
         assert_eq!(preferences.manual_order["other"], ["x"]);
         assert_eq!(preferences.group_open["lab"].get("current"), Some(&false));
@@ -710,7 +652,6 @@ mod workspace_popover_tests {
         std::fs::write(&settings, "[sidebar]\nmore_open = true\n[sidebar.manual_order]\na = ['x']\nb = ['y']\n")?;
         std::fs::write(&state, "[sidebar.manual_order]\na = ['z']\n[sidebar.group_open.a]\ncurrent = false\n")?;
         let preferences = SidebarPreferences::load(Some(&settings), Some(state));
-        assert_eq!(preferences.more_open, Some(true));
         assert_eq!(preferences.manual_order["a"], ["z"]);
         assert_eq!(preferences.manual_order["b"], ["y"]);
         assert_eq!(preferences.group_open["a"]["current"], false);

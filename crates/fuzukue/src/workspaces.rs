@@ -11,12 +11,12 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent,
+    px, AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent,
     ScrollHandle, SharedString, Window,
 };
 use fuzukue_proto::{ClientMsg, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
 
-use crate::sidebar::{section_header, sidebar_icon, sidebar_row};
+use crate::sidebar::{sidebar_icon, sidebar_row};
 use crate::{chat::TranscriptPosition, composing, icons::Symbol, Workbench};
 
 #[derive(Default)]
@@ -25,6 +25,7 @@ pub(super) struct WorkspaceState {
     pub entries: Vec<WorkspaceInfo>,
     pub pending: bool,
     pending_draft_inbox: Option<String>,
+    pending_new_thread: Option<String>,
     last_thread: HashMap<String, String>,
     replay_positions: HashMap<String, TranscriptPosition>,
     browser: Option<Browser>,
@@ -120,7 +121,9 @@ impl Workbench {
         if self.workspaces.pending_draft_inbox.take().as_ref() == Some(&id) {
             self.show_workspace_request_inbox(cx);
         }
-        if first && self.auto_prompt.is_some() {
+        if self.workspaces.pending_new_thread.take().as_ref() == Some(&id)
+            || (first && self.auto_prompt.is_some())
+        {
             let _ = self.out.send(ClientMsg::NewThread);
         }
     }
@@ -136,6 +139,7 @@ impl Workbench {
     pub(super) fn workspace_error(&mut self, message: String) {
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
+        self.workspaces.pending_new_thread = None;
         self.workspaces.pending = false;
         self.workspaces.error = Some(message.into());
     }
@@ -187,113 +191,68 @@ impl Workbench {
         }
     }
 
+    pub(super) fn workspace_new_thread_button(
+        &self, workspace: Option<&str>, cx: &Context<Self>,
+    ) -> Button {
+        let id = workspace.map_or_else(|| "new-thread".to_owned(), |id| format!("workspace-new-thread-{id}"));
+        let workspace = workspace.map(str::to_owned);
+        Button::new(id).ghost().xsmall().icon(Symbol::Plus.icon())
+            .tooltip(tr!("menu-new-thread")).accessibility_label(tr!("menu-new-thread"))
+            .disabled(self.workspaces.pending)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.workspaces.pending {
+                    return;
+                }
+                if let Some(id) = &workspace {
+                    this.switch_workspace(id.clone(), cx);
+                    if this.workspaces.pending {
+                        this.workspaces.pending_new_thread = Some(id.clone());
+                    }
+                } else {
+                    this.sidebar.mobile_open = false;
+                    let _ = this.out.send(ClientMsg::NewThread);
+                    cx.notify();
+                }
+            }))
+    }
+
     pub(super) fn render_workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let has_others = self
-            .workspaces
-            .entries
-            .iter()
-            .any(|entry| Some(&entry.id) != self.workspaces.active.as_ref());
-        let open = !self.sidebar.workspaces_collapsed;
-        v_flex()
-            .flex_none()
-            .when(has_others, |section| {
-                section
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
-                    .pt_1()
-                    .child(
-                        section_header(
-                            "other-workspaces-toggle",
-                            tr!("workspace-workspace"),
-                            open,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar.workspaces_collapsed = !this.sidebar.workspaces_collapsed;
-                            cx.notify();
-                        })),
-                    )
-                    .when(open, |section| {
-                        section.child(
-                            div()
-                                .id("other-workspaces")
-                                .max_h(px(164.))
-                                .overflow_y_scrollbar()
-                                .children(
-                                    self.workspaces
-                                        .entries
-                                        .iter()
-                                        .filter(|entry| {
-                                            Some(&entry.id) != self.workspaces.active.as_ref()
-                                        })
-                                        .map(|entry| {
-                                            let id = entry.id.clone();
-                                            let remove_id = id.clone();
-                                            let label = entry.title.clone();
-                                            sidebar_row()
-                                                .id(SharedString::from(format!("workspace-{id}")))
-                                                .rounded_md()
-                                                .text_sm()
-                                                .cursor_pointer()
-                                                .hover(|row| row.bg(theme.background))
-                                                .child(sidebar_icon(
-                                                    Symbol::PanelsTopLeft
-                                                        .tinted(theme.muted_foreground),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .child(entry.title.clone()),
-                                                )
-                                                .children(workspace_path_hint(entry).map(|tail| {
-                                                    div()
-                                                        .max_w(relative(0.35))
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(theme.muted_foreground)
-                                                        .child(tail.to_owned())
-                                                }))
-                                                .when(entry.last_opened.is_none(), |row| {
-                                                    row.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .text_xs()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(tr!("workspace-new")),
-                                                    )
-                                                })
-                                                .when(entry.running, |row| {
-                                                    row.child(
-                                                        div().flex_none().text_xs().child(tr!("workspace-running")),
-                                                    )
-                                                })
-                                                .children((self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL).then(|| {
-                                                    Button::new(format!("workspace-remove-{remove_id}")).ghost().xsmall().icon(Symbol::X.icon())
-                                                        .tooltip(tr!("trash-workspace-remove")).accessibility_label(tr!("trash-workspace-remove"))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            cx.stop_propagation();
-                                                            this.confirm_removal(ClientMsg::RemoveWorkspace { id: remove_id.clone() }, label.clone(), window, cx);
-                                                        }))
-                                                }))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.switch_workspace(id.clone(), cx)
-                                                }))
-                                        }),
-                                ),
-                        )
-                    })
-            })
-            .children(
-                self.workspaces
-                    .error
-                    .clone()
-                    .filter(|_| self.workspaces.browser.is_none())
-                    .map(|error| div().text_xs().text_color(theme.danger).child(error)),
-            )
+        v_flex().min_w_0().gap_1()
+            .children(self.workspaces.entries.iter()
+                .filter(|entry| Some(&entry.id) != self.workspaces.active.as_ref())
+                .map(|entry| {
+                    let id = entry.id.clone();
+                    let remove_id = id.clone();
+                    let label = entry.title.clone();
+                    let status = if entry.running { Some(tr!("workspace-running")) }
+                        else if entry.last_opened.is_none() { Some(tr!("workspace-new")) }
+                        else { None };
+                    let tooltip = [Some(entry.path.as_str()), status].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                    sidebar_row()
+                        .id(SharedString::from(format!("workspace-{id}")))
+                        .rounded_md().text_sm().min_w_0().cursor_pointer()
+                        .hover(|row| row.bg(theme.background))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
+                        .child(sidebar_icon(Symbol::PanelsTopLeft.tinted(theme.muted_foreground)))
+                        .child(div().flex_1().min_w_0().truncate().child(entry.title.clone()))
+                        .children(workspace_path_hint(entry).map(|path| {
+                            div().max_w(px(60.)).truncate().text_xs().text_color(theme.muted_foreground).child(path.to_owned())
+                        }))
+                        .child(self.workspace_new_thread_button(Some(&id), cx))
+                        .children((self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL).then(|| {
+                            Button::new(format!("workspace-remove-{remove_id}")).ghost().xsmall().icon(Symbol::X.icon())
+                                .tooltip(tr!("trash-workspace-remove")).accessibility_label(tr!("trash-workspace-remove"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_removal(ClientMsg::RemoveWorkspace { id: remove_id.clone() }, label.clone(), window, cx);
+                                }))
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(id.clone(), cx)))
+                }))
+            .children(self.workspaces.error.clone().filter(|_| self.workspaces.browser.is_none())
+                .map(|error| div().text_xs().text_color(theme.danger).child(error)))
     }
 }
 
@@ -412,6 +371,7 @@ impl Workbench {
             }
             self.workspaces.error = Some(tr!("workspace-disconnected-from-server").into());
         }
+        self.workspaces.pending_new_thread = None;
         self.workspaces.pending = false;
     }
 

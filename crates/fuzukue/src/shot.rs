@@ -7324,7 +7324,9 @@ mod tests {
 
                     use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
                     let icon = bounds(cx, "thread-row-icon-a")?;
-                    assert_eq!(icon.left(), bounds(cx, "new-thread")?.left() + SIDEBAR_ROW_INSET);
+                    let workspace = bounds(cx, "workspace-account")?;
+                    assert!(icon.left() > workspace.left() + SIDEBAR_ROW_INSET);
+                    assert!(bounds(cx, "new-thread")?.left() >= workspace.right());
                     assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.right() + SIDEBAR_ICON_GAP);
                     let a = bounds(cx, "thread-row-title-a")?.center();
                     assert!(runner.update(cx, |_, window, _| {

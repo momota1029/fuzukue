@@ -307,7 +307,7 @@ impl Workbench {
             .filter(|pdf| self.pdfs.contains(pdf))
     }
 
-    fn paper_pdf_path(&self) -> Option<String> {
+    pub(super) fn paper_pdf_path(&self) -> Option<String> {
         if let Some(pdf) = self.paper_pdf.selected_paths.get(&self.deck)
             .or_else(|| self.remembered_paper_output())
             .or_else(|| self.built_pdfs.get(&self.deck))

@@ -8,7 +8,6 @@
     {"action": "wait_element", "id": "github-menu-mark"},
     {"action": "screenshot", "name": "github-auth-menu"},
     {"action": "key", "key": "escape"},
-    {"action": "click", "id": "sidebar-more-toggle"},
     {"action": "click", "id": "menu-help"},
     {"action": "click", "id": "menu-report-bug"},
     {"action": "wait_element", "id": "github-report-title-input"},
