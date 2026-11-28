@@ -58,18 +58,28 @@ fn manuscript_pdf(path: &Path) -> bool {
         })
 }
 
-fn output_pdfs<'a>(deck: &str, pdfs: &'a [String]) -> Vec<&'a String> {
+fn is_review_material(deck: &Path, file: &Path, materials: &[String]) -> bool {
+    let deck = if deck == Path::new(".") { Path::new("") } else { deck };
+    file.strip_prefix(deck).is_ok_and(|relative| {
+        materials.iter().any(|material| relative == Path::new(material))
+    })
+}
+
+fn output_pdfs<'a>(deck: &str, pdfs: &'a [String], materials: &[String]) -> Vec<&'a String> {
     let deck = Path::new(deck);
     let roots = [Path::new(""), deck, paper_project(deck)];
     let outputs = roots.into_iter().flat_map(|root| [root.join("output"), root.join("local/output")])
         .collect::<Vec<_>>();
     pdfs.iter().filter(|pdf| {
         let path = Path::new(pdf);
-        manuscript_pdf(path) && outputs.iter().any(|output| path.starts_with(output))
+        manuscript_pdf(path) && !is_review_material(deck, path, materials)
+            && outputs.iter().any(|output| path.starts_with(output))
     }).collect()
 }
 
-fn discover_paper_pdf(deck: &str, pdfs: &[String], outputs: &[&String]) -> Option<String> {
+fn discover_paper_pdf(
+    deck: &str, pdfs: &[String], outputs: &[&String], materials: &[String],
+) -> Option<String> {
     let deck = Path::new(deck);
     let project_stem = paper_project(deck).file_name().and_then(|name| name.to_str());
     let outputs: HashSet<_> = outputs.iter().map(|path| path.as_str()).collect();
@@ -77,7 +87,7 @@ fn discover_paper_pdf(deck: &str, pdfs: &[String], outputs: &[&String]) -> Optio
     let mut matches = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for pdf in pdfs {
         let path = Path::new(pdf);
-        if !manuscript_pdf(path) {
+        if !manuscript_pdf(path) || is_review_material(deck, path, materials) {
             continue;
         }
         let relative = path.strip_prefix(deck).ok();
@@ -125,9 +135,19 @@ mod tests {
         ];
         for &(deck, paths, expected) in cases {
             let paths = paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
-            let outputs = output_pdfs(deck, &paths);
-            assert_eq!(discover_paper_pdf(deck, &paths, &outputs).as_deref(), expected, "{deck}: {paths:?}");
+            let outputs = output_pdfs(deck, &paths, &[]);
+            assert_eq!(discover_paper_pdf(deck, &paths, &outputs, &[]).as_deref(), expected, "{deck}: {paths:?}");
         }
+    }
+
+    #[test]
+    fn declared_review_pdf_is_not_a_manuscript_candidate() {
+        let deck = "papers/demo";
+        let pdfs = vec!["papers/demo/output/referee.pdf".into()];
+        let materials = vec!["output/referee.pdf".into()];
+        let outputs = output_pdfs(deck, &pdfs, &materials);
+        assert!(outputs.is_empty());
+        assert_eq!(discover_paper_pdf(deck, &pdfs, &outputs, &materials), None);
     }
 }
 
@@ -313,6 +333,10 @@ impl Workbench {
             .filter(|pdf| self.pdfs.contains(pdf))
     }
 
+    fn review_material_paths(&self) -> &[String] {
+        self.paper_info.as_ref().map_or(&[], |info| info.review_materials.as_slice())
+    }
+
     pub(super) fn paper_pdf_path(&self) -> Option<String> {
         if let Some(pdf) = self.paper_pdf.selected_paths.get(&self.deck)
             .or_else(|| self.remembered_paper_output())
@@ -325,14 +349,17 @@ impl Workbench {
         } else {
             format!("{}/build/", self.deck)
         };
+        let materials = self.review_material_paths();
         for name in ["paper.pdf", "full.pdf", "book.pdf"] {
             let path = format!("{build}{name}");
-            if self.pdfs.contains(&path) {
+            if self.pdfs.contains(&path)
+                && !is_review_material(Path::new(&self.deck), Path::new(&path), materials)
+            {
                 return Some(path);
             }
         }
-        let outputs = output_pdfs(&self.deck, &self.pdfs);
-        discover_paper_pdf(&self.deck, &self.pdfs, &outputs).or_else(|| {
+        let outputs = output_pdfs(&self.deck, &self.pdfs, materials);
+        discover_paper_pdf(&self.deck, &self.pdfs, &outputs, materials).or_else(|| {
             match self.declared_paper_outputs().as_slice() {
                 [pdf] => Some((*pdf).clone()),
                 _ => None,
@@ -789,7 +816,7 @@ impl Workbench {
             .label(tr!("paper-choose-pdf"))
             .on_click(cx.listener(|this, _, window, cx| this.open_file_browser(window, cx)));
         let pane = pane.child(toolbar.child(browse));
-        let mut candidates = output_pdfs(&self.deck, &self.pdfs);
+        let mut candidates = output_pdfs(&self.deck, &self.pdfs, self.review_material_paths());
         candidates.extend(self.declared_paper_outputs());
         candidates.sort_unstable();
         candidates.dedup();

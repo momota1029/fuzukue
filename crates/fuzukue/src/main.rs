@@ -210,6 +210,7 @@ struct Workbench {
     editing: Option<source::card::CardFileEditor>,
     /// 論文の並び（structure.yaml）とマクロ
     doc_title: String,
+    paper_info: Option<fuzukue_proto::PaperInfo>,
     doc_sections: Vec<DocSection>,
     document_deck: Option<String>,
     doc_macros: Vec<(String, String)>,
@@ -801,6 +802,7 @@ impl Workbench {
             palette_cards: Default::default(),
             stats: std::collections::BTreeMap::new(),
             doc_title: String::new(),
+            paper_info: None,
             doc_sections: Vec::new(),
             document_deck: None,
             doc_macros: Vec::new(),
@@ -1918,6 +1920,7 @@ impl Workbench {
         self.card_diags.clear();
         self.lazy_deck = Default::default();
         self.document_deck = None;
+        self.paper_info = None;
         self.pdfs.clear();
         self.issues.clear();
         self.repo.clear();
@@ -2375,6 +2378,7 @@ impl Workbench {
                     self.paper_highlight = None;
                     self.doc_references = None;
                     self.document_deck = None;
+                    self.paper_info = None;
                     self.from_pdf = false;
                     self.read_list.remeasure_items(0..self.read_list.item_count());
                     self.read_list.scroll_to(gpui_kit::ListOffset::default());
@@ -2388,9 +2392,14 @@ impl Workbench {
                     }
                 }
             }
-            ServerEvent::Document { title, sections, macros, mut math_macros, references } => {
+            ServerEvent::Document { title, sections, macros, mut math_macros, references, paper } => {
                 self.document_deck = Some(self.deck.clone());
                 self.doc_title = title;
+                let reviews_available = self.review_reports_available();
+                self.paper_info = paper;
+                if !reviews_available && self.review_reports_available() {
+                    self.load_review_reports(&self.deck);
+                }
                 // Keep the last PDF's numbering while a body-only change is rebuilt.
                 let mut presentation_changed = false;
                 if references.is_some() || self.doc_sections != sections {

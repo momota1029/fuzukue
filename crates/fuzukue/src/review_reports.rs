@@ -135,7 +135,8 @@ fn card_ids(text: &str) -> Vec<String> {
 
 impl Workbench {
     pub(super) fn review_reports_available(&self) -> bool {
-        self.protocol >= REVIEW_REPORTS_PROTOCOL && self.deck.starts_with("papers/")
+        self.protocol >= REVIEW_REPORTS_PROTOCOL
+            && (self.deck.starts_with("papers/") || self.paper_info.is_some())
     }
 
     pub(super) fn reviews_visible(&self) -> bool {
@@ -143,7 +144,9 @@ impl Workbench {
     }
 
     pub(super) fn load_review_reports(&self, deck: &str) {
-        if self.protocol >= REVIEW_REPORTS_PROTOCOL && deck.starts_with("papers/") {
+        if self.protocol >= REVIEW_REPORTS_PROTOCOL
+            && (deck.starts_with("papers/") || (deck == self.deck && self.paper_info.is_some()))
+        {
             let _ = self.out.send(ClientMsg::ReviewReports {
                 deck: deck.into(),
                 request: None,
@@ -555,6 +558,50 @@ impl Workbench {
         (!markers.is_empty()).then(|| h_flex().gap_2().flex_wrap().children(markers))
     }
 
+    fn render_paper_review_info(
+        &self, info: &fuzukue_proto::PaperInfo, cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let publication = &info.publication;
+        let targets = publication.journal_targets.join(", ");
+        let details = [
+            (tr!("paper-metadata-summary"), info.summary.as_str()),
+            (tr!("paper-metadata-next"), info.next.as_str()),
+            (tr!("paper-metadata-journal"), publication.journal.as_str()),
+            (tr!("paper-metadata-journal-targets"), targets.as_str()),
+            (tr!("paper-metadata-arxiv"), publication.arxiv.as_str()),
+            (tr!("paper-metadata-arxiv-date"), publication.arxiv_submission_date.as_str()),
+            (tr!("paper-metadata-doi"), publication.doi.as_str()),
+            (tr!("paper-metadata-bibkey"), publication.bibkey.as_str()),
+        ];
+        if info.review_materials.is_empty() && details.iter().all(|(_, value)| value.trim().is_empty()) {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(v_flex().gap_3().min_w_0()
+            .children(details.into_iter().filter(|(_, value)| !value.trim().is_empty()).map(|(label, value)| {
+                v_flex().min_w_0().gap_1()
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                    .child(div().text_sm().child(value.to_owned()))
+            }))
+            .children((!info.review_materials.is_empty()).then(|| {
+                v_flex().gap_2().min_w_0()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD)
+                        .child(tr!("review-materials-title")))
+                    .children(info.review_materials.iter().enumerate().map(|(index, relative)| {
+                        let path = if matches!(self.deck.as_str(), "" | ".") {
+                            relative.clone()
+                        } else {
+                            format!("{}/{relative}", self.deck)
+                        };
+                        pill(format!("review-material-{index}"), relative.clone(), false, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_material_file(path.clone(), None, window, cx);
+                            }))
+                    }))
+            }))
+        )
+    }
+
     pub(super) fn render_reviews(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let data = self.reviews.decks.get(&self.deck);
@@ -578,7 +625,9 @@ impl Workbench {
                     .text_color(theme.danger)
                     .child(tr!("review-error"))
             }));
-        let mut content = v_flex().w_full().min_w_0().gap_4().p_4().child(heading);
+        let mut content = v_flex().w_full().min_w_0().gap_4().p_4().child(heading)
+            .children(self.paper_info.as_ref().filter(|_| submission.is_none())
+                .and_then(|info| self.render_paper_review_info(info, cx)));
         if let Some(form) = &self.reviews.form {
             content = content.child(
                 v_flex()

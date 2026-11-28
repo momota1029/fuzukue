@@ -339,7 +339,7 @@ fn oversized_snapshots_and_replies_degrade_inside_the_frame_budget() -> Result<(
         Ok((decoded, text.len()))
     };
     let cases: [(&str, fn() -> ServerEvent); 7] = [
-        ("Deck structure", || ServerEvent::Document { title: large(), sections: vec![], macros: vec![], math_macros: vec![], references: None }),
+        ("Deck structure", || ServerEvent::Document { title: large(), sections: vec![], macros: vec![], math_macros: vec![], references: None, paper: None }),
         ("Thread history", || ServerEvent::ThreadTail { session: "session".into(), request: 1, generation: 1,
             through: 2, workers: vec![large()], events: vec![], next_before: None }),
         ("Thread history", || ServerEvent::ThreadHistoryPage { session: "session".into(), request: 2, next_before: Some(1),

@@ -19,6 +19,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::confined_fs::{open_beneath, open_root, DIR_FLAGS};
 use crate::workspace_layout;
 
+mod review;
 mod selection;
 mod trees;
 

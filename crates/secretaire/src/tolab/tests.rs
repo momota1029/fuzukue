@@ -4,6 +4,9 @@ use std::os::unix::fs::symlink;
 use super::*;
 use crate::test_support::TestDir;
 
+#[path = "review_tests.rs"]
+mod review_tests;
+
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     disk::create_dir_all(path.parent().unwrap())?;
     disk::write(path, bytes)?;
@@ -389,6 +392,7 @@ fn lab_trees_preserve_layout_card_links_templates_and_site_sources() -> Result<(
         ("writing/_template/harness/harness.toml", "kind = 'paper'\n"),
         ("writing/draft/OUTLINE.md", outline),
         ("writing/draft/meta.toml", "status = 'outline'\n"),
+        ("writing/draft/review/response.md", "Synthetic response.\n"),
         ("website/.gitignore", "/existing-cache/\n"),
         (".gitignore", "/website/generator/target/\n"),
         ("website/generator/Cargo.toml", "[package]\nname = 'paper-site'\n"),
@@ -432,9 +436,14 @@ fn lab_trees_preserve_layout_card_links_templates_and_site_sources() -> Result<(
     assert_eq!(tab.kind, "research");
     assert!(tab.papers.iter().any(|paper| paper.decks.iter().any(|deck| deck == "papers/draft")));
     let tab = tabs.iter().find(|tab| tab.deck.as_deref() == Some("papers/draft")).unwrap();
+    assert_eq!(tab.status, "outline");
     assert!(tab.papers[0].tex_entries.is_empty());
     assert_eq!(disk::read_to_string(dest.join("papers/draft/source/OUTLINE.md"))?, outline);
     assert!(dest.join("papers/draft/source/meta.toml").is_file());
+    let draft = dest.join("papers/draft");
+    let config = fuzukue_cards::DeckConfig::read(&draft)?;
+    assert_eq!(config.meta.review_materials, ["source/review/response.md"]);
+    assert_eq!(disk::read_to_string(draft.join("source/review/response.md"))?, "Synthetic response.\n");
     assert!(dest.join("templates/manuscript/harness/harness.toml").is_file());
     assert!(dest.join("templates/research/deck.toml").is_file());
     assert_eq!(disk::read_to_string(dest.join("website/private/index.html"))?, private_page);

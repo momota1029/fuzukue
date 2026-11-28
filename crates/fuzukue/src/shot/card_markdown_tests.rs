@@ -40,6 +40,7 @@ fn lazy_card_body_renders_markdown_in_the_reader_and_detail() {
                         macros: vec![],
                         math_macros: vec![],
                         references: None,
+                        paper: None,
                         sections: vec![DocSection {
                             title: "Reader".into(),
                             items: vec![DocItem::Card { id: CARD.into() }],
@@ -182,6 +183,7 @@ fn paper_document(ids: &[String]) -> ServerEvent {
         macros: vec![],
         math_macros: vec![],
         references: None,
+        paper: None,
         sections: vec![DocSection {
             title: "Cards".into(),
             items: ids.iter().map(|id| DocItem::Card { id: id.clone() }).collect(),

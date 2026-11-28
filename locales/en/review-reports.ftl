@@ -47,3 +47,14 @@ review-fixing = Fix in progress…
 review-fix-thread = Open fix thread
 review-marker = Review point { $point }
 review-error = The action failed. Check the fields and try again.
+
+review-materials-title = Review materials
+paper-metadata-status = Status: { $status }
+paper-metadata-summary = Summary
+paper-metadata-next = Next step
+paper-metadata-journal = Journal
+paper-metadata-journal-targets = Target journals
+paper-metadata-arxiv = arXiv
+paper-metadata-arxiv-date = arXiv submission date
+paper-metadata-doi = DOI
+paper-metadata-bibkey = Citation key

@@ -74,3 +74,8 @@ tolab-lean-config = { $path } の Lake 設定を確認できませんでした
 tolab-lean-dependency = { $path } のローカル Lake 依存先が移行先にありません。ビルド前に確認が必要です
 tolab-lean-module-collision = { $path } と別の Lake プロジェクトで Lean モジュールの接頭辞が重複します。仕事場の対応設定を確認してください
 tolab-lean-cache-pin = { $path } の Lake キャッシュ参照を、参照先のロックに記録された Git リビジョンに変更します。元の設定も保存します
+
+tolab-paper-metadata-invalid = { $path }：サイズ制限内の TOML として読み取れません。原本を保存します
+tolab-paper-metadata-key = { $path }：メタデータ項目 { $key } を移せません。原本を保存します
+tolab-paper-original-relocated = { $path }：ファイル名の衝突を避けるため、原本を別のパスに保存します
+tolab-paper-material-unmapped = { $path }：ファイルの種類またはパスが対応外のため、査読資料へのリンクは作りません。原本を保存します

@@ -16,6 +16,8 @@ struct DeckConfig<'a> {
     outputs: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     build: Option<BuildConfig>,
+    #[serde(flatten)]
+    metadata: &'a review::Metadata,
 }
 
 #[derive(Serialize)]
@@ -147,25 +149,28 @@ fn choose_sources<'a>(
             && matches!(parts.next()?.to_str()?, "harness.toml" | "cards" | "structure.yaml" | "structure.yml"))
             .then(|| PathBuf::from(first))
     }).collect();
-    let mut paths: Vec<_> = local.iter().copied().filter(|path| manuscript_source(path)).collect();
+    let mut paths: Vec<_> = local.iter().copied()
+        .filter(|path| !review::is_material(path) && manuscript_source(path)).collect();
     let has_cards = paths.iter().any(|path| path.starts_with("cards"));
     let structure = ["structure.yaml", "structure.yml"].into_iter()
         .map(Path::new).find(|path| paths.contains(path));
     let mains = detect_entries(source, root, &paths, has_cards || !variants.is_empty(), plan)?;
-    let has_pdf = local.iter().any(|path| extension(path, "pdf")
+    let has_pdf = local.iter().any(|path| extension(path, "pdf") && !review::is_material(path)
         && (path.parent() == Some(Path::new("")) || has_parent(path, artifact_dir)));
     let outline = !root.as_os_str().is_empty() && local.contains(&Path::new("OUTLINE.md"));
     if outline {
-        paths.extend(["OUTLINE.md", "meta.toml"].into_iter().map(Path::new)
-            .filter(|path| local.contains(path)));
+        paths.push(Path::new("OUTLINE.md"));
     }
-    if mains.is_empty() && variants.is_empty() && !has_cards && structure.is_none() && !has_pdf && !outline {
+    let has_metadata = local.iter().any(|path| *path == Path::new("meta.toml") || review::is_material(path));
+    if mains.is_empty() && variants.is_empty() && !has_cards && structure.is_none()
+        && !has_pdf && !outline && !has_metadata
+    {
         plan.warnings.push(LocalizedMessage::new("tolab-ambiguous-manuscript", [("project", format!("{project:?}"))]));
         return Ok(None);
     }
 
     // Graphics included by a source may themselves be PDFs. Keep their paths.
-    paths.extend(local.into_iter().filter(|path| extension(path, "pdf")
+    paths.extend(local.into_iter().filter(|path| extension(path, "pdf") && !review::is_material(path)
         && path.parent() != Some(Path::new(""))
         && !has_parent(path, |part| artifact_dir(part) || matches!(part, "reference" | "references" | "review" | "reviews"))
         && !path.parent().is_some_and(|parent| parent.ends_with("paper"))));
@@ -252,7 +257,8 @@ fn global_pdf_owner(path: &Path, papers: &[Paper<'_>], plan: &mut Plan) -> Optio
 impl Paper<'_> {
     fn artifact(&self, path: &Path) -> bool {
         let rel = path.strip_prefix(self.root).unwrap();
-        !has_parent(rel, |part| matches!(part, "reference" | "references" | "reading" | "review" | "reviews" | "review-frozen"))
+        !review::is_material(rel)
+            && !has_parent(rel, |part| matches!(part, "reference" | "references" | "reading" | "review" | "reviews" | "review-frozen"))
             && (rel.parent() == Some(Path::new("")) || has_parent(rel, artifact_dir)
                 || rel.parent().is_some_and(|parent| parent.ends_with("paper"))
                 || self.roots.iter().any(|(tex, _)| tex.with_extension("pdf") == rel))
@@ -292,7 +298,9 @@ impl Paper<'_> {
         }
     }
 
-    fn write(self, mut pdfs: Vec<&Path>, plan: &mut Plan) -> Result<()> {
+    fn write(
+        self, source: &OwnedFd, files: &[&Path], mut pdfs: Vec<&Path>, plan: &mut Plan,
+    ) -> Result<()> {
         let mut outputs = Vec::new();
         let mut reserved: BTreeSet<_> = self.roots.iter().map(|(_, entry)| name_key(text(&self.entry_pdf(entry)))).collect();
         for (tex, entry) in &self.roots {
@@ -353,9 +361,20 @@ impl Paper<'_> {
             }
             _ => Some(BuildConfig { auto: false, tex_root: None, engine: None, entries }),
         };
-        let config = DeckConfig { kind: "paper", title: &self.title, dirs: self.dirs, structure: self.structure, outputs, build };
+        let metadata = review::collect(source, self.root, &self.deck, files, plan)?;
+        let config = DeckConfig {
+            kind: "paper",
+            title: metadata.title.as_deref().unwrap_or(&self.title),
+            dirs: self.dirs,
+            structure: self.structure,
+            outputs,
+            build,
+            metadata: &metadata,
+        };
         // Standalone card harnesses already have their own product entry point.
-        if self.outline || config.build.is_some() || !config.outputs.is_empty() || !config.dirs.is_empty() || config.structure.is_some() {
+        if self.outline || config.build.is_some() || !config.outputs.is_empty() || !config.dirs.is_empty()
+            || config.structure.is_some() || metadata.has_originals
+        {
             plan.generated.insert(self.deck.join("deck.toml"), toml::to_string(&config)?);
             plan.projects.push((self.project, self.deck));
         }
@@ -381,8 +400,11 @@ pub(super) fn papers(source: &OwnedFd, source_path: &Path, inventory: &Inventory
         }
     }
     let mut pdfs = vec![Vec::new(); papers.len()];
-    for pdf in files.into_iter().filter(|path| extension(path, "pdf")) {
-        let owner = if pdf.starts_with("output") {
+    for pdf in files.iter().copied().filter(|path| extension(path, "pdf")) {
+        let owner = if let Ok(relative) = pdf.strip_prefix("output") {
+            if review::is_material(relative) {
+                continue;
+            }
             global_pdf_owner(pdf, &papers, plan)
         } else {
             papers.iter().position(|paper| pdf.starts_with(paper.root) && paper.artifact(pdf))
@@ -392,7 +414,7 @@ pub(super) fn papers(source: &OwnedFd, source_path: &Path, inventory: &Inventory
         }
     }
     for (paper, pdfs) in papers.into_iter().zip(pdfs) {
-        paper.write(pdfs, plan)?;
+        paper.write(source, &files, pdfs, plan)?;
     }
     Ok(())
 }

@@ -3014,6 +3014,8 @@ pub enum ServerEvent {
         math_macros: Vec<MathMacro>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         references: Option<DocReferences>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paper: Option<PaperInfo>,
     },
     /// Invalidate the HTTP card summaries and any loaded bodies for this deck.
     DeckCardsChanged { deck: String },

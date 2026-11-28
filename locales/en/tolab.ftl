@@ -74,3 +74,8 @@ tolab-lean-config = { $path }: Lake configuration could not be inspected
 tolab-lean-dependency = { $path }: a local Lake dependency is unavailable in the migrated tree; review before building
 tolab-lean-module-collision = { $path }: more than one Lake project provides a Lean module prefix; review the workspace mapping
 tolab-lean-cache-pin = { $path }: replaced a cache-only Lake path with the Git revision recorded by its owner; the original configuration is preserved
+
+tolab-paper-metadata-invalid = { $path }: original preserved; metadata is not readable TOML within the size limit
+tolab-paper-metadata-key = { $path }: metadata key { $key } could not be mapped; original preserved
+tolab-paper-original-relocated = { $path }: original moved to a separate path to avoid a filename collision
+tolab-paper-material-unmapped = { $path }: original preserved; no review material link for this file type or path

@@ -369,6 +369,12 @@ pub struct DeckMeta {
     pub summary: String,
     #[serde(default)]
     pub status: String,
+    /// Recorded publication details for a manuscript.
+    #[serde(default, skip_serializing_if = "fuzukue_proto::ManuscriptPublication::is_empty")]
+    pub publication: fuzukue_proto::ManuscriptPublication,
+    /// Paths to review materials, relative to this deck.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_materials: Vec<String>,
     /// 次にやること
     #[serde(default)]
     pub next: String,

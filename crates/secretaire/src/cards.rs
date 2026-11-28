@@ -226,7 +226,36 @@ pub(crate) fn document_for_deck(deck: &Path, built_pdf: Option<&Path>) -> Server
     // Older clients can expand only macros without arguments.
     let macros = math_macros.iter().filter(|m| m.arguments == 0)
         .map(|m| (m.name.clone(), m.body.clone())).collect();
-    ServerEvent::Document { title, sections, macros, math_macros, references }
+    let paper = cfg.as_ref().filter(|cfg| crate::workspace::is_paper(deck, cfg))
+        .map(|cfg| paper_info(deck, &cfg.meta));
+    ServerEvent::Document { title, sections, macros, math_macros, references, paper }
+}
+
+fn paper_info(deck: &Path, meta: &fuzukue_cards::DeckMeta) -> fuzukue_proto::PaperInfo {
+    let mut seen = std::collections::BTreeSet::new();
+    let canonical = deck.canonicalize().ok();
+    let review_materials = meta.review_materials.iter().filter(|path| {
+        let relative = Path::new(path);
+        if path.contains(['\\', ':']) || path.chars().any(char::is_control)
+            || path.split('/').any(|part| part.is_empty() || part.starts_with('.'))
+            || crate::workspace_layout::private_records(relative)
+            || fuzukue_proto::is_thread_save_artifact(relative)
+        {
+            return false;
+        }
+        canonical.as_ref().is_some_and(|root| {
+            let file = root.join(relative);
+            file.canonicalize().is_ok_and(|actual| actual == file && actual.is_file())
+        }) && seen.insert(path.as_str())
+    }).cloned().collect();
+    fuzukue_proto::PaperInfo {
+        title: meta.title.clone(),
+        status: meta.status.clone(),
+        summary: meta.summary.clone(),
+        next: meta.next.clone(),
+        publication: meta.publication.clone(),
+        review_materials,
+    }
 }
 
 pub(crate) fn math_macros(deck: &Path, cfg: &DeckConfig) -> impl Iterator<Item = MathMacro> {

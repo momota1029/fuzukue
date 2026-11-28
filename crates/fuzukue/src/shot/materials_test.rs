@@ -72,7 +72,7 @@ fn install_deck(view: &mut Workbench, deck: &str, cx: &mut Context<Workbench>) {
     view.on_event(ServerEvent::Document {
         title: title.into(), sections: vec![DocSection {
             title: title.into(), items: vec![DocItem::Card { id: CARD.into() }], prose: vec![], unmatched: false,
-        }], macros: vec![], math_macros: vec![], references: None,
+        }], macros: vec![], math_macros: vec![], references: None, paper: None,
     }, cx);
 }
 

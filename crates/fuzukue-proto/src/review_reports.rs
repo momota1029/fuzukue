@@ -1,5 +1,43 @@
 use serde::{Deserialize, Serialize};
 
+/// Recorded publication details from a paper deck.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManuscriptPublication {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub journal: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub journal_targets: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arxiv: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arxiv_submission_date: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub doi: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bibkey: String,
+}
+
+impl ManuscriptPublication {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The configured details and deck-relative review material paths for a paper.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaperInfo {
+    pub title: String,
+    pub status: String,
+    pub summary: String,
+    pub next: String,
+    #[serde(skip_serializing_if = "ManuscriptPublication::is_empty")]
+    pub publication: ManuscriptPublication,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_materials: Vec<String>,
+}
+
 pub const MAX_REVIEW_REPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_REVIEW_REPORT_TEXT_BYTES: usize = 256 * 1024;
 

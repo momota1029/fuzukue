@@ -1251,7 +1251,20 @@ impl Workbench {
         } else {
             pane.child(toolbar_row.id("paper-pane-header").children(close))
         };
-        pane.children(self.render_card_tex_build(cx)).child(if reviews {
+        let info = self.paper_info.as_ref().and_then(|info| {
+            let title = info.title.trim();
+            let status = info.status.trim();
+            let show_title = !title.is_empty() && (reviews || pdf || title != self.doc_title);
+            (show_title || !status.is_empty()).then(|| {
+                h_flex().id("paper-metadata").min_w_0().gap_3().flex_wrap()
+                    .px(PANE_INSET).py_2().border_b_1().border_color(theme.sidebar_border)
+                    .children(show_title.then(|| div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(title.to_owned())))
+                    .children((!status.is_empty()).then(|| div().text_xs().text_color(theme.muted_foreground)
+                        .child(tr!("paper-metadata-status", status = status))))
+            })
+        });
+        pane.children(info).children(self.render_card_tex_build(cx)).child(if reviews {
                 self.render_reviews(cx).into_any_element()
             } else if pdf {
                 self.render_paper_pdf(cx).into_any_element()

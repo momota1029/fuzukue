@@ -47,3 +47,14 @@ review-fixing = 修正を実行中…
 review-fix-thread = 修正スレッドを開く
 review-marker = { $point } の指摘あり
 review-error = 操作できませんでした。入力内容を確認してもう一度試してください。
+
+review-materials-title = 査読資料
+paper-metadata-status = 状態：{ $status }
+paper-metadata-summary = 概要
+paper-metadata-next = 次にやること
+paper-metadata-journal = 掲載誌
+paper-metadata-journal-targets = 投稿先候補
+paper-metadata-arxiv = arXiv
+paper-metadata-arxiv-date = arXiv 投稿日
+paper-metadata-doi = DOI
+paper-metadata-bibkey = 引用キー

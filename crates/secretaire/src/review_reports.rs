@@ -82,7 +82,12 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 impl Store {
     pub(crate) fn open(project: &Path, deck: &str) -> Result<Self> {
         let deck = crate::workspace::deck_path(project, deck)?;
-        ensure!(deck.starts_with("papers/"), "Expected a deck under papers/");
+        let path = project.join(&deck);
+        ensure!(
+            deck.starts_with("papers/") || fuzukue_cards::DeckConfig::read(&path)
+                .is_ok_and(|cfg| crate::workspace::is_paper(&path, &cfg)),
+            "Expected a paper deck"
+        );
         let root = project.join(&deck).join("submissions");
         component(&root, true)?;
         Ok(Self { deck, root })
