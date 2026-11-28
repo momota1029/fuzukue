@@ -2346,6 +2346,20 @@ impl<F: FnMut(CommandKind) -> UsageSample> AttemptWatch<F> {
         });
     }
 
+    fn postpone(&mut self, duration: Duration) {
+        for tool in self.tools.values_mut() {
+            match tool {
+                ToolWait::Ordinary => {}
+                ToolWait::Timed(deadline) => *deadline += duration,
+                ToolWait::Command(command) => {
+                    command.started += duration;
+                    command.progress += duration;
+                    command.sample_at += duration;
+                }
+            }
+        }
+    }
+
     fn finish(&mut self, item: &str) -> bool {
         self.tools.remove(item).is_some()
     }
@@ -2505,6 +2519,7 @@ async fn monitor_attempt(
     };
     tokio::pin!(guard);
     let mut approvals = BTreeSet::new();
+    let mut approval_pause: Option<AttemptInstant> = None;
     let mut tests = TestEvidence::default();
     let mut events_open = true;
     let result: Result<Result<String>> = loop {
@@ -2535,13 +2550,23 @@ async fn monitor_attempt(
             event = events.recv(), if events_open => match event {
                 Ok(event) => {
                     let now = AttemptInstant::now();
+                    if let Some(paused_at) = approval_pause.as_mut() {
+                        let elapsed = now - *paused_at;
+                        watch.postpone(elapsed);
+                        idle_until += elapsed;
+                        *paused_at = now;
+                    }
                     match &event.event {
                         ServerEvent::ApprovalRequested { session: id, request_id, actor, .. }
                             if id == session && belongs_to_job(request_id, actor, job) => {
-                            approvals.insert(request_id.clone());
+                            if approvals.insert(request_id.clone()) && approval_pause.is_none() {
+                                approval_pause = Some(now);
+                            }
                         }
                         ServerEvent::ApprovalResolved { request_id, .. } if approvals.remove(request_id) => {
-                            idle_until = now + WORKER_IDLE;
+                            if approvals.is_empty() {
+                                approval_pause = None;
+                            }
                         }
                         ServerEvent::ToolResult { session: id, item, .. } if id == session && watch.finish(item) => {
                             idle_until = now + WORKER_IDLE;
@@ -2563,6 +2588,11 @@ async fn monitor_attempt(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                     events_open = false;
+                    if let Some(paused_at) = approval_pause.take() {
+                        let elapsed = AttemptInstant::now() - paused_at;
+                        watch.postpone(elapsed);
+                        idle_until += elapsed;
+                    }
                     approvals.clear();
                 }
             },
@@ -3223,6 +3253,56 @@ mod tier_retry_tests {
         }
         assert_eq!(watch.wake(), Some(now));
         assert!(watch.expired(now));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn postponed_tool_deadlines_keep_their_remaining_time() {
+        let start = AttemptInstant::now();
+        let mut watch = AttemptWatch::new(WORKER_IDLE * 2, |_| UsageSample::new());
+        watch.start("timed", "fuzukue.capture_screenshot", start);
+        watch.start("command", "Bash", start);
+        let pause = COMMAND_LIMIT * 2;
+        watch.postpone(pause);
+        assert!(!watch.expired(start + pause + WORKER_IDLE));
+        assert!(watch.expired(start + pause + WORKER_IDLE * 2));
+        watch.finish("timed");
+        assert!(!watch.expired(start + pause + COMMAND_IDLE - Duration::from_secs(1)));
+        assert!(watch.expired(start + pause + COMMAND_IDLE));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_wait_claude_does_not_expire_worker_tools() {
+        approval_wait(Actor::Claude, "delegate:work:approval", "mcp__fuzukue__exec", "accept").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_wait_codex_does_not_expire_worker_tools() {
+        approval_wait(Actor::Codex { thread_id: "worker".into(), parent_tool_use: Some(JOB.into()) },
+            "worker-approval-1", "fuzukue.capture_screenshot", "decline").await;
+    }
+
+    async fn approval_wait(actor: Actor, request: &str, name: &str, decision: &str) {
+        let cancel = Cancellation::default();
+        let hub = crate::Hub::new();
+        let events = hub.subscribe_worker();
+        let (result, _) = monitor_attempt(async {
+            hub.publish(ServerEvent::ToolCall {
+                session: "test".into(), actor: actor.clone(), item: TOOL.into(),
+                name: name.into(), input: json!({}),
+            });
+            hub.publish(ServerEvent::ApprovalRequested {
+                session: "test".into(), actor: actor.clone(), request_id: request.into(),
+                summary: "approval".into(), localized: None, shell_directory: None, shell_prefix: None,
+            });
+            tokio::time::sleep(COMMAND_LIMIT * 2).await;
+            hub.publish(ServerEvent::ApprovalResolved {
+                request_id: request.into(), decision: decision.into(), automatic: false,
+            });
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok("continued".into())
+        }, &cancel, &cancel, events, "test", JOB,
+            AttemptWatch::new(WORKER_IDLE, |_| UsageSample::new()), |_| {}).await;
+        assert_eq!(result.unwrap(), "continued");
     }
 
     #[tokio::test(start_paused = true)]
