@@ -413,3 +413,38 @@ async fn work_protocol_server_round_trip_replays_retained_receipts() -> Result<(
     wait_for_notes(&mut desk_client, &desk_thread, &expected).await?;
     Ok(())
 }
+
+
+#[tokio::test]
+async fn relay_report_reaches_server_thread() -> Result<()> {
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let claude = root.join("claude");
+    fs::write(&claude, CLAUDE)?;
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755))?;
+    let remote = root.join("communication.git");
+    let objects = root.join("relay.git");
+    git(&root, &["init", "--bare", "--quiet", remote.to_str().unwrap()])?;
+    git(&root, &["init", "--bare", "--quiet", objects.to_str().unwrap()])?;
+    let desk = Workspace::new(&root, "desk")?;
+    let thread = boot_thread(&root, &desk).await?;
+    let route = Route::new("shared", remote.to_str().unwrap(), "general", "run-a", true)?;
+    desk.set_route(&route, Stream::Desk, &thread)?;
+    let mut server = Server::start(&root, &desk)?;
+    wait_for(&desk.checkpoint(), |state| state["outgoing"]["observed"] == true).await?;
+    let mut client = server.connect().await?;
+    let config = root.join("relay.json");
+    fs::write(&config, serde_json::to_vec(&json!({
+        "route": route, "state": root.join("relay-state.json"), "git_dir": objects
+    }))?)?;
+    let mut send = Command::new(env!("CARGO_BIN_EXE_work-relay"))
+        .arg(&config).args(["send", "report-1"]).stdin(Stdio::piped()).spawn()?;
+    send.stdin.take().unwrap().write_all(br#"{"type":"report","payload":{"summary":"Relay test report"}}"#)?;
+    ensure!(send.wait()?.success(), "relay send failed");
+    let status = Command::new(env!("CARGO_BIN_EXE_work-relay"))
+        .arg(&config).arg("sync").status()?;
+    ensure!(status.success(), "relay sync failed");
+    wait_for_notes(&mut client, &thread, &[("run-a:worker:1", "Relay test report")]).await?;
+    Ok(())
+}
