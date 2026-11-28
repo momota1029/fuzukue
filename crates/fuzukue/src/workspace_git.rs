@@ -1,4 +1,4 @@
-//! Git controls in the thread information panel.
+//! Workspace Git controls.
 
 use gpui_kit::base::{Disableable as _, Selectable as _, StyledExt as _};
 use gpui_kit::component::{
@@ -11,7 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::{div, prelude::*, px, Context, Entity, Focusable, SharedString};
 use fuzukue_proto::{ClientMsg, GitCommit, GitOutcome, GitRequest, GitStatus};
 
-use crate::{appearance::UI_LINE_HEIGHT, thread_info::disclosure, Workbench};
+use crate::{appearance::UI_LINE_HEIGHT, RightPane, Workbench};
 
 struct Diff {
     path: String,
@@ -22,7 +22,6 @@ struct Diff {
 
 #[derive(Default)]
 pub(super) struct WorkspaceGit {
-    open: bool,
     pub(super) status: Option<GitStatus>,
     pub(super) commits: Vec<GitCommit>,
     status_error: Option<String>,
@@ -38,14 +37,8 @@ pub(super) struct WorkspaceGit {
 }
 
 impl WorkspaceGit {
-    pub(super) fn close_top(&mut self) -> bool {
-        if !self.open {
-            return false;
-        }
-        if self.diff.take().is_none() {
-            self.open = false;
-        }
-        true
+    pub(super) fn close_diff(&mut self) -> bool {
+        self.diff.take().is_some()
     }
 
     pub(super) fn branch_indicator(&self) -> Option<String> {
@@ -142,7 +135,7 @@ impl Workbench {
             }
             if std::mem::take(&mut git.refresh_again) {
                 self.refresh_workspace_git();
-            } else if let Some(diff) = git.diff.as_ref().filter(|_| git.open) {
+            } else if let Some(diff) = git.diff.as_ref().filter(|_| self.right == RightPane::WorkspaceGit) {
                 let (path, staged) = (diff.path.clone(), diff.staged);
                 self.load_git_diff(path, staged, true);
             }
@@ -206,23 +199,23 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn render_workspace_git(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn open_workspace_git(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.right = RightPane::WorkspaceGit;
+        self.thread_info.git.close_diff();
+        self.refresh_workspace_git();
+        cx.notify();
+    }
+
+    pub(super) fn render_workspace_git_pane(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let content = self.render_workspace_git(cx).into_any_element();
+        self.render_tool_pane("workspace-git-pane", "Git", Some(content), cx)
+    }
+
+    fn render_workspace_git(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let git = &self.thread_info.git;
         let theme = cx.theme().clone();
-        let mut section = v_flex().min_w_0().gap_2().child(
-            disclosure("git-toggle", "Git".into(), git.open)
-                .self_start()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.thread_info.git.open = !this.thread_info.git.open;
-                    if this.thread_info.git.open {
-                        this.refresh_workspace_git();
-                    }
-                    cx.notify();
-                })),
-        );
-        if !git.open {
-            return section;
-        }
+        let mut section = v_flex().min_w_0().gap_2();
         if self.protocol >= 11 {
             let path = self.workspaces.entries.iter()
                 .find(|entry| Some(&entry.id) == self.workspaces.active.as_ref())

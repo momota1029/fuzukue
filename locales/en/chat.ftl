@@ -300,3 +300,9 @@ chat-question-dismiss = Dismiss
 chat-question-answered = Answered: { $answers }
 chat-question-dismissed = Question dismissed
 chat-question-cancelled = Question cancelled
+
+chat-compact-unsupported = Compaction requires a saved session and server support.
+chat-compact-busy = Compaction is unavailable while the session is busy or paused.
+chat-compact-running = Compaction is in progress.
+chat-compact-send-failed = Could not send the compaction request.
+chat-plan-quota = Plan quota

@@ -200,6 +200,7 @@ struct Workbench {
     connection_epoch: u64,
     usage: Vec<UsageWindow>,
     usage_clock: Option<gpui_kit::Task<()>>,
+    usage_popover_open: bool,
     pause_at: f32,
     /// PDF から飛んできたカードなら、PDF に戻るボタンを出す
     from_pdf: bool,
@@ -365,6 +366,8 @@ enum RightPane {
     Source,
     Files,
     Tests,
+    WorkspaceGit,
+    ThreadTool(thread_info::ThreadTool),
     Library,
     Extension,
     Trash,
@@ -751,6 +754,7 @@ impl Workbench {
             connection_epoch: 0,
             usage: Vec::new(),
             usage_clock: None,
+            usage_popover_open: false,
             pause_at: 0.95,
             from_pdf: false,
             tabs: Vec::new(),
@@ -1456,8 +1460,6 @@ impl Workbench {
             || self.workspace_browser_open()
             || self.screenshots.preview_open()
             || self.symbol_view_visible()
-            || self.thread_info_visible() && (self.right == RightPane::Read
-                || self.right == RightPane::Source && self.source.centered)
         {
             return;
         }
@@ -1500,6 +1502,7 @@ impl Workbench {
     fn switch_session(&mut self, session: String, cx: &mut Context<Self>) {
         self.chat(&session, cx);
         if self.active != session {
+            self.usage_popover_open = false;
             self.approvals.clear_controls();
             self.pending_paper_open = None;
             self.github.unread.remove(&self.active);
@@ -1517,10 +1520,14 @@ impl Workbench {
             }
         }
         self.active = session;
+        if self.active.is_empty() && matches!(self.right, RightPane::ThreadTool(_)) {
+            self.close_right_pane(cx);
+        }
         self.request_thread_tail();
         self.resume_history_prefetch(cx);
         self.github_view();
         self.request_thread_artifacts();
+        self.request_folder_grants(None);
         cx.notify();
     }
 
@@ -1569,6 +1576,7 @@ impl Workbench {
                 self.card_file_disconnected(cx);
                 self.source_disconnected(cx);
                 self.thread_info.git.disconnect();
+                self.thread_info.compaction.retain(|_, (state, _)| !chat::compaction_pending(state));
                 self.history.reset();
                 self.branch_review.reset();
                 self.handoffs = Default::default();
@@ -2453,9 +2461,6 @@ impl Render for Workbench {
         }
         self.begin_approval_frame();
         let theme = cx.theme().clone();
-        let source_centered = self.right == RightPane::Source && self.source.centered;
-        let paper_info = self.thread_info_visible()
-            && (self.right == RightPane::Read || source_centered) && !self.settings_open;
         if !self.settings_open {
             self.offer_model_setup();
         }
@@ -2466,9 +2471,9 @@ impl Render for Workbench {
             .children(self.render_thread_header(cx))
             .children(self.handoff_thread_button(cx))
             .children((!self.settings_open).then(|| self.render_model_setup(false, cx)).flatten())
-            .children((!self.settings_open && !self.thread_info_visible()).then(|| self.render_update_notice(cx)).flatten());
+            .children((!self.settings_open).then(|| self.render_update_notice(cx)).flatten());
         let symbols = self.render_symbol_panel(cx).filter(|_| !self.settings_open);
-        let chat_visible = symbols.is_none() && !paper_info;
+        let chat_visible = symbols.is_none();
         let chat_col = if let Some(panel) = symbols {
             let panel = if self.pane_close_id() == Some("symbol-close") {
                 self.render_pane_notice(panel.into_any_element(), cx)
@@ -2476,8 +2481,6 @@ impl Render for Workbench {
                 panel.into_any_element()
             };
             v_flex().flex_1().h_full().min_w_0().child(panel)
-        } else if paper_info {
-            chat_col.child(self.render_thread_info(cx))
         } else {
             // A full attach can paint between replay batches. Wait for the thread
             // snapshot before showing rows from the newly built transcript.
@@ -2583,8 +2586,6 @@ impl Workbench {
             "close-review"
         } else if self.right == RightPane::Read && self.paper_pdf_visible() {
             "close-paper-pdf"
-        } else if self.details_view_visible() && self.right != RightPane::Source {
-            return None;
         } else {
             match self.right {
                 RightPane::None => return None,
@@ -2606,10 +2607,6 @@ impl Workbench {
 
     fn symbol_view_visible(&self) -> bool {
         self.symbols.is_open() && !matches!(self.right, RightPane::Library | RightPane::Trash | RightPane::Extension | RightPane::BranchReview | RightPane::Handoff | RightPane::ResearchIssues | RightPane::ResearchIssue(_) | RightPane::Exploration)
-    }
-
-    fn details_view_visible(&self) -> bool {
-        self.thread_info_visible() && !matches!(self.right, RightPane::Library | RightPane::Trash | RightPane::Extension | RightPane::BranchReview | RightPane::Handoff | RightPane::ResearchIssues | RightPane::ResearchIssue(_) | RightPane::Exploration)
     }
 
     fn pane_close_button(&self, id: &'static str, cx: &Context<Self>) -> impl IntoElement {
@@ -2667,9 +2664,7 @@ impl Workbench {
             self.right = RightPane::Overview;
         } else if self.right == RightPane::Source {
             self.close_source_view(window, cx);
-        } else if self.details_view_visible() && self.thread_info.git.close_top() {
-        } else if self.details_view_visible() {
-            self.close_thread_info();
+        } else if self.right == RightPane::WorkspaceGit && self.thread_info.git.close_diff() {
         } else if self.right != RightPane::None {
             self.close_right_pane(cx);
         } else {
@@ -3094,7 +3089,7 @@ impl Workbench {
 
     fn sync_usage_clock(&mut self, cx: &mut Context<Self>) {
         let now = unix_now();
-        let visible = self.right == RightPane::Overview && !self.settings_open;
+        let visible = self.usage_popover_open || self.right == RightPane::Overview && !self.settings_open;
         if !visible || !self.usage.iter().any(|w| w.resets_at.is_some_and(|reset| reset > now)) {
             self.usage_clock = None;
         } else if self.usage_clock.is_none() {

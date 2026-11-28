@@ -244,11 +244,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // An incoming request may show a source without interrupting typing.
-        // If switching panes would replace the focused field, load a tab in the background.
+        // Keep other focused controls in place and load a tab in the background.
         let composer_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let source_replaces_composer = self.source.centered && self.thread_info_visible() && !self.settings_open;
         let mode = if window.focused(cx).is_none()
-            || composer_focused && !source_replaces_composer
+            || composer_focused
             || self.chat_focus.contains_focused(window, cx)
             || self.view_focus.is_focused(window)
         {

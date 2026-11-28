@@ -703,8 +703,7 @@ impl Workbench {
                         self.files.paper_file = Some((key, path));
                     }
                     _ => {
-                        // A centered source pane can put thread details where the composer is.
-                        self.source.centered = transfer_focus || !self.thread_info_visible();
+                        self.source.centered = true;
                         if transfer_focus {
                             self.open_source_file(path, None, window, cx);
                         } else {

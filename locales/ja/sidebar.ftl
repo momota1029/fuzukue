@@ -1,5 +1,4 @@
 sidebar-back-to-chat = チャットに戻る
-sidebar-cannot-save-thread-details-visibility = 情報欄の表示を保存できない: { $error }
 sidebar-close-right-pane = 右を閉じる
 sidebar-connected = 接続済み
 sidebar-edit-paper = 論文編集
@@ -14,5 +13,4 @@ sidebar-search = 検索
 sidebar-server-connection = サーバー接続
 sidebar-settings = 設定
 sidebar-tests = テスト
-sidebar-thread-details = スレッドの情報
 sidebar-waiting-for-a-connection = 接続待ち

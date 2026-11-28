@@ -12,7 +12,8 @@
     {"action": "screenshot", "name": "folder-access-request"},
     {"action": "resolve_approval", "decision": "accept"},
     {"action": "wait_event", "event": "approval_resolved"},
-    {"action": "click", "id": "thread-info-toggle"},
+    {"action": "click", "id": "menu-thread"},
+    {"action": "click", "id": "thread-tool-folders"},
     {"action": "wait_event", "event": "folder_grants"},
     {"action": "wait_element", "id": "thread-folders"},
     {"action": "screenshot", "name": "thread-folders"}

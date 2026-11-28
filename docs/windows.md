@@ -97,7 +97,7 @@ ssh -N -L 17878:127.0.0.1:7878 user@server
 ## 他の Windows 端末へ配布する
 
 WSL から `scripts/publish-windows.sh /path/to/project` で Windows 版をサーバーに登録する。
-接続済みのクライアントは情報欄の通知から更新できる。
+接続済みのクライアントは会話上部の通知から更新できる。
 初回はクライアントの「端末に送る」で Tailscale の端末を選ぶ。
 受信側は送られた `fuzukue.exe` と `settings.toml` を同じフォルダに置いて起動する。
 公開、認証、送信待ちの詳細は [クライアントの配布と更新](update.md) を参照。

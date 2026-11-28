@@ -6,7 +6,6 @@
     {"action": "connect"},
     {"action": "new_thread", "deck": "research/observable-diameter"},
     {"action": "click", "id": "open-attachment-research/observable-diameter"},
-    {"action": "click", "id": "thread-info-toggle"},
     {"action": "wait_element", "id": "card-idea-projection"},
     {"action": "screenshot", "name": "deck-overview"},
     {"action": "click", "id": "tabdeck-observable-diameter"},

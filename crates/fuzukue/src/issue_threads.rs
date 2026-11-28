@@ -5,7 +5,7 @@ use fuzukue_proto::{
     IssueThreadAction as Action, ThreadView, ISSUE_RESPOND_PROTOCOL, ISSUE_THREADS_PROTOCOL,
 };
 use gpui_kit::base::text::TextView;
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -349,7 +349,6 @@ impl Workbench {
         Some(
             v_flex()
                 .gap_1()
-                .child(div().font_bold().child(tr!("github-policy")))
                 .children(
                     authors
                         .into_iter()

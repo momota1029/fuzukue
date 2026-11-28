@@ -113,7 +113,6 @@ trash-kind-report = 査読報告
 trash-kind-comment = コメントの下書き
 trash-kind-extension = 拡張機能
 trash-error = ゴミ箱の操作に失敗しました。{ $detail }
-pane-close-error = 画面の設定を保存できませんでした。{ $detail }
 
 screenshot-attachment-menu = 添付
 screenshot-capture = 画面を撮る

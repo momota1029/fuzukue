@@ -312,7 +312,7 @@ impl Workbench {
                                 .truncate()
                                 .child(crate::thread_title(thread).to_owned()),
                         )
-                        .children((self.protocol >= 6).then(|| self.thread_info_toggle(cx))),
+                        .children(self.thread_plan_button(cx)),
                 )
                 .children((!thread.attached.is_empty()
                     || (self.protocol >= 13 && !thread.suggestions.is_empty())).then_some(chips))
@@ -402,7 +402,8 @@ impl Workbench {
         let attachment = self.thread_attachment_menu(thread);
         menu = self.intake_menu(menu, thread);
         let link = (self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL)
-            .then(|| self.issue_link_menu(thread, view));
+            .then(|| self.issue_link_menu(thread, view.clone()));
+        let tools = self.thread_tool_menu(thread, view);
         let can_archive = self.protocol >= 7;
         move |window, cx| {
             if row_menu {
@@ -411,6 +412,9 @@ impl Workbench {
             menu = menu.submenu(tr!("menu-attach-deck"), window, cx, attachment);
             if let Some(link) = link {
                 menu = menu.submenu(tr!("menu-link-issue"), window, cx, link);
+            }
+            if !tools.is_empty() {
+                menu = tools.into_iter().fold(menu.separator(), PopupMenu::item);
             }
             if can_archive {
                 let label = if archived { tr!("threads-restore-from-archive") } else { tr!("threads-archive") };

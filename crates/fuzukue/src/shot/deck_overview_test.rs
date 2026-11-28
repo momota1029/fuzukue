@@ -57,7 +57,6 @@ fn deck_overview_opens_attached_cards_and_reports_issue_refresh() {
                     runner.frame(cx)?;
                     runner.click(cx, ClickTarget::Element { id: id.into() })
                 };
-                click(cx, "thread-info-toggle")?;
                 click(cx, &format!("open-attachment-{DECK}"))?;
                 let (out, messages) = std::sync::mpsc::channel();
                 runner.update(cx, |view, _, _| {
@@ -74,7 +73,6 @@ fn deck_overview_opens_attached_cards_and_reports_issue_refresh() {
                     assert_eq!(view.active, SESSION);
                     let list = window.shot_element_bounds("deck-card-list").unwrap();
                     assert!(list.contains(&window.shot_element_bounds(CARD).unwrap().center()));
-                    assert!(window.shot_element_bounds("thread-info").is_some());
                 })?;
                 assert!(matches!(messages.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 

@@ -128,6 +128,12 @@ pub(crate) async fn dispatch(app: &Arc<Workspace>, session: &str, text: &str) ->
         }
         Ok(Outcome::Started) => None,
         Err(error) => {
+            if spec.command == Command::Compact {
+                let _start = app.prompt_start.lock().await;
+                if app.hub.compaction(session).is_none() {
+                    compact_status(app, session, "failed", &format!("{error:#}"));
+                }
+            }
             notice(&app.hub, session, failure(spec, error));
             None
         }
@@ -411,7 +417,12 @@ async fn request_compaction(
             start_compaction(app, session, instructions.into(), id, work);
             Ok(Outcome::Started)
         }
-        _ => Ok(message("command-queued")),
+        _ => {
+            if app.hub.compaction(session).is_none() {
+                compact_status(app, session, "queued", "");
+            }
+            Ok(message("command-queued"))
+        }
     }
 }
 

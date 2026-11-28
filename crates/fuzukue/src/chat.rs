@@ -2244,7 +2244,7 @@ impl Workbench {
             || self.sidebar.thread_focus.get(&self.active).is_some_and(|focus| focus.is_focused(window));
         // In a split view, only route keys from the conversation side.
         if !thread_focused && (self.right != super::RightPane::None || self.settings_open
-            || self.symbols.is_open() || self.thread_info_visible())
+            || self.symbols.is_open())
         {
             return false;
         }
@@ -4101,13 +4101,51 @@ impl gpui_kit::Render for ComposerTooltip {
     }
 }
 
+pub(super) fn compaction_pending(state: &str) -> bool {
+    matches!(state, "requested" | "queued" | "running")
+}
+
+fn context_quota_line(window: &fuzukue_proto::UsageWindow, now: i64) -> String {
+    let agent = match window.agent.as_str() {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        name => name,
+    };
+    let reset = window.resets_at;
+    let used = if reset.is_some_and(|at| at <= now) { 0. } else { window.used };
+    let mut line = format!("{agent} {} {:.0}%", window.name, used * 100.);
+    if let Some(at) = reset.filter(|&at| at > now) {
+        let minutes = fuzukue_view::minutes_until(at, now);
+        let time = if minutes > 0 {
+            tr!("workbench-usage-reset", time = crate::remaining_time_text(minutes))
+        } else {
+            tr!("workbench-usage-reset-soon").into()
+        };
+        line.push_str(STATUS_SEPARATOR);
+        line.push_str(&time);
+    }
+    line
+}
+
+fn compact_unavailable(supported: bool, busy: bool, running: bool) -> Option<&'static str> {
+    if !supported {
+        Some(tr!("chat-compact-unsupported"))
+    } else if busy {
+        Some(tr!("chat-compact-busy"))
+    } else if running {
+        Some(tr!("chat-compact-running"))
+    } else {
+        None
+    }
+}
+
 fn context_usage_details(groups: &[Vec<String>], color: gpui_kit::Hsla) -> impl IntoElement {
     v_flex()
         .id("composer-context-details")
         .gap_2()
         .text_xs()
         .children(groups.iter().map(|lines| {
-            v_flex().gap_0p5().children(lines.iter().map(|line| status_row(line, color)))
+            v_flex().gap_0p5().children(lines.iter().map(|line| div().text_color(color).whitespace_normal().child(line.replace(STATUS_SEPARATOR, " · "))))
         }))
         .children(groups.is_empty().then_some(tr!("chat-no-usage-data-yet")))
 }
@@ -5166,6 +5204,7 @@ impl Workbench {
         if self.active.is_empty() {
             return None;
         }
+        let chat = &self.chats[&self.active];
         let mut groups = Vec::new();
         let mut contexts = Vec::new();
         for ((session, _), event) in &self.stats {
@@ -5174,7 +5213,8 @@ impl Workbench {
             }
             let ServerEvent::SessionStats {
                 agent, model, effort, cost_usd, context_tokens, context_window,
-                input_tokens, output_tokens, turns, ..
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns,
+                context_breakdown, auto_compact_threshold, ..
             } = event else { continue };
             let backend = match agent.as_str() {
                 "claude" => "Claude",
@@ -5188,13 +5228,26 @@ impl Workbench {
             }
             let context = ContextUsage { used: *context_tokens, limit: *context_window };
             contexts.push(context);
-            groups.push(vec![
+            let mut lines = vec![
                 format!("{backend}{STATUS_SEPARATOR}{model}"),
                 summary,
                 tr!("chat-input-output-tokens", input_tokens = input_tokens.to_string(), output_tokens = output_tokens.to_string()),
                 context.label(),
-            ]);
+            ];
+            if cache_read_tokens.is_some() || cache_write_tokens.is_some() {
+                let show = |value: &Option<u64>| value.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+                lines.push(tr!("thread-details-input-cache", read = show(cache_read_tokens), written = show(cache_write_tokens)));
+            }
+            if let Some(breakdown) = context_breakdown {
+                lines.extend(breakdown.iter().map(|(label, tokens)| format!("{label} {tokens}")));
+            }
+            if let (Some(used), Some(threshold)) = (context_tokens, auto_compact_threshold) {
+                lines.push(tr!("thread-details-tokens-until-auto-compaction", count = threshold.saturating_sub(*used).to_string()));
+            }
+            groups.push((backend, lines));
         }
+        groups.sort_by_key(|(backend, _)| *backend);
+        let groups: Vec<_> = groups.into_iter().map(|(_, lines)| lines).collect();
         // Each backend has its own context window. The ring tracks the fullest one.
         let (tooltip, highest_usage) = context_usage_tooltip(contexts);
         let theme = cx.theme();
@@ -5216,14 +5269,94 @@ impl Workbench {
             .rounded(px(999.))
             .accessibility_label(tr!("chat-context-usage"))
             .child(ring);
-        let groups = std::rc::Rc::new(groups);
+        let view = cx.weak_entity();
+        let session = self.active.clone();
+        let on_open_view = view.clone();
+        let on_open_session = session.clone();
+        let compaction = self.thread_info.compaction.get(&session).cloned();
+        let reason = self.compaction_unavailable();
+        let model = chat.settings.model.as_deref().unwrap_or(tr!("thread-details-default-model")).to_owned();
+        let effort = chat.settings.effort.as_deref().map(|effort| effort_label(Some(effort)))
+            .unwrap_or(tr!("thread-details-default")).to_owned();
+        let now = crate::unix_now();
+        let quota: Vec<_> = self.usage.iter().map(|window| context_quota_line(window, now)).collect();
         Some(
             Popover::new(format!("composer-context-popover-{}", self.active))
                 .anchor(Anchor::BottomRight)
+                .on_open_change(move |open, _, cx| {
+                    let _ = on_open_view.update(cx, |this, cx| {
+                        if this.active == on_open_session {
+                            this.usage_popover_open = *open;
+                            cx.notify();
+                        }
+                    });
+                })
                 .trigger(ContextRingTrigger { button, tooltip, composer_bounds: self.chats[&self.active].composer_bounds.clone() })
-                .content(move |_, _, cx| context_usage_details(&groups, cx.theme().muted_foreground))
+                .content(move |_, window, cx| {
+                    let view = view.clone();
+                    let session = session.clone();
+                    let color = cx.theme().muted_foreground;
+                    let dimensions = window.viewport_size();
+                    let details = v_flex().gap_2().whitespace_normal()
+                        .children(groups.is_empty().then(|| v_flex().text_xs().text_color(color)
+                            .child(model.clone())
+                            .child(tr!("thread-details-reasoning-effort", effort = effort.as_str()))))
+                        .child(context_usage_details(&groups, color))
+                        .children((!quota.is_empty()).then(|| v_flex().id("context-plan-quota").gap_0p5()
+                            .child(div().text_xs().font_semibold().child(tr!("chat-plan-quota")))
+                            .children(quota.iter().map(|line| status_row(line, color)))));
+                    v_flex().gap_2().max_w(px(360.).min(dimensions.width - px(32.))).whitespace_normal()
+                        .child(div().id("context-usage-scroll").max_h(dimensions.height * 0.55)
+                            .overflow_y_scrollbar().child(details))
+                        .child(Button::new("context-compact").outline().small()
+                            .label(tr!("thread-details-compact-session"))
+                            .disabled(reason.is_some())
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.active == session {
+                                        this.request_compaction(cx);
+                                    }
+                                });
+                            }))
+                        .children(reason.filter(|_| compaction.as_ref().is_none_or(|(state, _)| !compaction_pending(state)))
+                            .map(|reason| div().id("context-compact-reason").text_xs().text_color(color).child(reason)))
+                        .children(compaction.as_ref().map(|(_, message)| {
+                            div().id("context-compact-status").text_xs().text_color(color)
+                                .child(fuzukue_view::truncate(message, 200))
+                        }))
+                })
                 .into_any_element(),
         )
+    }
+
+    fn compaction_unavailable(&self) -> Option<&'static str> {
+        let session = &self.active;
+        let chat = &self.chats[session];
+        let has_session = if chat.codex_selected() {
+            chat.codex_thread_id.is_some()
+        } else {
+            self.threads.iter().find(|thread| &thread.id == session)
+                .is_some_and(|thread| thread.claude_session.is_some())
+        };
+        compact_unavailable(
+            self.protocol >= 6 && has_session,
+            chat.busy || self.thread_usage_paused(session),
+            self.thread_info.compaction.get(session).is_some_and(|(state, _)| compaction_pending(state)),
+        )
+    }
+
+    fn request_compaction(&mut self, cx: &mut Context<Self>) {
+        if self.compaction_unavailable().is_some() {
+            return;
+        }
+        let session = self.active.clone();
+        let (state, message) = if self.out.send(ClientMsg::CompactSession { session: session.clone() }).is_ok() {
+            ("requested", tr!("thread-details-requesting-compaction"))
+        } else {
+            ("failed", tr!("chat-compact-send-failed"))
+        };
+        self.thread_info.compaction.insert(session, (state.into(), message.into()));
+        cx.notify();
     }
 
     pub(super) fn thread_usage_paused(&self, session: &str) -> bool {
@@ -6115,6 +6248,29 @@ mod one_voice_tests {
     }
 
     #[test]
+    fn compact_availability_covers_unsupported_busy_and_running_sessions() {
+        assert!(compact_unavailable(true, false, false).is_none());
+        assert_eq!(compact_unavailable(false, false, false), Some(tr!("chat-compact-unsupported")));
+        assert_eq!(compact_unavailable(true, true, false), Some(tr!("chat-compact-busy")));
+        assert_eq!(compact_unavailable(true, false, true), Some(tr!("chat-compact-running")));
+    }
+
+    #[test]
+    fn context_quota_reflects_expiry_and_missing_reset_time() {
+        let now = 10_000;
+        let mut window = fuzukue_proto::UsageWindow {
+            agent: "codex".into(), name: "5h".into(), used: 0.42,
+            resets_at: Some(now + 600), rejected: false, recent_pace: None,
+        };
+        let line = context_quota_line(&window, now);
+        assert!(line.starts_with("Codex 5h 42%"));
+        assert!(line.contains(STATUS_SEPARATOR));
+        assert_eq!(context_quota_line(&window, now + 600), "Codex 5h 0%");
+        window.resets_at = None;
+        assert_eq!(context_quota_line(&window, now), "Codex 5h 42%");
+    }
+
+    #[test]
     fn context_usage_tooltip_uses_the_fullest_context() {
         let usage = |used, limit| ContextUsage { used: Some(used), limit };
         let first = usage(12_000, Some(200_000));
@@ -6388,7 +6544,7 @@ mod one_voice_tests {
             };
             view.update(cx, |view, cx| {
                 view.protocol = fuzukue_proto::PLAN_PROTOCOL;
-                view.appearance.settings.thread_info_open = true;
+                view.right = crate::RightPane::ThreadTool(crate::thread_info::ThreadTool::Plan);
                 view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                     id: session.clone(), title: "Citations".into(), updated: 0,
                     github: Default::default(), untitled: false, archived: false, pinned: false,

@@ -272,3 +272,9 @@ chat-question-dismiss = 質問を閉じる
 chat-question-answered = 回答済み：{ $answers }
 chat-question-dismissed = 質問を閉じました
 chat-question-cancelled = 質問が取り消されました
+
+chat-compact-unsupported = 圧縮には保存済みのセッションとサーバー側の対応が必要です。
+chat-compact-busy = 実行中または一時停止中は圧縮できません。
+chat-compact-running = 圧縮中です。
+chat-compact-send-failed = 圧縮の要求を送信できませんでした。
+chat-plan-quota = プランの利用枠

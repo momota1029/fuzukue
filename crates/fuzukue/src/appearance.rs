@@ -965,7 +965,6 @@ impl Appearance {
     #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
     pub(super) fn isolate_shot_settings(&mut self, path: PathBuf) {
         self.path = Some(path);
-        self.settings.thread_info_open = false;
     }
 
     fn effective_theme(&self) -> ThemePreference {
@@ -1081,17 +1080,8 @@ impl Appearance {
         self.settings.paper_chat_width
     }
 
-    pub(super) fn thread_info_open(&self) -> bool {
-        self.settings.thread_info_open
-    }
-
     pub(super) fn send_comments_here(&self) -> bool {
         !self.settings.comments_to_side_thread
-    }
-
-    pub(super) fn toggle_thread_info(&mut self) -> anyhow::Result<()> {
-        self.settings.thread_info_open = !self.settings.thread_info_open;
-        self.save()
     }
 
     pub(super) fn remember_comment_destination(&mut self, here: bool) -> anyhow::Result<()> {

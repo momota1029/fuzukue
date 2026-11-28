@@ -131,7 +131,7 @@ scripts/shot.sh --url ws://127.0.0.1:7878/ws /tmp/read-only.json /tmp/lab-shots/
 | `upload` | `name` の一時ファイルに `text` を書き、選択中のスレッドの通常の添付処理でアップロードします。ローカルのフィクスチャ専用です。 |
 | `wait_inbox_proposal` | 選択中のスレッドに `to` の保存先提案が届くまで待ちます。 |
 | `assert_order` | 要素 ID の `above` が `below` より上に描画されたことを確認します。 |
-| `assert_thread_info_layout` | 会話ヘッダーの上に全幅の行がないことを確認します。`open` が `true` の場合は、スレッド情報欄の内側で「テスト」と閉じるボタンが横に並ぶことも確認します。`false` の場合は、情報欄と閉じるボタンが消えたことを確認します。 |
+| `assert_tool_pane_layout` | 会話ヘッダーと入力欄が表示され、`open` が `true` の場合は個別画面の閉じるボタンがペイン内にあることを確認します。 |
 | `wait_element` | `id` の要素が描画されるまで待ちます。 |
 | `wait_trash_title` | `title` と一致する項目のタイトルがゴミ箱に描画されるまで待ちます。 |
 | `start_comment` | ローカルのフィクスチャで、`card` のコメント入力欄を開きます。任意の `quote` で引用を指定できます。 |
@@ -165,7 +165,9 @@ scripts/shot.sh --url ws://127.0.0.1:7878/ws /tmp/read-only.json /tmp/lab-shots/
 
 `chat.json` は Markdown と論文マクロを使う数式入りのユーザー発言、Markdown 装飾付きの入力欄、Claude Code セッション、ツールグループ、未承認リクエスト、作成欄ツールバーをライトとダークで撮ります。拒否後の折り畳まれた行を `chat-approval-folded.png` に撮ります。`sidebar.json` はライトとダークでピン留め、ホバー時のスレッド操作、接続メニュー、パンくず付きのサーバーフォルダ選択を撮ります。表示メニューから資料庫を開く操作、ヘルプメニューから開く設定、ドラッグによる幅変更も確認します。`paper.json` は添付論文を開く操作、狭い幅での本文、定理枠、別行立て数式、証明と番号付きリストを確認します。
 
-`codex-partner.json` はスレッド情報欄のモデル一覧、Codex の返信、重い作業の最終報告、相手の ID と使用量を撮ります。`chat-live.json` は会話末尾の応答状態、作業役の発言、折りたたまれた道具の件数、最終報告を撮ります。`agents.json` は並行する作業の状態が入力欄の上で一行にまとまる様子と、ホバーで作業ごとの詳細が開く様子を撮ります。撮影モードではアニメーションの位相を固定します。
+`codex-partner.json` は「相談役・作業役の設定」のモデル一覧、Codex の返信、重い作業の最終報告とセッション ID を撮ります。`chat-live.json` は会話末尾の応答状態、作業役の発言、折りたたまれた道具の件数、最終報告を撮ります。`agents.json` は並行する作業の状態が入力欄の上で一行にまとまる様子と、ホバーで作業ごとの詳細が開く様子を撮ります。撮影モードではアニメーションの位相を固定します。
+
+`composer-context.json` は、広い画面と狭い画面で入力欄の使用量メーターとポップオーバーを撮ります。`thread-info.json` はフィクスチャの会話を圧縮し、使用量と結果を撮ります。
 
 `tiers.json` は会話中の作業の詳細に段階とモデルが表示されるところを `tier-details.png` に、設定のエージェント欄で段階別の集計が表示されるところを `tier-usage.png` に撮ります。`open_delegate_details` は会話中の最後の作業の詳細をクリックします。
 
@@ -190,7 +192,7 @@ scripts/shot.sh --url ws://127.0.0.1:7878/ws /tmp/read-only.json /tmp/lab-shots/
 
 `math-select.json` は球面の集中定理のインライン数式から後続の日本語へドラッグし、選択と「コメント」ボタンを `math-selection.png`、ボタンから開いた TeX 引用付きの下書きを `math-comment-draft.png` に撮ります。
 
-`git.json` は情報欄の Git、ファイル差分、コミット完了を `git-status.png`、`git-diff.png`、`git-commit.png` に撮ります。`--git` はコピー先を `main` ブランチの Git リポジトリとして初期化し、専用の著者情報で初回コミットを作ってから `git-shot.txt` を変更します。元のプロジェクトには触れません。
+`git.json` は「表示」メニューから開く Git、ファイル差分、コミット完了を `git-status.png`、`git-diff.png`、`git-commit.png` に撮ります。`--git` はコピー先を `main` ブランチの Git リポジトリとして初期化し、専用の著者情報で初回コミットを作ってから `git-shot.txt` を変更します。元のプロジェクトには触れません。
 
 `workspaces.json` は 2 つのフィクスチャを切り替え、`workspace-sidebar.png` と `workspace-switched.png` を撮ります。既定のプロジェクトは一時ホームの `~/project` にコピーし、`--workspace` で指定した 2 つ目は `~/workspace-other` にコピーします。
 

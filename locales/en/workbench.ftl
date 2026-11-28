@@ -122,7 +122,6 @@ trash-kind-report = Review report
 trash-kind-comment = Comment draft
 trash-kind-extension = Extension
 trash-error = Trash operation failed. { $detail }
-pane-close-error = Could not save the view setting. { $detail }
 
 screenshot-attachment-menu = Attachments
 screenshot-capture = Capture window

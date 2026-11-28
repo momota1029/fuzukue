@@ -48,7 +48,7 @@ fn double_click(runner: &Runner, cx: &mut AsyncApp, position: gpui_kit::Point<gp
 }
 
 #[test]
-fn thread_info_close_stays_inside_pane_without_shifting_chat_header() {
+fn workspace_git_close_stays_inside_pane_without_shifting_chat_header() {
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
@@ -66,22 +66,16 @@ fn thread_info_close_stays_inside_pane_without_shifting_chat_header() {
                             view.appearance.isolate_shot_settings(config.path().join("settings.toml"));
                         })?;
                         runner.step(Step::SeedThreadSwitch, cx).await?;
-                        runner.step(Step::AssertThreadInfoLayout { open: false }, cx).await?;
-                        for close in ["close-thread-details", "thread-info-toggle", "Escape"] {
-                            let toggle = ClickTarget::Element { id: "thread-info-toggle".into() };
-                            runner.click(cx, toggle)?;
-                            runner.step(Step::AssertThreadInfoLayout { open: true }, cx).await?;
-                            runner.update(cx, |_, window, _| {
-                                let pane = window.shot_element_bounds("workbench-right-pane").unwrap();
-                                let content = window.shot_element_bounds("thread-tests").unwrap();
-                                assert_eq!(content.left() - pane.left(), PANE_INSET);
-                            })?;
+                        runner.step(Step::AssertToolPaneLayout { open: false }, cx).await?;
+                        for close in ["close-pane", "Escape"] {
+                            runner.click_menu(cx, "menu-view", "more-workspace-git")?;
+                            runner.step(Step::AssertToolPaneLayout { open: true }, cx).await?;
                             if close == "Escape" {
                                 runner.key(cx, close)?;
                             } else {
                                 runner.click(cx, ClickTarget::Element { id: close.into() })?;
                             }
-                            runner.step(Step::AssertThreadInfoLayout { open: false }, cx).await?;
+                            runner.step(Step::AssertToolPaneLayout { open: false }, cx).await?;
                         }
                     }
                     Ok::<_, anyhow::Error>(())

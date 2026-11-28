@@ -627,14 +627,16 @@ impl Workbench {
                 |this, _, cx| this.open_handoffs(cx),
             ));
         }
-        if self.protocol >= 6 && !self.active.is_empty() {
-            items.push(item(
-                view,
-                "more-thread-info",
-                tr!("sidebar-thread-details"),
-                None,
-                |this, _, cx| this.show_thread_info_from_sidebar(cx),
-            ));
+        if self.protocol >= 12 {
+            items.push(item(view, "more-workspace-git", "Git", None, |this, _, cx| {
+                this.open_workspace_git(cx);
+            }));
+        }
+        if self.protocol >= fuzukue_proto::CHANGE_HISTORY_PROTOCOL {
+            items.push(item(view, "more-change-history", tr!("history-recent"), None, |this, _, cx| {
+                this.open_history(fuzukue_proto::HistoryScope::Global);
+                cx.notify();
+            }));
         }
         if self.protocol >= fuzukue_proto::TESTS_PROTOCOL {
             items.push(item(
@@ -727,7 +729,7 @@ impl Workbench {
     }
 }
 
-fn item(
+pub(super) fn item(
     view: &WeakEntity<Workbench>,
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,

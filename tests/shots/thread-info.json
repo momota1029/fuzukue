@@ -10,16 +10,15 @@
     {"action": "key", "key": "Ctrl+Enter"},
     {"action": "wait_event", "event": "turn_ended"},
     {"action": "wait_idle"},
-    {"action": "click", "id": "thread-info-toggle"},
-    {"action": "wait_event", "event": "thread_artifacts"},
-    {"action": "click", "id": "thread-artifacts-toggle"},
-    {"action": "click", "id": "thread-mcp-toggle"},
-    {"action": "screenshot", "name": "thread-info-light"},
+    {"action": "click", "id": "composer-context-ring"},
+    {"action": "wait_element", "id": "composer-context-details"},
+    {"action": "screenshot", "name": "composer-usage-live-light"},
     {"action": "theme", "theme": "dark"},
-    {"action": "screenshot", "name": "thread-info-dark"},
-    {"action": "click", "id": "compact-session"},
+    {"action": "screenshot", "name": "composer-usage-live-dark"},
+    {"action": "click", "id": "context-compact"},
     {"action": "wait_event", "event": "compact_status"},
     {"action": "wait_event", "event": "compact_status"},
-    {"action": "click", "id": "thread-info-toggle"}
+    {"action": "wait_element", "id": "context-compact-status"},
+    {"action": "screenshot", "name": "composer-usage-live-compacted"}
   ]
 }

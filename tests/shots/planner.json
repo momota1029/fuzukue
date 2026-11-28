@@ -9,7 +9,7 @@
     {"action": "key", "key": "Ctrl+Enter"},
     {"action": "wait_event", "event": "plan_changed"},
     {"action": "wait_idle"},
-    {"action": "click", "id": "thread-info-toggle"},
+    {"action": "click", "id": "thread-plan-button"},
     {"action": "wait_element", "id": "thread-plan"},
     {"action": "wait_element", "id": "thread-goal-title"},
     {"action": "screenshot", "name": "planner-paused"}

@@ -290,8 +290,6 @@ impl Workbench {
             "Symbols".into()
         } else if self.paper_pdf_visible() {
             "Paper PDF".into()
-        } else if self.details_view_visible() {
-            format!("{:?} / Thread details", self.right)
         } else if self.right == RightPane::None {
             "Chat".into()
         } else {

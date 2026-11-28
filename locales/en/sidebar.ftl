@@ -1,5 +1,4 @@
 sidebar-back-to-chat = Back to chat
-sidebar-cannot-save-thread-details-visibility = Couldn’t save thread details visibility: { $error }
 sidebar-close-right-pane = Close right pane
 sidebar-connected = Connected
 sidebar-edit-paper = Edit paper
@@ -14,5 +13,4 @@ sidebar-search = Search
 sidebar-server-connection = Server connection
 sidebar-settings = Settings
 sidebar-tests = Tests
-sidebar-thread-details = Thread details
 sidebar-waiting-for-a-connection = Waiting for a connection

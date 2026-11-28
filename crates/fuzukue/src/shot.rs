@@ -168,7 +168,7 @@ enum Step {
     WaitSourceHover,
     WaitTrashTitle { title: String },
     AssertOrder { above: String, below: String },
-    AssertThreadInfoLayout { open: bool },
+    AssertToolPaneLayout { open: bool },
     WaitInboxProposal { to: String },
     WaitReviews { deck: String, kinds: Vec<String>, running: bool },
     StartComment {
@@ -378,6 +378,10 @@ fn seed_composer_context(view: &mut Workbench, cx: &mut Context<Workbench>) {
     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
     view.threads_loaded = true;
     view.switch_session(session.clone(), cx);
+    view.usage = vec![fuzukue_proto::UsageWindow {
+        agent: "codex".into(), name: "5h".into(), used: 0.42,
+        resets_at: Some(crate::unix_now() + 7200), rejected: false, recent_pace: None,
+    }];
     view.chats.get_mut(&session).unwrap().settings.permission_mode =
         fuzukue_proto::PermissionMode::BypassPermissions;
     view.on_event(ServerEvent::ChatCapabilities {
@@ -402,7 +406,7 @@ fn seed_composer_context(view: &mut Workbench, cx: &mut Context<Workbench>) {
         session, agent: "codex".into(), model: model.into(), effort: Some("high".into()),
         context_tokens: Some(813_577), context_window: Some(1_000_000),
         input_tokens: 813_577, output_tokens: 120, thinking_tokens: None,
-        cost_usd: None, cache_read_tokens: None, cache_write_tokens: None,
+        cost_usd: None, cache_read_tokens: Some(125_000), cache_write_tokens: Some(3_000),
         context_breakdown: None, auto_compact_threshold: None, mcp_tools: None,
         connected: Some(true), turns: 2,
     }, cx);
@@ -999,29 +1003,26 @@ impl Runner {
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
-            Step::AssertThreadInfoLayout { open } => {
+            Step::AssertToolPaneLayout { open } => {
                 self.update(cx, |_, window, _| -> Result<()> {
                     let bounds = |id: &str| window.shot_element_bounds(id)
                         .with_context(|| format!("element is not visible: {id}"));
                     let content_top = bounds("workbench-sidebar")?.top();
                     ensure!((bounds("thread-header")?.top() - content_top).abs() <= px(1.),
                         "a row above the chat header takes up workbench space");
+                    bounds("chat-input")?;
                     if open {
                         let pane = bounds("workbench-right-pane")?;
-                        let close = bounds("close-thread-details")?;
+                        let close = bounds("close-pane")?;
                         ensure!((pane.top() - content_top).abs() <= px(1.),
-                            "a row above the thread information pane takes up workbench space");
+                            "a row above the tool pane takes up workbench space");
                         ensure!(close.top() >= pane.top() && close.bottom() <= pane.bottom()
                             && close.left() >= pane.left() && close.right() <= pane.right(),
-                            "the close button lies outside the thread information pane");
-                        let tests = bounds("thread-tests")?;
-                        ensure!(tests.right() <= close.left()
-                            && (tests.center().y - close.center().y).abs() <= px(1.),
-                            "the close button is not beside the Tests button");
+                            "the close button lies outside the tool pane");
                     } else {
                         ensure!(window.shot_element_bounds("workbench-right-pane").is_none()
-                            && window.shot_element_bounds("close-thread-details").is_none(),
-                            "the thread information pane or its close button is still visible");
+                            && window.shot_element_bounds("close-pane").is_none(),
+                            "the tool pane or its close button is still visible");
                     }
                     Ok(())
                 })??;
@@ -4295,7 +4296,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_info_toggle_shows_blockers_and_opens_the_goal_question() {
+    fn thread_plan_button_shows_blockers_and_opens_the_goal_question() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
@@ -4337,7 +4338,7 @@ mod tests {
                         }, cx);
                     })?;
                     runner.step(Step::WaitElement { id: "thread-goal-marker-planner-fixture".into() }, cx).await?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-info-blocker-dot").is_none())?);
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-blocker-dot").is_none())?);
                     runner.update(cx, |view, _, cx| {
                         let (mut plan, _) = view.thread_info.plans["planner-fixture"].clone();
                         plan.status = fuzukue_proto::PlanStatus::WaitingForUser;
@@ -4347,8 +4348,8 @@ mod tests {
                         });
                         view.on_event(ServerEvent::PlanChanged { session: "planner-fixture".into(), plan, progress: None, parallel_limits: Default::default() }, cx);
                     })?;
-                    runner.step(Step::WaitElement { id: "thread-info-blocker-dot".into() }, cx).await?;
-                    runner.step(Step::Click { id: Some("thread-info-toggle".into()), x: None, y: None }, cx).await?;
+                    runner.step(Step::WaitElement { id: "thread-plan-blocker-dot".into() }, cx).await?;
+                    runner.step(Step::Click { id: Some("thread-plan-button".into()), x: None, y: None }, cx).await?;
                     runner.step(Step::WaitElement { id: "thread-goal-question".into() }, cx).await?;
                     runner.step(Step::Click { id: Some("thread-replan".into()), x: None, y: None }, cx).await?;
                     assert!(messages.try_iter().any(|message| matches!(message,
@@ -4371,7 +4372,7 @@ mod tests {
                         view.on_event(ServerEvent::PlanChanged { session: "planner-fixture".into(), plan, progress: None, parallel_limits: Default::default() }, cx);
                     })?;
                     runner.frame(cx)?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-info-blocker-dot").is_none())?);
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-blocker-dot").is_none())?);
                     Ok(())
                 }.await;
                 result.send(outcome).unwrap();
@@ -4433,8 +4434,7 @@ mod tests {
                             commits: vec![],
                         }}, cx);
                     })?;
-                    runner.step(Step::Click { id: Some("thread-info-toggle".into()), x: None, y: None }, cx).await?;
-                    runner.step(Step::Click { id: Some("git-toggle".into()), x: None, y: None }, cx).await?;
+                     runner.click_menu(cx, "menu-view", "more-workspace-git")?;
                     assert!(matches!(receive_git()?.1, GitRequest::Status));
                     runner.step(Step::Click { id: Some("git-file-0".into()), x: None, y: None }, cx).await?;
                     let (id, request) = receive_git()?;
@@ -6032,6 +6032,86 @@ mod tests {
     }
 
     #[test]
+    fn usage_meter_sends_compaction_and_updates_while_open() {
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            let (out, messages) = std::sync::mpsc::channel();
+            cx.spawn(async move |cx| {
+                let mut runner = Runner {
+                    handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+                };
+                let outcome: Result<()> = async {
+                    runner.step(Step::SeedComposerContext, cx).await?;
+                    let session = runner.update(cx, |view, _, _| {
+                        view.out = out.into();
+                        view.active.clone()
+                    })?;
+                    let click = |cx: &mut AsyncApp, id: &str| {
+                        runner.frame(cx)?;
+                        runner.click(cx, ClickTarget::Element { id: id.into() })
+                    };
+                    let visible = |cx: &mut AsyncApp, id: &str| {
+                        runner.frame(cx)?;
+                        runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some())
+                    };
+
+                    click(cx, "composer-context-ring")?;
+                    assert!(visible(cx, "context-plan-quota")?);
+                    assert!(visible(cx, "context-compact-reason")?);
+                    click(cx, "context-compact")?;
+                    assert!(messages.try_recv().is_err());
+
+                    runner.update(cx, |view, _, cx| {
+                        view.on_event(ServerEvent::ChatSettingsChanged {
+                            session: session.clone(),
+                            settings: fuzukue_proto::ChatSettings {
+                                model: Some("gpt-6.2-sol".into()), ..Default::default()
+                            },
+                        }, cx);
+                        view.on_event(ServerEvent::CodexPartner {
+                            session: session.clone(), thread_id: Some("fixture-codex-id".into()),
+                        }, cx);
+                        view.on_event(ServerEvent::TurnActivity { session: session.clone(), running: true }, cx);
+                    })?;
+                    assert!(visible(cx, "context-compact-reason")?);
+                    click(cx, "context-compact")?;
+                    assert!(messages.try_recv().is_err());
+                    runner.update(cx, |view, _, cx| {
+                        view.on_event(ServerEvent::TurnActivity { session: session.clone(), running: false }, cx);
+                    })?;
+                    assert!(!visible(cx, "context-compact-reason")?);
+
+                    click(cx, "context-compact")?;
+                    assert!(matches!(messages.try_recv()?, ClientMsg::CompactSession { session: id } if id == session));
+                    assert!(visible(cx, "context-compact-status")?);
+                    click(cx, "context-compact")?;
+                    assert!(messages.try_recv().is_err());
+
+                    for state in ["queued", "running", "done", "failed"] {
+                        runner.update(cx, |view, _, cx| {
+                            view.on_event(ServerEvent::CompactStatus {
+                                session: session.clone(), state: state.into(), message: format!("Fixture: {state}"),
+                            }, cx);
+                            assert_eq!(view.thread_info.compaction[&session].0, state);
+                        })?;
+                        assert!(visible(cx, "context-compact-status")?);
+                        assert!(visible(cx, "composer-context-details")?);
+                    }
+                    click(cx, "context-compact")?;
+                    assert!(matches!(messages.try_recv()?, ClientMsg::CompactSession { session: id } if id == session));
+                    Ok(())
+                }.await;
+                let _ = result.send(outcome);
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+    }
+
+    #[test]
     fn named_click_and_unicode_key_steps_send_the_real_chat_prompt() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless()
@@ -6386,11 +6466,12 @@ mod tests {
                 let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
                 let outcome: Result<()> = async {
                     let steps: Scenario = serde_json::from_str(r#"{"steps":[
-                        {"action":"click","id":"thread-info-toggle"},
+                        {"action":"click","id":"menu-thread"},
+                        {"action":"click","id":"thread-tool-partner"},
                         {"action":"click","id":"thread-worker-picker"},
                         {"action":"key","key":"down"},
                         {"action":"key","key":"enter"},
-                        {"action":"click","id":"thread-info-toggle"}
+                        {"action":"click","id":"close-pane"}
                     ]}"#)?;
                     for step in steps.steps {
                         runner.step(step, cx).await?;

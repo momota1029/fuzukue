@@ -177,6 +177,7 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
             message,
         } => {
             let text = match state.as_str() {
+                "queued" => locale.text("command-queued").into(),
                 "running" => locale.text("server-compacting").into(),
                 "done" => locale.text("server-compacted").into(),
                 "failed" => diagnostic(locale, "server-compaction-error", message),

@@ -1,4 +1,4 @@
-//! History controls shared by cards, chat turns, and the information panel.
+//! History controls for cards, chat turns, and the workspace.
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
@@ -12,14 +12,11 @@ use fuzukue_proto::{
     ChangedTurns, ClientMsg, HistoryOutcome, HistoryRecord, HistoryRequest, HistoryScope, CHANGE_HISTORY_PROTOCOL,
 };
 
-use crate::{thread_info::disclosure, Workbench};
+use crate::Workbench;
 
 #[derive(Default)]
 pub(super) struct History {
     next: u64,
-    recent_open: bool,
-    recent_request: Option<u64>,
-    recent: Option<Result<Vec<HistoryRecord>, String>>,
     pub(super) panel: Option<Panel>,
     changed_turns: ChangedTurns,
 }
@@ -174,16 +171,7 @@ impl Workbench {
         }
     }
 
-    fn refresh_recent_history(&mut self) {
-        if self.protocol >= CHANGE_HISTORY_PROTOCOL && self.history.recent_open {
-            self.history.recent_request = self.send_history(HistoryRequest::List {
-                scope: HistoryScope::Global,
-            });
-        }
-    }
-
     pub(super) fn refresh_history(&mut self) {
-        self.refresh_recent_history();
         if let Some(scope) = self.history.panel.as_ref().map(|panel| panel.scope.clone()) {
             let request = self.send_history(HistoryRequest::List { scope });
             self.history.panel.as_mut().unwrap().list_request = request;
@@ -191,15 +179,6 @@ impl Workbench {
     }
 
     pub(super) fn history_result(&mut self, id: u64, outcome: HistoryOutcome) {
-        if self.history.recent_request == Some(id) {
-            self.history.recent_request = None;
-            self.history.recent = match outcome {
-                HistoryOutcome::Records { records } => Some(Ok(records)),
-                HistoryOutcome::Error { message } => Some(Err(message)),
-                _ => None,
-            };
-            return;
-        }
         let Some(panel) = &mut self.history.panel else {
             return;
         };
@@ -312,53 +291,6 @@ impl Workbench {
             },
             entity,
         )
-    }
-
-    pub(super) fn render_recent_history(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.protocol < CHANGE_HISTORY_PROTOCOL {
-            return None;
-        }
-        let mut section = v_flex().gap_1().items_start().child(
-            disclosure(
-                "recent-history-toggle",
-                tr!("history-recent").into(),
-                self.history.recent_open,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.history.recent_open = !this.history.recent_open;
-                this.refresh_recent_history();
-                cx.notify();
-            })),
-        );
-        if self.history.recent_open {
-            section = match &self.history.recent {
-                Some(Ok(records)) if !records.is_empty() => section
-                    .children(records.iter().take(5).enumerate().map(|(index, record)| {
-                        let value = record.clone();
-                        record_button(format!("recent-history-{index}"), record).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_history(HistoryScope::Global);
-                                this.open_history_record(value.clone());
-                                cx.notify();
-                            }),
-                        )
-                    }))
-                    .child(
-                        self.history_button(
-                            "recent-history-all",
-                            HistoryScope::Global,
-                            cx.entity().downgrade(),
-                        )
-                        .unwrap(),
-                    ),
-                Some(Ok(_)) => section.child(tr!("history-empty")),
-                Some(Err(message)) => {
-                    section.child(tr!("history-error", message = message.clone()))
-                }
-                None => section.child(tr!("history-loading")),
-            };
-        }
-        Some(section.into_any_element())
     }
 
     pub(super) fn render_history(&self, cx: &Context<Self>) -> Option<AnyElement> {

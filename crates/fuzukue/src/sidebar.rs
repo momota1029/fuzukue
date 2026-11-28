@@ -333,21 +333,6 @@ impl Workbench {
         }
     }
 
-    pub(super) fn show_thread_info_from_sidebar(&mut self, cx: &mut Context<Self>) {
-        let was_visible = !self.settings_open && self.details_view_visible();
-        self.settings_open = false;
-        self.close_sidebar_menu(cx);
-        if was_visible {
-            self.close_thread_info();
-        } else if !self.thread_info_visible() {
-            if let Err(error) = self.appearance.toggle_thread_info() {
-                self.notice = Some(tr!("sidebar-cannot-save-thread-details-visibility", error = error.to_string()).into());
-            }
-            self.request_thread_artifacts();
-        }
-        cx.notify();
-    }
-
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_sidebar_preferences();
         let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();

@@ -230,7 +230,6 @@ impl Workbench {
             .bg(theme.background)
             .text_color(theme.foreground);
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
-        let details_width = (f32::from(window.viewport_size().width) * 0.29).clamp(210., 340.);
         let (pane, default_width) = if self.settings_open {
             (
                 self.render_settings_pane(cx).into_any_element(),
@@ -272,9 +271,6 @@ impl Workbench {
                         },
                         cx,
                     );
-                }
-                RightPane::None if self.thread_info_visible() => {
-                    (self.render_thread_info(cx), details_width)
                 }
                 RightPane::None => {
                     self.cancel_hidden_pane_drag(None);
@@ -334,6 +330,8 @@ impl Workbench {
                     self.render_source_pane(cx).into_any_element(),
                     pane_width(0.45),
                 ),
+                RightPane::WorkspaceGit => (self.render_workspace_git_pane(cx), pane_width(0.45)),
+                RightPane::ThreadTool(tool) => (self.render_thread_tool(tool, cx), pane_width(0.45)),
                 RightPane::Tests => (
                     self.render_tests_pane(cx).into_any_element(),
                     pane_width(0.45),
@@ -343,48 +341,10 @@ impl Workbench {
 
         let pane = self.render_right_pane_notice(pane, cx);
 
-        let show_details =
-            self.right != RightPane::None && self.details_view_visible() && !self.settings_open;
         let layout = PaneLayout {
             kind: SplitKind::RightPane,
             available,
-            default_width: default_width + if show_details { details_width } else { 0. },
-        };
-        let pane = if show_details {
-            let width = self.split_width(layout);
-            let details = self.render_thread_info(cx);
-            // Keep both views usable when there is too little room for two columns.
-            if width >= PANE_MIN + 210. {
-                h_flex()
-                    .size_full()
-                    .child(h_flex().flex_1().h_full().min_w_0().child(pane))
-                    .child(
-                        div()
-                            .w(px(details_width.min(width - PANE_MIN)))
-                            .flex_none()
-                            .h_full()
-                            .border_l_1()
-                            .border_color(theme.sidebar_border)
-                            .child(details),
-                    )
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .size_full()
-                    .child(h_flex().flex_1().min_h_0().w_full().child(pane))
-                    .child(
-                        div()
-                            .h(gpui_kit::relative(0.4))
-                            .w_full()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(theme.sidebar_border)
-                            .child(details),
-                    )
-                    .into_any_element()
-            }
-        } else {
-            pane
+            default_width,
         };
         self.split_columns(row, chat, pane, layout, cx)
     }

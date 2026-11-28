@@ -311,6 +311,8 @@ done
     send(&app, &id, "/help").await?;
     wait_notice(&mut events, "command-help").await?;
     send(&app, &id, "/compact Keep files").await?;
+    wait_event(&mut events, |event| matches!(event, ServerEvent::CompactStatus { session, state, .. }
+        if session == &id && state == "queued")).await?;
     wait_notice(&mut events, "command-queued").await?;
     assert!(app.hub.compaction(&id).is_none());
     crate::replay_prompts(&app).await;
@@ -326,7 +328,11 @@ done
     assert!(app.hub.compaction(&id).is_some());
     send(&app, &id, "next question").await?;
     assert!(crate::has_held_prompt(&app, &id)?);
+    wait_event(&mut events, |event| matches!(event, ServerEvent::CompactStatus { session, state, .. }
+        if session == &id && state == "running")).await?;
     std::fs::write(project.path().join("release-compaction"), "")?;
+    wait_event(&mut events, |event| matches!(event, ServerEvent::CompactStatus { session, state, .. }
+        if session == &id && state == "done")).await?;
     assert_eq!(
         wait_notice(&mut events, "command-compacted-counts").await?,
         "文脈を圧縮しました（前 123 → 後 41 トークン）"
