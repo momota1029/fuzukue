@@ -2,6 +2,12 @@ use super::*;
 use crate::{delegate, Workspace};
 use fuzukue_proto::{Actor, AgentCaller, ClientMsg, DelegateSettings, PlanStep, SelfUpdateBlockerKind, ServerEvent};
 
+async fn wait_for_queue_reason(workspace: &Workspace, job: &str, reason: &str) -> Result<()> {
+    until(|| workspace.delegates.job_status(workspace, job, delegate::JobView::Full)
+        .is_ok_and(|status| status["wait"]["kind"] == reason))
+        .await.with_context(|| format!("waiting for assignment {job} to report {reason}"))
+}
+
 async fn until(test: impl Fn() -> bool) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(12), async {
         while !test() {
@@ -417,11 +423,12 @@ async fn update_holds_planner_assignment_already_waiting_for_a_worker_slot() -> 
     let task = "Planner assignment waiting for a slot";
     let session = planner_thread(&workspace, task)?;
     let job = assign(&workspace, &session, task, AgentCaller::Planner).await?;
+    wait_for_queue_reason(&workspace, &job, "slots_held").await?;
     update.status.send_modify(|status| status.active = true);
     update.step(Step::Build, State::Running);
     drop(slots);
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for_queue_reason(&workspace, &job, "draining").await?;
     assert_eq!(prompt_count(&workspace, task), 0);
     assert!(workspace.drain.delegation_queued(&workspace.state_dir, &job)?);
     let wait = begin(&update)?;
@@ -833,6 +840,7 @@ async fn queued_delegation_resumes_once_after_cancel() -> Result<()> {
         None,
     )
     .await?;
+    wait_for_queue_reason(&workspace, &id, "slots_held").await?;
     let wait = begin(&update)?;
     assert!(delegate::start(
         &workspace,
@@ -847,7 +855,7 @@ async fn queued_delegation_resumes_once_after_cancel() -> Result<()> {
     .await
     .is_err());
     drop(slots);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for_queue_reason(&workspace, &id, "draining").await?;
     assert_eq!(prompt_count(&workspace, "manual task marker"), 0);
     assert!(workspace
         .drain
@@ -1626,11 +1634,11 @@ impl RetryFixture {
 
     /// Fails the first attempt while no worker slot is free for its retry.
     async fn hold_retry(&self) -> Result<delegate::admission::Hold> {
-        let workspace = self.workspace.clone();
-        let slots = tokio::spawn(async move { delegate::hold_all_slots(&workspace).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Polling installs the hold before the running attempt releases its slot.
+        let mut slots = std::pin::pin!(delegate::hold_all_slots(&self.workspace));
+        assert!(futures_util::poll!(&mut slots).is_pending());
         self.fail_attempt()?;
-        let slots = tokio::time::timeout(Duration::from_secs(12), slots).await??;
+        let slots = tokio::time::timeout(Duration::from_secs(12), slots).await?;
         until(|| self.status().is_ok_and(|status| status["state"] == "waiting")).await?;
         Ok(slots)
     }
@@ -1680,8 +1688,7 @@ async fn paused_goal_keeps_a_retry_waiting_until_it_resumes() -> Result<()> {
     let fixture = RetryFixture::start().await?;
     crate::planner::pause_goal(&fixture.workspace, &fixture.session)?;
     fixture.fail_attempt()?;
-    until(|| fixture.status().is_ok_and(|status| status["state"] == "waiting")).await?;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait_for_queue_reason(&fixture.workspace, &fixture.job, "goal_paused").await?;
     assert_eq!(prompt_count(&fixture.workspace, "fixture evidence"), 0);
     assert_eq!(fixture.status()?["wait"]["kind"], "goal_paused");
     assert_eq!(fixture.status()?["quiet"], false);

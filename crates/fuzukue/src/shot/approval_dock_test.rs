@@ -15,7 +15,7 @@ fn press(runner: &Runner, cx: &mut AsyncApp, key: &str) -> Result<()> {
 #[test]
 fn approval_dock_keeps_composer_focus_and_supports_keyboard_and_bulk_review() {
     let (finished, result) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

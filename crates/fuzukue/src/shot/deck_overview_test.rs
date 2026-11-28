@@ -35,7 +35,7 @@ fn deck_overview_opens_attached_cards_and_reports_issue_refresh() {
     }))
     .unwrap();
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 1440., 900.).unwrap();

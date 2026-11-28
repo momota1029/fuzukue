@@ -156,7 +156,7 @@ mod tests {
 
         const SELECTED: &str = "漢字ABC$x^2$かな123終";
         const SOURCE: &str = "漢字ABC$x^2$かな123終\n\n続き";
-        gpui_kit::platform::headless().run(|cx: &mut App| {
+        crate::test_app::headless().run(|cx: &mut App| {
             gpui_kit::init(cx);
             let state = cx.new(|cx| TextViewState::markdown(SOURCE, cx));
             let window = cx

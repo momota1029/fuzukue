@@ -23,7 +23,7 @@ fn question(id: &str) -> Result<ServerEvent> {
 #[test]
 fn question_card_wraps_preserves_drafts_and_supports_keyboard_submission() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

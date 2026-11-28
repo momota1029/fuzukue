@@ -4,7 +4,7 @@ use fuzukue_proto::{ClientMsg, IssueThreadAction as Action, ThreadView, ISSUE_IN
 #[test]
 fn intake_thread_menu_sends_designation_move_and_removal_and_shows_badge() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

@@ -5,7 +5,7 @@ use gpui_kit::{AppContext, Bounds, WindowBounds, WindowOptions};
 fn card_tex_preview_conflict_and_build_result() {
     const DRAFT: &str = "% user's draft\r\n\\begin{align}x &= 2\\end{align}\r\n";
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

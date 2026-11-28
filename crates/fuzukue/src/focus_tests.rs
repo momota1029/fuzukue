@@ -17,7 +17,7 @@ fn with_workbench(test: impl FnOnce(&Entity<Workbench>, &mut Window, &mut App) +
 fn run_workbench(
     test: impl FnOnce(&Entity<Workbench>, gpui_kit::AnyWindowHandle, &mut App) + 'static,
 ) {
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (window, view) = gpui_kit::open_window(

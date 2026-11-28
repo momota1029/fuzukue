@@ -63,7 +63,7 @@ fn click(window: &mut Window, cx: &mut App, id: &str) {
 
 #[test]
 fn the_count_opens_a_list_that_marks_and_reopens_and_returns_focus() {
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         crate::math::init(cx);
         let (window, view) = gpui_kit::open_window(

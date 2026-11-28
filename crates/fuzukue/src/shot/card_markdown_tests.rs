@@ -18,7 +18,7 @@ fn lazy_card_body_renders_markdown_in_the_reader_and_detail() {
     }))
     .unwrap();
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -195,7 +195,7 @@ fn run_card_reader_test(
     test: impl AsyncFnOnce(&mut Runner, &mut AsyncApp) -> Result<()> + 'static,
 ) {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

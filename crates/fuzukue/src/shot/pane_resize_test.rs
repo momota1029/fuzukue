@@ -50,7 +50,7 @@ fn double_click(runner: &Runner, cx: &mut AsyncApp, position: gpui_kit::Point<gp
 #[test]
 fn thread_info_close_stays_inside_pane_without_shifting_chat_header() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -97,7 +97,7 @@ fn thread_info_close_stays_inside_pane_without_shifting_chat_header() {
 #[test]
 fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -279,7 +279,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
 #[test]
 fn pane_resize_drags_keeps_chat_anchor_resets_and_restores_in_new_windows() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

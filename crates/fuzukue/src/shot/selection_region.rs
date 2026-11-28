@@ -166,7 +166,7 @@ fn drag_stays_in_the_pane_where_selection_started() {
     ))
     .unwrap();
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

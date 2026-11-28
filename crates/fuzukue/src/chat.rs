@@ -5717,7 +5717,7 @@ mod composer_draft_tests {
     fn composer_notices_replace_one_line_in_the_owning_thread() {
         use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, size};
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (window, view) = gpui_kit::open_window(WindowOptions {
@@ -5785,7 +5785,7 @@ mod composer_draft_tests {
     fn tool_disclosure_requests_full_output_and_drops_it_on_close() {
         use gpui_kit::AppContext as _;
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (_, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
@@ -5838,7 +5838,7 @@ mod composer_draft_tests {
         use crate::conn::ConnEvent;
         use gpui_kit::AppContext as _;
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
@@ -5900,7 +5900,7 @@ mod composer_draft_tests {
     fn transcript_fade_meets_the_viewport_below_the_status_text_inset() {
         use gpui_kit::{size, AppContext as _, Bounds, WindowBounds, WindowOptions};
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(900.)));
@@ -6157,7 +6157,7 @@ mod one_voice_tests {
             }
         }
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
                 cx, |_, cx| cx.new(|cx| Fixture {
@@ -6238,7 +6238,7 @@ mod one_voice_tests {
             }
         }
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             for label in [
                 tr!("chat-tool-calls", calls = 2),
@@ -6326,7 +6326,7 @@ mod one_voice_tests {
     fn planner_note_disclosure_keeps_the_goal_pane_visible() {
         use gpui_kit::{point, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (window, view) = gpui_kit::open_window(WindowOptions {
@@ -6448,7 +6448,7 @@ mod one_voice_tests {
         use gpui_kit::{point, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
         use fuzukue_proto::LocalizedMessage;
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (window, view) = gpui_kit::open_window(WindowOptions {

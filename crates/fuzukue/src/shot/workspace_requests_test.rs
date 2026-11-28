@@ -10,7 +10,7 @@ use crate::{conn::ConnEvent, ConnectionStatus};
 #[test]
 fn workspace_requests_headless_review_queue_and_reply() {
     let (finished, result) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 1100., 900.).unwrap();
@@ -110,7 +110,7 @@ fn workspace_requests_headless_review_queue_and_reply() {
 #[test]
 fn workspace_requests_headless_recovers_draft_in_inbox_after_workspace_switch_and_reconnect() {
     let (finished, result) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 1100., 900.).unwrap();

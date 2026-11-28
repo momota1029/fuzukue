@@ -371,6 +371,9 @@ mod tests {
         let lock = File::create(root.path().join("lock"))?;
         lock.lock()?;
         assert!(waiting(&ready));
+        // Other tests can fork while this descriptor is open. Unlock the shared
+        // file description explicitly so a transient child cannot retain it.
+        lock.unlock()?;
         drop(lock);
         assert!(!waiting(&ready));
         Ok(())

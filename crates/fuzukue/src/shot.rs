@@ -1817,7 +1817,7 @@ mod tests {
         use gpui_kit::FontWeight;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1440., 1200.).unwrap();
@@ -1857,7 +1857,7 @@ mod tests {
     #[test]
     fn thread_switch_paints_the_tail_first_and_keeps_anchors() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1200., 760.).unwrap();
@@ -1987,7 +1987,7 @@ mod tests {
         use fuzukue_proto::{Actor, Envelope, PROTOCOL_VERSION};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1200., 760.).unwrap();
@@ -2063,7 +2063,7 @@ mod tests {
     #[test]
     fn transcript_parse_work_depends_on_the_viewport_not_history_length() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1200., 760.).unwrap();
@@ -2110,7 +2110,7 @@ mod tests {
         use gpui_kit::component::ActiveTheme as _;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1360., 860.).unwrap();
@@ -2181,7 +2181,7 @@ mod tests {
         use gpui_kit::component::ActiveTheme as _;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1440., 960.).unwrap();
@@ -2297,7 +2297,7 @@ mod tests {
         use crate::ConnectionStatus;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (first, launcher) = open_workbench(cx).unwrap();
@@ -2413,7 +2413,7 @@ mod tests {
         use gpui_kit::component::Theme;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2480,7 +2480,7 @@ mod tests {
     #[test]
     fn exploration_expands_groups_and_opens_records() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2555,7 +2555,7 @@ mod tests {
     #[test]
     fn research_issues_open_beside_chat_with_body_history_and_actions() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2611,7 +2611,7 @@ mod tests {
     fn worker_approval_picker_uses_the_saved_workspace_snapshot() {
         use fuzukue_proto::WorkerApprovalPolicy::{Advisor, Ask};
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2664,7 +2664,7 @@ mod tests {
     #[test]
     fn approval_decisions_fold_and_pending_buttons_stay_full_size() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2782,7 +2782,7 @@ mod tests {
     #[test]
     fn non_running_reviews_can_be_dismissed_and_empty_results_expire() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -2850,7 +2850,7 @@ mod tests {
         use fuzukue_proto::{SelfUpdateCanaryAction, SELF_UPDATE_CANARY_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1280., 1250.).unwrap();
@@ -2904,7 +2904,7 @@ mod tests {
         use fuzukue_proto::{SelfUpdateWaitAction, SELF_UPDATE_WAIT_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 1100., 1250.).unwrap();
@@ -2969,7 +2969,7 @@ mod tests {
     #[test]
     fn distribution_settings_show_host_options_and_update_notice() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3012,7 +3012,7 @@ mod tests {
     #[test]
     fn title_search_labels_deck_kinds_and_dismisses_on_outside_click() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3064,7 +3064,7 @@ mod tests {
     #[test]
     fn hamburger_view_menu_opens_the_library_and_supports_keyboard_navigation() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3175,7 +3175,7 @@ mod tests {
         use fuzukue_proto::{Envelope, LibraryHit, LibraryKind, LibraryLocation, TabView, LIBRARY_DECKS_PROTOCOL, LIBRARY_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3278,7 +3278,7 @@ mod tests {
         use fuzukue_proto::{Envelope, ExtensionInfo, ExtensionNode, ExtensionPermissions, EXTENSIONS_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             cx.set_reduce_motion(true);
@@ -3357,7 +3357,7 @@ mod tests {
         use fuzukue_proto::{DeckRoute, Envelope, LibraryHit, LibraryLocation, SourceSaveOutcome, MEMOS_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3460,7 +3460,7 @@ mod tests {
     #[test]
     fn chat_message_can_be_saved_as_a_memo_with_its_origin() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3509,7 +3509,7 @@ mod tests {
         };
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3615,7 +3615,7 @@ mod tests {
         struct Fixture { entries: Vec<LedgerEntry> }
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3689,7 +3689,7 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3854,7 +3854,7 @@ mod tests {
     #[test]
     fn source_pane_loads_with_tabs_outline_and_a_full_height_editor() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3929,7 +3929,7 @@ mod tests {
         use serde_json::json;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -3994,7 +3994,7 @@ mod tests {
         use fuzukue_proto::{GitHubActivity, GitHubActivityKind, GitHubAuthor, GitHubLink, IssueThreadAction, ThreadGitHub, ThreadView};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -4068,7 +4068,7 @@ mod tests {
         use fuzukue_proto::{TestFailure, TestRun, TestState, TestSuite};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -4166,7 +4166,7 @@ mod tests {
     #[test]
     fn thread_info_toggle_shows_blockers_and_opens_the_goal_question() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -4257,7 +4257,7 @@ mod tests {
         const MESSAGE: &str = "フィクスチャの変更を記録";
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -4338,7 +4338,7 @@ mod tests {
         const INLINE: &str = r"S^n(1) \subset \mathbb{R}^{n+1}";
         const DISPLAY: &str = r"\alpha_{S^n(1)}(r) \le \sqrt{\pi/8}\, e^{-(n-1) r^2 / 2}.";
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -4557,7 +4557,7 @@ mod tests {
     #[test]
     fn composer_keys_and_drafts_follow_workspace_and_thread_changes() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -4658,7 +4658,7 @@ mod tests {
         const SESSION: &str = "clicked-message-keys";
         const BUBBLE: &str = "chat-message-bubble-95";
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -4766,7 +4766,7 @@ mod tests {
         use fuzukue_proto::Actor;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5032,7 +5032,7 @@ mod tests {
         use gpui_kit::{ClipboardItem, ShotClipboard};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5119,7 +5119,7 @@ mod tests {
         const PILL: &str = "chat-quote-reply";
         const QUOTE: &str = "> First paragraph\n> \n> list one\n> list two\n> \n> ~~~\n> let n = 1;\n> ~~~\n> \n> Last message";
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5261,7 +5261,7 @@ mod tests {
     #[test]
     fn image_upload_stays_in_the_composer_until_sent() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5345,7 +5345,7 @@ mod tests {
     fn folder_drop_preview_requires_confirmation_and_can_cancel() {
         use fuzukue_proto::FolderAttachmentRequest as Request;
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -5412,7 +5412,7 @@ mod tests {
     fn goal_tooltip_wraps_and_clears_the_composer() {
         let scenario: Scenario = serde_json::from_str(include_str!("../../../tests/shots/tooltip.json")).unwrap();
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench_at_size(cx, 600., 470.).unwrap();
@@ -5455,7 +5455,7 @@ mod tests {
     #[test]
     fn composer_status_fits_and_aligns_with_stop() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5522,7 +5522,7 @@ mod tests {
     #[test]
     fn composer_sends_typed_escalation_and_ordinary_prompts() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5573,7 +5573,7 @@ mod tests {
         use fuzukue_proto::Actor;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5901,7 +5901,7 @@ mod tests {
     #[test]
     fn named_click_and_unicode_key_steps_send_the_real_chat_prompt() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -5973,7 +5973,7 @@ mod tests {
         use fuzukue_proto::{Actor, AgentCaller, AgentInfo, AgentInvocation, AgentOutcome, AgentSelection};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -6058,7 +6058,7 @@ mod tests {
     #[test]
     fn close_controls_and_escape_close_the_top_view_and_guard_deletion() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -6131,7 +6131,7 @@ mod tests {
         use fuzukue_proto::Actor;
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -6222,7 +6222,7 @@ mod tests {
     fn role_controls_choose_worker_and_route_the_real_composer() {
         use fuzukue_proto::{Actor, ChatSettings, DelegateSettings, CLAUDE_OPUS, PROTOCOL_VERSION};
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             cx.set_global(gpui_kit::ShotClipboard::default());
@@ -6844,7 +6844,7 @@ mod tests {
         use gpui_kit::{ScrollDelta, ScrollEvent};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -6974,7 +6974,7 @@ mod tests {
     #[test]
     fn sidebar_reorders_threads_with_drag_and_keys_and_archives_on_drop() {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -7142,7 +7142,7 @@ mod tests {
         }
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -7232,7 +7232,7 @@ mod tests {
         }
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();
@@ -7294,7 +7294,7 @@ mod tests {
         use fuzukue_proto::{CardEditPart, CardSaveOutcome, DocItem, DocSection};
 
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -7384,7 +7384,7 @@ mod tests {
     fn change_history_buttons_open_card_and_turn_diffs_and_resolve_conflicts() {
         use fuzukue_proto::{DocItem, DocSection, HistoryOutcome, HistoryRecord, HistoryRequest, HistoryScope};
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             math::init(cx);
             let (handle, view) = open_workbench(cx).unwrap();

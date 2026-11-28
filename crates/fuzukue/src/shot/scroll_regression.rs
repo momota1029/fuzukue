@@ -1001,7 +1001,7 @@ mod tests {
         setup: impl FnOnce(&mut Workbench, &mut Context<Workbench>) + 'static,
     ) {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless()
+        crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
@@ -1028,7 +1028,7 @@ mod tests {
 
     fn run_fixture(check: impl FnOnce(Runner, &mut AsyncApp) -> Result<()> + 'static) {
         let (result, completed) = std::sync::mpsc::channel();
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             math::init(cx);

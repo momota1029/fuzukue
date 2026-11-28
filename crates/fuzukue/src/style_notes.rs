@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn editor_style_notes_follow_buffer_edits_and_move_the_caret() {
-        gpui_kit::platform::headless().run(|cx| {
+        crate::test_app::headless().run(|cx| {
             gpui_kit::init(cx);
             let window = cx
                 .open_window(

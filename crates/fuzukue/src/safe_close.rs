@@ -874,7 +874,7 @@ mod tests {
     fn safe_close_packaged_server_reviews_work_and_binds_shutdown_to_the_verified_socket() {
         use gpui_kit::AppContext as _;
 
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             crate::math::init(cx);
             let (window, view) = gpui_kit::open_window(

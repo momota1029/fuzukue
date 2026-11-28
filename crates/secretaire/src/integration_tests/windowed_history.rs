@@ -438,7 +438,9 @@ async fn selection_scoped_startup_and_reconnect() -> Result<()> {
         }
     };
     let scope = |request| ClientMsg::InWorkspace { id: app.id.clone(), request: Box::new(request) };
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
+    // This is a deadlock watchdog, not a latency assertion. Three legacy
+    // subscriptions serialize large histories and contend with the full suite.
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
         // Same workspace and server, using the pre-R-17 desktop subscription as the baseline.
         for sample in 1..=3 {
             let (mut legacy, _, bytes, frames, rows, sessions, elapsed) =

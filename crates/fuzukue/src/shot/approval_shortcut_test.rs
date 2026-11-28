@@ -41,7 +41,7 @@ async fn settle(runner: &Runner, cx: &mut AsyncApp) -> Result<()> {
 #[test]
 fn approval_shortcut_allows_only_a_visible_settled_first_card() {
     let (finished, result) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

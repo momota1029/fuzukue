@@ -4,7 +4,7 @@ use fuzukue_proto::{GitHubReportAction, GitHubReportUpdate};
 #[test]
 fn github_report_preview_sends_the_edited_fields_only_after_a_click() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -80,7 +80,7 @@ fn github_report_preview_sends_the_edited_fields_only_after_a_click() {
 #[test]
 fn screenshot_button_opens_the_report_and_shows_unavailable_states() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -247,7 +247,7 @@ fn screenshot_button_opens_the_report_and_shows_unavailable_states() {
 #[test]
 fn title_bar_controls_fit_narrow_windows() {
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -321,7 +321,7 @@ fn github_title_menu_and_chat_card_share_device_actions_and_account_state() {
     const URL: &str = "https://github.com/login/device";
 
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

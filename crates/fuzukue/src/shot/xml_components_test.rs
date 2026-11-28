@@ -23,7 +23,7 @@ fn xml_components_render_only_after_the_stream_closes_the_fence() {
         text: text.into(),
     };
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -188,7 +188,7 @@ fn ui_kit_lays_out_nested_components_and_toggles_details() {
         });
     };
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -314,7 +314,7 @@ fn flowchart_streams_and_lays_out_branches_at_narrow_width() {
     let scenario: Scenario =
         serde_json::from_str(include_str!("../../../../tests/shots/reply-flowchart.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 680., 790.).unwrap();
@@ -354,12 +354,11 @@ fn flowchart_streams_and_lays_out_branches_at_narrow_width() {
 
 #[test]
 fn reply_interactions_update_one_editable_draft_and_send_once() {
-    let _locale = crate::i18n::pin_test_locale(fuzukue_i18n::Locale::supported("en").unwrap());
     const PREFIX: char = '\u{524d}';
     let scenario: Scenario =
         serde_json::from_str(include_str!("../../../../tests/shots/reply-interactions.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 680., 930.).unwrap();
@@ -431,9 +430,8 @@ fn reply_interactions_update_one_editable_draft_and_send_once() {
 
 #[test]
 fn reply_interactions_change_panel_display_only_until_explicit_insert() {
-    let _locale = crate::i18n::pin_test_locale(fuzukue_i18n::Locale::supported("en").unwrap());
     let (result, completed) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         math::init(cx);
         let (handle, view) = open_workbench_at_size(cx, 680., 790.).unwrap();

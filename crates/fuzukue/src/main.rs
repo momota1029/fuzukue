@@ -7,6 +7,9 @@
 #[macro_use]
 mod i18n;
 
+#[cfg(test)]
+mod test_app;
+
 mod agent_management;
 mod agent_models;
 mod appearance;

@@ -1818,7 +1818,7 @@ mod accent_tests {
 
     #[test]
     fn style_note_mark_is_muted_and_has_contrast_in_both_themes() {
-        gpui_kit::platform::headless().run(|cx| {
+        crate::test_app::headless().run(|cx| {
             gpui_kit::init(cx);
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
@@ -1983,7 +1983,7 @@ mod accent_tests {
 
     #[test]
     fn every_theme_and_accent_keeps_text_controls_and_highlights_readable() {
-        gpui_kit::platform::headless().run(|cx| {
+        crate::test_app::headless().run(|cx| {
             gpui_kit::init(cx);
             check_resolved_contrast(cx);
             cx.spawn(async move |cx| { let _ = cx.update(|cx| cx.quit()); }).detach();

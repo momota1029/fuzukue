@@ -1,35 +1,26 @@
-use std::sync::RwLock;
-
 use fuzukue_i18n::Locale;
 
-static CURRENT: RwLock<Locale> = RwLock::new(Locale::JAPANESE);
+#[cfg(not(test))]
+static CURRENT: std::sync::RwLock<Locale> = std::sync::RwLock::new(Locale::JAPANESE);
 
 #[cfg(test)]
 thread_local! {
-    static TEST_LOCALE: std::cell::Cell<Option<Locale>> = const { std::cell::Cell::new(None) };
+    static CURRENT: std::cell::Cell<Locale> = const { std::cell::Cell::new(Locale::JAPANESE) };
 }
 
-#[cfg(test)]
-pub(crate) struct TestLocaleGuard(Option<Locale>);
-
-#[cfg(test)]
-pub(crate) fn pin_test_locale(locale: Locale) -> TestLocaleGuard {
-    TestLocaleGuard(TEST_LOCALE.with(|current| current.replace(Some(locale))))
-}
-
-#[cfg(test)]
-impl Drop for TestLocaleGuard {
-    fn drop(&mut self) {
-        TEST_LOCALE.with(|current| current.set(self.0));
-    }
-}
-
+#[cfg(not(test))]
 pub(crate) fn current() -> Locale {
-    #[cfg(test)]
-    if let Some(locale) = TEST_LOCALE.with(|current| current.get()) {
-        return locale;
-    }
     *CURRENT.read().unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn current() -> Locale {
+    CURRENT.get()
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_locale(locale: Locale) {
+    CURRENT.set(locale);
 }
 
 pub(crate) fn apply(preference: &str) {
@@ -39,7 +30,12 @@ pub(crate) fn apply(preference: &str) {
         Locale::supported(preference)
     }
     .unwrap_or(Locale::JAPANESE);
-    *CURRENT.write().unwrap() = locale;
+    #[cfg(not(test))]
+    {
+        *CURRENT.write().unwrap() = locale;
+    }
+    #[cfg(test)]
+    set_test_locale(locale);
     gpui_kit::component::set_locale(locale.tag());
 }
 

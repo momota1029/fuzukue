@@ -1200,7 +1200,7 @@ mod tests {
 
     #[test]
     fn automatic_approvals_join_live_tools_and_the_tools_loaded_on_an_older_page() {
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             crate::math::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
@@ -1273,7 +1273,7 @@ mod tests {
 
     #[test]
     fn collapsed_rows_merge_across_hidden_turns_until_something_visible() {
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             crate::math::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn home_end_prefetch_and_job_details_preserve_the_transcript() {
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             crate::math::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
@@ -1497,7 +1497,7 @@ mod tests {
 
     #[test]
     fn selected_tail_cache_and_epoch_reset() {
-        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);
             crate::math::init(cx);
             let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),

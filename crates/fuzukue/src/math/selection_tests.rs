@@ -58,7 +58,7 @@ fn partial_math_selections_round_trip() {
     const DISPLAY: &str = "z_1 + z_2";
     let source =
         format!("Before \\$5 ${FIRST}$ and ${SECOND}$ after.\n\n> $$\n> {DISPLAY}\n> $$\n\nEnd.");
-    gpui_kit::platform::headless().run(move |cx: &mut App| {
+    crate::test_app::headless().run(move |cx: &mut App| {
         gpui_kit::init(cx);
         let state = cx.new(|cx| TextViewState::markdown(&source, cx));
         let window = cx

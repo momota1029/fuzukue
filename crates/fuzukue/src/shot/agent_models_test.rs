@@ -5,7 +5,7 @@ use fuzukue_proto::{AgentInfo, AgentSelection, ChatSettings, DelegateSettings};
 #[test]
 fn fresh_model_setup_can_be_dismissed_and_reopened_from_the_roles_list() {
     let (report, result) = std::sync::mpsc::channel();
-    gpui_kit::platform::headless()
+    crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

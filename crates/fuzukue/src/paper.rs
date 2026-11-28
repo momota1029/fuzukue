@@ -1891,7 +1891,7 @@ mod paper_tests {
 
     #[test]
     fn paper_list_preserves_the_jump_when_an_offscreen_row_grows() {
-        gpui_kit::platform::headless().run(|cx| {
+        crate::test_app::headless().run(|cx| {
             let state = paper_list();
             state.reset(12);
             let anchor = ListOffset {

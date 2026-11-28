@@ -93,6 +93,22 @@ done
     }
 }
 
+async fn dispatch_and_wait_for_turn(app: &Arc<Workspace>, sessions: &[&str]) -> Result<()> {
+    let (_, mut events) = app.hub.subscribe(u64::MAX);
+    dispatch(app).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await?.event,
+                ServerEvent::TurnEnded { session, actor: Actor::Claude } if sessions.contains(&session.as_str()))
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    }).await.with_context(|| format!("waiting for GitHub turn on {sessions:?}"))??;
+    assert!(!app.hub.has_running_turns());
+    Ok(())
+}
+
 fn comment_json(id: u64, body: &str) -> Value {
     json!({"id":id,"body":body,"user":{"login":"reader"},
         "created_at":Utc::now().to_rfc3339(),"html_url":format!("https://github.com/example-owner/lab/issues/12#issuecomment-{id}")})
@@ -263,13 +279,8 @@ async fn intake_routes_new_issues_into_threads_by_author_without_replaying() -> 
     assert!(load(&cursor_path(&app, &owner_link))?.unwrap().last_turns.is_empty());
     app.hub.set_compaction(&owner_session, None);
 
-    dispatch(&app).await?;
+    dispatch_and_wait_for_turn(&app, &[&owner_session]).await?;
     let path = fixture.dir.path().join("project/partner.jsonl");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !path.exists() || app.hub.has_running_turns() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }).await?;
     let turn = std::fs::read_to_string(&path)?;
     assert_eq!(turn.lines().count(), 1);
     assert!(turn.contains("Please check this behavior."));
@@ -657,14 +668,8 @@ async fn respond_queues_one_turn_and_supplies_the_selected_activity_and_report_c
     app.usage.update_claude(&json!({"unifiedWindows": {
         "five_hour":{"status":"allowed","resetsAt":Utc::now().timestamp()+60}
     }}));
-    dispatch(&app).await?;
+    dispatch_and_wait_for_turn(&app, &[&session]).await?;
     let path = fixture.dir.path().join("project/partner.jsonl");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !path.exists() || app.hub.has_running_turns() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
     dispatch(&app).await?;
     assert!(app
         .hub
@@ -764,18 +769,8 @@ async fn asks_for_confirmation_and_caps_turns_per_item_across_threads() -> Resul
     app.usage.update_claude(&json!({"unifiedWindows": {
         "five_hour":{"status":"allowed","resetsAt":Utc::now().timestamp()+60}
     }}));
-    dispatch(&app).await?;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if fixture.dir.path().join("project/partner.jsonl").exists()
-                && !app.hub.has_running_turns()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    // Either linked thread can get the single turn allowed for this issue.
+    dispatch_and_wait_for_turn(&app, &[&session, &other]).await?;
     let text = std::fs::read_to_string(fixture.dir.path().join("project/partner.jsonl"))?;
     assert_eq!(text.lines().count(), 1);
     assert!(text.contains("Please check this example"), "{text}");
@@ -844,7 +839,9 @@ async fn honours_endpoint_interval_and_retry_after() -> Result<()> {
 
     fixture.write(json!({"rate_limit":true}));
     let mut poll = Poll::default();
+    let before = Utc::now().timestamp();
     poll.tick(&app).await;
+    let after = Utc::now().timestamp();
     let Some(ServerEvent::GitHubItems {
         retry_at: Some(retry),
         ..
@@ -852,7 +849,8 @@ async fn honours_endpoint_interval_and_retry_after() -> Result<()> {
     else {
         panic!("missing throttled status");
     };
-    assert!(retry >= Utc::now().timestamp() + 238);
+    // The gate adds one second to cover truncation to whole seconds.
+    assert!((before + 241..=after + 241).contains(&retry));
     let log = fixture.log();
     poll.tick(&app).await;
     assert_eq!(fixture.log(), log);
@@ -1083,13 +1081,8 @@ async fn owner_activity_is_normal_after_expiry_or_when_the_kind_differs() -> Res
     assert!(pending.iter().any(|event| event.kind == Kind::Closed));
     assert_eq!(app.hub.read_threads(|store| store.github_state(&session)).unwrap().unread, 3);
 
-    dispatch(&app).await?;
+    dispatch_and_wait_for_turn(&app, &[&session]).await?;
     let path = fixture.dir.path().join("project/partner.jsonl");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !path.exists() || app.hub.has_running_turns() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }).await?;
     assert_eq!(load(&cursor_path(&app, &link))?.unwrap().last_turns.len(), 1);
     assert!(std::fs::read_to_string(path)?.contains("Owner comment"));
     Ok(())
