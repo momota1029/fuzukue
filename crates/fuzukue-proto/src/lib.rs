@@ -154,6 +154,19 @@ pub const PLAN_NOTE: &str = "thread-plan:";
 pub const RESEARCH_ISSUE_APPROVAL: &str = "research-issue";
 
 pub const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Limits for raster images referenced in tool results.
+pub const MAX_TOOL_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_TOOL_IMAGES_PER_RESULT: usize = 4;
+
+/// A content-addressed identifier scoped to the selected workspace.
+pub fn is_tool_image_ref(id: &str) -> bool {
+    id.split_once('.').is_some_and(|(hash, ext)| {
+        hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && matches!(ext, "png" | "jpg" | "gif" | "webp")
+    })
+}
 pub const ATTACHMENT_CHUNK_BYTES: usize = 512 * 1024;
 pub const MAX_ATTACHMENTS: usize = 8;
 pub const MAX_FOLDER_ATTACHMENT_BYTES: u64 = 256 * 1024 * 1024;
@@ -2771,7 +2784,14 @@ pub enum ServerEvent {
         unreadable: bool,
     },
     ToolCall { session: String, item: String, actor: Actor, name: String, input: serde_json::Value },
-    ToolResult { session: String, item: String, ok: bool, output: String },
+    ToolResult {
+        session: String,
+        item: String,
+        ok: bool,
+        output: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
+    },
     FolderGrants {
         session: String,
         grants: Vec<FolderGrant>,

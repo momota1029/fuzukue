@@ -970,6 +970,7 @@ mod tests {
         tool.result = Some(ToolResult {
             ok: false,
             output: String::new(),
+            images: Vec::new(),
         });
         let mut block = DelegateBlock {
             id: "delegate:test".into(),

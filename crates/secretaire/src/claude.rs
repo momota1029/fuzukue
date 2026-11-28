@@ -1573,6 +1573,7 @@ impl ClaudeSession {
             });
             self.hub.publish(ServerEvent::ToolResult {
                 session: self.id.clone(), item, ok: true, output: format!("{who} · {decision} · {reason}"),
+                images: Vec::new(),
             });
         }
         Ok(true)
@@ -2648,6 +2649,7 @@ impl StreamState {
             hub.publish(ServerEvent::ToolResult {
                 session: session.into(), item: item.into(), ok: false,
                 output: "Claude cancelled the tool request before returning a result.".into(),
+                images: Vec::new(),
             });
         } else {
             self.cancelled_tools.insert(item.into());
@@ -2660,6 +2662,7 @@ impl StreamState {
             hub.publish(ServerEvent::ToolResult {
                 session: session.into(), item, ok: false,
                 output: "Claude ended before returning a tool result.".into(),
+                images: Vec::new(),
             });
         }
     }
@@ -2759,19 +2762,25 @@ impl StreamState {
                             self.running_tools.remove(id);
                         }
                         let screenshot = self.screenshot_tools.remove(id);
-                        let output = match &block["content"] {
-                            Value::String(t) => t.clone(),
-                            // [{type: text, text}, ...] はテキストだけをつなぐ。
-                            Value::Array(parts) if screenshot || parts.iter().all(|p| p["type"] == "text") => {
-                                crate::capture::text_blocks(parts)
-                            }
-                            other => other.to_string(),
-                        };
+                        let content = &block["content"];
+                        let (output, images) = content.as_array()
+                            .and_then(|parts| hub.collect_tool_images(parts, str::to_owned))
+                            .unwrap_or_else(|| {
+                                let output = match content {
+                                    Value::String(t) => t.clone(),
+                                    Value::Array(parts) if screenshot || parts.iter().all(|p| p["type"] == "text") => {
+                                        crate::capture::text_blocks(parts)
+                                    }
+                                    other => other.to_string(),
+                                };
+                                (output, Vec::new())
+                            });
                         hub.publish(ServerEvent::ToolResult {
                             session: s.clone(),
                             item: item_id(id),
                             ok: !block["is_error"].as_bool().unwrap_or(false),
                             output,
+                            images,
                         });
                     }
                 }
@@ -2871,6 +2880,52 @@ IFS= read -r line
             }
             session.process.lock().await.stop().await;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tool_images_are_referenced_in_live_and_restarted_history() -> Result<()> {
+        use base64::prelude::{Engine, BASE64_STANDARD};
+
+        let project = tempfile::tempdir()?;
+        let state = project.path().join("state");
+        let hub = Hub::with_timeline(&state);
+        hub.load_threads(project.path(), &state);
+        let session = hub.edit_threads(|store| store.create(None))?;
+        let mut stream = StreamState::default();
+        let mut live = hub.subscribe(u64::MAX).1;
+        stream.map_event(&session, &json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "shot", "name": crate::capture::CLAUDE_CAPTURE, "input": {}
+        }]}}), &hub);
+        let data = BASE64_STANDARD.encode(crate::tool_images::png_fixture());
+        stream.map_event(&session, &json!({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "shot", "content": [
+                {"type": "text", "text": "Window captured"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+            ]
+        }]}}), &hub);
+        assert!(matches!(live.try_recv()?.event, ServerEvent::ToolCall { .. }));
+        let result = live.try_recv()?.event;
+        let ServerEvent::ToolResult { output, images, .. } = &result else {
+            panic!("missing tool result");
+        };
+        assert_eq!(output, "Window captured\n[Tool returned 1 image]");
+        assert_eq!(images.len(), 1);
+        assert!(fuzukue_proto::is_tool_image_ref(&images[0]));
+        assert!(!serde_json::to_string(&result)?.contains(&data));
+        // A completed image result must not be closed again when the process exits.
+        stream.finish_running_tools(&session, &hub);
+        assert!(live.try_recv().is_err());
+        hub.flush_dirty_transcripts(false)?;
+        drop(hub);
+
+        let reopened = Hub::with_timeline(&state);
+        reopened.load_threads(project.path(), &state);
+        let history = reopened.subscribe_client(0, true).0;
+        assert!(history.iter().any(|envelope| matches!(&envelope.event,
+            ServerEvent::ToolResult { session: owner, item, images: restored, output: text, .. }
+                if owner == &session && item == "shot" && restored == images && text == output
+        )));
         Ok(())
     }
 

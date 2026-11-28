@@ -1118,7 +1118,9 @@ impl Chat {
             ServerEvent::TextDelta { item, actor, text, .. } => self.push_text(item, actor, text, cx),
             ServerEvent::UserPrompt { item, text, paths, to_worker, .. } =>
                 self.user_prompt(item, text, paths, to_worker, cx),
-            ServerEvent::ToolResult { item, ok, output, .. } => self.tool_result(&item, ok, output, cx),
+            ServerEvent::ToolResult { item, ok, output, images, .. } => {
+                self.tool_result(&item, ok, output, images, cx);
+            }
             ServerEvent::DelegateProgress { job, summary, .. } => self.delegate_progress(&job, summary, cx),
             ServerEvent::ThreadJobActivity { job, tools, .. } => self.update_job_tool_count(&job, tools, cx),
             ServerEvent::DelegateRenamed { job, change, .. } => self.delegate_renamed(&job, &change, cx),

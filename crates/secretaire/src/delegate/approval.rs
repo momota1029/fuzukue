@@ -104,6 +104,7 @@ impl Decision {
         hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item, ok: true,
             output: format!("{who} · {} · {reason}", self.value()),
+            images: Vec::new(),
         });
     }
 }

@@ -281,6 +281,30 @@ impl HttpTarget {
         (bytes.len() as u64 <= cap).then_some(bytes)
     }
 
+    pub(super) fn fetch_tool_image(&self, id: &str) -> Option<Vec<u8>> {
+        use io::Read as _;
+
+        if !fuzukue_proto::is_tool_image_ref(id) {
+            return None;
+        }
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(20)).build();
+        let mut request = agent.get(&format!("{}/tool-image", self.base)).query("id", id);
+        if let Some(workspace) = &self.workspace {
+            request = request.query("workspace", workspace);
+        }
+        if let Some(auth) = &self.authorization {
+            request = request.set("Authorization", auth);
+        }
+        let response = request.call().ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let cap = fuzukue_proto::MAX_TOOL_IMAGE_BYTES;
+        let mut bytes = Vec::new();
+        response.into_reader().take(cap + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= cap).then_some(bytes)
+    }
+
     pub(super) fn local_files(&self) -> Option<&LocalFiles> {
         self.local_files.as_ref()
     }

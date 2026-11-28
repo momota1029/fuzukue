@@ -288,6 +288,7 @@ impl Job {
             item,
             ok,
             output,
+            ..
         } = event
         {
             if *session != self.session {
@@ -850,6 +851,7 @@ mod tests {
                 item,
                 ok: false,
                 output: "failed".into(),
+                images: Vec::new(),
             },
             now - QUIET_MS - 9, None,
         );

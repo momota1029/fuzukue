@@ -61,6 +61,7 @@ impl ApprovedShell {
             item,
             ok: true,
             output: format!("{who} · accept · {reason} ({})", self.rule),
+            images: Vec::new(),
         });
         hub.publish(ServerEvent::ApprovalResolved {
             request_id: id.into(),

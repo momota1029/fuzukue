@@ -8,6 +8,7 @@ mod harness;
 mod screenshots;
 mod reply_components;
 mod capture;
+mod tool_images;
 
 mod l10n;
 mod auto_review;
@@ -828,6 +829,7 @@ fn router(app: Arc<App>, access: Arc<remote::Access>) -> Router {
         .route("/android/{channel}/{asset}", get(android_distribution::asset))
         .route("/file/{*path}", get(file_handler))
         .route("/file", get(file_browser::download))
+        .route("/tool-image", get(tool_images::download))
         .route("/exploration", get(exploration::tree))
         .route("/deck/cards", get(cards::browse::summaries))
         .route("/deck/card", get(cards::browse::content))
@@ -1338,7 +1340,7 @@ fn oversized_details_finish_the_original_requests() {
     let event = ServerEvent::ThreadJobDetails {
         session: "thread-test".into(), job: job.clone(), request: 32, through: 5,
         before: None, next_before: None, error: None,
-        events: vec![ServerEvent::ToolResult { session: "thread-test".into(), item: job, ok: true, output }],
+        events: vec![ServerEvent::ToolResult { session: "thread-test".into(), item: job, ok: true, output, images: Vec::new() }],
     };
     assert!(matches!(round_trip(event), ServerEvent::ThreadJobDetails {
         request: 32, error: Some(_), ..

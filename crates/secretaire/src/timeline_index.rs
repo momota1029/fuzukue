@@ -498,7 +498,7 @@ mod tests {
             ServerEvent::TurnActivity { session: "s".into(), running: true },
             call("stale"),
             call("complete"),
-            ServerEvent::ToolResult { session: "s".into(), item: "complete".into(), ok: true, output: String::new() },
+            ServerEvent::ToolResult { session: "s".into(), item: "complete".into(), ok: true, output: String::new(), images: Vec::new() },
         ].into_iter().enumerate() {
             writer.append(&Envelope { seq: seq as u64 + 1, workspace: None, event });
         }

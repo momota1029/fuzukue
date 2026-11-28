@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {"action": "size", "width": 1200, "height": 800},
+    {"action": "theme", "theme": "light"},
+    {"action": "connect"},
+    {"action": "wait_event", "event": "chat_capabilities"},
+    {"action": "new_thread"},
+    {"action": "click", "id": "chat-input"},
+    {"action": "type", "text": "Show me the tool image fixture."},
+    {"action": "key", "key": "Ctrl+Enter"},
+    {"action": "wait_event", "event": "tool_result"},
+    {"action": "wait_partner_text", "text": "The capture is ready."},
+    {"action": "wait_element", "id": "chat-tool-image-1-group-0"},
+    {"action": "screenshot", "name": "tool-image"},
+    {"action": "click", "id": "chat-tool-image-1-group-0"},
+    {"action": "wait_element", "id": "chat-attachment-full-image"}
+  ]
+}

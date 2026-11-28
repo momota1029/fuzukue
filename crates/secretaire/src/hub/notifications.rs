@@ -51,6 +51,7 @@ pub(super) fn before_publish(inner: &Inner, event: &ServerEvent) -> Option<(Stri
             item,
             ok,
             output,
+            ..
         } if item.starts_with(fuzukue_proto::DELEGATE_JOB)
             && inner.workers.contains_key(&(session.clone(), item.clone())) =>
         {
@@ -167,6 +168,7 @@ mod tests {
             item: "delegate:1".into(),
             ok: true,
             output: String::new(),
+            images: Vec::new(),
         };
         hub.publish(terminal.clone());
         assert!(live.try_recv().is_err());

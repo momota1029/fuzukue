@@ -1571,6 +1571,7 @@ async fn launch_assignment(
         if let Some(ticket) = ticket { ticket.finished(); }
         app.hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: job.clone(), ok: result.is_ok(), output: serde_json::to_string(&report)?,
+            images: Vec::new(),
         });
         let context = bounded_completion(&context, 16 * 1024);
         if worktree.is_none() || caller.is_some() {
@@ -3118,6 +3119,7 @@ mod tier_retry_tests {
             tokio::time::sleep(WORKER_IDLE * 2).await;
             hub.publish(ServerEvent::ToolResult {
                 session: "test".into(), item: TOOL.into(), ok: true, output: String::new(),
+                images: Vec::new(),
             });
             std::future::pending().await
         }, &cancel, &attempt_cancel, events, "test", JOB, AttemptWatch::new(Duration::ZERO, |_| UsageSample::new()), |_| {}).await;
@@ -3199,6 +3201,7 @@ mod tier_retry_tests {
             tokio::time::sleep(WORKER_IDLE * 2).await;
             hub.publish(ServerEvent::ToolResult {
                 session: "test".into(), item: "delegate:work:shot".into(), ok: true, output: String::new(),
+                images: Vec::new(),
             });
             Ok("shot complete".into())
         }, &cancel, &cancel, events, "test", JOB, AttemptWatch::new(WORKER_IDLE * 3, |_| UsageSample::new()), |_| {}).await;
@@ -3276,6 +3279,7 @@ wait
                     hub.publish(ServerEvent::ToolResult {
                         session: "test".into(), item: format!("{job}:{ok}"), ok,
                         output: "test output".into(),
+                        images: Vec::new(),
                     });
                 }
                 Ok("final".into())

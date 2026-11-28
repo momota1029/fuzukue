@@ -216,6 +216,7 @@ chat-job-tool-count = { $count ->
 chat-activity-last = Latest activity: { $activity }
 chat-activity-elapsed = Elapsed: { $elapsed }
 chat-attachment-enlarge = Enlarge { $name }
+chat-tool-image = Tool image
 chat-activity-working = Working
 chat-activity-background-commands =
     { $count ->

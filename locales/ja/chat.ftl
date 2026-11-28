@@ -192,6 +192,7 @@ chat-job-tool-count = ツール { $count } 回
 chat-activity-last = 直近の動き { $activity }
 chat-activity-elapsed = 開始から { $elapsed }
 chat-attachment-enlarge = { $name } を拡大
+chat-tool-image = ツールの画像
 chat-activity-working = 作業中
 chat-activity-background-commands = コマンド実行中 { $count } 件
 chat-activity-command = コマンド

@@ -2246,8 +2246,8 @@ impl Workbench {
             }
             ServerEvent::Paused { session, until, reason, queued } => self.chat(&session, cx).paused = Some((until, reason, queued)),
             ServerEvent::Resumed { session } => self.chat(&session, cx).paused = None,
-            ServerEvent::ToolResult { session, item, ok, output } if render => {
-                self.chat(&session, cx).tool_result(&item, ok, output, cx);
+            ServerEvent::ToolResult { session, item, ok, output, images } if render => {
+                self.chat(&session, cx).tool_result(&item, ok, output, images, cx);
             }
             ServerEvent::Cards { deck, cards, diagnostics } => {
                 self.lazy_deck = Default::default();

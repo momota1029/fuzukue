@@ -43,18 +43,30 @@ pub(super) struct AttachmentImage {
 }
 
 pub(super) fn decode_attachment_image(name: &str, bytes: &[u8]) -> Option<Arc<AttachmentImage>> {
+    decode_image(name, bytes, Some((1600, 1200)), false)
+}
+
+fn decode_image(
+    name: &str, bytes: &[u8], preview_size: Option<(u32, u32)>, tool_image: bool,
+) -> Option<Arc<AttachmentImage>> {
     let format = attachment_image_format(name)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
+    if tool_image {
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+    }
     reader.limits(limits);
     let mut decoded = reader.decode().ok()?;
     let (width, height) = (decoded.width(), decoded.height());
     if width == 0 || height == 0 {
         return None;
     }
-    if width > 1600 || height > 1200 {
-        decoded = decoded.resize(1600, 1200, image::imageops::FilterType::Triangle);
+    if let Some((max_width, max_height)) = preview_size {
+        if width > max_width || height > max_height {
+            decoded = decoded.resize(max_width, max_height, image::imageops::FilterType::Triangle);
+        }
     }
     Some(Arc::new(AttachmentImage {
         render: crate::image_render::from_rgba(decoded.into_rgba8()),
@@ -63,19 +75,43 @@ pub(super) fn decode_attachment_image(name: &str, bytes: &[u8]) -> Option<Arc<At
     }))
 }
 
+#[derive(Clone, Hash)]
+pub(super) enum ImageSource {
+    Attachment(String),
+    ToolPreview(String),
+    ToolFull(String),
+}
+
+impl ImageSource {
+    fn name(&self) -> &str {
+        match self {
+            Self::Attachment(path) | Self::ToolPreview(path) | Self::ToolFull(path) => path,
+        }
+    }
+}
+
 struct SavedImage;
 
 impl Asset for SavedImage {
-    type Source = (u64, HttpTarget, String);
+    type Source = (u64, HttpTarget, ImageSource);
     type Output = Option<Arc<AttachmentImage>>;
 
     fn load(
-        (_, http, path): Self::Source,
+        (_, http, source): Self::Source,
         _: &mut App,
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
         async move {
-            let bytes = http.fetch_attachment(&path)?;
-            decode_attachment_image(&path, &bytes)
+            match source {
+                ImageSource::Attachment(path) => {
+                    decode_attachment_image(&path, &http.fetch_attachment(&path)?)
+                }
+                ImageSource::ToolPreview(id) => {
+                    decode_image(&id, &http.fetch_tool_image(&id)?, Some((480, 320)), true)
+                }
+                ImageSource::ToolFull(id) => {
+                    decode_image(&id, &http.fetch_tool_image(&id)?, None, true)
+                }
+            }
         }
     }
 }
@@ -86,14 +122,14 @@ pub(super) struct AttachmentThumbnail {
     pub name: String,
     pub label: String,
     pub decoded: Option<Arc<AttachmentImage>>,
-    pub saved: Option<(u64, HttpTarget, String)>,
+    pub saved: Option<(u64, HttpTarget, ImageSource)>,
 }
 
 impl RenderOnce for AttachmentThumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let decoded = self.decoded.or_else(|| {
             let source = self.saved.as_ref()?;
-            attachment_image_format(&source.2)?;
+            attachment_image_format(source.2.name())?;
             window.use_asset::<SavedImage>(source, cx).flatten()
         });
         let Some(image) = decoded else {
@@ -101,6 +137,10 @@ impl RenderOnce for AttachmentThumbnail {
         };
         let (width, height) = thumbnail_size(image.width, image.height);
         let name = self.name;
+        let full_image = match self.saved {
+            Some((epoch, http, ImageSource::ToolPreview(id))) => Some((epoch, http, ImageSource::ToolFull(id))),
+            _ => None,
+        };
         Button::new(self.id)
             .ghost()
             .p_0()
@@ -119,16 +159,19 @@ impl RenderOnce for AttachmentThumbnail {
                     .rounded_md(),
             )
             .on_click(move |_, window, cx| {
-                let (name, render) = (name.clone(), image.render.clone());
-                window.open_dialog(cx, move |dialog, window, _| {
+                let (name, render, full_image) = (name.clone(), image.render.clone(), full_image.clone());
+                window.open_dialog(cx, move |dialog, window, cx| {
                     let viewport = window.viewport_size();
+                    let render = full_image.as_ref()
+                        .and_then(|source| window.use_asset::<SavedImage>(source, cx).flatten())
+                        .map_or_else(|| render.clone(), |image| image.render.clone());
                     dialog
                         .title(name.clone())
                         .overlay_closable(true)
                         .w(viewport.width * 0.9)
                         .max_w(px(1440.))
                         .child(
-                            img(render.clone())
+                            img(render)
                                 .id("chat-attachment-full-image")
                                 .w_full()
                                 .h(viewport.height * 0.76)

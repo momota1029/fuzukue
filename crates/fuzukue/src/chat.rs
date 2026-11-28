@@ -82,7 +82,7 @@ use chat_transcript::{MarkdownPart, RowEstimate, TranscriptRows, TranscriptStyle
 pub(crate) use chat_transcript::TranscriptPosition;
 
 use attachment_drop::DropState;
-use attachment_image::{decode_attachment_image, AttachmentImage, AttachmentThumbnail};
+use attachment_image::{decode_attachment_image, AttachmentImage, AttachmentThumbnail, ImageSource};
 
 const LONG_PARTNER_TOOL_RUN: usize = 4;
 const CHAT_WIDTH: f32 = 800.;
@@ -552,6 +552,7 @@ impl ToolDetail {
 struct ToolResult {
     ok: bool,
     output: String,
+    images: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1277,6 +1278,7 @@ impl Chat {
         item: &str,
         ok: bool,
         output: String,
+        images: Vec<String>,
         cx: &mut Context<Workbench>,
     ) {
         if let Some(&row) = self.by_item.get(item) {
@@ -1290,7 +1292,7 @@ impl Chat {
         if let Some(&(row, progress)) = self.delegate_items.get(item) {
             if let Content::Delegate(block) = &mut self.rows[row].content {
                 if let DelegateEntry::Tool(call) = &mut block.progress[progress] {
-                    call.result = Some(ToolResult { ok, output });
+                    call.result = Some(ToolResult { ok, output, images });
                     self.remeasure(row, cx);
                 }
                 return;
@@ -1301,7 +1303,7 @@ impl Chat {
         }
         if let Some(&(row, call)) = self.by_tool.get(item) {
             if let Content::Tools(group) = &mut self.rows[row].content {
-                group.calls[call].result = Some(ToolResult { ok, output });
+                group.calls[call].result = Some(ToolResult { ok, output, images });
                 self.remeasure(row, cx);
             }
         }
@@ -2792,6 +2794,14 @@ impl Workbench {
                                 color,
                             ));
                         }
+                        if !tools_open {
+                            body = body.children(this.tool_images(format!("{ix}-worker"), block.progress.iter().rev()
+                                .filter_map(|entry| match entry {
+                                    DelegateEntry::Tool(call) => call.result.as_ref(),
+                                    _ => None,
+                                })
+                                .flat_map(|result| &result.images)));
+                        }
                         if tools_open && earlier_calls > 0 {
                             body = body.child(summary_toggle(
                                 format!("delegate-earlier-tools-{}", block.id).into(),
@@ -2847,6 +2857,11 @@ impl Workbench {
                                             .font(this.appearance.code_font.clone())
                                             .text_color(theme.muted_foreground),
                                     );
+                                    if let Some(result) = &call.result {
+                                        body = body.children(this.tool_images(
+                                            format!("{ix}-worker-{index}"), result.images.iter(),
+                                        ));
+                                    }
                                     if call.input_open {
                                         body = body.child(code(&format!("worker-input-{index}"), &call.pretty_input()))
                                             .children(call.detail.status().map(|status| div().text_xs().child(status)));
@@ -2999,6 +3014,11 @@ impl Workbench {
                                     .child(format!("{} · {first}", tr!("chat-approval-in-dock"))),
                             );
                         }
+                        if !open {
+                            body = body.children(this.tool_images(format!("{ix}-group"), calls.iter().rev()
+                                .filter_map(|&position| call_at(position).result.as_ref())
+                                .flat_map(|result| &result.images)));
+                        }
                         if open {
                             for (row, i) in calls {
                                 let call = call_at((row, i));
@@ -3049,6 +3069,9 @@ impl Workbench {
                                             } else {
                                                 toggle
                                             })
+                                            .children(this.tool_images(
+                                                format!("{row}-{i}"), result.images.iter(),
+                                            ))
                                             .children(
                                                 call.result_open.then(|| code(&format!("output-{row}-{i}"),
                                                     call.detail.output.as_deref().unwrap_or(&result.output))),
@@ -4187,9 +4210,24 @@ impl Workbench {
                     label: attachment_label(&name, path),
                     decoded: chat.inbox.get(path).and_then(|entry| entry.preview.clone()),
                     saved: (!fuzukue_proto::is_folder_attachment(path))
-                        .then(|| (self.connection_epoch, self.http.clone(), path.clone())),
+                        .then(|| (self.connection_epoch, self.http.clone(), ImageSource::Attachment(path.clone()))),
                 }
             }))
+    }
+
+    fn tool_images<'a>(&self, id: String, images: impl Iterator<Item = &'a String>) -> Option<impl IntoElement> {
+        let previews: Vec<_> = images.filter(|image| fuzukue_proto::is_tool_image_ref(image))
+            .take(fuzukue_proto::MAX_TOOL_IMAGES_PER_RESULT)
+            .enumerate()
+            .map(|(index, image)| AttachmentThumbnail {
+                id: format!("chat-tool-image-{id}-{index}").into(),
+                name: tr!("chat-tool-image").to_owned(),
+                label: tr!("chat-tool-image").to_owned(),
+                decoded: None,
+                saved: Some((self.connection_epoch, self.http.clone(), ImageSource::ToolPreview(image.clone()))),
+            })
+            .collect();
+        (!previews.is_empty()).then(|| h_flex().flex_wrap().gap_1().max_w_full().children(previews))
     }
 
     fn file_inbox(&mut self, session: &str, path: &str, to: String, cx: &mut Context<Self>) {
@@ -4923,7 +4961,7 @@ impl Workbench {
                     label,
                     decoded: draft.preview.clone().filter(|_| !matches!(draft.state, AttachmentState::Failed(_))),
                     saved: saved_path.filter(|path| !fuzukue_proto::is_folder_attachment(path))
-                        .map(|path| (self.connection_epoch, self.http.clone(), path.clone())),
+                        .map(|path| (self.connection_epoch, self.http.clone(), ImageSource::Attachment(path.clone()))),
                 };
                 h_flex().max_w_full().gap_1().items_start()
                     .child(preview)
@@ -5803,6 +5841,7 @@ mod composer_draft_tests {
                 }, cx);
                 view.on_event(ServerEvent::ToolResult {
                     session: session.into(), item: item.into(), ok: true, output: "preview…".into(),
+                    images: Vec::new(),
                 }, cx);
                 let (row, index) = view.chats[session].by_tool[item];
                 assert!(sent.try_iter().all(|message| !matches!(message, ClientMsg::GetThreadToolDetails { .. })));

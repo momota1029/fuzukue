@@ -39,6 +39,7 @@ pub struct Hub {
     epoch: String,
     tool_limits: Limits,
     approval_queue: std::sync::OnceLock<approval_store::Queue>,
+    tool_images: std::sync::OnceLock<crate::tool_images::Store>,
     last_payload_skip: Mutex<Option<Instant>>,
 }
 
@@ -265,6 +266,7 @@ impl Hub {
             epoch: format!("{:032x}", rand::random::<u128>()),
             tool_limits,
             approval_queue: Default::default(),
+            tool_images: Default::default(),
             last_payload_skip: Mutex::new(None),
         }
     }
@@ -304,6 +306,7 @@ impl Hub {
                     hub.publish_locked(&mut inner, ServerEvent::ToolResult {
                         session: session.clone(), item, ok: false,
                         output: "Server restarted before Claude returned a tool result.".into(),
+                        images: Vec::new(),
                     }, None, ApprovalWaiter::Backend);
                 }
             }
@@ -318,6 +321,7 @@ impl Hub {
                 let report = DelegateReport::interrupted(0);
                 hub.publish_locked(&mut inner, ServerEvent::ToolResult {
                     session, item, ok: false, output: serde_json::to_string(&report).unwrap(),
+                    images: Vec::new(),
                 }, None, ApprovalWaiter::Backend);
             }
         }
@@ -1029,6 +1033,7 @@ impl Hub {
     pub(crate) fn load_threads_with_root(
         &self, project: &std::path::Path, state_dir: &std::path::Path, root: &std::path::Path,
     ) -> std::collections::BTreeMap<String, crate::state::SessionRecord> {
+        self.tool_images.get_or_init(|| crate::tool_images::Store::new(state_dir));
         let mut records = crate::state::load_sessions(state_dir);
         let mut inner = self.inner.lock().unwrap();
         let timeline = inner.writer.as_ref().map_or_else(
@@ -1039,6 +1044,12 @@ impl Hub {
         inner.threads = Some(store);
         inner.folder_grants = Some(crate::folder_grants::Store::load(state_dir));
         records
+    }
+
+    pub(crate) fn collect_tool_images(
+        &self, parts: &[serde_json::Value], summarize: impl FnOnce(&str) -> String,
+    ) -> Option<(String, Vec<String>)> {
+        crate::tool_images::collect(self.tool_images.get(), parts, summarize)
     }
 
     pub(crate) fn library_thread_ids(&self) -> Vec<String> {
@@ -1924,6 +1935,7 @@ mod tests {
                     ServerEvent::ToolResult {
                         session: id.clone(), item: format!("synthetic-{}", seq - 1),
                         ok: true, output: payload.clone(),
+                        images: Vec::new(),
                     }
                 } else {
                     let actor = if message % 2 == 0 { Actor::User } else { Actor::Claude };
@@ -2039,7 +2051,7 @@ mod tests {
                 });
             }
             hub.publish(ServerEvent::ToolResult {
-                session: "s".into(), item: "finished".into(), ok: true, output: "done".into(),
+                session: "s".into(), item: "finished".into(), ok: true, output: "done".into(), images: Vec::new(),
             });
             // Older readers could write a turn end without finishing its tools.
             hub.publish(ServerEvent::TurnEnded { session: "s".into(), actor: Actor::Claude });
@@ -2143,6 +2155,7 @@ mod tests {
             output: serde_json::json!({
                 "elapsed_ms":75, "text":"Job report", "files":{"source":"declared","changed_files":["notes.md"]},
             }).to_string(),
+            images: Vec::new(),
         });
         assert_eq!(finished.status, JobStatus::Succeeded);
         assert_eq!(finished.elapsed_at(999), Some(75));
@@ -2193,6 +2206,7 @@ mod tests {
         };
         let result = ServerEvent::ToolResult {
             session: session.clone(), item: "call".into(), ok: true, output: "card.md".into(),
+            images: Vec::new(),
         };
         hub.publish(call.clone());
         hub.publish(result.clone());

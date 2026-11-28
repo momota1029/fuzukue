@@ -792,6 +792,7 @@ mod tests {
             item: "tool".into(),
             ok: true,
             output: "confidentialpayload".into(),
+            images: Vec::new(),
         });
 
         let mut index = Index::default();

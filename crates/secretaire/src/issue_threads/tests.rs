@@ -1031,6 +1031,7 @@ async fn cli_creation_is_correlated_once_its_returned_number_is_linked() -> Resu
     observer.observe(&app, &ServerEvent::ToolResult {
         session: session.clone(), item: "create".into(), ok: true,
         output: "https://github.com/example-owner/lab/issues/13\n".into(),
+        images: Vec::new(),
     }, now);
     attach(&app, &session, link(&app, 13)?)?;
     let repo = "example-owner/lab";

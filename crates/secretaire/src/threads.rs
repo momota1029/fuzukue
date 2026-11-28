@@ -177,6 +177,8 @@ struct ToolSummary {
     input: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress: Option<String>,
     #[serde(default, skip_serializing_if = "Refs::is_empty")]
@@ -513,6 +515,7 @@ impl Transcript {
                             ok: None,
                             input: Some(input.clone()),
                             output: None,
+                            images: Vec::new(),
                             progress: None,
                             payloads: Refs::default(), recovered_input: None, recovered_output: None,
                             input_source: None, output_source: None,
@@ -527,6 +530,7 @@ impl Transcript {
                         .is_some_and(|report| report.interrupted) {
                         tool.ok = None;
                         tool.output = None;
+                        tool.images.clear();
                         tool.payloads.output = None;
                         tool.output_source = None;
                         tool.recovered_output = None;
@@ -560,7 +564,7 @@ impl Transcript {
                     tool.progress = Some(summary.clone());
                 }
             }
-            ServerEvent::ToolResult { item, ok, output, .. } => {
+            ServerEvent::ToolResult { item, ok, output, images, .. } => {
                 if let Some(&index) = self.index.get(item) {
                     let meta = &mut self.items.entry_mut(index).meta;
                     let Some(tool) = &mut meta.tool else { return };
@@ -572,6 +576,7 @@ impl Transcript {
                     }
                     tool.ok = Some(*ok);
                     tool.output = Some(output.clone());
+                    tool.images.clone_from(images);
                 }
             }
             ServerEvent::CommentApplication { application, .. } => {
@@ -681,9 +686,10 @@ impl Transcript {
                 }
                 tool.input = Some(input);
             }
-            ServerEvent::ToolResult { ok, output, .. } if tool.payloads.output.is_none() => {
+            ServerEvent::ToolResult { ok, output, images, .. } if tool.payloads.output.is_none() => {
                 tool.ok = Some(*ok);
                 tool.output = Some(output.clone());
+                tool.images.clone_from(images);
             }
             _ => {}
         }
@@ -1145,6 +1151,7 @@ impl Transcript {
                     item: item.clone(),
                     ok,
                     output: tool.output.clone().unwrap_or_default(),
+                    images: tool.images.clone(),
                 });
                 ServerEvent::ToolCall {
                     session: id.into(),
@@ -3960,7 +3967,7 @@ impl Store {
     }
 
     pub(crate) fn event_artifact_paths(&self, event: &ServerEvent) -> Option<Vec<String>> {
-        let ServerEvent::ToolResult { session, item, ok: true, output } = event else { return None };
+        let ServerEvent::ToolResult { session, item, ok: true, output, .. } = event else { return None };
         let thread = self.threads.get(session)?;
         let &index = thread.transcript.index.get(item)?;
         let tool = thread.transcript.items[index].meta.tool.as_ref()?;
@@ -4420,6 +4427,7 @@ mod archive_tests {
         });
         hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: "done".into(),
+            images: Vec::new(),
         });
         assert_eq!(fs::read(&path)?, before);
         drop(hub);
@@ -4446,13 +4454,14 @@ mod archive_tests {
         });
         hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: "old journal result".into(),
+            images: Vec::new(),
         });
         let path = hub.thread_path(&session)?;
         fs::write(Blobs::new(path.parent().unwrap()).dir(), "obstruct sidecars")?;
         hub.disable_journal_writes(state.path())?;
 
         let output = format!("{}hidden{}end of failure", "a".repeat(5000), "b".repeat(5000));
-        hub.publish(ServerEvent::ToolResult { session: session.clone(), item: item.clone(), ok: false, output: output.clone() });
+        hub.publish(ServerEvent::ToolResult { session: session.clone(), item: item.clone(), ok: false, output: output.clone(), images: Vec::new() });
         assert_eq!(hub.tool_detail(&session, &item).unwrap().output()?, Some(output.clone()));
         // A competing writer prevents the retry from checkpointing. The full
         // payload remains readable until an idle pass can flush it.
@@ -4468,6 +4477,7 @@ mod archive_tests {
         assert_eq!(reopened.tool_detail(&session, &item).unwrap().output()?, Some(output));
         reopened.publish(ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: "new journal result".into(),
+            images: Vec::new(),
         });
         drop(reopened);
         let reopened = crate::hub::Hub::with_timeline(state.path());
@@ -4499,6 +4509,7 @@ mod archive_tests {
         journal.append(&Envelope { workspace: None, seq: 2, event: ServerEvent::ToolResult {
             session: session.clone(), item, ok: true,
             output: serde_json::json!({"data": "test output".repeat(1000), "path": "inbox/example.md"}).to_string(),
+            images: Vec::new(),
         } });
         drop(journal);
 
@@ -4531,6 +4542,7 @@ mod archive_tests {
         } });
         journal.append(&Envelope { workspace: None, seq: 2, event: ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: "x".repeat(25 * 1024 * 1024),
+            images: Vec::new(),
         } });
         drop(journal);
 
@@ -4560,13 +4572,14 @@ mod archive_tests {
         let output = serde_json::json!({"data": "a".repeat(5000), "path": "inbox/deliverable.md"}).to_string();
         hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output,
+            images: Vec::new(),
         });
         let result = worker.try_recv()?;
         assert_eq!(result.artifact_paths.as_deref(), Some(["inbox/deliverable.md".to_owned()].as_slice()));
         assert!(matches!(result.event, ServerEvent::ToolResult { output, .. }
             if serde_json::from_str::<serde_json::Value>(&output).is_err()));
         let output = format!("{}\nerror: failed at the end", "a".repeat(5000));
-        hub.publish(ServerEvent::ToolResult { session, item, ok: false, output });
+        hub.publish(ServerEvent::ToolResult { session, item, ok: false, output, images: Vec::new() });
         let result = worker.try_recv()?;
         assert!(result.failure_tail.as_deref().unwrap().ends_with("error: failed at the end"));
         assert!(matches!(result.event, ServerEvent::ToolResult { output, .. }
@@ -4590,7 +4603,7 @@ mod archive_tests {
             session: session.clone(), item: item.clone(), actor: Actor::Claude, name: "Read".into(),
             input: input.clone(),
         });
-        hub.publish(ServerEvent::ToolResult { session: session.clone(), item: item.clone(), ok: false, output: output.clone() });
+        hub.publish(ServerEvent::ToolResult { session: session.clone(), item: item.clone(), ok: false, output: output.clone(), images: Vec::new() });
         assert_eq!(fs::read(&path)?, before);
         let journal = fs::read_to_string(state.path().join("thread-timeline.jsonl"))?;
         assert!(!journal.contains("sentinel"));
@@ -4644,7 +4657,7 @@ mod archive_tests {
 
         let mut writer = state::TimelineWriter::open(state.path())?;
         let events = [
-            ServerEvent::ToolResult { session: session.clone(), item: child.into(), ok: false, output: "error".into() },
+            ServerEvent::ToolResult { session: session.clone(), item: child.into(), ok: false, output: "error".into(), images: Vec::new() },
             ServerEvent::DelegateProgress { session: session.clone(), job: job.into(), summary: "Checking notes".into() },
             ServerEvent::DelegateRenamed {
                 session: session.clone(), job: job.into(), change: fuzukue_proto::DelegateNameChange {
@@ -4748,6 +4761,7 @@ mod archive_tests {
             });
             transcript.observe(&ServerEvent::ToolResult {
                 session: session.into(), item, ok: true, output: output.clone(),
+                images: Vec::new(),
             });
         }
         let workers = BTreeSet::from([job.into()]);
@@ -4818,14 +4832,15 @@ mod archive_tests {
         }
         transcript.observe(&ServerEvent::ToolResult {
             session: id.into(), item: "large-tool".into(), ok: true, output: String::new(),
+            images: Vec::new(),
         });
         transcript.observe(&ServerEvent::TextDelta {
             session: id.into(), item: "latest".into(), actor: Actor::Claude, text: "latest reply".into(),
         });
         let workers = BTreeSet::from(["delegate:running".to_owned()]);
         let replay = transcript.replay_tail(id, Some(&workers), &|event| match event {
-            ServerEvent::ToolResult { session, item, ok, .. } => ServerEvent::ToolResult {
-                session, item, ok, output: "x".repeat(INITIAL_HISTORY_BYTES),
+            ServerEvent::ToolResult { session, item, ok, images, .. } => ServerEvent::ToolResult {
+                session, item, ok, output: "x".repeat(INITIAL_HISTORY_BYTES), images,
             },
             event => event,
         });

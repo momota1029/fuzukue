@@ -1858,24 +1858,32 @@ impl Codex {
                     item: item_id,
                     ok: item["exitCode"].as_i64() == Some(0),
                     output: truncate(item["aggregatedOutput"].as_str().unwrap_or("")),
+                    images: Vec::new(),
                 }),
                 Some("mcpToolCall") => {
                     let result = &item["result"];
                     let error = &item["error"];
-                    let output = if !error.is_null() {
-                        error.as_str().or_else(|| error["message"].as_str())
-                            .unwrap_or("MCP tool call failed").to_owned()
-                    } else if item["server"] == crate::mcp::SERVER_NAME
-                        && matches!(item["tool"].as_str(), Some(crate::capture::CAPTURE | "build_papers"))
-                    {
-                        result["content"].as_array().map(|parts| crate::capture::text_blocks(parts)).unwrap_or_default()
-                    } else {
-                        result.to_string()
-                    };
+                    let parts = result["content"].as_array();
+                    let (output, images) = parts.and_then(|parts| {
+                        self.hub.collect_tool_images(parts, truncate)
+                    }).unwrap_or_else(|| {
+                        let output = if !error.is_null() {
+                            error.as_str().or_else(|| error["message"].as_str())
+                                .unwrap_or("MCP tool call failed").to_owned()
+                        } else if item["server"] == crate::mcp::SERVER_NAME
+                            && matches!(item["tool"].as_str(), Some(crate::capture::CAPTURE | "build_papers"))
+                        {
+                            parts.map(|parts| crate::capture::text_blocks(parts)).unwrap_or_default()
+                        } else {
+                            result.to_string()
+                        };
+                        (truncate(&output), Vec::new())
+                    });
                     self.hub.publish(ServerEvent::ToolResult {
                         session, item: item_id,
                         ok: error.is_null() && result["isError"] != true && item["status"] != "failed",
-                        output: truncate(&output),
+                        output,
+                        images,
                     });
                 }
                 Some("fileChange") => {
@@ -1894,6 +1902,7 @@ impl Codex {
                         item: item_id,
                         ok: item["status"].as_str() != Some("failed"),
                         output: truncate(&diff),
+                        images: Vec::new(),
                     });
                 }
                 _ => {}
@@ -2026,6 +2035,7 @@ mod tests {
         assert!(server.get("default_tools_approval_mode").is_none());
         codex.close_worker(&thread).await;
 
+        hub.load_threads(project.path(), project.path());
         let thread = start_worker_fixture(&codex, "delegate:fixture").await?;
         let mut events = hub.subscribe(u64::MAX).1;
         let message = "MCP tool call requires approval, but approval policy is never";
@@ -2040,6 +2050,19 @@ mod tests {
             assert!(matches!(events.try_recv()?.event,
                 ServerEvent::ToolResult { ok: false, output, .. } if output == expected));
         }
+        use base64::prelude::{Engine, BASE64_STANDARD};
+        let data = BASE64_STANDARD.encode(crate::tool_images::png_fixture());
+        codex.on_notification("item/completed", &json!({"threadId": thread, "item": {
+            "id": "mcp-image", "type": "mcpToolCall", "server": "fixture", "tool": "take_image",
+            "result": {"content": [
+                {"type": "text", "text": "Image captured"},
+                {"type": "image", "mimeType": "image/png", "data": data}
+            ]}
+        }}));
+        assert!(matches!(events.try_recv()?.event, ServerEvent::ToolResult { ok: true, output, images, .. }
+            if output == "Image captured\n[Tool returned 1 image]" && images.len() == 1
+                && fuzukue_proto::is_tool_image_ref(&images[0])
+        ));
         codex.close_worker(&thread).await;
         Ok(())
     }

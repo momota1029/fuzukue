@@ -716,6 +716,7 @@ fn thread_transcript_restores_from_journal_and_project_markdown() -> Result<()> 
         "large output ".repeat(100), "more output ".repeat(100));
     hub.publish(ServerEvent::ToolResult {
         session: id.clone(), item: "tool:1".into(), ok: true, output: tool_output.clone(),
+        images: Vec::new(),
     });
     hub.publish(ServerEvent::TurnEnded { session: id.clone(), actor: Actor::Claude });
     hub.edit_threads(|store| store.rename(&id, "続きの研究"))?;
@@ -968,6 +969,7 @@ fn legacy_chats_migrate_once_without_changing_the_state_backups() -> Result<()> 
         },
         ServerEvent::ToolResult {
             session: old_tab.into(), item: "review-read".into(), ok: true, output: "review evidence".into(),
+            images: Vec::new(),
         },
         ServerEvent::TextDelta {
             session: old_tab.into(), item: "review-reply".into(), actor: review.clone(), text: "査読結果".into(),
@@ -6467,6 +6469,7 @@ async fn dismiss_finished_jobs_updates_live_clients_and_saved_history() -> Resul
         });
         app.hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: job.into(), ok, output: report,
+            images: Vec::new(),
         });
         assert!(handle(&app, dismiss(&other, job)).await.is_err());
         let status = app.delegates.job_status(&app, job, JobView::Full)?;
@@ -8151,7 +8154,7 @@ async fn late_research_and_work_reports_replay_once_in_the_originating_threads()
     let calls: Vec<Value> = fs::read_to_string(&log)?.lines().map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
     for (session, job) in &assignments {
         let mut reports = replay.iter().filter_map(|env| match &env.event {
-            ServerEvent::ToolResult { session: owner, item, ok, output } if item == job => {
+            ServerEvent::ToolResult { session: owner, item, ok, output, .. } if item == job => {
                 assert_eq!(owner, *session);
                 assert!(ok, "{output}");
                 Some(serde_json::from_str::<DelegateReport>(output))

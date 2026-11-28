@@ -241,7 +241,7 @@ impl Batch {
             }
             _ => {}
         }
-        if let ServerEvent::ToolResult { session: id, item, ok, output } = event {
+        if let ServerEvent::ToolResult { session: id, item, ok, output, .. } = event {
             if id != session {
                 return;
             }
@@ -342,6 +342,7 @@ mod tests {
     fn result(id: &str, ok: bool, output: &str) -> ServerEvent {
         ServerEvent::ToolResult {
             session: SESSION.into(), item: id.into(), ok, output: output.into(),
+            images: Vec::new(),
         }
     }
 

@@ -161,7 +161,7 @@ fn call(item: &str, input: serde_json::Value) -> ServerEvent {
 }
 
 fn result(item: &str, ok: bool, output: &str) -> ServerEvent {
-    ServerEvent::ToolResult { session: ID.into(), item: item.into(), ok, output: output.into() }
+    ServerEvent::ToolResult { session: ID.into(), item: item.into(), ok, output: output.into(), images: Vec::new() }
 }
 
 fn turn_end() -> ServerEvent {

@@ -527,6 +527,7 @@ mod tests {
         let output = format!("head {} tail", "new journal payload ".repeat(500));
         hub.publish(ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: output.clone(),
+            images: Vec::new(),
         });
         fs::remove_file(blobs.dir())?;
 
@@ -566,6 +567,7 @@ mod tests {
         } });
         journal.append(&Envelope { workspace: None, seq: 2, event: ServerEvent::ToolResult {
             session: session.clone(), item: item.clone(), ok: true, output: output.clone(),
+            images: Vec::new(),
         } });
         drop(journal);
 

@@ -76,6 +76,7 @@ fn write_history(project: &Path, state: &Path) -> Result<u64> {
                 item: tool,
                 ok: true,
                 output: output.clone(),
+                images: Vec::new(),
             },
             ServerEvent::TurnEnded {
                 session: session(),

@@ -501,6 +501,7 @@ async fn chat_and_dialog_share_one_attempt_and_only_publish_public_data() {
         item: "connect".into(),
         ok: true,
         output: start.to_string(),
+        images: Vec::new(),
     });
     drop(dialog);
     assert_eq!(dialog_task.await.unwrap(), Err(Error::Cancelled));

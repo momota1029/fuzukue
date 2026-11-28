@@ -897,6 +897,7 @@ async fn shutdown_drain_checkpoints_a_memory_only_tool_result() -> Result<()> {
     let output = "synthetic output ".repeat(700);
     workspace.hub.publish(ServerEvent::ToolResult {
         session: session.clone(), item: item.clone(), ok: false, output: output.clone(),
+        images: Vec::new(),
     });
     workspace.hub.publish(ServerEvent::TurnActivity { session: session.clone(), running: false });
 

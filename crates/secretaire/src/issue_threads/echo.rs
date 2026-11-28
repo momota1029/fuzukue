@@ -298,6 +298,7 @@ impl Observer {
                 item,
                 ok,
                 output,
+                ..
             } => {
                 app.issue_threads
                     .echo

@@ -2257,7 +2257,7 @@ IFS= read -r prompt && touch queued-ran
             )));
         let (resumed, _) = workspace.hub.subscribe_client(cursor, true);
         assert!(resumed.iter().any(|env| matches!(&env.event,
-            ServerEvent::ToolResult { session, item, ok: false, output }
+            ServerEvent::ToolResult { session, item, ok: false, output, .. }
             if session == &id && item == job && serde_json::from_str::<DelegateReport>(output).unwrap().interrupted
                 && env.seq > cursor)));
         assert!(resumed.iter().any(|env| matches!(&env.event, ServerEvent::ChatActivity { turns, workers }

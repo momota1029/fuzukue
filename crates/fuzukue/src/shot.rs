@@ -424,6 +424,7 @@ fn seed_thread_switch(view: &mut Workbench, cx: &mut Context<Workbench>) {
                 }, cx);
                 view.on_event(ServerEvent::ToolResult {
                     session: session.into(), item, ok: true, output: format!("Read note {index}"),
+                    images: Vec::new(),
                 }, cx);
                 continue;
             }
@@ -2014,7 +2015,7 @@ mod tests {
                                             serde_json::json!({"file_path": "notes/synthetic.md"})
                                         } else { serde_json::json!({}) } },
                                     ServerEvent::ToolResult { session: session.into(), item: tool, ok: true,
-                                        output: if turn + 2_000 >= count { output.clone() } else { String::new() } },
+                                        output: if turn + 2_000 >= count { output.clone() } else { String::new() }, images: Vec::new() },
                                     ServerEvent::TurnEnded { session: session.into(), actor: Actor::Claude },
                                 ] {
                                     let frame = serde_json::to_vec(&Envelope { workspace: None, seq: 0, event })?;
@@ -2231,6 +2232,7 @@ mod tests {
         for scenario in [
             include_str!("../../../tests/shots/chat.json"),
             include_str!("../../../tests/shots/chat-live.json"),
+            include_str!("../../../tests/shots/tool-image.json"),
             include_str!("../../../tests/shots/table-colors.json"),
             include_str!("../../../tests/shots/thread-switch.json"),
             include_str!("../../../tests/shots/trash.json"),
@@ -5702,9 +5704,11 @@ mod tests {
                             }, "Bash を実行中… +1"),
                             (ServerEvent::ToolResult {
                                 session: session.clone(), item: "bash".into(), ok: true, output: String::new(),
+                                images: Vec::new(),
                             }, "Read を実行中…"),
                             (ServerEvent::ToolResult {
                                 session: session.clone(), item: "read".into(), ok: true, output: String::new(),
+                                images: Vec::new(),
                             }, "考えている…"),
                             (ServerEvent::TextDelta {
                                 session: session.clone(), item: "reply".into(), actor: Actor::Claude,
@@ -6182,6 +6186,7 @@ mod tests {
                     runner.update(cx, |view, _, cx| {
                         view.on_event(ServerEvent::ToolResult {
                             session: session.into(), item: job.into(), ok: true, output: r#"{"elapsed_ms":500,"text":"Done."}"#.into(),
+                            images: Vec::new(),
                         }, cx);
                         emit(view, cx, "reply:2", Actor::Claude, "The check passed.");
                         view.on_event(ServerEvent::TurnEnded { session: session.into(), actor: Actor::Claude }, cx);
@@ -6283,6 +6288,7 @@ mod tests {
                             }, cx);
                             view.on_event(ServerEvent::ToolResult {
                                 session: session.into(), item: item.into(), ok, output: "Tool output".into(),
+                                images: Vec::new(),
                             }, cx);
                         }
                         view.on_event(ServerEvent::TextDelta {
@@ -6440,6 +6446,7 @@ mod tests {
                     runner.update(cx, |view, _, cx| view.on_event(ServerEvent::ToolResult {
                         session: session.into(), item: "delegate:test".into(), ok: true,
                         output: serde_json::json!({"elapsed_ms": 2000, "text": "The check passed."}).to_string(),
+                        images: Vec::new(),
                     }, cx))?;
                     runner.step(Step::AssertDelegateReport { model: CLAUDE_OPUS.into() }, cx).await?;
                     assert!(visible(&runner, cx, tool)?);

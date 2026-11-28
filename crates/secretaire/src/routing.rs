@@ -178,6 +178,7 @@ mod tests {
             item: "read-1".into(),
             ok: true,
             output: String::new(),
+            images: Vec::new(),
         });
         finish_turn(&app, &tools).await;
         assert_eq!(view(&app, &tools).attached, [other]);
