@@ -68,7 +68,7 @@ impl Workspace {
             let Ok(_slot) = delegate::SUMMARY_SLOT.acquire().await else {
                 return;
             };
-            let selection = app.agent_settings().thread_title_model();
+            let selection = app.automatic_summary_model(true);
             if !delegate::summary_available(&app, &selection) {
                 return;
             }

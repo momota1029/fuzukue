@@ -194,6 +194,7 @@ pub(crate) async fn consult(
         64..=4096,
     );
     let activity = Activity::start(app, session, &thread.consultation, max_calls)?;
+    app.prepare_codex_defaults().await;
     let agents = app.agent_catalog().await?;
     let caller = Some(AgentCaller::FrontDesk);
     let (decision, model) = consult_model(

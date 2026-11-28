@@ -27,6 +27,7 @@ mod preferences;
 mod mutations;
 mod claude;
 mod codex;
+mod codex_defaults;
 mod agents;
 mod agent_usage;
 mod isolated_model;
@@ -159,6 +160,8 @@ pub struct Workspace {
     claude_program: Option<PathBuf>,
     #[cfg(test)]
     worker_codex_command: std::sync::OnceLock<Box<dyn Fn() -> tokio::process::Command + Send + Sync>>,
+    #[cfg(test)]
+    codex_only_fixture: std::sync::atomic::AtomicBool,
     prompt_start: Mutex<()>,
     folder_copy_slots: Arc<tokio::sync::Semaphore>,
     front_desk_nudge: bool,
@@ -175,6 +178,7 @@ pub struct Workspace {
     todos: todo::Todos,
     agent_settings: std::sync::Mutex<fuzukue_proto::AgentSettings>,
     codex: Mutex<Option<Arc<Codex>>>,
+    codex_defaults: tokio::sync::OnceCell<Option<codex_defaults::Defaults>>,
     tool_queue: ToolQueue,
     issues_refresh: Arc<tokio::sync::Notify>,
     last_issues: github::LastIssues,
@@ -261,11 +265,14 @@ impl Workspace {
             claude_program: None,
             #[cfg(test)]
             worker_codex_command: Default::default(),
+            #[cfg(test)]
+            codex_only_fixture: Default::default(),
             prompt_start: Mutex::new(()),
             folder_copy_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             front_desk_nudge: !canary() && front_desk::nudge_enabled(),
             hold_planner_during_update: true,
             codex: Mutex::new(None),
+            codex_defaults: Default::default(),
             tool_queue: Arc::default(),
             issues_refresh: Arc::default(),
             last_issues: Arc::default(),
@@ -515,7 +522,12 @@ impl Workspace {
 
     fn partner_turn_settings(&self, session: &str) -> fuzukue_proto::ChatSettings {
         self.hub.refresh_model_defaults();
-        self.chat_settings(session)
+        self.partner_default_selection(Some(session), self.chat_settings(session))
+    }
+
+    async fn prepare_partner_turn_settings(&self, session: &str) -> fuzukue_proto::ChatSettings {
+        self.prepare_codex_defaults().await;
+        self.partner_turn_settings(session)
     }
 
     /// Codex の app-server は、最初に要るときに起動する。
@@ -1860,15 +1872,17 @@ async fn serve_workspace(
         let _ = reply.send(event);
     }
     if protocol >= 12 {
+        app.prepare_codex_defaults().await;
         let _ = reply.send(ServerEvent::PartnerDefaultChanged {
-            settings: app.hub.role_defaults().0,
+            settings: app.partner_default_selection(None, app.hub.role_defaults().0),
         });
     }
     if protocol >= fuzukue_proto::AGENT_MODELS_PROTOCOL {
         let (app, reply) = (app.clone(), reply.clone());
         tokio::spawn(async move {
             let codex_available = app.running_codex().await.is_some() || codex::cli_available().await;
-            let front_desk_configured = state::has_role_settings(&app.state_dir)
+            let front_desk_configured = app.codex_defaults().is_some()
+                || state::has_role_settings(&app.state_dir)
                 || !app.session_records.lock().unwrap().is_empty()
                 || !app.hub.read_threads(threads::Store::is_empty);
             let _ = reply.send(ServerEvent::AgentModelCapabilities {
@@ -3175,7 +3189,7 @@ async fn start_side_thread(app: &Arc<Workspace>, thread: &str, text: String) -> 
     let event = Some(prompt_event(thread, fuzukue_proto::Actor::User, &text));
     let _start = app.prompt_start.lock().await;
     let _work = app.admit_work()?;
-    let settings = app.partner_turn_settings(thread);
+    let settings = app.prepare_partner_turn_settings(thread).await;
     if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
         prompt_codex(app, thread.to_owned(), settings, text, event).await
     } else {
@@ -3319,6 +3333,9 @@ fn codex_partner_options(app: &Workspace, session: &str, settings: fuzukue_proto
     context.push_str(handoff::prompt());
     if app.mail.is_some() {
         context.push_str(mail::prompt());
+    }
+    if app.codex_defaults().is_some() {
+        context.push_str("\nFor a mechanical edit, delegate with tier light, exact paths in touches, and a concrete completion check in the prompt. Use standard for drafting within a chapter and heavy for work that changes the structure across chapters.");
     }
     let mut url = url::Url::parse(&format!("http://{}/mcp", app.addr))?;
     url.query_pairs_mut().append_pair("workspace", &app.id).append_pair("session", session).append_pair("backend", AgentBackend::Codex.usage_key());
@@ -3514,7 +3531,12 @@ async fn prompt_codex_with_images(
                     update_proof = mail::session_key();
                     app.hub.publish_partner_turn_started(&session, None, false, Some(update_proof.clone()));
                 }
-                Ok(_) => break,
+                Ok(_) => {
+                    if !from_github && (steered || kind.user_conversation() || is_nudge) {
+                        commands::offer_codex_rollover(&app, &session, &thread_id);
+                    }
+                    break;
+                }
                 Err(error) if !retrying => {
                     if matches!(kind, TurnKind::Escalated) && !error.is::<cancellation::Cancelled>() {
                         commands::escalation_unavailable(&app.hub, &session, format!("Codex: {error:#}"));
@@ -3621,7 +3643,7 @@ async fn delegate_follow_up(
     app: &Arc<Workspace>, session: &str, prompt: String, kind: TurnKind, delivery: Option<delegate::DeskDelivery>,
     inheritance: preferences::Inheritance,
 ) -> anyhow::Result<()> {
-    let settings = app.partner_turn_settings(session);
+    let settings = app.prepare_partner_turn_settings(session).await;
     let codex = AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex;
     let report = delivery.as_ref().filter(|delivery| delivery.report);
     let result = if codex {
@@ -3659,7 +3681,7 @@ async fn delegate_worker_digest(
 async fn delegate_background_turn(
     app: &Arc<Workspace>, session: &str, prompt: String, kind: TurnKind, inheritance: preferences::Inheritance,
 ) -> anyhow::Result<bool> {
-    let settings = app.partner_turn_settings(session);
+    let settings = app.prepare_partner_turn_settings(session).await;
     if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
         prompt_codex_with_images(app, session.into(), settings, prompt, None, Vec::new(), kind, None, inheritance).await?;
         Ok(true)
@@ -3728,7 +3750,7 @@ async fn rewrite_reply(app: &Arc<Workspace>, session: &str, item: &str) -> anyho
 
 {prompt}",
     );
-    let settings = app.partner_turn_settings(session);
+    let settings = app.prepare_partner_turn_settings(session).await;
     if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
         prompt_codex_with_images(app, session.into(), settings, prompt, None, images, TurnKind::Conversation, None, preferences::Inheritance::Desk).await
     } else {
@@ -3777,7 +3799,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
             app.drain.finish(&app.state_dir, session, &record.id, Some("The target thread is closed".into()));
             continue;
         }
-        let settings = app.partner_turn_settings(session);
+        let settings = app.prepare_partner_turn_settings(session).await;
         let backend = AgentBackend::for_model(settings.model.as_deref());
         let force = matches!(&record.work, Work::Claude(prompt) if prompt.force);
         if !force && app.usage.blocked(backend.usage_key()).is_some() { continue; }
@@ -4100,7 +4122,7 @@ async fn handle_from_client(
             } else {
                 ServerEvent::UserPrompt { session: session.clone(), item: user_item(), text, paths, to_worker: false }
             });
-            let settings = app.partner_turn_settings(&session);
+            let settings = app.prepare_partner_turn_settings(&session).await;
             let work = app.admit_work();
             let intake_turn = app.issue_threads.intake_turn(&session);
             let handoff_pending = app.hub.partner_handoff_pending(&session);
@@ -4263,7 +4285,7 @@ async fn handle_from_client(
             issue_threads::attach(app, &session, link)?;
             app.record_session(&session, |r| r.dir = Some(dir));
             let _start = app.prompt_start.lock().await;
-            let settings = app.partner_turn_settings(&session);
+            let settings = app.prepare_partner_turn_settings(&session).await;
             let event = Some(prompt_event(&session, fuzukue_proto::Actor::User, &prompt));
             if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
                 prompt_codex_with_images(app, session, settings, prompt, event, Vec::new(), TurnKind::ExternalInput, None, preferences::Inheritance::Desk).await?;

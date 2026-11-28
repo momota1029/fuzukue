@@ -45,6 +45,7 @@ pub(crate) struct Route {
     primary: AgentSelection,
     pinned: bool,
     configured_default: bool,
+    codex_defaults: Option<[AgentSelection; 3]>,
     /// Someone is waiting for the result, so usage pacing does not hold it back.
     pub urgent: bool,
     /// High-risk work keeps its tier and waits instead.
@@ -238,6 +239,7 @@ impl Route {
             primary,
             pinned,
             configured_default: role != crate::planner::ROLE && app.hub.read_threads(|store| store.worker_default_configured),
+            codex_defaults: None,
             urgent: false,
             sensitive: min > Tier::Light,
         }
@@ -249,6 +251,24 @@ impl Route {
         self.pinned |= app.hub.read_threads(|store| {
             store.worker_pinned(session) && (!named || store.worker_default_configured)
         });
+    }
+
+    pub fn with_codex_defaults(mut self, app: &Workspace, built_in: bool) -> Self {
+        if built_in && !self.pinned && !self.configured_default {
+            self.codex_defaults = app.codex_defaults().map(|defaults| Tier::ALL.map(|tier| {
+                defaults.worker(if self.role == crate::planner::ROLE { Tier::Heavy } else { tier })
+            }));
+        }
+        self
+    }
+
+    pub fn repeat(&self, tier: Tier, model: &TierModel, reason: &str) -> Self {
+        let mut route = self.clone();
+        route.decision = TierDecision { tier, reason: reason.into() };
+        route.min = tier;
+        route.primary = model.selection.clone();
+        route.pinned = true;
+        route
     }
 
     pub fn initial(&self, app: &Workspace, pace: Option<GoalPace>) -> (TierDecision, TierModel) {
@@ -355,7 +375,8 @@ impl Route {
         // by lowering its tier, and high-risk work never takes it.
         let role = settings.fallbacks.get(&self.role)
             .filter(|_| tier == Tier::Light && !self.sensitive).map(&plain);
-        let defaults = listed.is_none().then(|| pacing::default_fallbacks(tier)).into_iter().flatten()
+        let defaults = (listed.is_none() && self.codex_defaults.is_none())
+            .then(|| pacing::default_fallbacks(tier)).into_iter().flatten()
             .filter(|model| app.usage.known(model.selection.backend.usage_key()));
         preferred.into_iter()
             .chain(listed.into_iter().flatten().cloned())
@@ -420,7 +441,11 @@ impl Route {
                 .clone();
         }
         let mut selection = self.primary.clone();
-        if tier == Tier::Light {
+        if let Some(defaults) = &self.codex_defaults {
+            let index = match tier { Tier::Light => 0, Tier::Standard => 1, Tier::Heavy => 2 };
+            selection = settings.fallbacks.get(&self.role).filter(|_| tier == Tier::Light)
+                .unwrap_or(&defaults[index]).clone();
+        } else if tier == Tier::Light {
             if let Some(fallback) = settings.fallbacks.get(&self.role) {
                 selection.clone_from(fallback);
             } else if !self.configured_default {

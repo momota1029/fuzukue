@@ -417,7 +417,6 @@ impl Hub {
     }
 
     // The drain gate waits for live approvals and question replies.
-    #[cfg(test)]
     pub(crate) fn live_approval_threads(&self) -> BTreeSet<String> {
         let inner = self.inner.lock().unwrap();
         inner.approvals.values().filter(|approval| approval.live()).filter_map(|approval| {

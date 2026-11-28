@@ -1697,7 +1697,7 @@ async fn dispatch(app: &Arc<Workspace>) -> Result<()> {
         {
             continue;
         }
-        let settings = app.partner_turn_settings(&session);
+        let settings = app.prepare_partner_turn_settings(&session).await;
         let backend = fuzukue_proto::AgentBackend::for_model(settings.model.as_deref());
         if app.usage.blocked(backend.usage_key()).is_some() {
             continue;

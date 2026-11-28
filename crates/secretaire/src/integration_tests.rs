@@ -32,6 +32,10 @@ mod section_math_blind;
 #[path = "integration_tests/model_settings.rs"]
 mod model_settings;
 
+#[cfg(unix)]
+#[path = "integration_tests/codex_desk.rs"]
+mod codex_desk;
+
 #[path = "integration_tests/inbox_streaming.rs"]
 mod inbox_streaming;
 
@@ -5539,12 +5543,22 @@ done
 }
 
 async fn stub_codex(app: &Workspace, log: &std::path::Path, gate: Option<&std::path::Path>) -> Result<()> {
+    stub_codex_with_catalog(app, log, gate, false).await
+}
+
+async fn stub_codex_with_catalog(
+    app: &Workspace, log: &Path, gate: Option<&Path>, codex_only: bool,
+) -> Result<()> {
+    app.codex_only_fixture.store(codex_only, std::sync::atomic::Ordering::Relaxed);
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex");
     let log = log.to_owned();
     let gate = gate.map(std::path::Path::to_owned);
     let fixture_command = move || {
         let mut command = tokio::process::Command::new(&fixture);
         command.env("FUZUKUE_CODEX_FIXTURE_LOG", &log).env_remove("FUZUKUE_CODEX_SHOT");
+        if codex_only {
+            command.env("FUZUKUE_CODEX_DESK_FIXTURE", "1");
+        }
         if let Some(gate) = &gate {
             command.env("FUZUKUE_CODEX_FIXTURE_GATE", gate);
         }

@@ -34,6 +34,7 @@ struct ThreadInfo {
     read_only: bool,
     worker_mode: Option<PermissionMode>,
     worker_external_approval: bool,
+    bounded_edit: bool,
     worker_external_message: Arc<std::sync::atomic::AtomicBool>,
     /// Paths of a worker's applied patches, including move destinations, which
     /// the patch's `edit` tool event leaves out.
@@ -623,6 +624,7 @@ impl Codex {
         &self, cwd: &Path, session: &str, job: &str, settings: ChatSettings, prompt: &str,
         steering: &mut crate::delegate::JobInput, launch: &crate::delegate::WorkerLaunch,
         metadata: &mut RunMetadata, on_model: impl Fn(&RunMetadata) + Send, resume: Option<&str>,
+        bounded_edit: bool,
     ) -> Result<String> {
         anyhow::ensure!(launch.scope.is_some(), "worker filesystem scope is missing");
         let cancel = steering.cancellation();
@@ -632,6 +634,7 @@ impl Codex {
         ).await?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&thread) {
             thread.worker_external_approval = steering.external_approval();
+            thread.bounded_edit = bounded_edit;
             thread.worker_external_message = steering.external_message();
             thread.worker_edits = steering.edits.clone();
         }
@@ -646,12 +649,13 @@ impl Codex {
         if resume.is_some() {
             crate::handoff::workers::update(&self.hub, session, &thread, fuzukue_proto::HandoffWorkerStatus::Adopted);
         }
+        let schema = bounded_edit.then(crate::delegate::recovery::schema);
         let result = async {
             let mut prompt = prompt.to_owned();
             loop {
                 let mut deferred = None;
                 let answer = self.run_turn_with_schema(
-                    &thread, &prompt, &[], None, Some(&cancel), Some((steering, &mut deferred)), TurnKind::Conversation, None, None, || Ok(()), || {},
+                    &thread, &prompt, &[], schema.clone(), Some(&cancel), Some((steering, &mut deferred)), TurnKind::Conversation, None, None, || Ok(()), || {},
                 ).await?;
                 let Some(next) = deferred.or_else(|| steering.next_or_finish()) else {
                     anyhow::ensure!(!answer.trim().is_empty(), "The Codex worker returned no final report");
@@ -999,6 +1003,7 @@ impl Codex {
                 read_only,
                 worker_mode: None,
                 worker_external_approval: false,
+                bounded_edit: false,
                 worker_external_message: Default::default(),
                 worker_edits: Default::default(),
                 cwd: r["cwd"].as_str().map(str::to_owned),
@@ -1823,6 +1828,9 @@ impl Codex {
                 let first = {
                     let mut threads = self.threads.lock().unwrap();
                     let Some(t) = threads.get_mut(thread_id) else { return };
+                    if t.bounded_edit && method == "item/agentMessage/delta" {
+                        return;
+                    }
                     let first = t.streamed.insert(item.clone());
                     if let Some(reply) = &mut t.relay_reply {
                         if !summary {
@@ -1865,6 +1873,9 @@ impl Codex {
                     }
                     if item["phase"].is_null() || item["phase"] == "final_answer" {
                         t.last_answer = text.into();
+                        if t.bounded_edit {
+                            return;
+                        }
                     }
                     let streamed = t.streamed.contains(&item_id);
                     if let Some(reply) = &mut t.relay_reply {
@@ -1947,9 +1958,13 @@ impl Codex {
                         };
                         (truncate(&output), Vec::new())
                     });
+                    let bounded_edit = delegated && self.threads.lock().unwrap().get(thread_id)
+                        .is_some_and(|thread| thread.bounded_edit);
+                    let check_failed = bounded_edit && item["server"] == crate::mcp::SERVER_NAME
+                        && crate::delegate::recovery::failed_mcp_check(item["tool"].as_str().unwrap_or_default(), result);
                     self.hub.publish(ServerEvent::ToolResult {
                         session, item: item_id,
-                        ok: error.is_null() && result["isError"] != true && item["status"] != "failed",
+                        ok: error.is_null() && result["isError"] != true && item["status"] != "failed" && !check_failed,
                         output,
                         images,
                     });
@@ -1990,7 +2005,7 @@ impl Codex {
                             });
                         }
                         let result = match p["turn"]["status"].as_str() {
-                            Some("interrupted") if t.durable_reply || t.partner.is_some() => Err(crate::cancellation::Cancelled.into()),
+                            Some("interrupted") if t.durable_reply || t.partner.is_some() || t.bounded_edit => Err(crate::cancellation::Cancelled.into()),
                             Some(status) if status != "completed" && status != "interrupted" => {
                                 let message = p["turn"]["error"]["message"].as_str().unwrap_or(status);
                                 Err(anyhow!("Codex のターンが完了しなかった（{message}）"))

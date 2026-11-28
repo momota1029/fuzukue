@@ -263,6 +263,7 @@ command-failed = { $command } を実行できませんでした（{ $detail }）
 command-compacted = 文脈を圧縮しました
 command-compacted-counts = 文脈を圧縮しました（前 { $before } → 後 { $after } トークン）
 command-context-high = 文脈が { $percent }% を超えました。/compact で圧縮できます
+command-codex-rollover-review = 会話が長くなりました。次の章の区切りで、決めたことと未決事項を章のメモに残し、/compact で会話を短くできます。
 chat-wait-compacting = 圧縮中…
 chat-question-other = その他
 chat-question-text-placeholder = 回答を入力

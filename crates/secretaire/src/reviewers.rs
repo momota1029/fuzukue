@@ -913,7 +913,13 @@ impl Workspace {
         gate: Arc<tokio::sync::Mutex<()>>,
         captured: bool,
     ) -> Arc<Job> {
-        let selection = self.agent_selection(None, &kind.agent_name(), kind.selection(settings));
+        let default = self.codex_defaults()
+            .filter(|_| !self.state_dir.join("review-settings.json").is_file())
+            .map_or_else(|| kind.selection(settings), |defaults| defaults.worker(match kind {
+                Kind::Style => fuzukue_proto::Tier::Standard,
+                _ => fuzukue_proto::Tier::Heavy,
+            }));
+        let selection = self.agent_selection(None, &kind.agent_name(), default);
         let model = selection.model.as_deref().map_or_else(
             || format!("{} CLI 既定", selection.backend.label()),
             |model| match selection.backend {
@@ -1016,6 +1022,7 @@ impl Workspace {
     }
 
     async fn check_review_policy(&self, kind: Kind, caller: Option<fuzukue_proto::AgentCaller>) -> Result<()> {
+        self.prepare_codex_defaults().await;
         let name = kind.agent_name();
         let policy = self.effective_agent_policy(&name).await?;
         ensure!(policy.enabled, "作業役 {name} は無効になっている");

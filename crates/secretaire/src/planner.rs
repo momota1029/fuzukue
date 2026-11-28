@@ -1809,7 +1809,8 @@ fn planner_route(
         ensure!(policy.allows(AgentCaller::FrontDesk), "受付から方針役を呼ぶことは許可されていない");
     }
     let classified = crate::tiers::classify(scope, agent.tier, routing, steps);
-    Ok(crate::tiers::Route::new(app, session, ROLE, agent.default_selection(), false, classified))
+    Ok(crate::tiers::Route::new(app, session, ROLE, agent.default_selection(), false, classified)
+        .with_codex_defaults(app, agent.path.is_none()))
 }
 
 async fn revise(
@@ -1830,6 +1831,7 @@ async fn revise(
     let personal_preferences = preference_override
         .unwrap_or_else(|| thread.state.lock().unwrap().personal_preferences.clone())
         .map(|selection| selection.for_task(app, &plan.goal, [reason]));
+    app.prepare_codex_defaults().await;
     let agents = app.agent_catalog().await?;
     let agent = &agents[ROLE].info;
     let scope = format!("{}\n{reason}", plan.goal);

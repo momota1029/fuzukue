@@ -329,6 +329,7 @@ impl crate::Workspace {
     }
 
     pub(crate) async fn escalation_model(&self, session: &str) -> Result<AgentSelection> {
+        self.prepare_codex_defaults().await;
         let settings = self.agent_settings();
         let heavy = fuzukue_proto::Tier::Heavy;
         let selection = if let Some(selection) = settings.escalation
@@ -341,7 +342,9 @@ impl crate::Workspace {
         } else {
             let agents = self.agent_catalog().await?;
             let planner = agents.get(crate::planner::ROLE).context("Planning advisor unavailable")?;
-            self.agent_selection(Some(session), crate::planner::ROLE, planner.info.default_selection())
+            let default = self.codex_defaults().filter(|_| planner.info.path.is_none())
+                .map_or_else(|| planner.info.default_selection(), |defaults| defaults.worker(heavy));
+            self.agent_selection(Some(session), crate::planner::ROLE, default)
         };
         anyhow::ensure!(selection.model.is_some() && selection.backend == AgentBackend::for_model(selection.model.as_deref()),
             "Choose a specific model for the escalation role");

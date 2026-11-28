@@ -291,6 +291,7 @@ command-failed = { $command } failed — { $detail }
 command-compacted = Conversation context compacted.
 command-compacted-counts = Conversation context compacted ({ $before } → { $after } tokens)
 command-context-high = Context usage is above { $percent }%. Use /compact to reduce it.
+command-codex-rollover-review = This conversation has grown long. At the next chapter break, save the decisions and open questions in your chapter notes. Then use /compact to shorten the conversation.
 chat-wait-compacting = Compacting…
 chat-question-other = Other
 chat-question-text-placeholder = Type your answer

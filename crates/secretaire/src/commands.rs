@@ -12,6 +12,7 @@ use crate::self_update::drain::Work;
 use crate::{planner, Workspace};
 
 pub(crate) const CONTEXT_NOTICE_PERCENT: u64 = 80;
+const CODEX_ROLLOVER_REVIEW_TOKENS: u64 = 30_000;
 
 /// A maintenance command invoked explicitly after the operator's backup.
 const SPLIT: Spec = Spec {
@@ -81,8 +82,26 @@ fn echo(app: &Workspace, session: &str, text: &str) {
     app.hub.publish(echo_event(session, text));
 }
 
+pub(crate) fn offer_codex_rollover(app: &Workspace, session: &str, thread_id: &str) {
+    if app.codex_defaults().is_none()
+        || app.hub.thread_active(session)
+        || app.hub.live_approval_threads().contains(session)
+        || app.hub.partner_handoff_pending(session)
+        || app.delegates.is_running(session)
+        || !matches!(crate::has_held_prompt(app, session), Ok(false))
+        || app.session_stats.context_tokens(session, AgentBackend::Codex)
+            .is_none_or(|tokens| tokens < CODEX_ROLLOVER_REVIEW_TOKENS)
+    {
+        return;
+    }
+    let item = format!("codex-rollover-review:{thread_id}");
+    if app.hub.has_thread(session) && !app.hub.read_threads(|store| store.has_item(session, &item)) {
+        notice_with_id(&app.hub, session, item, LocalizedMessage::new("command-codex-rollover-review", []));
+    }
+}
+
 fn current_backend(app: &Workspace, session: &str) -> AgentBackend {
-    AgentBackend::for_model(app.chat_settings(session).model.as_deref())
+    AgentBackend::for_model(app.partner_default_selection(Some(session), app.chat_settings(session)).model.as_deref())
 }
 
 pub(crate) async fn dispatch(app: &Arc<Workspace>, session: &str, text: &str) -> Option<String> {
@@ -97,6 +116,7 @@ pub(crate) async fn dispatch(app: &Arc<Workspace>, session: &str, text: &str) ->
             echo(app, session, text);
         }
     }
+    app.prepare_codex_defaults().await;
     let Some(spec) = COMMANDS.iter().chain(std::iter::once(&SPLIT)).find(|spec| spec.name == name) else {
         notice(
             &app.hub,
@@ -524,7 +544,7 @@ async fn compact(
                 .as_deref()
                 .context("Codex のセッションがありません")?;
             let codex = app.codex().await?;
-            let options = crate::codex_partner_options(app, session, app.chat_settings(session))?;
+            let options = crate::codex_partner_options(app, session, app.prepare_partner_turn_settings(session).await)?;
             let (id, fresh) = codex.open_partner(session, Some(saved), options).await?;
             if fresh {
                 codex.close_worker(&id).await;
@@ -576,7 +596,7 @@ async fn summarize(
     prompt: &str,
     cancel: &Cancellation,
 ) -> Result<String> {
-    let settings = app.chat_settings(session);
+    let settings = app.prepare_partner_turn_settings(session).await;
     match backend {
         AgentBackend::Claude => {
             crate::claude::summarize_context(app, &settings, prompt, cancel).await

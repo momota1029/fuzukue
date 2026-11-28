@@ -19,7 +19,7 @@ def notify(method, thread_id, **params):
     send(method=method, params=dict(threadId=thread_id, **params))
 
 
-def finish(thread_id, turn_id, answer, deltas=None):
+def finish(thread_id, turn_id, answer, deltas=None, context_tokens=120):
     answer_id = f"{turn_id}-answer"
     for delta in (answer,) if deltas is None else deltas:
         notify("item/agentMessage/delta", thread_id, itemId=answer_id, delta=delta)
@@ -27,8 +27,9 @@ def finish(thread_id, turn_id, answer, deltas=None):
         "type": "agentMessage", "phase": "final_answer", "id": answer_id, "text": answer,
     })
     notify("thread/tokenUsage/updated", thread_id, tokenUsage={
-        "last": {"inputTokens": 120}, "total": {"inputTokens": 120, "outputTokens": 18},
-        "modelContextWindow": 8000,
+        "last": {"inputTokens": context_tokens},
+        "total": {"inputTokens": context_tokens, "outputTokens": 18},
+        "modelContextWindow": max(8000, 2 * context_tokens),
     })
     notify("turn/completed", thread_id, turn={"id": turn_id, "status": "completed"})
 
@@ -185,6 +186,14 @@ for line in sys.stdin:
             ],
             "nextCursor": None,
         }
+        if os.environ.get("FUZUKUE_CODEX_DESK_FIXTURE"):
+            result["data"] = [
+                {"model": model, "displayName": model, "defaultReasoningEffort": "low",
+                 "supportedReasoningEfforts": [{"reasoningEffort": effort} for effort in efforts]}
+                for model, efforts in (("gpt-6.1-sol", ["low", "high"]),
+                                       ("gpt-6.1-terra", ["low", "medium"]),
+                                       ("gpt-6-luna", ["low"]))
+            ]
     elif method == "thread/resume" and params.get("threadId") == os.environ.get("FUZUKUE_CODEX_FIXTURE_MISSING_THREAD"):
         send(id=request_id, error={"code": -32600, "message": "no rollout found for thread"})
         continue
@@ -219,7 +228,37 @@ for line in sys.stdin:
         config = configs[thread_id]
         if not config.get("ephemeral"):
             wait_for_gate()
-        if "allow-all approval matrix fixture" in prompt:
+        if "codex-desk-fixture:long" in prompt:
+            finish(thread_id, turn_id, "The chapter decision remains in this conversation.", context_tokens=32_000)
+        elif "codex-desk-fixture:edit" in prompt:
+            assert params["outputSchema"]["properties"]["status"]["enum"] == ["complete", "blocked", "needs_user"]
+            retried = "The previous attempt reported:" in prompt
+            model = config["model"]
+            if "backend-error" in prompt and not retried:
+                notify("turn/completed", thread_id, turn={"id": turn_id, "status": "failed",
+                       "error": {"message": "fixture backend disconnected during the edit"}})
+            elif "needs-user" in prompt:
+                finish(thread_id, turn_id, json.dumps({"status": "needs_user", "detail": "Choose the chapter title."}))
+            elif "backend-error" in prompt:
+                assert "fixture backend disconnected during the edit" in prompt
+                finish(thread_id, turn_id, json.dumps({"status": "complete", "detail": "The chapter is fixed."}))
+            elif model == "gpt-6-luna" and retried:
+                assert "chapter.tex:7: undefined label" in prompt
+                finish(thread_id, turn_id, json.dumps({"status": "complete", "detail": "I report success without rerunning the check."}))
+            else:
+                fixed = model == "gpt-6.1-terra" and "repaired" in prompt
+                command = {"id": f"{turn_id}-test", "type": "mcpToolCall", "server": "fuzukue",
+                           "tool": "run_tests", "arguments": {"suite": "chapter"}}
+                notify("item/started", thread_id, item=command)
+                result = {"failed": 0 if fixed else 1, "diagnostic": "chapter.tex:7: undefined label"}
+                notify("item/completed", thread_id, item={**command, "status": "completed",
+                       "result": {"structuredContent": result}})
+                if fixed:
+                    assert retried and "chapter.tex:7: undefined label" in prompt
+                    finish(thread_id, turn_id, json.dumps({"status": "complete", "detail": "The chapter check passed."}))
+                else:
+                    finish(thread_id, turn_id, "The chapter failed to build.")
+        elif "allow-all approval matrix fixture" in prompt:
             assert config["sandbox"] == "danger-full-access" and config["approvalPolicy"] == "untrusted"
             if not config.get("ephemeral"):
                 assert params["sandboxPolicy"] == {"type": "dangerFullAccess"}

@@ -284,7 +284,7 @@ struct ModelDefaults {
     worker: Option<fuzukue_proto::DelegateSettings>,
 }
 
-pub(crate) fn model_defaults(dir: &Path) -> anyhow::Result<(fuzukue_proto::ChatSettings, fuzukue_proto::DelegateSettings, bool)> {
+pub(crate) fn model_defaults(dir: &Path) -> anyhow::Result<(fuzukue_proto::ChatSettings, bool, fuzukue_proto::DelegateSettings, bool)> {
     use anyhow::Context;
 
     fn optional(path: &Path) -> anyhow::Result<Option<String>> {
@@ -313,11 +313,13 @@ pub(crate) fn model_defaults(dir: &Path) -> anyhow::Result<(fuzukue_proto::ChatS
         .map(|text| serde_json::from_str(&text)).transpose().context("read partner-default.json")?;
     let worker = optional(&dir.join("delegate-settings.json"))?
         .map(|text| serde_json::from_str(&text)).transpose().context("read delegate-settings.json")?;
-    let mut partner = partner.or(workspace.front_desk).or(global.front_desk).unwrap_or_default();
+    let partner = partner.or(workspace.front_desk).or(global.front_desk);
+    let partner_configured = partner.is_some();
+    let mut partner = partner.unwrap_or_default();
     partner.permission_mode = Default::default();
     let worker = worker.or(workspace.worker).or(global.worker);
     let worker_configured = worker.is_some();
-    Ok((partner, worker.unwrap_or_default(), worker_configured))
+    Ok((partner, partner_configured, worker.unwrap_or_default(), worker_configured))
 }
 
 pub fn load_delegate_settings(dir: &Path) -> fuzukue_proto::DelegateSettings {

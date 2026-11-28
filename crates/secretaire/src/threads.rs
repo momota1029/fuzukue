@@ -2118,6 +2118,7 @@ pub struct Store {
     pages: RefCell<VecDeque<(PageKey, HistoryPage)>>,
     pending_metadata: BTreeSet<String>,
     pub partner_default: ChatSettings,
+    pub(crate) partner_default_configured: bool,
     permission_default: fuzukue_proto::PermissionMode,
     legacy_read_only: bool,
     pub worker_default: DelegateSettings,
@@ -2154,6 +2155,7 @@ impl Store {
             migrations: std::fs::read(state_dir.join("removed-thread-migrations.json")).ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
             partner_default: state::load_partner_default(state_dir),
+            partner_default_configured: state_dir.join("partner-default.json").is_file(),
             permission_default: state::load_permission_default(state_dir),
             legacy_read_only: crate::worker_execution::legacy_permission_default(state_dir) == fuzukue_proto::PermissionMode::Plan,
             worker_default: state::load_delegate_settings(state_dir),
@@ -3621,7 +3623,7 @@ impl Store {
     }
 
     pub(crate) fn reload_model_defaults(&mut self) -> bool {
-        let (mut partner, worker, worker_configured) = match state::model_defaults(&self.state_dir) {
+        let (mut partner, partner_configured, worker, worker_configured) = match state::model_defaults(&self.state_dir) {
             Ok(defaults) => defaults,
             Err(error) => {
                 tracing::warn!("Keep the previous model defaults: {error:#}");
@@ -3629,10 +3631,15 @@ impl Store {
             }
         };
         partner.permission_mode = self.permission_default;
-        if partner == self.partner_default && worker == self.worker_default && worker_configured == self.worker_default_configured {
+        if partner == self.partner_default && partner_configured == self.partner_default_configured
+            && worker == self.worker_default && worker_configured == self.worker_default_configured
+        {
             return false;
         }
-        (self.partner_default, self.worker_default, self.worker_default_configured) = (partner, worker, worker_configured);
+        self.partner_default = partner;
+        self.partner_default_configured = partner_configured;
+        self.worker_default = worker;
+        self.worker_default_configured = worker_configured;
         true
     }
 
@@ -3709,6 +3716,10 @@ impl Store {
             return Err(error);
         }
         Ok(())
+    }
+
+    pub(crate) fn partner_pinned(&self, id: &str) -> bool {
+        self.threads.get(id).is_some_and(|thread| thread.front.partner_pinned == Some(true))
     }
 
     pub fn worker_pinned(&self, id: &str) -> bool {
