@@ -243,6 +243,14 @@ impl JobChild {
         }
     }
 
+    pub(crate) fn has_exited(&self) -> io::Result<bool> {
+        let group = self.job.group.lock().unwrap();
+        match group.leader {
+            Some(leader) => child_exited(leader).map_err(Into::into),
+            None => Ok(true),
+        }
+    }
+
     pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
         drop(self.stdin.take());
         let leader = self.job.group.lock().unwrap().leader;

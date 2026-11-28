@@ -282,6 +282,7 @@ pub(crate) fn cli_efforts() -> Option<&'static [String]> {
 
 struct PendingApproval {
     request_id: String,
+    tool_use_id: Option<String>,
     tool: String,
     input: Value,
     human_only: bool,
@@ -486,9 +487,28 @@ impl ClaudeSession {
             let mut received_session_id = false;
             let mut saw_turn_output = false;
             let mut missing_resume = false;
+            let mut process_check = tokio::time::interval(Duration::from_millis(200));
+            let mut drain_until = None;
             loop {
+                let deadline = drain_until.unwrap_or_else(tokio::time::Instant::now);
                 let line = tokio::select! {
+                    biased;
                     _ = stop_reading.cancelled() => break,
+                    _ = tokio::time::sleep_until(deadline), if drain_until.is_some() => break,
+                    _ = process_check.tick(), if drain_until.is_none() => {
+                        if me.process_generation.load(Ordering::Acquire) != generation { return; }
+                        match me.process.lock().await.child.has_exited() {
+                            Ok(false) => {}
+                            // Drain buffered frames, with a deadline in case a descendant still holds stdout.
+                            Ok(true) => drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(200)),
+                            Err(error) => {
+                                tracing::warn!(%error, "Could not check Claude process status");
+                                break;
+                            }
+                        }
+                        continue;
+                    },
+                    line = lines.next_line() => line,
                     _ = usage.changed() => {
                         if me.process_generation.load(Ordering::Acquire) != generation {
                             return;
@@ -498,7 +518,6 @@ impl ClaudeSession {
                         }
                         continue;
                     }
-                    line = lines.next_line() => line,
                 };
                 let Ok(Some(line)) = line else { break };
                 if me.process_generation.load(Ordering::Acquire) != generation {
@@ -525,6 +544,8 @@ impl ClaudeSession {
                             received_session_id = true;
                         }
                         {
+                            // Start-turn records must precede tool calls in the replay journal.
+                            let _turns = if v["type"] == "assistant" { Some(me.state.lock().await) } else { None };
                             let mut stream = me.stream.lock().unwrap();
                             if me.process_generation.load(Ordering::Acquire) != generation {
                                 return;
@@ -550,8 +571,7 @@ impl ClaudeSession {
             if me.process_generation.load(Ordering::Acquire) != generation {
                 return;
             }
-            me.hub.cancel_questions(&me.id, &Actor::Claude, None);
-            me.cancel_tool_approvals(None);
+            me.finish_backend_tools();
             me.stream.lock().unwrap().background_commands = Default::default();
             let forced_stop = stop_reading.check().is_err();
             if !forced_stop && !saw_turn_output && (missing_resume || !received_session_id) {
@@ -701,9 +721,8 @@ impl ClaudeSession {
             let generation = self.process_generation.fetch_add(1, Ordering::AcqRel) + 1;
             (cmd, start, generation)
         };
+        self.finish_backend_tools();
         self.stream.lock().unwrap().background_commands = Default::default();
-        self.hub.cancel_questions(&self.id, &Actor::Claude, None);
-        self.cancel_tool_approvals(None);
         process.stop().await;
         let (next, stdout) = ClaudeProcess::start(cmd, &self.project, settings)?;
         *process = next;
@@ -713,8 +732,11 @@ impl ClaudeSession {
     }
 
     async fn write(&self, v: Value) -> Result<()> {
-        let mut process = self.process.lock().await;
-        Self::write_to_process(&mut process, v).await
+        let result = Self::write_to_process(&mut *self.process.lock().await, v).await;
+        if result.is_err() {
+            self.finish_backend_tools();
+        }
+        result
     }
 
     async fn write_to_process(process: &mut ClaudeProcess, v: Value) -> Result<()> {
@@ -968,7 +990,7 @@ impl ClaudeSession {
         anyhow::ensure!(turns.active.is_none() && turns.queued.is_empty() && turns.paused_until.is_none(),
             "{PARTNER_SWITCH_WAIT}");
         self.process_generation.fetch_add(1, Ordering::AcqRel);
-        self.hub.cancel_questions(&self.id, &Actor::Claude, None);
+        self.finish_backend_tools();
         self.stream.lock().unwrap().background_commands = Default::default();
         self.process.lock().await.stop().await;
         Ok(())
@@ -1000,7 +1022,7 @@ impl ClaudeSession {
             return false;
         }
         self.process_generation.fetch_add(1, Ordering::AcqRel);
-        self.hub.cancel_questions(&self.id, &Actor::Claude, None);
+        self.finish_backend_tools();
         self.stream.lock().unwrap().background_commands = Default::default();
         self.process.lock().await.stop().await;
         turns.closed = true;
@@ -1247,14 +1269,16 @@ impl ClaudeSession {
         self.start_pending(&mut turns).await
     }
 
-    async fn finish_turn(self: &Arc<Self>, result: &Value) -> Result<()> {
-        self.recovery.lock().unwrap().take();
+    async fn finish_turn(self: &Arc<Self>, result: &Value, generation: u64) -> Result<()> {
         let rate_limited = result["is_error"] == true
             && (result["api_error_status"].as_i64() == Some(429)
                 || result["result"].as_str().is_some_and(|r| r.contains("rate limit") || r.contains("usage limit")));
         let mut turns = self.state.lock().await;
-        self.hub.cancel_questions(&self.id, &Actor::Claude, None);
-        self.cancel_tool_approvals(None);
+        if self.process_generation.load(Ordering::Acquire) != generation {
+            return Ok(());
+        }
+        self.recovery.lock().unwrap().take();
+        self.finish_backend_tools();
         let mut active = turns.active.take();
         if let Some(turn) = active.as_mut() {
             let accepted = result["is_error"] != true
@@ -1554,18 +1578,25 @@ impl ClaudeSession {
         Ok(true)
     }
 
-    fn cancel_tool_approvals(&self, backend_id: Option<&str>) {
-        let mut approvals = self.approvals.lock().unwrap();
-        approvals.retain(|request_id, pending| {
-            if backend_id.is_none_or(|id| id == pending.request_id) {
-                if !pending.sweepable || self.hub.claim_legacy_approval(request_id) {
-                    self.publish_approval_cancelled(request_id.clone());
-                }
-                false
-            } else {
-                true
+    fn cancel_tool_approvals(&self, matches: impl Fn(&PendingApproval) -> bool) -> Vec<String> {
+        let mut items = Vec::new();
+        self.approvals.lock().unwrap().retain(|request_id, pending| {
+            if !matches(pending) {
+                return true;
             }
+            items.extend(pending.tool_use_id.iter().cloned());
+            if !pending.sweepable || self.hub.claim_legacy_approval(request_id) {
+                self.publish_approval_cancelled(request_id.clone());
+            }
+            false
         });
+        items
+    }
+
+    fn finish_backend_tools(&self) {
+        self.hub.cancel_questions(&self.id, &Actor::Claude, None);
+        self.cancel_tool_approvals(|_| true);
+        self.stream.lock().unwrap().finish_running_tools(&self.id, &self.hub);
     }
 
     fn publish_approval_cancelled(&self, request_id: String) {
@@ -1749,7 +1780,7 @@ impl ClaudeSession {
                     self.hub.publish_local_approval(event, &alive);
                 }
                 self.approvals.lock().unwrap().insert(id, PendingApproval {
-                    request_id: req_id, tool: tool.into(), input,
+                    request_id: req_id, tool_use_id: request["tool_use_id"].as_str().map(str::to_owned), tool: tool.into(), input,
                     human_only: external || tool == "Bash" || guarded.is_some() || human_only(request, tool)
                         || !crate::full_approval::guard::automatic_tool(tool)
                         || tool.strip_prefix("mcp__fuzukue__").is_some_and(|name| !crate::mcp::desk_tool_auto_eligible(name)),
@@ -1762,7 +1793,11 @@ impl ClaudeSession {
                     if let Some(id) = v.get("request_id") {
                         self.hub.cancel_questions(&self.id, &Actor::Claude, Some(id));
                         if let Some(id) = id.as_str() {
-                            self.cancel_tool_approvals(Some(id));
+                            let items = self.cancel_tool_approvals(|pending| pending.request_id == id);
+                            let mut stream = self.stream.lock().unwrap();
+                            for item in items {
+                                stream.finish_tool(&self.id, &item, &self.hub);
+                            }
                         }
                     }
                 }
@@ -1803,6 +1838,15 @@ impl ClaudeSession {
                     }
                 }
             }
+            Some("user") => {
+                let _turns = self.state.lock().await;
+                if self.process_generation.load(Ordering::Acquire) != generation { return Ok(()); }
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_result" { continue; }
+                    let Some(tool_id) = block["tool_use_id"].as_str() else { continue };
+                    self.cancel_tool_approvals(|pending| pending.tool_use_id.as_deref() == Some(tool_id));
+                }
+            }
             Some("rate_limit_event") => {
                 self.usage.update_claude(&v["rate_limit_info"]);
                 self.pause_for_usage(generation).await?;
@@ -1822,7 +1866,7 @@ impl ClaudeSession {
                     ));
                 }
             }
-            Some("result") => self.finish_turn(v).await?,
+            Some("result") => self.finish_turn(v, generation).await?,
             _ => {}
         }
         Ok(())
@@ -2359,6 +2403,8 @@ struct StreamState {
     relay_reply: Option<RelayReply>,
     hidden_tools: std::collections::HashSet<String>,
     screenshot_tools: std::collections::HashSet<String>,
+    running_tools: std::collections::HashSet<String>,
+    cancelled_tools: std::collections::HashSet<String>,
     tool_queue: ToolQueue,
     stats: ClaudeStats,
     compacting: bool,
@@ -2597,6 +2643,27 @@ impl StreamState {
         found.is_some_and(|item| self.streamed.remove(&item))
     }
 
+    fn finish_tool(&mut self, session: &str, item: &str, hub: &Hub) {
+        if self.running_tools.remove(item) {
+            hub.publish(ServerEvent::ToolResult {
+                session: session.into(), item: item.into(), ok: false,
+                output: "Claude cancelled the tool request before returning a result.".into(),
+            });
+        } else {
+            self.cancelled_tools.insert(item.into());
+        }
+    }
+
+    fn finish_running_tools(&mut self, session: &str, hub: &Hub) {
+        self.cancelled_tools.clear();
+        for item in self.running_tools.drain() {
+            hub.publish(ServerEvent::ToolResult {
+                session: session.into(), item, ok: false,
+                output: "Claude ended before returning a tool result.".into(),
+            });
+        }
+    }
+
     fn map_event(&mut self, session: &str, v: &Value, hub: &Hub) {
         self.map_event_for(session, v, hub, None);
     }
@@ -2641,13 +2708,17 @@ impl StreamState {
                         Some("tool_use") if job.is_none() && block["name"] == crate::mcp::Tool::CodexRun.claude_name() => {
                             let tool_id = block["id"].as_str().unwrap_or("").to_string();
                             self.tool_queue.lock().unwrap().entry(s.clone()).or_default().push_back(tool_id.clone());
+                            self.running_tools.insert(tool_id.clone());
                             hub.publish(ServerEvent::ToolCall {
                                 session: s.clone(),
-                                item: tool_id,
+                                item: tool_id.clone(),
                                 actor: Actor::Claude,
                                 name: "Codex".into(),
                                 input: block["input"].clone(),
-                            })
+                            });
+                            if self.cancelled_tools.remove(&tool_id) {
+                                self.finish_tool(session, &tool_id, hub);
+                            }
                         }
                         Some("tool_use") if (job.is_none() && block["name"] == "AskUserQuestion")
                             || matches!(block["name"].as_str(),
@@ -2662,10 +2733,16 @@ impl StreamState {
                             if name == crate::capture::CLAUDE_CAPTURE {
                                 self.screenshot_tools.insert(id.into());
                             }
+                            if job.is_none() && !id.is_empty() {
+                                self.running_tools.insert(id.to_owned());
+                            }
                             hub.publish(ServerEvent::ToolCall {
                                 session: s.clone(), item: item_id(id), actor: actor.clone(),
                                 name: name.into(), input: block["input"].clone(),
-                            })
+                            });
+                            if job.is_none() && self.cancelled_tools.remove(id) {
+                                self.finish_tool(session, id, hub);
+                            }
                         }
                         _ => {}
                     }
@@ -2677,6 +2754,9 @@ impl StreamState {
                         let id = block["tool_use_id"].as_str().unwrap_or("");
                         if self.hidden_tools.remove(id) {
                             continue;
+                        }
+                        if job.is_none() {
+                            self.running_tools.remove(id);
                         }
                         let screenshot = self.screenshot_tools.remove(id);
                         let output = match &block["content"] {
@@ -2709,6 +2789,90 @@ impl StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_before_tool_call_is_replayed_after_the_call() {
+        let hub = Hub::new();
+        let mut stream = StreamState::default();
+        stream.finish_tool("s", "tool1", &hub);
+        stream.map_event("s", &json!({"type":"assistant", "message":{"id":"m", "content":[
+            {"type":"tool_use", "id":"tool1", "name":"Bash", "input":{"command":"true"}}
+        ]}}), &hub);
+        let events = hub.subscribe(0).0;
+        assert!(matches!(&events[0].event, ServerEvent::ToolCall { item, .. } if item == "tool1"));
+        assert!(matches!(&events[1].event, ServerEvent::ToolResult { item, ok: false, .. } if item == "tool1"));
+    }
+
+    #[tokio::test]
+    async fn fake_claude_closes_tool_on_cancel_or_exit() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        for ending_kind in 0..6 {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path();
+            let fake = root.join("claude-fixture");
+            let ending = match ending_kind {
+                0 => "printf '%s\\n' '{\"type\":\"control_cancel_request\",\"request_id\":\"rpc\"}'\n",
+                1 => "exit 0\n",
+                2 => "printf '%s\\n' '{\"type\":\"result\",\"is_error\":false}'\n",
+                3 => "printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tool1\",\"is_error\":true,\"content\":\"permission stream closed\"}]}}'\n",
+                4 => "sleep 30 &\nexit 0\n",
+                _ => "exec 1>&-\n",
+            };
+            std::fs::write(&fake, format!(r#"#!/bin/sh
+IFS= read -r line
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"fake"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"id":"m","content":[{{"type":"tool_use","name":"Bash","id":"tool1","input":{{"command":"true"}}}}]}}}}'
+printf '%s\n' '{{"type":"control_request","request_id":"rpc","request":{{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool1","input":{{"command":"true"}}}}}}'
+{ending}
+IFS= read -r line
+"#))?;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))?;
+            let mut app = Workspace::new(root.into(), String::new(), root.join("state"), Arc::new(Hub::new()));
+            app.claude_program = Some(fake);
+            let app = Arc::new(app);
+            let id = app.hub.edit_threads(|store| store.create(None))?;
+            let (_, mut events) = app.hub.subscribe(0);
+            let session = ClaudeSession::spawn(
+                id.clone(), root.into(), "http://127.0.0.1:7878/mcp", None, None,
+                ChatSettings::default(), Box::new(|_| {}), &app,
+            ).await?;
+            assert!(session.try_background_prompt("notification".into(), TurnKind::WorkerDigest, None, Default::default()).await?);
+            let mut requested = None;
+            let mut resolved = false;
+            let mut finished = false;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !(requested.is_some() && resolved && finished) {
+                    let envelope = events.recv().await?;
+                    match envelope.event {
+                        ServerEvent::ApprovalRequested { request_id, .. } => requested = Some((request_id, envelope.seq)),
+                        ServerEvent::ApprovalResolved { request_id, decision, .. } => {
+                            assert_eq!(Some(&request_id), requested.as_ref().map(|(id, _)| id));
+                            assert_eq!(decision, "cancelled");
+                            resolved = true;
+                        }
+                        ServerEvent::ToolResult { item, ok: false, .. } if item == "tool1" => finished = true,
+                        _ => {}
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            }).await??;
+            let (request_id, cursor) = requested.unwrap();
+            assert!(!session.resolve(&request_id, "accept").await?);
+            assert!(app.hub.live_approval_threads().is_empty());
+            let (replay, _) = app.hub.subscribe(cursor);
+            assert!(replay.iter().any(|env| matches!(&env.event,
+                ServerEvent::ApprovalResolved { request_id: id, decision, .. } if id == &request_id && decision == "cancelled"
+            )));
+            assert!(replay.iter().any(|env| matches!(&env.event,
+                ServerEvent::ToolResult { item, ok: false, .. } if item == "tool1"
+            )));
+            if matches!(ending_kind, 0 | 2 | 3 | 5) {
+                assert!(!session.process.lock().await.child.has_exited()?);
+            }
+            session.process.lock().await.stop().await;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn desk_preferences_change_without_restarting_background_commands() -> Result<()> {
@@ -2856,7 +3020,7 @@ finally:
         hub.migrate_idle_payloads(Duration::ZERO).await;
         assert!(!std::fs::read_to_string(&path)?.contains("preview_payloads: true"));
 
-        session.finish_turn(&json!({ "is_error": true })).await?;
+        session.finish_turn(&json!({ "is_error": true }), session.process_generation.load(Ordering::Acquire)).await?;
         hub.migrate_idle_payloads(Duration::ZERO).await;
         assert!(std::fs::read_to_string(&path)?.contains("preview_payloads: true"));
         Ok(())
@@ -2874,7 +3038,7 @@ finally:
 
         assert!(session.try_background_prompt("update result".into(), TurnKind::ExternalInput, None, Default::default()).await?);
         assert!(app.hub.external_approval_input(&id));
-        session.finish_turn(&json!({ "is_error": true, "api_error_status": 429 })).await?;
+        session.finish_turn(&json!({ "is_error": true, "api_error_status": 429 }), session.process_generation.load(Ordering::Acquire)).await?;
         {
             let mut turns = session.state.lock().await;
             assert!(turns.paused_until.is_some());
@@ -2893,7 +3057,7 @@ finally:
             assert_eq!(turns.queued[0].text, "separate user request");
             assert!(matches!(turns.queued[0].kind, TurnKind::UserConversation));
         }
-        session.finish_turn(&json!({ "is_error": false })).await?;
+        session.finish_turn(&json!({ "is_error": false }), session.process_generation.load(Ordering::Acquire)).await?;
         let turns = session.state.lock().await;
         assert!(matches!(turns.active.as_ref().map(|turn| turn.kind), Some(TurnKind::UserConversation)));
         assert!(!app.hub.external_approval_input(&id));

@@ -299,6 +299,14 @@ impl Hub {
             });
             // Approval owners from the previous process cannot answer after restart.
             hub.close_approvals(&mut inner, "cancelled", |_| true);
+            for (session, items) in timeline.open_claude_tools() {
+                for item in items {
+                    hub.publish_locked(&mut inner, ServerEvent::ToolResult {
+                        session: session.clone(), item, ok: false,
+                        output: "Server restarted before Claude returned a tool result.".into(),
+                    }, None, ApprovalWaiter::Backend);
+                }
+            }
             let held = crate::self_update::drain::Journal::default().records(dir).unwrap_or_default();
             for ((session, item), worker) in workers {
                 let pending = held.iter().find(|record| record.id == item && record.session == session);
@@ -2011,6 +2019,43 @@ mod tests {
         }] if answers["value"] == [fuzukue_proto::SECRET_ANSWER_MASK]));
         let restored = Hub::with_timeline(dir.path());
         assert_eq!(restored.subscribe_client(0, true).0.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn restart_finishes_only_unresolved_claude_tools() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        {
+            let hub = Hub::with_timeline(dir.path());
+            hub.publish(ServerEvent::ToolCall {
+                session: "s".into(), item: "historical".into(), actor: Actor::Claude,
+                name: "Read".into(), input: json!({}),
+            });
+            hub.publish(ServerEvent::TurnActivity { session: "s".into(), running: true });
+            for item in ["unfinished", "finished"] {
+                hub.publish(ServerEvent::ToolCall {
+                    session: "s".into(), item: item.into(), actor: Actor::Claude,
+                    name: "Bash".into(), input: json!({}),
+                });
+            }
+            hub.publish(ServerEvent::ToolResult {
+                session: "s".into(), item: "finished".into(), ok: true, output: "done".into(),
+            });
+            // Older readers could write a turn end without finishing its tools.
+            hub.publish(ServerEvent::TurnEnded { session: "s".into(), actor: Actor::Claude });
+        }
+        let restored = Hub::with_timeline(dir.path());
+        let results: Vec<_> = restored.subscribe(0).0.into_iter().filter_map(|e| match e.event {
+            ServerEvent::ToolResult { item, ok, .. } => Some((item, ok)),
+            _ => None,
+        }).collect();
+        assert_eq!(results, vec![("finished".into(), true), ("unfinished".into(), false)]);
+        drop(restored);
+        let restored_again = Hub::with_timeline(dir.path());
+        let results = restored_again.subscribe(0).0.into_iter().filter(|e|
+            matches!(&e.event, ServerEvent::ToolResult { item, .. } if item == "unfinished")
+        ).count();
+        assert_eq!(results, 1);
         Ok(())
     }
 

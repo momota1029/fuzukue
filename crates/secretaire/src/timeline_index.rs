@@ -15,7 +15,7 @@ pub(crate) const BACKLOG: usize = 10_000;
 pub(crate) const BACKLOG_BYTES: u64 = 16 * 1024 * 1024;
 const CHECKPOINT_INTERVAL: u64 = 16 * 1024 * 1024;
 const SAMPLE_BYTES: usize = 4096;
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct Record(u64, u64);
@@ -42,6 +42,17 @@ struct EventHeader {
     item: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    actor: Option<ActorHeader>,
+    #[serde(default)]
+    running: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ActorHeader {
+    kind: String,
+    #[serde(default)]
+    parent_tool_use: Option<String>,
 }
 
 impl EventHeader {
@@ -82,6 +93,8 @@ struct Index {
     threads: BTreeMap<String, Vec<Record>>,
     legacy_sequence: u64,
     snapshot_recovery: BTreeSet<String>,
+    live_turns: BTreeSet<String>,
+    open_claude_tools: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Index {
@@ -101,10 +114,54 @@ impl Index {
                 self.snapshot_recovery.insert(session.into());
             }
         }
+        let event = &header.event;
+        if let Some(session) = event.session.as_deref() {
+            match event.kind.as_str() {
+                "turn_activity" => self.turn_activity(session, event.running.unwrap_or(false)),
+                "turn_ended" if event.actor.as_ref().is_some_and(|actor|
+                    actor.kind == "claude" || actor.kind == "codex" && actor.parent_tool_use.is_none()
+                ) => self.turn_activity(session, false),
+                "tool_call" if event.actor.as_ref().is_some_and(|actor| actor.kind == "claude") => {
+                    if let Some(item) = &event.item {
+                        self.claude_tool_called(session, item);
+                    }
+                }
+                "tool_result" => {
+                    if let Some(item) = &event.item {
+                        self.tool_finished(session, item);
+                    }
+                }
+                _ => {}
+            }
+        }
         if header.event.recovery() {
             self.recovery.push(record);
         }
         self.push_tail(record);
+    }
+
+    fn turn_activity(&mut self, session: &str, running: bool) {
+        if running {
+            self.live_turns.insert(session.into());
+        } else {
+            self.live_turns.remove(session);
+        }
+    }
+
+    fn claude_tool_called(&mut self, session: &str, item: &str) {
+        // A portable transcript can contain a call without a live backend.
+        if self.live_turns.contains(session) && !item.is_empty() && !item.starts_with(fuzukue_proto::DELEGATE_JOB) {
+            self.open_claude_tools.entry(session.into()).or_default().insert(item.into());
+        }
+    }
+
+    fn tool_finished(&mut self, session: &str, item: &str) {
+        if let Some(tools) = self.open_claude_tools.get_mut(session) {
+            tools.remove(item);
+            if tools.is_empty() {
+                self.open_claude_tools.remove(session);
+            }
+        }
     }
 
     fn history(&mut self, session: &str, record: Record, seq: u64) {
@@ -308,6 +365,11 @@ impl Timeline {
         }
     }
 
+    pub(crate) fn open_claude_tools(&self) -> BTreeMap<String, BTreeSet<String>> {
+        // Backend turn lifetimes are recorded in the current thread journal.
+        self.0.lock().unwrap()[1].index.open_claude_tools.clone()
+    }
+
     pub(crate) fn sessions(&self) -> Vec<String> {
         let journals = self.0.lock().unwrap();
         let mut sessions: Vec<_> = journals.iter().flat_map(|journal| journal.index.threads.keys().cloned()).collect();
@@ -367,6 +429,16 @@ impl Timeline {
             }
             return;
         }
+        use fuzukue_proto::Actor;
+        match &env.event {
+            ServerEvent::TurnActivity { session, running } => journal.index.turn_activity(session, *running),
+            ServerEvent::TurnEnded { session, actor: Actor::Claude | Actor::Codex { parent_tool_use: None, .. } } => {
+                journal.index.turn_activity(session, false);
+            }
+            ServerEvent::ToolCall { session, item, actor: Actor::Claude, .. } => journal.index.claude_tool_called(session, item),
+            ServerEvent::ToolResult { session, item, .. } => journal.index.tool_finished(session, item),
+            _ => {}
+        }
         let history = crate::threads::history_session(&env.event);
         let header = match &env.event {
             ServerEvent::ApprovalRequested { .. } => Some(("approval_requested", None, None)),
@@ -389,7 +461,7 @@ impl Timeline {
         }
         if let Some((kind, item, name)) = header {
             let header = EventHeader {
-                kind: kind.into(), session: None, item: item.cloned(), name: name.cloned(),
+                kind: kind.into(), session: None, item: item.cloned(), name: name.cloned(), actor: None, running: None,
             };
             if header.recovery() {
                 journal.index.recovery.push(record);
@@ -412,6 +484,37 @@ mod tests {
 
     fn event(seq: u64) -> Envelope {
         Envelope { seq, workspace: None, event: ServerEvent::FileChanged { path: format!("synthetic-{seq}") } }
+    }
+
+    #[test]
+    fn unfinished_claude_tool_survives_replay_tail_eviction() -> anyhow::Result<()> {
+        let state = tempfile::tempdir()?;
+        let mut writer = super::super::TimelineWriter::open(state.path())?;
+        let call = |item: &str| ServerEvent::ToolCall {
+            session: "s".into(), item: item.into(), actor: fuzukue_proto::Actor::Claude,
+            name: "Bash".into(), input: serde_json::json!({}),
+        };
+        for (seq, event) in [
+            ServerEvent::TurnActivity { session: "s".into(), running: true },
+            call("stale"),
+            call("complete"),
+            ServerEvent::ToolResult { session: "s".into(), item: "complete".into(), ok: true, output: String::new() },
+        ].into_iter().enumerate() {
+            writer.append(&Envelope { seq: seq as u64 + 1, workspace: None, event });
+        }
+        drop(writer);
+        // Append synthetic traffic in one batch to put the turn outside replay.
+        let file = std::fs::OpenOptions::new().append(true).open(state.path().join(super::super::TIMELINE))?;
+        let mut output = io::BufWriter::new(file);
+        for seq in 5..5 + BACKLOG as u64 {
+            serde_json::to_writer(&mut output, &event(seq))?;
+            writeln!(output)?;
+        }
+        output.flush()?;
+        let restored = Timeline::open(state.path());
+        restored.restore(|env, _| assert!(env.seq >= 5));
+        assert_eq!(restored.open_claude_tools(), BTreeMap::from([("s".into(), BTreeSet::from(["stale".into()]))]));
+        Ok(())
     }
 
     #[test]
