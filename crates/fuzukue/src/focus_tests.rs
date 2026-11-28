@@ -371,3 +371,43 @@ fn dialog_and_attachment_popup_restore_the_composer() {
         }).unwrap();
     });
 }
+
+#[test]
+fn external_source_change_refreshes_clean_and_preserves_dirty_draft() {
+    with_workbench(|view, window, cx| {
+        view.update(cx, |view, cx| view.open_source_file("fixture.rs".into(), None, window, cx));
+        let id = view.read(cx).source.active_id().unwrap();
+        let lines = "let value = 0;\n".repeat(120);
+        let base = format!("// before\n{lines}");
+        let latest = format!("// after\n{lines}");
+        view.update(cx, |view, cx| view.complete_source_load_for_shot(id, &base, window, cx));
+        draw(window, cx);
+        let editor = view.read(cx).source.active_editor().unwrap().clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(240..240, cx);
+            editor.set_scroll_offset(gpui_kit::point(px(0.), px(-120.)), cx);
+        });
+        draw(window, cx);
+        let position = editor.read(cx).cursor_position();
+        let scroll = editor.read(cx).scroll_offset();
+        assert!(scroll.y < px(0.));
+        let composer = composer(view, cx);
+        composer.focus(window, cx);
+        view.update(cx, |view, cx| view.refresh_source_from_disk(id, &base, latest.clone(), window, cx));
+        draw(window, cx);
+        assert!(composer.is_focused(window), "refresh stole focus");
+        assert_eq!(editor.read(cx).text().to_string(), latest);
+        assert_eq!(editor.read(cx).cursor_position(), position);
+        assert_eq!(editor.read(cx).scroll_offset(), scroll);
+
+        editor.update(cx, |editor, cx| editor.set_value("local draft\n", window, cx));
+        draw(window, cx);
+        view.update(cx, |view, cx| view.refresh_source_from_disk(id, &latest, "external\n".into(), window, cx));
+        draw(window, cx);
+        assert_eq!(editor.read(cx).text().to_string(), "local draft\n");
+        assert!(window.shot_element_bounds("source-view-diff").is_some());
+        click(window, cx, "source-view-diff");
+        draw(window, cx);
+        assert!(window.shot_element_bounds("source-overwrite").is_some());
+    });
+}

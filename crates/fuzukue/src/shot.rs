@@ -3867,6 +3867,81 @@ mod tests {
     }
 
     #[test]
+    fn source_tab_polls_for_external_changes_and_preserves_unsaved_input() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("fixture.rs");
+        std::fs::write(&source, "initial\n").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_file = source.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let request = BufReader::new(&mut stream).lines().next().unwrap().unwrap();
+                assert!(request.starts_with("GET /editor/fixture.rs "));
+                let text = std::fs::read(&server_file).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len()).unwrap();
+                stream.write_all(&text).unwrap();
+            }
+        });
+
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                let outcome = async {
+                    runner.update(cx, |view, window, cx| {
+                        view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                        view.http = conn::HttpTarget::for_distribution_test(address);
+                        view.open_source_file("fixture.rs".into(), None, window, cx);
+                    })?;
+                    let has_text = |view: &Workbench, cx: &Context<Workbench>, expected: &str| {
+                        view.source.active_editor().is_some_and(|editor| editor.read(cx).text().to_string() == expected)
+                    };
+                    runner.wait_for_with_context(cx, "source load", TIMEOUT_MS, |view, _, cx| {
+                        has_text(view, cx, "initial\n")
+                    }).await?;
+                    std::fs::write(&source, "from disk\n")?;
+                    runner.wait_for_with_context(cx, "external source refresh", TIMEOUT_MS, |view, _, cx| {
+                        has_text(view, cx, "from disk\n")
+                    }).await?;
+
+                    runner.update(cx, |view, window, cx| {
+                        view.source.active_editor().unwrap().update(cx, |editor, cx| {
+                            editor.focus(window, cx);
+                            editor.set_selected_range(0..0, cx);
+                        });
+                    })?;
+                    runner.frame(cx)?;
+                    runner.type_text(cx, "local ")?;
+                    std::fs::write(&source, "external revision\n")?;
+                    runner.wait_for_with_context(cx, "source conflict", TIMEOUT_MS, |_, window, _| {
+                        window.shot_element_bounds("source-view-diff").is_some()
+                    }).await?;
+                    runner.click(cx, ClickTarget::Element { id: "source-view-diff".into() })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, cx| {
+                        assert!(has_text(view, cx, "local from disk\n"));
+                        assert!(window.shot_element_bounds("source-conflict-diff").is_some());
+                    })?;
+                    assert_eq!(std::fs::read_to_string(source)?, "external revision\n");
+                    Ok::<_, anyhow::Error>(())
+                }.await;
+                let _ = result.send(outcome);
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn source_pane_loads_with_tabs_outline_and_a_full_height_editor() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -6650,6 +6725,23 @@ mod tests {
         runner.step(Step::WaitPdf, cx).await?;
         assert_eq!(runner.update(cx, |_, window, _| geometry(window))?, before);
 
+        while messages.try_recv().is_ok() {}
+        runner.click(cx, ClickTarget::Element { id: "build-paper-pdf".into() })?;
+        assert!(messages.try_iter().any(|message| matches!(message, ClientMsg::BuildPaper { .. })));
+        runner.update(cx, |view, _, cx| {
+            view.on_event(ServerEvent::BuildStatus {
+                deck: view.deck.clone(),
+                state: "failed".into(),
+                message: "fixture failure".into(),
+                pdf: None,
+            }, cx);
+            assert_eq!(view.pdf.as_ref().map(|(path, _)| path.as_str()), Some(path.as_str()));
+        })?;
+        runner.frame(cx)?;
+        runner.update(cx, |_, window, _| {
+            assert!(window.shot_element_bounds("build-paper-pdf").is_some());
+        })?;
+
         let page_y = |runner: &Runner, cx: &mut AsyncApp| runner.update(cx, |view, _, cx| {
             view.pdf.as_ref().unwrap().1.read(cx).page_screen_bounds(0, (0., 0., 0., 0.)).unwrap().origin.y
         });
@@ -6749,8 +6841,9 @@ mod tests {
             let r = text.locate("Updated", 0)[0];
             let expected = pdf.page_screen_bounds(0, (r.x, r.y, r.w, r.h)).unwrap();
             let actual = window.shot_element_bounds("pdf-selection-0-0").unwrap();
-            assert!((actual.origin.x - expected.origin.x).abs() < px(0.6));
-            assert!((actual.origin.y - expected.origin.y).abs() < px(0.6));
+            // The painted overlay is snapped to pixels, while expected is subpixel geometry.
+            assert!((actual.origin.x - expected.origin.x).abs() < px(1.), "{actual:?} vs {expected:?}");
+            assert!((actual.origin.y - expected.origin.y).abs() < px(1.), "{actual:?} vs {expected:?}");
             assert!((actual.size.width - expected.size.width).abs() < px(1.1));
             assert!((actual.size.height - expected.size.height).abs() < px(1.1));
         })?;
@@ -7348,6 +7441,100 @@ mod tests {
             }).detach();
         });
         completed.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn paper_output_chooser_lists_unmatched_pdfs_and_remembers_the_clicked_file() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let newest = "local/output/\u{7d44}\u{7248}/\u{304b}\u{3099} \u{672c}.PDF";
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let request = BufReader::new(&mut stream).lines().next().unwrap().unwrap();
+                assert!(request.starts_with(&format!("GET /file/{}", fuzukue_view::encode_file_path(newest))));
+                let pdf = test_pdf("Selected manuscript");
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", pdf.len()).unwrap();
+                stream.write_all(&pdf).unwrap();
+            }
+        });
+        let settings = tempfile::tempdir().unwrap();
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                let outcome = async {
+                    let settings = settings.path().join("settings.toml");
+                    runner.update(cx, |view, _, cx| {
+                        view.http = conn::HttpTarget::for_distribution_test(address);
+                        view.workspaces.active = Some("workspace-a".into());
+                        view.deck = "book".into();
+                        view.right = RightPane::Read;
+                        view.paper_pdf_choices = crate::paper_pdf::PaperPdfChoices::load(Some(settings.clone()));
+                        view.set_paper_pdf(true, cx);
+                        view.on_event(ServerEvent::Artifacts {
+                            pdfs: vec!["output/draft.pdf".into()],
+                            modified: Default::default(),
+                        }, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, _| {
+                        assert!(view.pdf_path.is_none());
+                        assert!(window.shot_element_bounds("paper-output-pdf-0").is_some());
+                        assert!(window.shot_element_bounds("paper-output-pdf-1").is_none());
+                    })?;
+
+                    runner.update(cx, |view, _, cx| {
+                        view.on_event(ServerEvent::Artifacts {
+                            pdfs: [
+                                "output/draft.pdf",
+                                "book/local/output/nested/typeset.pdf",
+                                "book/output/nested/old.PDF",
+                                "output/references/paper.pdf",
+                                "book/output/submissions/frozen/book.pdf",
+                                "other/output/book.pdf",
+                                newest,
+                            ].map(str::to_owned).into(),
+                            modified: [(newest.to_owned(), 3), ("output/draft.pdf".into(), 1)].into(),
+                        }, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, _| {
+                        assert!(view.pdf_path.is_none());
+                        for index in 0..4 {
+                            assert!(window.shot_element_bounds(&format!("paper-output-pdf-{index}")).is_some());
+                        }
+                        assert!(window.shot_element_bounds("paper-output-pdf-4").is_none());
+                    })?;
+                    runner.step(Step::Click { id: Some("paper-output-pdf-0".into()), x: None, y: None }, cx).await?;
+                    runner.step(Step::WaitPdf, cx).await?;
+                    runner.update(cx, |view, _, cx| {
+                        assert_eq!(view.pdf_path.as_deref(), Some(newest));
+                        view.paper_pdf = Default::default();
+                        view.paper_pdf_choices = crate::paper_pdf::PaperPdfChoices::load(Some(settings));
+                        view.pdf = None;
+                        view.pdf_path = None;
+                        view.open_paper_deck("book".into(), cx);
+                    })?;
+                    runner.step(Step::WaitPdf, cx).await?;
+                    runner.update(cx, |view, window, _| {
+                        assert_eq!(view.pdf_path.as_deref(), Some(newest));
+                        assert!(window.shot_element_bounds("paper-output-pdf-0").is_none());
+                    })?;
+                    Ok::<_, anyhow::Error>(())
+                }.await;
+                let _ = result.send(outcome);
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+        server.join().unwrap();
     }
 
     #[test]

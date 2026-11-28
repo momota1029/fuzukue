@@ -54,6 +54,39 @@ python3 "$root/scripts/release/make-manifest.py" "$FUZUKUE_VERSION" example/fuzu
 reject 'Expected one regular secretaire' sh "$server" --fixture "$assets" --fixture-platform macos-aarch64 --dry-run
 [[ ! -e $HOME/Library && ! -e $HOME/.local && ! -e $XDG_DATA_HOME ]]
 echo 'macOS installer dry-run fixtures passed.'
+tar -czf "$arm" -C "$tmp/payload" secretaire
+
+# Check the app assets used by the one-line installer as well as the legacy tarballs.
+for platform in macos-aarch64 macos-x86_64; do
+    bundle="$tmp/payload/fuzukue.app/Contents"
+    mkdir -p "$bundle/MacOS" "$bundle/Resources/licenses"
+    cp "$tmp/payload/fuzukue" "$bundle/MacOS/fuzukue"
+    cp "$root/vendor/gpui-pdf/LICENSE-HARANOAJI" "$bundle/Resources/licenses/vendor_gpui-pdf_LICENSE-HARANOAJI"
+    archive="$assets/fuzukue-app-$FUZUKUE_VERSION-$platform.tar.gz"
+    tar -czf "$archive" -C "$tmp/payload" fuzukue.app
+    tar -xOzf "$archive" fuzukue.app/Contents/Resources/licenses/vendor_gpui-pdf_LICENSE-HARANOAJI |
+        cmp - "$root/vendor/gpui-pdf/LICENSE-HARANOAJI"
+done
+python3 "$root/scripts/release/make-manifest.py" "$FUZUKUE_VERSION" example/fuzukue "$assets" --macos --with-app --include-intel
+python3 - "$assets/macos-release-manifest.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as manifest:
+    apps = [item for item in json.load(manifest)["artifacts"] if item["kind"] == "macos-app"]
+assert [app["platform"] for app in apps] == ["macos-aarch64", "macos-x86_64"], apps
+PY
+(cd "$assets" && sha256sum --strict --check SHA256SUMS-macos)
+mv "$archive" "$tmp/missing-app.tar.gz"
+reject 'missing or empty package' python3 "$root/scripts/release/make-manifest.py" \
+    "$FUZUKUE_VERSION" example/fuzukue "$assets" --macos --with-app --include-intel
+
+mkdir -p "$tmp/invalid-pdf-fonts"
+for font in HaranoAjiMincho-Regular.otf HaranoAjiGothic-Medium.otf; do
+    printf 'corrupt fixture\n' > "$tmp/invalid-pdf-fonts/$font"
+done
+reject 'FAILED' sh "$root/scripts/release/fetch-pdf-fonts.sh" --verify "$tmp/invalid-pdf-fonts"
+echo 'macOS app manifests and PDF font checksum fixtures passed.'
 python3 "$root/scripts/release/test-macos-update.py"
 
 # Exercise the packaged resolver with the LaunchAgent's PATH shape and real

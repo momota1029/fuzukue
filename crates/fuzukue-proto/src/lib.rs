@@ -2853,8 +2853,12 @@ pub enum ServerEvent {
     /// 監視しているファイルが変わった（PDF の再ビルドなど）。
     FileChanged { path: String },
     Error { message: String },
-    /// プロジェクト内の生成物（今は PDF）の一覧。接続時と、増減したとき。
-    Artifacts { pdfs: Vec<String> },
+    /// プロジェクト内の PDF の一覧と、取得できた更新時刻（Unix epoch からのナノ秒）。
+    Artifacts {
+        pdfs: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        modified: std::collections::BTreeMap<String, u64>,
+    },
     /// GitHub の作業場（開いている Issue）のスナップショット。
     Issues { repo: String, issues: Vec<IssueView>, error: Option<String> },
     ResearchIssues { repo: String, issues: Vec<ResearchIssueView>, error: Option<String> },

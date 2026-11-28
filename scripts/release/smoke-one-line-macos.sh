@@ -193,6 +193,10 @@ baseline=$(git -C "$project" rev-parse HEAD)
 [[ -d $HOME/fuzukue-project && -f $base/secretaire && $(< "$base/release") == "$tag" ]]
 [[ -s $app/Contents/Resources/fuzukue.icns && -x $app/Contents/MacOS/fuzukue ]]
 codesign --verify --strict "$app"
+# The Japanese-only fixture becomes blank if the packaged fallback is missing.
+[[ -s $app/Contents/Resources/licenses/vendor_gpui-pdf_LICENSE-HARANOAJI ]]
+PATH=/usr/bin:/bin "$app/Contents/MacOS/fuzukue" --check-pdf-renderer \
+    "$root/crates/secretaire/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture"
 [[ $(lipo -archs "$app/Contents/MacOS/fuzukue") == "$(uname -m)" ]]
 [[ $(plutil -extract FuzukueReleaseTag raw "$app/Contents/Info.plist") == "$tag" ]]
 plutil -lint "$agents/$server_label.plist" "$agents/$update_label.plist"

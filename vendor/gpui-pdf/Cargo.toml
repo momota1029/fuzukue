@@ -13,7 +13,7 @@
 edition = "2024"
 name = "gpui-pdf"
 version = "0.7.0"
-build = false
+build = "build.rs"
 autolib = false
 autobins = false
 autoexamples = false

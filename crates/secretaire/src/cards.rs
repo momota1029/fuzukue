@@ -25,7 +25,7 @@ mod translation_tests;
 
 /// 縦タブ（研究）を見つけ直す。
 pub fn workspace(project: &Path, deck: &str) -> ServerEvent {
-    let ServerEvent::Artifacts { pdfs } = artifacts(project) else { unreachable!() };
+    let ServerEvent::Artifacts { pdfs, .. } = artifacts(project) else { unreachable!() };
     let tabs = crate::workspace::scan(project, &pdfs);
     ServerEvent::Workspace { tabs, deck: deck.to_owned() }
 }
@@ -725,13 +725,44 @@ pub(crate) fn is_harness_card(project: &Path, path: &Path) -> anyhow::Result<boo
     Ok(false)
 }
 
+fn has_pdf_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
 fn is_pdf(project: &Path, path: &Path) -> bool {
-    !is_ignored(project, path) && path.extension().and_then(|e| e.to_str()) == Some("pdf")
+    !is_ignored(project, path) && has_pdf_extension(path)
+}
+
+#[test]
+fn artifact_pdf_names_and_nested_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["\u{672c}/output/\u{539f}\u{7a3f} 1.PDF", "references/key.pdf", "target/ignored.pdf"] {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"%PDF-1.4").unwrap();
+    }
+    let older = "output/old.pdf";
+    let newer = "\u{672c}/local/output/\u{7d44}\u{7248}/\u{304b}\u{3099} \u{672c}.PDF";
+    for (path, seconds) in [(older, 100), (newer, 200)] {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"%PDF-1.4").unwrap();
+        std::fs::File::open(path).unwrap().set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+        ).unwrap();
+    }
+    let ServerEvent::Artifacts { pdfs, modified } = artifacts(dir.path()) else {
+        panic!("expected artifacts");
+    };
+    assert_eq!(pdfs, vec![older, "references/key.pdf", newer, "\u{672c}/output/\u{539f}\u{7a3f} 1.PDF"]);
+    assert!(modified[newer] > modified[older]);
 }
 
 /// プロジェクト内の PDF（相対パス、名前順）。
 pub fn artifacts(project: &Path) -> ServerEvent {
-    let mut pdfs: Vec<String> = walkdir::WalkDir::new(project)
+    let mut pdfs = Vec::new();
+    let mut modified = BTreeMap::new();
+    let entries = walkdir::WalkDir::new(project)
         .into_iter()
         .filter_entry(|e| {
             !fuzukue_proto::is_thread_save_artifact(e.path())
@@ -741,11 +772,21 @@ pub fn artifacts(project: &Path) -> ServerEvent {
                 })
         })
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file() && e.path().extension().and_then(|x| x.to_str()) == Some("pdf"))
-        .filter_map(|e| e.path().strip_prefix(project).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
-        .collect();
+        .filter(|e| e.file_type().is_file() && has_pdf_extension(e.path()));
+    for entry in entries {
+        let Ok(relative) = entry.path().strip_prefix(project) else { continue };
+        let path = relative.to_string_lossy().replace('\\', "/");
+        if let Some(nanos) = entry.metadata().ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+        {
+            modified.insert(path.clone(), nanos);
+        }
+        pdfs.push(path);
+    }
     pdfs.sort();
-    ServerEvent::Artifacts { pdfs }
+    ServerEvent::Artifacts { pdfs, modified }
 }
 
 #[derive(Default)]
@@ -755,8 +796,6 @@ struct Pending {
     findings: std::collections::BTreeSet<PathBuf>,
     /// 中身が変わった PDF
     pdfs: std::collections::BTreeSet<PathBuf>,
-    /// PDF が増えた・消えた
-    pdf_set: bool,
 }
 
 fn graph_change(project: &Path, path: &Path) -> bool {
@@ -966,7 +1005,7 @@ pub fn watch(
         let _watcher = watcher; // タスクが生きている間は見張り続ける
         while let Some(first) = rx.recv().await {
             let mut pending = Pending::default();
-            let mut note = |(kind, paths): (notify::EventKind, Vec<PathBuf>)| {
+            let mut note = |(_, paths): (notify::EventKind, Vec<PathBuf>)| {
                 for p in paths {
                     if is_card_change(&project, &p) || is_source_change(&project, &p) {
                         pending.cards = true;
@@ -974,9 +1013,6 @@ pub fn watch(
                             || matches!(p.file_name().and_then(|name| name.to_str()),
                                 Some("deck.toml" | "harness.toml" | "cards.toml"));
                     } else if is_pdf(&project, &p) {
-                        let set_changed = matches!(kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_))
-                            || matches!(kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_)));
-                        pending.pdf_set |= set_changed;
                         pending.pdfs.insert(p);
                     } else if is_review_findings_change(&project, &p) {
                         pending.findings.insert(p);
@@ -1010,7 +1046,7 @@ pub fn watch(
                 let hub = hub.clone();
                 let _ = tokio::task::spawn_blocking(move || hub.refresh_threads()).await;
             }
-            if pending.pdf_set {
+            if !pending.pdfs.is_empty() {
                 let p = project.clone();
                 if let Ok(ev) = tokio::task::spawn_blocking(move || artifacts(&p)).await {
                     hub.publish_snapshot(ev);

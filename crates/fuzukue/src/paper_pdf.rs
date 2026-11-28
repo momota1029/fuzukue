@@ -1,6 +1,10 @@
 //! PDF mode for the paper column and its card popup.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
@@ -21,14 +25,154 @@ use super::{
     Workbench,
 };
 
+fn paper_project(deck: &Path) -> &Path {
+    if deck.file_name().and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("harness"))
+    {
+        deck.parent().unwrap_or(deck)
+    } else {
+        deck
+    }
+}
+
+fn manuscript_pdf(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        && !path.parent().into_iter().flat_map(Path::iter).any(|part| {
+            part.to_str().is_some_and(|part| matches!(part.to_ascii_lowercase().as_str(),
+                "reference" | "references" | "review" | "reviews" | "review-frozen" | "submissions"))
+        })
+}
+
+fn output_pdfs<'a>(deck: &str, pdfs: &'a [String]) -> Vec<&'a String> {
+    let deck = Path::new(deck);
+    let roots = [Path::new(""), deck, paper_project(deck)];
+    let outputs = roots.into_iter().flat_map(|root| [root.join("output"), root.join("local/output")])
+        .collect::<Vec<_>>();
+    pdfs.iter().filter(|pdf| {
+        let path = Path::new(pdf);
+        manuscript_pdf(path) && outputs.iter().any(|output| path.starts_with(output))
+    }).collect()
+}
+
+fn discover_paper_pdf(deck: &str, pdfs: &[String], outputs: &[&String]) -> Option<String> {
+    let deck = Path::new(deck);
+    let project_stem = paper_project(deck).file_name().and_then(|name| name.to_str());
+    let outputs: HashSet<_> = outputs.iter().map(|path| path.as_str()).collect();
+
+    let mut matches = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for pdf in pdfs {
+        let path = Path::new(pdf);
+        if !manuscript_pdf(path) {
+            continue;
+        }
+        let relative = path.strip_prefix(deck).ok();
+        let in_output = outputs.contains(pdf.as_str());
+        // labo-build names the manuscript for the enclosing project.
+        let named_output = in_output && path.file_stem().and_then(|name| name.to_str())
+            .zip(project_stem)
+            .is_some_and(|(stem, project)| stem.eq_ignore_ascii_case(project));
+        let priority = match relative {
+            Some(relative) if relative.parent() == Some(Path::new("build")) => 0,
+            _ if named_output => 1,
+            Some(relative) if relative.parent() == Some(Path::new("")) => 2,
+            Some(_) if outputs.is_empty() => 3,
+            _ => continue,
+        };
+        matches[priority].push(pdf);
+    }
+
+    match matches.iter().find(|tier| !tier.is_empty())?.as_slice() {
+        [pdf] => Some((*pdf).clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_paper_pdf_respects_deck_and_ambiguity() {
+        let cases: &[(&str, &[&str], Option<&str>)] = &[
+            ("\u{672c}", &["\u{672c}/main.PDF", "other/a.pdf"], Some("\u{672c}/main.PDF")),
+            ("\u{672c}", &["\u{672c}/output/\u{539f}\u{7a3f} 1.pdf"], None),
+            ("\u{672c}", &["output/\u{5225}\u{306e}\u{540d}\u{524d}.pdf"], None),
+            ("\u{672c}", &["\u{672c}/output/\u{672c}.pdf", "local/output/nested/\u{672c}.PDF"], None),
+            ("\u{672c}", &["\u{672c}/submissions/revision/paper.pdf", "output/references/\u{672c}.pdf"], None),
+            ("\u{672c}", &["\u{672c}/build/a.pdf", "\u{672c}/references/b.pdf"], Some("\u{672c}/build/a.pdf")),
+            ("\u{672c}", &["\u{672c}/a.pdf", "\u{672c}/b.pdf"], None),
+            ("\u{672c}", &["\u{672c}2/a.pdf"], None),
+            ("writing/\u{672c}/harness", &["output/\u{672c}.pdf", "references/\u{6587}\u{732e}.pdf"], Some("output/\u{672c}.pdf")),
+            ("local/books/\u{672c}/harness", &["local/output/\u{672c}.PDF"], Some("local/output/\u{672c}.PDF")),
+            ("writing/book/harness", &["writing/book/output/book.pdf"], Some("writing/book/output/book.pdf")),
+            ("writing/book/harness", &["output/book.pdf", "local/output/BOOK.PDF"], None),
+            ("\u{672c}", &["\u{672c}/references/\u{6587}\u{732e}.pdf"], None),
+        ];
+        for &(deck, paths, expected) in cases {
+            let paths = paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+            let outputs = output_pdfs(deck, &paths);
+            assert_eq!(discover_paper_pdf(deck, &paths, &outputs).as_deref(), expected, "{deck}: {paths:?}");
+        }
+    }
+}
+
 pub(super) fn pdf_card_highlight() -> gpui_kit::Hsla {
     // PDF pages retain their paper color in both appearance modes.
     gpui_kit::Hsla::from(gpui_kit::rgb(0xc78000)).opacity(0.42)
 }
 
+const PDF_CHOICES: &str = "paper_pdf_choices";
+
+type PdfChoices = HashMap<String, HashMap<String, String>>;
+
+pub(super) struct PaperPdfChoices {
+    path: Option<PathBuf>,
+    choices: PdfChoices,
+}
+
+impl PaperPdfChoices {
+    pub(super) fn load(settings_path: Option<PathBuf>) -> Self {
+        let path = settings_path.map(|path| path.with_extension("state.toml"));
+        let choices = path.as_deref()
+            .and_then(|path| crate::settings_file::read(path).ok())
+            .as_ref()
+            .map(Self::read)
+            .unwrap_or_default();
+        Self { path, choices }
+    }
+
+    fn read(state: &toml::Table) -> PdfChoices {
+        state.get(PDF_CHOICES).cloned()
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or_default()
+    }
+
+    fn get(&self, workspace: &str, deck: &str) -> Option<&String> {
+        self.choices.get(workspace)?.get(deck)
+    }
+
+    fn remember(&mut self, workspace: &str, deck: &str, pdf: &str) -> anyhow::Result<()> {
+        self.choices.entry(workspace.to_owned()).or_default().insert(deck.to_owned(), pdf.to_owned());
+        if let Some(path) = &self.path {
+            crate::settings_file::update(path, |state| {
+                let mut choices = Self::read(state);
+                choices.entry(workspace.to_owned()).or_default().insert(deck.to_owned(), pdf.to_owned());
+                let value = toml::Value::try_from(choices)?;
+                if state.get(PDF_CHOICES) == Some(&value) {
+                    return Ok(false);
+                }
+                state.insert(PDF_CHOICES.to_owned(), value);
+                Ok(true)
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PaperPdf {
-    decks: HashSet<String>,
+    pub(super) modified: BTreeMap<String, u64>,
+    decks: HashMap<String, bool>,
     maps: HashMap<String, (String, Vec<PdfCardRegion>)>,
     selected_paths: HashMap<String, String>,
     requested: HashSet<String>,
@@ -48,7 +192,8 @@ impl Workbench {
         self.right == RightPane::Read
             && !self.settings_open
             && !self.reviews_visible()
-            && self.paper_pdf.decks.contains(&self.deck)
+            && self.paper_pdf.decks.get(&self.deck).copied()
+                .unwrap_or_else(|| self.remembered_paper_output().is_some())
     }
 
     pub(super) fn set_paper_pdf(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -62,10 +207,10 @@ impl Workbench {
                 cx.notify();
                 return;
             }
-            self.paper_pdf.decks.insert(self.deck.clone());
+            self.paper_pdf.decks.insert(self.deck.clone(), true);
             self.notice = None;
         } else {
-            self.paper_pdf.decks.remove(&self.deck);
+            self.paper_pdf.decks.insert(self.deck.clone(), false);
             self.paper_pdf.selection_comment = None;
         }
         cx.notify();
@@ -78,7 +223,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.paper_pdf.selected_paths.insert(deck.clone(), path);
-        self.paper_pdf.decks.insert(deck.clone());
+        self.paper_pdf.decks.insert(deck.clone(), true);
         self.open_paper_deck(deck, cx);
     }
 
@@ -140,11 +285,15 @@ impl Workbench {
         }
     }
 
+    fn remembered_paper_output(&self) -> Option<&String> {
+        self.workspaces.active.as_deref()
+            .and_then(|workspace| self.paper_pdf_choices.get(workspace, &self.deck))
+            .filter(|pdf| self.pdfs.contains(pdf))
+    }
+
     fn paper_pdf_path(&self) -> Option<String> {
-        if let Some(pdf) = self
-            .paper_pdf
-            .selected_paths
-            .get(&self.deck)
+        if let Some(pdf) = self.paper_pdf.selected_paths.get(&self.deck)
+            .or_else(|| self.remembered_paper_output())
             .or_else(|| self.built_pdfs.get(&self.deck))
         {
             return Some(pdf.clone());
@@ -160,13 +309,18 @@ impl Workbench {
                 return Some(path);
             }
         }
-        self.pdfs
-            .iter()
-            .find(|path| {
-                path.strip_prefix(&build)
-                    .is_some_and(|name| !name.contains('/'))
-            })
-            .cloned()
+        let outputs = output_pdfs(&self.deck, &self.pdfs);
+        discover_paper_pdf(&self.deck, &self.pdfs, &outputs)
+    }
+
+    fn choose_paper_output(&mut self, path: String, cx: &mut Context<Self>) {
+        let deck = self.deck.clone();
+        if let Some(workspace) = self.workspaces.active.as_deref() {
+            if let Err(error) = self.paper_pdf_choices.remember(workspace, &deck, &path) {
+                eprintln!("Could not save manuscript PDF selection: {error:#}");
+            }
+        }
+        self.open_paper_pdf_artifact(deck, path, cx);
     }
 
     pub(super) fn ensure_paper_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -453,30 +607,48 @@ impl Workbench {
             .min_h_0()
             .overflow_hidden()
             .bg(cx.theme().muted);
-        if let Some((_, view)) = self
-            .pdf
-            .as_ref()
-            .filter(|(pdf, _)| Some(pdf) == path.as_ref())
-        {
-            return pane.child(view.clone());
+        let build = Button::new("build-paper-pdf")
+            .small()
+            .label(tr!("paper-build-pdf"))
+            .disabled(self.paper_jobs.contains_key(&(self.deck.clone(), None)))
+            .on_click(cx.listener(|this, _, _, _| {
+                let _ = this.out.send(ClientMsg::BuildPaper { deck: this.deck.clone() });
+            }));
+        let toolbar = h_flex().flex_shrink_0().p_2().gap_2().child(build);
+        if let Some((_, view)) = self.pdf.as_ref().filter(|(pdf, _)| Some(pdf) == path.as_ref()) {
+            // The viewer fills its parent. Give it only the space below the toolbar
+            // so the PDF viewport and its drag-scroll edges stay inside the pane.
+            return pane.child(toolbar).child(
+                div().flex_1().min_h_0().overflow_hidden().child(view.clone())
+            );
         }
-        let foreground = cx.theme().muted_foreground;
-        let pane = pane.p_4().gap_2().text_sm().text_color(foreground);
+
+        let body = v_flex().flex_1().min_h_0().p_4().gap_2().text_sm()
+            .text_color(cx.theme().muted_foreground);
         if path.is_some() {
-            pane.children(self.pdf_status.clone())
-        } else {
-            pane.child(tr!("paper-no-pdf-has-been-built")).child(
-                Button::new("build-paper-pdf")
-                    .small()
-                    .label(tr!("paper-build-pdf"))
-                    .disabled(self.paper_jobs.contains_key(&(self.deck.clone(), None)))
-                    .on_click(cx.listener(|this, _, _, _| {
-                        let _ = this.out.send(ClientMsg::BuildPaper {
-                            deck: this.deck.clone(),
-                        });
-                    })),
-            )
+            return pane.child(toolbar).child(body.children(self.pdf_status.clone()));
         }
+        let browse = Button::new("choose-paper-pdf")
+            .small()
+            .label(tr!("paper-choose-pdf"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_file_browser(window, cx)));
+        let pane = pane.child(toolbar.child(browse));
+        let mut candidates = output_pdfs(&self.deck, &self.pdfs);
+        candidates.sort_by_key(|path| (Reverse(self.paper_pdf.modified.get(*path).copied()), *path));
+        if candidates.is_empty() {
+            return pane.child(body.child(tr!("paper-no-pdf-has-been-built",
+                deck = (if self.deck.is_empty() { "." } else { &self.deck }).to_string())));
+        }
+        pane.child(body.child(tr!("paper-output-pdfs")).child(
+            v_flex().id("paper-output-pdfs").flex_1().min_h_0().overflow_y_scroll().gap_1()
+                .children(candidates.into_iter().enumerate().map(|(index, path)| {
+                    let path = path.clone();
+                    Button::new(SharedString::from(format!("paper-output-pdf-{index}")))
+                        .small()
+                        .label(path.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_paper_output(path.clone(), cx)))
+                }))
+        ))
     }
 
     pub(super) fn render_pdf_popup(

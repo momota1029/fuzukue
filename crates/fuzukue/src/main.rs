@@ -237,6 +237,7 @@ struct Workbench {
     todos: todo::Todos,
     built_pdfs: HashMap<String, String>,
     paper_pdf: paper_pdf::PaperPdf,
+    paper_pdf_choices: paper_pdf::PaperPdfChoices,
     protocol: u32,
     read_list: gpui_kit::ListState,
     paper_focus: gpui_kit::FocusHandle,
@@ -597,6 +598,9 @@ impl Workbench {
         let pane_resize = pane_resize::PaneResize::load(appearance.settings_path(), cx);
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
         let shot_managed = target.is_some();
+        let paper_pdf_choices = paper_pdf::PaperPdfChoices::load(
+            appearance.settings_path().filter(|_| !shot_managed),
+        );
         let agent_models = agent_models::ModelSettings::load(
             appearance.settings_path().filter(|_| !shot_managed),
         );
@@ -818,6 +822,7 @@ impl Workbench {
             _workbench_keys: workbench_keys,
             built_pdfs: HashMap::new(),
             paper_pdf: Default::default(),
+            paper_pdf_choices,
             protocol: 0,
             safe_close: Default::default(),
             editing: None,
@@ -1741,8 +1746,15 @@ impl Workbench {
                         ServerEvent::OpenFile { session, path, lines }
                             if !self.receiving_backlog && session == self.active =>
                         {
-                            let lines = lines.map(|(start, end)| start as usize..=end as usize);
-                            self.preview_source_file(path, lines, window, cx);
+                            if std::path::Path::new(&path)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                            {
+                                self.open_pdf(path, Some(window), cx);
+                            } else {
+                                let lines = lines.map(|(start, end)| start as usize..=end as usize);
+                                self.preview_source_file(path, lines, window, cx);
+                            }
                         }
                         event if self.transcripts.scoped && env.workspace.is_some() => {
                             if let Some(render) = self.scoped_event(env.seq, &event, cx) {
@@ -2329,8 +2341,9 @@ impl Workbench {
                     self.right = RightPane::Read;
                 }
             }
-            ServerEvent::Artifacts { pdfs } => {
+            ServerEvent::Artifacts { pdfs, modified } => {
                 self.pdfs = pdfs;
+                self.paper_pdf.modified = modified;
                 // 動作確認用: 起動時に開いておく PDF。
                 if self.pdf.is_none() && self.pdf_status.is_none() {
                     if let Ok(want) = fuzukue_proto::compat::env("FUZUKUE_PDF") {
@@ -2754,11 +2767,11 @@ impl Workbench {
     }
 
     fn load_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if self.pdf_path.as_ref() == Some(&path) {
-            if let Some((_, view)) = &self.pdf {
-                view.update(cx, |pdf, cx| pdf.set_outline_enabled(true, cx));
-                self.ensure_standalone_pdf_map(&path, cx);
-            }
+        if let Some((_, view)) = self.pdf.as_ref().filter(|(current, view)| {
+            current == &path && view.read(cx).load_error().is_none()
+        }) {
+            view.update(cx, |pdf, cx| pdf.set_outline_enabled(true, cx));
+            self.ensure_standalone_pdf_map(&path, cx);
             cx.notify();
             return;
         }
@@ -2777,7 +2790,7 @@ impl Workbench {
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
             let p = path.clone();
-            let got = cx.background_executor().spawn(async move { http.fetch(&p) }).await;
+            let got = cx.background_executor().spawn(async move { http.fetch_pdf(&p) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.connection_epoch != epoch || this.pdf_request != request {
                     return;
@@ -3446,9 +3459,67 @@ fn card_diagnostic_text(diagnostic: &CardDiagnostic) -> String {
     }
 }
 
+fn check_pdf_renderer(bytes: Vec<u8>) -> Result<(), String> {
+    let doc = gpui_pdf::parse(std::sync::Arc::new(bytes)).map_err(|e| format!("{e:?}"))?;
+    let page_count = gpui_pdf::page_dims(&doc).len();
+    if page_count == 0 {
+        return Err("PDF has no pages".into());
+    }
+    for page in 0..page_count {
+        let result = gpui_pdf::render_page(&doc, page, 1.0)?;
+        let has_ink = result.as_bytes(0).is_some_and(|bgra| {
+            bgra.chunks_exact(4).any(|pixel| pixel[..3].iter().any(|&channel| channel < 200))
+        });
+        if !has_ink {
+            return Err(format!("Expected visible ink on fixture page {}", page + 1));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pdf_renderer_tests {
+    use super::*;
+
+    #[test]
+    fn pdf_renderer_smoke() {
+        let pdf = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/valid.pdf");
+        check_pdf_renderer(pdf.to_vec()).unwrap();
+        assert!(check_pdf_renderer(b"not a PDF".to_vec()).is_err());
+    }
+
+    #[test]
+    fn pdf_renderer_adobe_japan1() {
+        // One Japanese-only page per substitute family. No Latin marks can mask missing glyphs.
+        let pdf = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture");
+        let result = check_pdf_renderer(pdf.to_vec());
+        if option_env!("FUZUKUE_PDF_FONT_DIR").is_some() {
+            result.unwrap();
+            let doc = gpui_pdf::parse(std::sync::Arc::new(pdf.to_vec())).unwrap();
+            for page in 0..2 {
+                assert_eq!(gpui_pdf::extract_page_text(&doc, page).unwrap().text().trim(), "\u{65e5}\u{672c}\u{8a9e}\u{8868}\u{793a}");
+            }
+        } else {
+            assert!(result.unwrap_err().contains("lacks the Japanese PDF fonts"));
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new(updater::HELPER_ARG)) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-pdf-renderer")) {
+        let result = args.next()
+            .ok_or_else(|| "PDF fixture path required".to_string())
+            .and_then(|path| std::fs::read(path).map_err(|error| error.to_string()))
+            .and_then(check_pdf_renderer);
+        if let Err(error) = result {
+            eprintln!("PDF renderer check failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new(updater::HELPER_ARG)) {
         if let Err(err) = updater::helper(args) {
             eprintln!("{}", tr!("distribution-update-error", detail = format!("{err:#}")));
             std::process::exit(1);

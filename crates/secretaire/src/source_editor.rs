@@ -76,12 +76,32 @@ fn preview_message(error: PreviewError) -> &'static str {
 }
 
 pub(super) fn validate_preview(project: &Path, path: &str) -> Result<()> {
+    if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+        let full = resolve(project, path)?;
+        ensure!(
+            !fuzukue_proto::is_thread_save_artifact(Path::new(path))
+                && !fuzukue_proto::is_thread_save_artifact(&full),
+            "private thread save path"
+        );
+        let file = crate::file_browser::open_resolved_path(project, &full)?;
+        ensure!(file.metadata()?.is_file(), "expected a regular PDF file");
+        return Ok(());
+    }
     let error = |error| anyhow::anyhow!("{} ({path})", preview_message(error));
     let (bytes, kind) = read_preview(project, path).map_err(error)?;
     if let Kind::Image(format) = kind {
         source_file::decode_image(&bytes, format).map_err(error)?;
     }
     Ok(())
+}
+
+#[test]
+fn pdf_preview_accepts_existing_files_with_spaces_and_uppercase_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("\u{8cc7}\u{6599} \u{304b}\u{3099}.PDF"), b"%PDF-1.4").unwrap();
+    assert!(validate_preview(dir.path(), "\u{8cc7}\u{6599} \u{304b}\u{3099}.PDF").is_ok());
+    assert!(validate_preview(dir.path(), "missing.pdf").is_err());
+    assert!(validate_preview(dir.path(), "../outside.pdf").is_err());
 }
 
 fn relative_path(path: &str) -> Result<&Path> {

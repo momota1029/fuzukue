@@ -268,6 +268,18 @@ impl HttpTarget {
         self.fetch_route("file", path)
     }
 
+    pub(super) fn fetch_pdf(&self, path: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read as _;
+        match self.file_response("file", path) {
+            Err(ureq::Error::Status(status, response)) => {
+                let mut detail = String::new();
+                let _ = response.into_reader().take(4096).read_to_string(&mut detail);
+                Err(if detail.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {detail}") })
+            }
+            response => Self::read_file_response(response),
+        }
+    }
+
     pub(super) fn fetch_attachment(&self, path: &str) -> Option<Vec<u8>> {
         use io::Read as _;
 
@@ -1266,6 +1278,29 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::Cursor;
+
+    #[test]
+    fn pdf_fetch_preserves_unicode_paths_and_reports_server_error() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for status in ["200 OK", "404 Not Found"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let count = stream.read(&mut request).unwrap();
+                let request = std::str::from_utf8(&request[..count]).unwrap();
+                assert!(request.contains("%E6%9C%AC/%E3%81%8B%E3%82%99%20%E8%B3%87%E6%96%99.PDF"));
+                let body = if status.starts_with("200") { "%PDF-1.4" } else { "Permission denied" };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let target = super::HttpTarget::for_distribution_test(address);
+        let path = "\u{672c}/\u{304b}\u{3099} \u{8cc7}\u{6599}.PDF";
+        assert_eq!(target.fetch_pdf(path).unwrap(), b"%PDF-1.4");
+        assert!(target.fetch_pdf(path).unwrap_err().contains("Permission denied"));
+        server.join().unwrap();
+    }
 
     #[test]
     fn unknown_saved_workspace_is_replaced_by_server_fallback() {

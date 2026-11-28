@@ -1023,7 +1023,7 @@ html_out = "website/private/cards/sample-paper"
         .await??;
         assert_eq!(pdf, format!("{DECK}/build/cards.pdf"));
         assert!(std::fs::read(workspace.join(&pdf))?.starts_with(b"%PDF-"));
-        assert!(matches!(crate::cards::artifacts(&workspace), ServerEvent::Artifacts { pdfs }
+        assert!(matches!(crate::cards::artifacts(&workspace), ServerEvent::Artifacts { pdfs, .. }
             if pdfs.contains(&built.pdf) && pdfs.contains(&pdf)));
         let tex = std::fs::read_to_string(deck.join("build/cards.tex"))?;
         assert!(tex.contains(r"\input{cards/result.statement.tex}"));

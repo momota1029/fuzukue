@@ -23,11 +23,14 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-package.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
 cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" -p secretaire
-cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$stage/target"
-
+sh "$root/scripts/release/fetch-pdf-fonts.sh" "$stage/pdf-fonts"
+FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" \
+    cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$stage/target"
 notices=(LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_NOTICES)
 client_notices=(
     vendor/gpui-base/LICENSE-APACHE vendor/gpui-pre/LICENSE-APACHE vendor/gpui-pdf/LICENSE
+    vendor/gpui-pdf/LICENSE-HAYRO-MIT vendor/gpui-pdf/LICENSE-ADOBE-CMAPS
+    vendor/gpui-pdf/LICENSE-HARANOAJI
     crates/fuzukue/assets/icons/LICENSE crates/fuzukue/assets/icons/LICENSE-FEATHER
 )
 for binary in secretaire fuzukue; do
@@ -40,6 +43,10 @@ for binary in secretaire fuzukue; do
     # Include a valid ad-hoc code signature on each Mach-O for local execution.
     codesign --force --sign - "$exe"
     codesign --verify "$exe"
+    if [[ $binary == fuzukue ]]; then
+        # Both client archives contain this same signed executable.
+        "$exe" --check-pdf-renderer "$root/crates/secretaire/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture"
+    fi
     otool -L "$exe"
     build_info=$(xcrun vtool -show-build "$exe")
     printf '%s\n' "$build_info"

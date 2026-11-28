@@ -284,7 +284,10 @@ impl Workbench {
             .find(|card| card.path == path || card.tex.contains(&path))
         {
             self.select(card.id.clone(), cx);
-        } else if path.ends_with(".pdf") {
+        } else if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        {
             self.open_pdf(path, Some(window), cx);
         } else if path.ends_with(".md") {
             self.open_note(path, cx);

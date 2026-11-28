@@ -20,6 +20,14 @@ Vendored Rust crates
   Upstream: https://github.com/packetThrower/zorite
   License and copyright: vendor/gpui-pdf/LICENSE
   Local changes: vendor/gpui-pdf/VENDORED.md
+* Hayro 0.8.0, Apache-2.0 OR MIT (MIT option selected).
+  Upstream: https://github.com/LaurenzV/hayro
+  Copyright and license: vendor/gpui-pdf/LICENSE-HAYRO-MIT
+  Adobe CMaps bundled by hayro-cmap: vendor/gpui-pdf/LICENSE-ADOBE-CMAPS
+* Harano Aji Mincho Regular and Gothic Medium, release 20250811, SIL OFL 1.1.
+  These unmodified fonts are embedded in the macOS release client.
+  Upstream: https://github.com/trueroad/HaranoAjiFonts/tree/20250811
+  Copyright and license: vendor/gpui-pdf/LICENSE-HARANOAJI
 
 The upstream gpui-pre SVG example used dragon.svg under CC BY-SA 3.0.
 The asset and its example are omitted from this distribution. Any separate

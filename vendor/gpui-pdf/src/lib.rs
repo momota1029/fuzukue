@@ -44,7 +44,7 @@ use gpui::{
 #[cfg(any(feature = "forms", feature = "markup"))]
 use gpui::{Bounds, Pixels};
 use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode};
-use hayro::hayro_interpret::InterpreterSettings;
+mod pdf_fonts;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
 
@@ -130,10 +130,18 @@ struct Prepared {
 /// shared by the initial open, a password [`PdfView::unlock`], and
 /// [`PdfView::replace_bytes`].
 fn prepare(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare_document(bytes, password)))
+        .unwrap_or_else(|_| Err(LoadError::Other("PDF parser stopped unexpectedly".into())))
+}
+
+fn prepare_document(bytes: Arc<Vec<u8>>, password: &str) -> Result<Prepared, LoadError> {
     #[cfg(feature = "forms")]
     let fields = form_fields(&bytes);
     let doc = parse_with_password(bytes, password)?;
     let dims = page_dims(&doc);
+    if dims.is_empty() {
+        return Err(LoadError::Other("PDF has no pages".into()));
+    }
     let toc = crate::outline::outline(&doc);
     let links = crate::outline::page_links(&doc);
     Ok(Prepared {
@@ -159,10 +167,15 @@ pub fn page_dims(doc: &Document) -> Vec<(f32, f32)> {
 pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderImage>, String> {
     let page = doc.pages().get(idx).ok_or_else(|| format!("no page {idx}"))?;
     let (width, height) = page.render_dimensions();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("Invalid PDF page dimensions".into());
+    }
+    let missing_font = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let settings = pdf_fonts::interpreter_settings(Some(missing_font.clone()));
     let pixmap = hayro::render(
         page,
         &hayro::RenderCache::new(),
-        &InterpreterSettings::default(),
+        &settings,
         &hayro::RenderSettings::default(),
         &hayro::PixmapSettings {
             x_scale: raster_scale(width, scale),
@@ -170,6 +183,10 @@ pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderI
             bg_color: hayro::vello_cpu::color::palette::css::WHITE,
         },
     );
+
+    if missing_font.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("This build lacks the Japanese PDF fonts required by this page. Open the file in a system PDF viewer.".into());
+    }
 
     let (w, h) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     let src = pixmap.data_as_u8_slice(); // premultiplied RGBA8, row-major
@@ -578,7 +595,7 @@ pub enum PdfEvent {
         position: Point<Pixels>,
         text: String,
     },
-    /// The file couldn't be read or parsed (see [`PdfView::load_error`]) —
+    /// The file couldn't be read, parsed, or rendered (see [`PdfView::load_error`]) —
     /// terminal for this view; the viewer shows the message in place of the
     /// loading placeholder. Also fired when a retry-unlock fails with a
     /// non-password error (e.g. an unsupported encryption handler discovered
@@ -805,7 +822,7 @@ impl PdfView {
                     }
                     Err(LoadError::Other(e)) => {
                         log::error!("parse pdf: {e}");
-                        this.fail_load(format!("Couldn’t open the PDF: {e}"), cx);
+                        this.fail_load(format!("Couldn’t open {}: {e}", this.path.display()), cx);
                     }
                 }
             });
@@ -941,6 +958,7 @@ impl PdfView {
         }
         self.locked = false;
         self.unlock_failed = false;
+        self.load_error = None;
         cx.emit(PdfEvent::LockChanged);
         cx.notify();
         // A note→PDF jump that arrived before the document loaded: apply it now.
@@ -1146,7 +1164,7 @@ impl PdfView {
         cx.notify();
     }
 
-    /// The terminal read/parse failure shown in place of the viewer, if any.
+    /// The terminal read, parse, or rendering failure shown in place of the viewer, if any.
     pub fn load_error(&self) -> Option<&SharedString> {
         self.load_error.as_ref()
     }
@@ -1962,8 +1980,8 @@ impl PdfView {
         for arc in std::mem::take(&mut self.pending_drops) {
             cx.drop_image(arc, Some(window));
         }
-        if self.dims.is_empty() || self.pdf.is_none() {
-            return; // not loaded yet (still reading/parsing)
+        if self.load_error.is_some() || self.dims.is_empty() || self.pdf.is_none() {
+            return; // failed or not loaded yet
         }
 
         // A quality or monitor-scale change invalidates bitmaps, like a zoom.
@@ -2044,7 +2062,12 @@ impl PdfView {
             cx.spawn(async move |this, cx| {
                 let page = cx
                     .background_executor()
-                    .spawn(async move { render_page(&pdf, i, scale).ok() })
+                    .spawn(async move {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            render_page(&pdf, i, scale)
+                        }))
+                        .unwrap_or_else(|_| Err("PDF renderer stopped unexpectedly".into()))
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // Store only if still wanted: same generation (scale unchanged)
@@ -2058,6 +2081,17 @@ impl PdfView {
                         i >= s && i <= e
                     };
                     let gen_now = this.generation;
+                    let page = match page {
+                        Ok(page) => Some(page),
+                        Err(error) if gen_now == generation && in_window => {
+                            this.fail_load(
+                                format!("Couldn’t render {} (page {}): {error}", this.path.display(), i + 1),
+                                cx,
+                            );
+                            return;
+                        }
+                        Err(_) => None,
+                    };
                     let mut retired = None;
                     if let Some(slot) = this.pages.get_mut(i) {
                         slot.loading = false;
@@ -2146,6 +2180,14 @@ impl Render for PdfView {
 
         if let Some(err) = &self.load_error {
             return load_failed(style, err.clone(), self.on_open_external.clone())
+                .into_any_element();
+        }
+        if self.locked {
+            let message = format!(
+                "{} is password-protected. Open it in a PDF viewer that supports passwords.",
+                self.path.display()
+            );
+            return load_failed(style, message.into(), self.on_open_external.clone())
                 .into_any_element();
         }
         if self.dims.is_empty() {
@@ -3041,6 +3083,7 @@ fn load_failed(
     open_external: Option<OpenExternalFn>,
 ) -> impl IntoElement {
     div()
+        .id("pdf-load-error")
         .size_full()
         .flex()
         .flex_col()

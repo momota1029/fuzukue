@@ -13,7 +13,7 @@ use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, SoftMask, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::page::Rotation;
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
@@ -179,7 +179,7 @@ pub fn extract_page_text(doc: &Document, index: usize) -> Option<PageText> {
         Rect::new(0.0, 0.0, width.into(), height.into()),
         &cache,
         page.xref(),
-        InterpreterSettings::default(),
+        crate::pdf_fonts::interpreter_settings(None),
     );
     let mut collector = Collector {
         runs: Vec::new(),

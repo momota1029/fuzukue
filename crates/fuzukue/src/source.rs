@@ -45,6 +45,7 @@ struct SourceTab {
     id: u64,
     path: String,
     _load: Task<()>,
+    _watch: Task<()>,
     focus_on_load: Option<(u64, bool)>,
     error: Option<PreviewError>,
     document: Option<SourceDocument>,
@@ -339,10 +340,41 @@ impl Workbench {
                 cx.notify();
             });
         });
+        let watch_http = self.http.clone();
+        let watch_path = path.clone();
+        let watch = cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let snapshot = match this.update_in(cx, |this, _, _| {
+                this.source.tab_mut(id).and_then(|tab| {
+                    tab.document.as_ref().filter(|doc| doc.pending.is_none())
+                        .map(|doc| doc.base.clone())
+                })
+            }) {
+                Ok(Some(base)) => base,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
+            let http = watch_http.clone();
+            let path = watch_path.clone();
+            let result = cx.background_executor().spawn(async move {
+                http.fetch_preview(&path, editor_route)
+            }).await;
+            if let Ok(bytes) = result {
+                if matches!(source_file::classify(&bytes), Ok(Kind::Text)) {
+                    let Ok(latest) = String::from_utf8(bytes) else { continue };
+                    if this.update_in(cx, |this, window, cx| {
+                        this.refresh_source_from_disk(id, &snapshot, latest, window, cx);
+                    }).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
         self.source.tabs.push(SourceTab {
             id,
             path,
             _load: load,
+            _watch: watch,
             focus_on_load: matches!(mode, SourceOpen::Focus)
                 .then(|| (window.focus_revision(), window.is_window_active())),
             error: None,
@@ -684,6 +716,44 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn refresh_source_from_disk(
+        &mut self, id: u64, snapshot: &str, latest: String,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.source.tab_mut(id) else { return };
+        let Some(doc) = tab.document.as_mut() else { return };
+        if doc.pending.is_some() || doc.base != snapshot { return; }
+        if let Some(conflict) = &mut doc.conflict {
+            if conflict.latest != latest {
+                conflict.latest = latest;
+                conflict.diff = None;
+                cx.notify();
+            }
+        } else if doc.base != latest {
+            let dirty = editing::is_dirty(doc.visible_base(), doc.editor.read(cx).text());
+            if dirty {
+                doc.dirty = true;
+                let draft = doc.local_file(cx);
+                doc.conflict = Some(Conflict { latest, draft, diff: None });
+                doc.editor.update(cx, |editor, cx| editor.set_readonly(true, cx));
+            } else {
+                let focus = doc.focus.as_ref().and_then(|(_, name)| {
+                    let language = source_language_with_text(&tab.path, &latest);
+                    let mut matches = source_outline::extract(language, &latest).into_iter()
+                        .filter(|entry| entry.editable && entry.name == *name);
+                    let entry = matches.next()?;
+                    matches.next().is_none().then_some((
+                        SourceRange { start: entry.bytes.start, end: entry.bytes.end },
+                        entry.name,
+                    ))
+                });
+                Self::reset_source(doc, &tab.path, latest, focus, window, cx);
+                doc.lsp.sync(doc.base.clone(), false);
+            }
+            cx.notify();
+        }
+    }
+
     fn reset_source(
         doc: &mut SourceDocument,
         path: &str,
@@ -713,11 +783,11 @@ impl Workbench {
             }
             if editor.text().to_string() != doc.visible_base() {
                 let position = editor.cursor_position();
-                let focused = editor.focus_handle(cx).is_focused(window);
+                let scroll = editor.scroll_offset();
                 editor.set_value(doc.visible_base(), window, cx);
-                if focused {
-                    editor.set_cursor_position(position, window, cx);
-                }
+                let offset = editor.text().position_to_offset(&position);
+                editor.set_selected_range(offset..offset, cx);
+                editor.set_scroll_offset(scroll, cx);
             }
         });
         doc.language = language;
