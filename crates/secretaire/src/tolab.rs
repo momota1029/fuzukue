@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::confined_fs::{open_beneath, open_root, DIR_FLAGS};
+use crate::workspace_layout;
 
 const MANIFEST: &str = "tolab-manifest.json";
 const MAX_ENTRIES: usize = 4096;
@@ -108,7 +109,15 @@ fn scan(dir: &OwnedFd, prefix: &Path, depth: usize, inventory: &mut Inventory, s
         ensure!(inventory.len() < max_entries, crate::l10n::cli_format("tolab-entry-limit", &[("max_entries", max_entries.to_string())]));
         ensure!(depth <= max_depth, crate::l10n::cli_format("tolab-depth-limit", &[("max_depth", max_depth.to_string())]));
         let path = prefix.join(&name);
-        let kind = if saved_data(&name) || (source && excluded(&name)) {
+        // A repeated apply checks the one generated marker without scanning app records.
+        let skipped = if source {
+            excluded(&name)
+        } else if prefix == Path::new(workspace_layout::PRIVATE) {
+            path != Path::new(workspace_layout::VERSION) || file_type != FileType::RegularFile
+        } else {
+            saved_data(&name) && path != Path::new(workspace_layout::PRIVATE)
+        };
+        let kind = if skipped {
             Kind::Skipped
         } else {
             match file_type {
@@ -392,7 +401,8 @@ fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
         }
     }
     plan.generated.insert("fuzukue.toml".into(), config);
-    plan.generated.insert(".gitignore".into(), ".fuzukue/\n".into());
+    plan.generated.insert(".gitignore".into(), workspace_layout::IGNORE_RULES.into());
+    plan.generated.insert(workspace_layout::VERSION.into(), workspace_layout::VERSION_CONTENT.into());
     plan.unmapped = inventory.into_iter().filter(|(path, kind)| *kind != Kind::Directory && !copied.contains(path))
         .map(|(path, _)| path).collect();
     Ok(plan)

@@ -82,8 +82,10 @@ pub(super) async fn run(
 fn open_log(root: &Path, base: &File, id: &str) -> Result<(PathBuf, File)> {
     // Open each component relative to its parent. A worker-controlled symlink cannot
     // redirect a broker write, even if it changes the output directory concurrently.
-    let target = make_dir(base, "target")?;
-    let logs = make_dir(&target, "recipe-logs")?;
+    let layout = crate::workspace_layout::Layout::read(root)?;
+    let relative = Path::new(layout.recipe_logs());
+    let parent = make_dir(base, relative.parent().unwrap().to_str().unwrap())?;
+    let logs = make_dir(&parent, "recipe-logs")?;
     let name = format!("{id}.log");
     let file = fd::openat(
         &logs,
@@ -96,7 +98,7 @@ fn open_log(root: &Path, base: &File, id: &str) -> Result<(PathBuf, File)> {
             | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )?;
-    Ok((root.join("target/recipe-logs").join(name), File::from(file)))
+    Ok((root.join(relative).join(name), File::from(file)))
 }
 
 fn make_dir(parent: &File, name: &str) -> Result<File> {

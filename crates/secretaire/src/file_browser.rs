@@ -119,7 +119,7 @@ impl Root {
                 format!("{path}/{name}")
             };
             let relative = Path::new(&path);
-            if fuzukue_proto::is_inbox_upload_path(relative)
+            if crate::inbox::is_workspace_upload_path(relative)
                 || fuzukue_proto::is_thread_save_artifact(relative)
             {
                 return None;
@@ -512,6 +512,10 @@ mod tests {
         std::os::unix::fs::symlink(".git", dir.path().join("alias")).unwrap();
         assert_eq!(list(dir.path(), "", false).unwrap().entries.len(), 1);
         assert_eq!(list(dir.path(), "", true).unwrap().entries.len(), 7);
+        dir.write(".fuzukue/inbox/2026-11-19/upload.txt", "workspace attachment");
+        let private = list(dir.path(), ".fuzukue", true).unwrap();
+        assert_eq!(private.entries.len(), 1);
+        assert_eq!(private.entries[0].path, ".fuzukue/state");
         assert_eq!(
             find(dir.path(), "", false, &[]).unwrap().entries[0].name,
             "readme"

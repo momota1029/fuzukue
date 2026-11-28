@@ -212,13 +212,28 @@ fn open_scoped_text(scope: &ReadScope, requested: &Path) -> Result<std::fs::File
 }
 
 fn read(scope: &ReadScope, args: ReadArgs) -> Result<Value> {
+    let file = open_scoped_text(scope, &args.path)?;
+    read_file(file, args)
+}
+
+pub(super) async fn read_home_memo(home: PathBuf, path: String, args: Value) -> Result<Value> {
+    tokio::task::spawn_blocking(move || {
+        let args: ReadArgs = parse_named_args(&args)?;
+        let file = crate::memos::home::resolve(&home, &path)?;
+        paths::media(&file)?;
+        let file = paths::open(&file)?;
+        paths::regular(&file)?;
+        read_file(file, args)
+    }).await?
+}
+
+fn read_file(file: std::fs::File, args: ReadArgs) -> Result<Value> {
     let from_end = args.tail_lines.is_some() || args.start_line.is_some_and(|start| start < 0);
     let max_bytes = READ_BYTES.resolve(args.max_bytes, MAX_BYTES);
     ensure!(
         args.tail_lines.is_none() || (args.start_line.is_none() && args.end_line.is_none()),
         "Use fs_read tail_lines on its own, or specify start_line and optionally end_line"
     );
-    let file = open_scoped_text(scope, &args.path)?;
     let mut bytes = Vec::new();
     file.take((READ_SCAN_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;

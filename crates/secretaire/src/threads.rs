@@ -2162,17 +2162,24 @@ impl Store {
             worker_default_configured: state_dir.join("delegate-settings.json").is_file(),
         };
         store.reload_model_defaults();
-        let dir = crate::safe_join(project, "threads").ok();
-        if let Some(dir) = &dir {
-            if let Err(error) = save_files::reconcile(dir) {
+        let mut files = Vec::new();
+        let roots = crate::workspace_layout::Layout::read(project)
+            .map(|layout| layout.thread_roots());
+        for relative in roots.into_iter().flatten() {
+            let dir = match crate::workspace_layout::thread_directory(project, relative, false) {
+                Ok(dir) if dir.is_dir() => dir,
+                Ok(_) => continue,
+                Err(error) => {
+                    store.damaged_files.push(format!("{error:#}"));
+                    continue;
+                }
+            };
+            if let Err(error) = save_files::reconcile(&dir) {
                 tracing::warn!(path=?dir, %error, "could not reconcile thread save files");
             }
+            files.extend(std::fs::read_dir(dir).into_iter().flatten().flatten());
         }
-        let mut files: Vec<_> = dir
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
+        let mut files: Vec<_> = files.into_iter()
             .filter(|entry| entry.path().extension().is_some_and(|e| e == "md")
                 && entry.file_type().is_ok_and(|kind| kind.is_file()))
             .collect();
@@ -3401,7 +3408,8 @@ impl Store {
         created: i64,
         updated: i64,
     ) -> Result<Thread> {
-        let dir = project_dir(&self.project, "threads")?;
+        let layout = crate::workspace_layout::Layout::read(&self.project)?;
+        let dir = crate::workspace_layout::thread_directory(&self.project, layout.thread_root(), true)?;
         let date = DateTime::from_timestamp_millis(created)
             .unwrap_or_else(now)
             .with_timezone(&Local)
@@ -4288,10 +4296,7 @@ impl Store {
             ensure!(slug(&card.id), "カード ID が不正: {}", card.id);
             ensure!(ids.insert(&card.id), "カード ID が重複: {}", card.id);
         }
-        let from_thread = format!(
-            "threads/{}",
-            thread.path.file_name().unwrap().to_string_lossy()
-        );
+        let from_thread = thread.path.strip_prefix(&self.project)?.to_string_lossy();
         let deck_path = format!("research/{deck_name}");
         let research = project_dir(&self.project, "research")?;
         let destination = research.join(&deck_name);

@@ -375,6 +375,7 @@ impl Package {
         &mut self,
         project: &Path,
         history: Option<&Arc<crate::history::History>>,
+        memo_root: Option<PathBuf>,
         f: impl FnOnce(&Extension, &mut Store<Host>) -> wasmtime::Result<T>,
     ) -> Result<T> {
         if self.runtime.is_none() {
@@ -383,6 +384,7 @@ impl Package {
         }
         self.runtime.as_ref().unwrap().call(
             project,
+            memo_root,
             &self.manifest.name,
             &self.manifest.permissions,
             history.cloned(),
@@ -473,11 +475,12 @@ impl Entry {
         &mut self,
         project: &Path,
         history: Option<&Arc<crate::history::History>>,
+        memo_root: Option<PathBuf>,
         f: impl FnOnce(&Extension, &mut Store<Host>) -> wasmtime::Result<T>,
     ) -> Result<T> {
         ensure!(self.active(), "extension is unavailable");
         let package = self.package.as_mut().context("extension is unavailable")?;
-        let result = package.call(project, history, f);
+        let result = package.call(project, history, memo_root, f);
         if let Err(error) = &result {
             let error = format!("{error:#}");
             tracing::warn!(extension = %package.manifest.name, %error, "extension disabled for the session");
@@ -653,7 +656,7 @@ impl Extensions {
                 "extension has no view"
             );
             let json = entry
-                .call(&app.project_dir, Some(&app.history), |guest, store| match &event {
+                .call(&app.project_dir, Some(&app.history), memo_root(&app), |guest, store| match &event {
                     Some(event) => guest.call_on_ui_event(store, event, locale),
                     None => guest.call_render_view(store, locale),
                 })?
@@ -767,6 +770,10 @@ pub(crate) async fn request(
         })
 }
 
+fn memo_root(app: &Workspace) -> Option<PathBuf> {
+    crate::memos::home::extension_root(&app.memo_home, &app.project_dir)
+}
+
 fn event(app: &Workspace, kind: EventKind, path: &Path) {
     let path = path.strip_prefix(&app.project_dir).unwrap_or(path);
     let Some(path) = path.to_str() else { return };
@@ -781,7 +788,7 @@ fn event(app: &Workspace, kind: EventKind, path: &Path) {
         for entry in &mut catalog.entries {
             let relevant = match kind { EventKind::CardSaved => Event::CardSaved, EventKind::MemoAdded => Event::MemoAdded };
             if entry.active() && entry.package.as_ref().is_some_and(|pkg| pkg.manifest.events.contains(&relevant)) {
-                match entry.call(&app.project_dir, Some(&app.history), |guest, store| guest.call_on_event(store, &event)) {
+                match entry.call(&app.project_dir, Some(&app.history), memo_root(app), |guest, store| guest.call_on_event(store, &event)) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => tracing::warn!(extension = %entry.source, %error, "extension rejected project event"),
                     Err(_) => app.hub.publish_snapshot(ServerEvent::ExtensionsChanged),
@@ -816,7 +823,7 @@ pub(crate) async fn tools(app: Arc<Workspace>) -> Vec<Value> {
         app.extensions.locked(&app, |catalog| {
             let mut definitions = Vec::new();
             for entry in catalog.entries.iter_mut().filter(|entry| tool_entry(entry)) {
-                match entry.call(&app.project_dir, Some(&app.history), |guest, store| guest.call_list_tools(store)) {
+                match entry.call(&app.project_dir, Some(&app.history), memo_root(&app), |guest, store| guest.call_list_tools(store)) {
                     Ok(tools) => {
                         let pkg = entry.package.as_ref().unwrap();
                         let mut names = BTreeSet::new();
@@ -884,7 +891,7 @@ pub(crate) async fn invoke(
             let entry = catalog.entries.iter_mut().find(|entry| tool_entry(entry)
                 && entry.package.as_ref().is_some_and(|pkg| pkg.manifest.name == name))
                 .context("extension tool is unavailable")?;
-            let result = entry.call(&app.project_dir, Some(&app.history), |guest, store| {
+            let result = entry.call(&app.project_dir, Some(&app.history), memo_root(&app), |guest, store| {
                 let tools = guest.call_list_tools(&mut *store)?;
                 if !tools.iter().take(64).any(|candidate| candidate.name == tool
                     && tool_schema(tool, &candidate.input_schema_json).is_some())
@@ -986,7 +993,7 @@ mod tests {
             .read
             .clear();
         let error = entry
-            .call(project.path(), None, |guest, store| guest.call_list_tools(store))
+            .call(project.path(), None, None, |guest, store| guest.call_list_tools(store))
             .unwrap_err();
         assert!(format!("{error:#}").contains("read-files"), "{error:#}");
         assert!(!entry.active());

@@ -111,7 +111,8 @@ fn verify_output(output: &str) -> Result<Update> {
 
 fn path(app: &Workspace, session: &str) -> Result<PathBuf> {
     ensure!(app.hub.has_thread(session), "スレッドが見つからない");
-    let dir = crate::safe_join(&app.project_dir, "threads")?.join(session);
+    let thread = app.hub.thread_path(session)?;
+    let dir = thread.parent().context(crate::l10n::cli_text("layout-thread-directory-missing"))?.join(session);
     for file in [&dir, &dir.join("plan.md")] {
         match file.symlink_metadata() {
             Ok(meta) => ensure!(!meta.is_symlink(), "方針の保存先にシンボリックリンクがある"),

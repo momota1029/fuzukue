@@ -81,7 +81,12 @@ pub(super) fn save_attachment(
     }
     let date = fields.when().unwrap_or_else(now).format("%Y-%m-%d");
     let subject = safe_name(&fields.subject, false, "mail");
-    let directory = deck.join("inbox").join(format!("{date}-{subject}"));
+    let inbox = if deck == Path::new(".") || deck.as_os_str().is_empty() {
+        PathBuf::from(crate::workspace_layout::Layout::read(project)?.uploads())
+    } else {
+        deck.join("inbox")
+    };
+    let directory = inbox.join(format!("{date}-{subject}"));
     store_file(
         project,
         &directory,
@@ -462,7 +467,8 @@ pub(super) fn write(
         write!(message, "--{boundary}--\r\n")?;
     }
     let name = format!("{}-draft-{}.eml", now.format("%Y-%m-%d"), &nonce()[..12]);
-    let path = store_file(project, Path::new("outbox"), &name, &message)?;
+    let outbox = crate::workspace_layout::Layout::read(project)?.outbox();
+    let path = store_file(project, Path::new(outbox), &name, &message)?;
     // Trial — may be removed. The child process only opens the compose UI.
     let draft = reply
         .as_ref()

@@ -131,6 +131,12 @@ pub(crate) fn prompt() -> &'static str {
 }
 
 pub(crate) async fn search(app: Arc<Workspace>, search: Search) -> Result<Results> {
+    search_scoped(app, search, true).await
+}
+
+pub(crate) async fn search_scoped(
+    app: Arc<Workspace>, search: Search, home_memos: bool,
+) -> Result<Results> {
     if !search.query.trim().is_empty() {
         Query::new(&search.query)?;
     }
@@ -145,7 +151,8 @@ pub(crate) async fn search(app: Arc<Workspace>, search: Search) -> Result<Result
     tokio::task::spawn_blocking(move || {
         let _reference_guard = reference_guard;
         let mut index = app.library.lock().unwrap();
-        index.refresh(&app.project_dir.canonicalize()?);
+        index.refresh_scoped(&app.project_dir.canonicalize()?,
+            home_memos.then_some(app.memo_home.as_path()));
         let result = index.search(&search, &app.hub);
         index.last_used = Some(Instant::now());
         index.trim_size();
@@ -230,9 +237,20 @@ impl Index {
         }
     }
 
+    #[cfg(test)]
     fn refresh(&mut self, project: &Path) {
+        self.refresh_scoped(project, None);
+    }
+
+    fn refresh_scoped(&mut self, project: &Path, home: Option<&Path>) {
         let mut next = BTreeMap::new();
         self.refresh_decks(project, &mut next);
+        if let Some(home) = home {
+            match memos::home::entries(home) {
+                Ok(entries) => self.refresh_home_memos(entries, &mut next),
+                Err(error) => tracing::warn!(%error, "Could not read home memos"),
+            }
+        }
         match references::root(project) {
             Ok(Some(root)) => match references::library_files(&root) {
                 Ok(files) => {
@@ -274,6 +292,7 @@ impl Index {
 
     fn refresh_decks(&mut self, project: &Path, next: &mut Files) {
         let mut roots: BTreeSet<_> = fuzukue_cards::find_decks(project).into_iter().collect();
+        roots.retain(|path| !path.strip_prefix(project).is_ok_and(crate::workspace_layout::private_records));
         if project.join("cards").is_dir() {
             roots.insert(project.to_owned());
         }
@@ -338,7 +357,10 @@ impl Index {
                 for item in WalkDir::new(dir).into_iter()
                     .filter_entry(|entry| {
                         !fuzukue_proto::is_thread_save_artifact(entry.path())
-                            && !entry.path().strip_prefix(project).is_ok_and(fuzukue_proto::is_inbox_upload_path)
+                            && !entry.path().strip_prefix(project).is_ok_and(|path| {
+                                crate::workspace_layout::private_records(path)
+                                    || fuzukue_proto::is_inbox_upload_path(path)
+                            })
                     })
                     .filter_map(Result::ok)
                 {
@@ -461,6 +483,30 @@ impl Index {
         self.decks = decks;
     }
 
+    fn refresh_home_memos(
+        &mut self, entries: Vec<(String, String, PathBuf, PathBuf)>, next: &mut Files,
+    ) {
+        for (key, id, folder, workspace) in entries {
+            let path = folder.join("card.md");
+            let stamp = stamps([path.clone()]);
+            let date = updated(&stamp);
+            let deck = folder.parent().unwrap();
+            refresh_file(&mut self.files, next, (deck.to_owned(), path.clone()), stamp, || {
+                let Ok(content) = fs::read_to_string(&path) else { return Vec::new() };
+                let Some((front, body)) = fuzukue_cards::split_frontmatter(&content) else { return Vec::new() };
+                let Ok(front) = serde_yaml::from_str::<serde_yaml::Value>(front) else { return Vec::new() };
+                let title = front["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(&id);
+                let heading = format!("{title}\n{id}\n{}", workspace.display());
+                vec![Document::new(
+                    title.to_owned(), Some(memos::DECK.into()), LibraryLocation::Memo {
+                        card: memos::home::id(&key, &id),
+                        path: memos::home::virtual_path(&key, &id, "card.md"),
+                    }, heading, body.to_owned(), date,
+                )]
+            });
+        }
+    }
+
     fn recent_memos(&self, search: &Search, results: &mut Results) {
         let mut memos: Vec<_> = self.files.values().flat_map(|entry| {
             entry.documents.iter()
@@ -531,6 +577,13 @@ impl Index {
             more: false,
             decks: self.decks.keys().cloned().collect(),
         };
+        if !results.decks.iter().any(|deck| deck == memos::DECK)
+            && self.files.values().flat_map(|entry| &entry.documents)
+                .any(|doc| doc.location.kind() == LibraryKind::Memo)
+        {
+            results.decks.push(memos::DECK.into());
+            results.decks.sort();
+        }
         if search.query.trim().is_empty() {
             if (search.kinds.is_empty() || search.kinds.contains(&LibraryKind::Memo))
                 && search.deck.as_deref().is_none_or(|deck| deck == memos::DECK)

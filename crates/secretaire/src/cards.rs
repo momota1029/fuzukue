@@ -189,7 +189,8 @@ const IGNORED_DIRS: &[&str] = &[".git", "target", ".lake", "node_modules", ".tem
 
 pub(crate) fn is_ignored(project: &Path, path: &Path) -> bool {
     let rel = path.strip_prefix(project).unwrap_or(path);
-    fuzukue_proto::is_inbox_upload_path(rel)
+    crate::workspace_layout::private_records(rel)
+        || fuzukue_proto::is_inbox_upload_path(rel)
         || fuzukue_proto::is_thread_save_artifact(path)
         || rel.components().any(|c| c.as_os_str().to_str().is_some_and(|s| IGNORED_DIRS.contains(&s) || s.starts_with(".fuzukue-research-") || s.starts_with(".fuzukue-book-import-")))
 }

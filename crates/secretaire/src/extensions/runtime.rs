@@ -59,6 +59,7 @@ pub(super) struct Runtime {
 
 pub(super) struct Host {
     project: PathBuf,
+    memo_root: Option<PathBuf>,
     name: String,
     read: Vec<Pattern>,
     write: Vec<Pattern>,
@@ -106,6 +107,7 @@ impl Runtime {
     pub(super) fn call<T>(
         &self,
         project: &Path,
+        memo_root: Option<PathBuf>,
         name: &str,
         permissions: &ExtensionPermissions,
         history: Option<std::sync::Arc<crate::history::History>>,
@@ -152,6 +154,7 @@ impl Runtime {
         }
         let host = Host {
             project: project.into(),
+            memo_root,
             name: name.into(),
             read: permissions
                 .read
@@ -342,6 +345,19 @@ fn walk_files(
 
 impl Host {
     fn read(&self, glob: &str) -> Result<Vec<GuestFile>> {
+        if let Some(root) = self.memo_root.as_deref().filter(|_| glob.starts_with("memos/")) {
+            // A memo grant covers the source workspace's partition. It never
+            // becomes a grant to see memos from other workspaces.
+            let mut files = std::collections::BTreeMap::new();
+            for base in [root, self.project.as_path()] {
+                for file in self.read_paths_in(base, glob)? {
+                    files.insert(file.path.clone(), file);
+                }
+            }
+            ensure!(files.len() <= 4096 && files.values().map(|file| file.contents.len()).sum::<usize>() <= MAX_IO,
+                crate::l10n::cli_text("layout-extension-read-limit"));
+            return Ok(files.into_values().collect());
+        }
         let Some(other) = other_workspace_path(glob) else {
             return self.read_paths(glob);
         };
@@ -356,13 +372,17 @@ impl Host {
             }
         }
         ensure!(files.len() <= 4096 && files.values().map(|file| file.contents.len()).sum::<usize>() <= MAX_IO,
-            "extension read limit exceeded");
+            crate::l10n::cli_text("layout-extension-read-limit"));
         Ok(files.into_values().collect())
     }
 
     fn read_paths(&self, glob: &str) -> Result<Vec<GuestFile>> {
+        self.read_paths_in(&self.project, glob)
+    }
+
+    fn read_paths_in(&self, base: &Path, glob: &str) -> Result<Vec<GuestFile>> {
         let requested = pattern(glob)?;
-        let root = project_dir(&self.project)?;
+        let root = project_dir(base)?;
         if !glob.contains(['*', '?', '[']) {
             ensure!(
                 permitted(&self.read, glob),
@@ -416,7 +436,7 @@ impl Host {
         {
             drop(start_dir);
             let mut read_matching_file = read_matching_file;
-            for (index, entry) in walkdir::WalkDir::new(self.project.join(&literal_prefix))
+            for (index, entry) in walkdir::WalkDir::new(base.join(&literal_prefix))
                 .min_depth(1)
                 .follow_links(false)
                 .follow_root_links(false)
@@ -430,7 +450,7 @@ impl Host {
                 );
                 let entry = entry?;
                 if entry.file_type().is_file() {
-                    read_matching_file(entry.path().strip_prefix(&self.project)?)?;
+                    read_matching_file(entry.path().strip_prefix(base)?)?;
                 }
             }
         }
@@ -594,6 +614,7 @@ mod tests {
         )?;
         let host = Host {
             project: project.path().into(),
+            memo_root: None,
             name: "memo-stats".into(),
             read: vec![pattern("memos/**/*.md")?],
             write: vec![pattern(".fuzukue/extensions/memo-stats/**")?],

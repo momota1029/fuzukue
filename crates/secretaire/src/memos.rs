@@ -10,6 +10,10 @@ use sha2::{Digest, Sha256};
 
 use crate::Workspace;
 
+pub(crate) mod home;
+mod migration;
+pub(crate) use migration::{migration, require_idle};
+
 pub(crate) const DECK: &str = "memos";
 const CONFIG: &str = "kind = \"memos\"\ntitle = \"メモ\"\ndirs = [\".\"]\n";
 const TITLE_LIMIT: usize = 80;
@@ -163,15 +167,22 @@ fn add_with_image_at(
     Ok(Added { id, path })
 }
 
-pub(crate) fn memo_folder(project: &Path, id: &str) -> Result<PathBuf> {
-    ensure!(
-        id.starts_with(|c: char| c.is_ascii_alphanumeric())
+fn valid_id(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphanumeric())
             && id
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn memo_folder(project: &Path, id: &str) -> Result<PathBuf> {
+    memo_in(&project.join(DECK), id)
+}
+
+fn memo_in(memos: &Path, id: &str) -> Result<PathBuf> {
+    ensure!(
+        valid_id(id),
         harness_text!("Invalid memo ID.", "メモの ID が不正")
     );
-    let memos = project.join(DECK);
     let source = memos.join(id);
     ensure!(
         fs::symlink_metadata(&memos)?.is_dir()
@@ -182,8 +193,10 @@ pub(crate) fn memo_folder(project: &Path, id: &str) -> Result<PathBuf> {
     Ok(source)
 }
 
-fn move_folder(project: &Path, id: &str, deck: &str) -> Result<()> {
-    let source = memo_folder(project, id)?;
+fn move_folder(home: &Path, project: &Path, id: &str, deck: &str) -> Result<()> {
+    let _home = home::lock(home)?;
+    let _write = crate::cards::CARD_WRITE_LOCK.lock().unwrap();
+    let source = home::folder(home, project, id)?;
     let memos = project.join(DECK);
     let relative = if deck == "." && project.join("cards").is_dir() {
         ".".into()
@@ -230,7 +243,7 @@ fn move_folder(project: &Path, id: &str, deck: &str) -> Result<()> {
             "移し先のカード用ディレクトリはプロジェクト内に置く"
         )
     );
-    let destination = dir.join(id);
+    let destination = dir.join(source.file_name().context(crate::l10n::cli_text("layout-memo-name-missing"))?);
     ensure!(
         matches!(fs::symlink_metadata(&destination), Err(error) if error.kind() == ErrorKind::NotFound),
         harness_text!(
@@ -238,8 +251,7 @@ fn move_folder(project: &Path, id: &str, deck: &str) -> Result<()> {
             "移し先には同じ ID のフォルダがある"
         )
     );
-    fs::rename(source, destination)?;
-    Ok(())
+    home::move_out(&source, &destination)
 }
 
 pub(crate) async fn add(app: Arc<Workspace>, text: String, from: Option<String>) -> Result<Added> {
@@ -252,16 +264,19 @@ pub(crate) async fn add_with_image(
     let guard = app.file_save.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        let added = add_with_image_at(
+        let added = home::add(
+            &app.memo_home,
             &app.project_dir.canonicalize()?,
-            chrono::Local::now().date_naive(),
             &text,
             from.as_deref(),
             image.as_deref(),
         )?;
         app.graph.invalidate();
         drop(_guard);
-        crate::extensions::memo_added(&app, Path::new(&added.path));
+        if let Some((_, id)) = added.id.split_once(':') {
+            let path = Path::new(DECK).join(id).join("card.md");
+            crate::extensions::memo_added(&app, &path);
+        }
         Ok(added)
     })
     .await?
@@ -271,8 +286,7 @@ pub(crate) async fn move_to(app: Arc<Workspace>, id: String, deck: String) -> Re
     let guard = app.file_save.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        let _write = crate::cards::CARD_WRITE_LOCK.lock().unwrap();
-        move_folder(&app.project_dir.canonicalize()?, &id, &deck)?;
+        move_folder(&app.memo_home, &app.project_dir.canonicalize()?, &id, &deck)?;
         app.graph.invalidate();
         Ok(())
     })
@@ -358,13 +372,13 @@ mod tests {
         let dest = format!("papers/target/draft/cards/{}/card.md", memo.id);
         project.write(&dest, "existing");
         project.write(&format!("memos/{}/notes.txt", memo.id), "attachment");
-        assert!(move_folder(&root, &memo.id, "memos").is_err());
-        assert!(move_folder(&root, "../target", "papers/target").is_err());
-        assert!(move_folder(&root, &memo.id, "papers/target").is_err());
+        assert!(move_folder(&root, &root, &memo.id, "memos").is_err());
+        assert!(move_folder(&root, &root, "../target", "papers/target").is_err());
+        assert!(move_folder(&root, &root, &memo.id, "papers/target").is_err());
         assert!(root.join(&memo.path).is_file());
         assert_eq!(fs::read_to_string(root.join(&dest))?, "existing");
         fs::remove_dir_all(root.join(&dest).parent().unwrap())?;
-        move_folder(&root, &memo.id, "papers/target")?;
+        move_folder(&root, &root, &memo.id, "papers/target")?;
         assert!(!root.join(&memo.path).parent().unwrap().exists());
         let moved = root.join(dest);
         assert_eq!(

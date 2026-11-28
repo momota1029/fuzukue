@@ -542,14 +542,14 @@ mod tests {
         assert_eq!(fs::read_dir(images)?.count(), 2);
 
         let memo = save(
-            app,
+            app.clone(),
             ScreenshotDestination::Memo,
             ONE_PIXEL.into(),
             "Image note".into(),
             metadata(),
         )
         .await?;
-        let memo = root.path().join(memo);
+        let memo = crate::memos::home::resolve(&app.memo_home, &memo)?;
         let markdown = fs::read_to_string(&memo)?;
         assert!(markdown.contains("![screenshot](screenshot.png)"));
         assert_eq!(

@@ -725,6 +725,13 @@ impl Update {
     /// unreadable list counts as a segmented thread.
     fn ensure_candidate_reads_threads(&self, app: &crate::App, candidate: &Path) -> Result<()> {
         use crate::threads::rollback_marker;
+        let private = app.private_layout_workspaces();
+        ensure!(private.is_empty()
+            || drain::contains_marker(candidate, crate::workspace_layout::FORMAT_MARKER)?,
+            crate::l10n::cli_format("layout-update-unsupported", &[
+                ("workspaces", format!("{private:?}")),
+                ("marker", crate::workspace_layout::FORMAT_MARKER.to_owned()),
+            ]));
         let root = self.root.parent().context("invalid server builds directory")?;
         let mut needed: std::collections::BTreeSet<String> = app.segmented_threads().into_iter().collect();
         match rollback_marker::listed(root) {

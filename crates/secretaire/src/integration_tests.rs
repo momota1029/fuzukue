@@ -6862,7 +6862,12 @@ async fn workspace_mcp_creates_skeletons_and_registers_without_opening() -> Resu
                 }
             }
             "software" => assert!(root.join("README.md").is_file()),
-            _ => assert_eq!(fs::read_dir(root)?.count(), 2),
+            _ => {
+                let names = fs::read_dir(root)?.map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<std::io::Result<std::collections::BTreeSet<_>>>()?;
+                assert_eq!(names, [".fuzukue", ".git", ".gitignore", "fuzukue.toml"]
+                    .into_iter().map(std::ffi::OsString::from).collect());
+            },
         }
         let duplicate = mcp_call(&app, "create_workspace", arguments).await;
         assert_eq!(duplicate["isError"], true);
@@ -9056,7 +9061,7 @@ async fn memos_round_trip_over_websocket_and_share_the_mcp_index() -> Result<()>
         let first = mcp_call(&app, "add_memo", json!({"text":"Hemlock older memo"})).await;
         let first = mcp_data(&first);
         assert!(first["id"].as_str().unwrap().ends_with("-hemlock"));
-        let older = project.path().join(first["path"].as_str().unwrap());
+        let older = crate::memos::home::resolve(&app.memo_home, first["path"].as_str().unwrap())?;
         fs::File::open(older)?.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
         let body = "Hemlock newer memo\n\n  Another line";
         send(&mut socket, ClientMsg::AddMemo {
@@ -9078,7 +9083,7 @@ async fn memos_round_trip_over_websocket_and_share_the_mcp_index() -> Result<()>
             anyhow::bail!("expected a memo hit");
         };
         assert_eq!(hits[0].location.kind(), LibraryKind::Memo);
-        let path = project.path().join(path);
+        let path = crate::memos::home::resolve(&app.memo_home, path)?;
         let raw = fs::read_to_string(&path)?;
         assert_eq!(fuzukue_cards::split_frontmatter(&raw).unwrap().1, body);
         assert!(raw.contains("from: thread:trial#user:42"));
@@ -9101,12 +9106,18 @@ async fn memos_round_trip_over_websocket_and_share_the_mcp_index() -> Result<()>
         assert!(matches!(receive(&mut socket, |event| matches!(event, ServerEvent::MemoResult { .. })).await?,
             ServerEvent::MemoResult { request: 4, error: None }));
         assert!(!path.parent().unwrap().exists());
-        assert_eq!(fs::read_to_string(project.path().join("paper/cards").join(card).join("card.md"))?, raw);
+        let local_id = card.split_once(':').unwrap().1;
+        assert_eq!(fs::read_to_string(project.path().join("paper/cards").join(local_id).join("card.md"))?, raw);
         let moved = mcp_call(&app, "search_library", json!({"query":"Hemlock", "kinds":["card"]})).await;
-        assert_eq!(mcp_data(&moved)["hits"][0]["card"], *card);
+        assert_eq!(mcp_data(&moved)["hits"][0]["card"], local_id);
         let recent = mcp_call(&app, "search_library", json!({"query":"", "kinds":["memo"]})).await;
-        assert_eq!(mcp_data(&recent)["hits"].as_array().unwrap().len(), 1);
-        assert_eq!(mcp_data(&recent)["hits"][0]["title"], "Hemlock older memo");
+        assert!(mcp_data(&recent)["hits"].as_array().unwrap().is_empty());
+        send(&mut socket, search(5, "", vec![LibraryKind::Memo])).await?;
+        let ServerEvent::LibraryResults { request: 5, hits, .. } = receive(&mut socket, library).await? else {
+            anyhow::bail!("expected recent home memos");
+        };
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Hemlock older memo");
         Ok::<_, anyhow::Error>(())
     }).await;
     server.abort();
@@ -10051,7 +10062,7 @@ async fn shared_trash_restores_project_items_without_overwriting_new_work() -> R
     fs::create_dir_all(root.join(deck))?;
     fs::write(root.join(deck).join("deck.toml"), "kind = 'paper'")?;
     let memo = crate::memos::add(app.clone(), "球面の集中の例\nKeep this memo.".into(), None).await?;
-    let memo_file = root.join(&memo.path);
+    let memo_file = crate::memos::home::resolve(&app.memo_home, &memo.path)?;
     let memo_original = fs::read(&memo_file)?;
     let draft = CommentView { card: "intro".into(), text: "Clarify the opening".into(), quote: None, proof: None, source: None, created: 1 };
     comments::save(&root.join(deck), std::slice::from_ref(&draft))?;

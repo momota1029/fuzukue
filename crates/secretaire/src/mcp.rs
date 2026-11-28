@@ -809,7 +809,7 @@ impl Tool {
                 json!({}), &[],
             ),
             Self::AddMemo => (
-                harness_text!("Save a memo in the workspace library.", "ワークスペースの資料庫にメモを残す。"),
+                crate::l10n::cli_text("layout-memo-add-tool"),
                 json!({
                     "text": { "type": "string" },
                     "from": { "type": "string", "description": harness_text!("Optional source, such as a thread and message, page, or card.", "出どころ（スレッドと発言、資料のページ、カードなど）。") },
@@ -1469,7 +1469,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
     let result = match result {
         // Workspace-request payloads stay in server state and in the owning thread's context.
         Ok(result) if method == "tools/call"
-            && params["name"] != crate::workspace_requests::Tool::List.name() =>
+            && params["name"] != crate::workspace_requests::Tool::List.name()
+            && !home_memo_result(params, &result) =>
             Ok(result_spill::limit(&app.project_dir, spill_owner, result).await),
         result => result,
     };
@@ -1485,6 +1486,17 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
     Json(body).into_response()
+}
+
+fn home_memo_result(params: &Value, result: &Value) -> bool {
+    let virtual_path = |path: &Value| path.as_str().is_some_and(crate::memos::home::is_virtual);
+    if params["name"] == workspace_read::Tool::Read.name() {
+        return virtual_path(&params["arguments"]["path"]);
+    }
+    params["name"] == Tool::SearchLibrary.name()
+        && result["structuredContent"]["hits"].as_array().is_some_and(|hits| {
+            hits.iter().any(|hit| virtual_path(&hit["path"]))
+        })
 }
 
 fn paper_batch_response<'a>(id: &'a Value, result: &'a Value) -> Option<impl serde::Serialize + 'a> {
@@ -2140,6 +2152,12 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             Box::pin(git_read::call(scope, args)).await?
         }
         Tool::WorkspaceRead(tool) => {
+            if let Some(path) = args["path"].as_str().filter(|path| crate::memos::home::is_virtual(path)) {
+                ensure!(trusted && matches!(tool, workspace_read::Tool::Read),
+                    crate::l10n::cli_text("layout-memo-trusted-read"));
+                return Ok(data_result(workspace_read::read_home_memo(
+                    app.memo_home.clone(), path.to_owned(), args.clone()).await?, false));
+            }
             let project_dir = app.project_dir.clone();
             let state = app.state_dir.clone();
             let paths = app.hub.thread_inbox_paths(session);
@@ -2737,7 +2755,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         }
         Tool::SearchLibrary => {
             let SearchLibraryArgs { query, kinds, deck, limit } = parse_args(args)?;
-            let result = crate::library::search(app.clone(), crate::library::Search {
+            let result = crate::library::search_scoped(app.clone(), crate::library::Search {
                 query,
                 kinds: kinds.unwrap_or_default(),
                 deck,
@@ -2745,7 +2763,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                 offset: 0,
                 limit: limit.unwrap_or(references::DEFAULT_LIMIT),
                 protocol: fuzukue_proto::PROTOCOL_VERSION,
-            }).await?;
+            }, trusted).await?;
             json!({ "hits": result.hits, "more": result.more })
         }
         Tool::AddMemo => {

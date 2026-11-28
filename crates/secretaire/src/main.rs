@@ -105,6 +105,7 @@ mod chat_waiting;
 mod project_tests;
 mod lsp;
 mod workspace;
+mod workspace_layout;
 mod workspace_requests;
 mod workspaces;
 mod watch;
@@ -155,6 +156,8 @@ pub struct Workspace {
     usage: Arc<Usage>,
     session_stats: Arc<SessionStatsStore>,
     project_dir: PathBuf,
+    _layout_lease: Option<workspace_layout::Lease>,
+    memo_home: PathBuf,
     addr: String,
     sessions: Mutex<HashMap<String, Arc<ClaudeSession>>>,
     #[cfg(test)]
@@ -234,7 +237,7 @@ impl Workspace {
 
     fn new_with_root(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path) -> Self {
         let id = workspaces::id_for(&project_dir);
-        if let Err(error) = inbox::clean_partials(&state_dir) {
+        if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
         hub.init_approval_queue(id.clone(), &state_dir);
@@ -259,7 +262,9 @@ impl Workspace {
             deck: Default::default(),
             deck_view: Default::default(),
             lsp: lsp::Manager::new(&project_dir),
+            memo_home: project_dir.clone(),
             project_dir,
+            _layout_lease: None,
             addr,
             sessions: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -653,6 +658,9 @@ fn main() -> anyhow::Result<()> {
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("release")) {
         return secretaire::release::cli(std::env::args_os().skip(2));
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("workspace-layout")) {
+        return workspace_layout::cli(std::env::args_os().skip(2));
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     server_memory::configure_allocator();
@@ -1051,6 +1059,10 @@ async fn file_handler(
     let not_found = |e: anyhow::Error| (axum::http::StatusCode::NOT_FOUND, e.to_string());
     let app = app.route(query.workspace).await.map_err(not_found)?;
     let file = tokio::task::spawn_blocking(move || {
+        if memos::home::is_virtual(&path) {
+            let full = memos::home::resolve(&app.memo_home, &path)?;
+            return mcp::workspace_read::open_regular_source(&full);
+        }
         if fuzukue_proto::is_inbox_upload_path(Path::new(&path)) {
             return inbox::open_attachment(&app.project_dir, &app.state_dir, &path);
         }
@@ -2143,7 +2155,7 @@ async fn serve_workspace(
                 _ = upload_cleanup.tick() => {
                     uploads.expire_idle();
                     let workspace = app.clone();
-                    tokio::task::spawn_blocking(move || workspace.upload_receipts.maybe_clean(&workspace.state_dir));
+                    tokio::task::spawn_blocking(move || workspace.upload_receipts.maybe_clean(&workspace.project_dir, &workspace.state_dir));
                     continue;
                 }
                 update = async { approval_updates.as_mut().unwrap().recv().await }, if approval_updates.is_some() => {
@@ -2514,7 +2526,7 @@ async fn serve_workspace(
                     let workspace = app.clone();
                     match tokio::task::spawn_blocking(move || {
                         if offset == 0 {
-                            workspace.upload_receipts.maybe_clean(&workspace.state_dir);
+                            workspace.upload_receipts.maybe_clean(&workspace.project_dir, &workspace.state_dir);
                         }
                         let retry = upload_key.as_deref().map(|key| (&workspace.upload_receipts, key));
                         let event = uploads.receive(&workspace.project_dir, &workspace.state_dir,

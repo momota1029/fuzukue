@@ -627,7 +627,7 @@ impl Repo {
                 })
             }
             _ => true,
-        }) || Path::new(path).starts_with("threads")
+        }) || crate::workspace_layout::private_records(Path::new(path))
             || self
                 .state_path
                 .as_ref()
@@ -647,6 +647,8 @@ impl Repo {
             "-z",
             "--exclude",
             "/threads/",
+            "--exclude",
+            ".fuzukue/",
         ];
         for pattern in EXCLUDED {
             args.extend(["--exclude", pattern]);
@@ -1355,6 +1357,8 @@ mod tests {
         let (project, history) = fixture();
         project.write("note", "normal edit");
         fs::create_dir_all(project.path().join("inbox/2026-11-19"))?;
+        fs::create_dir_all(project.path().join(".fuzukue/inbox/2026-11-19"))?;
+        project.write(".fuzukue/inbox/2026-11-19/small.txt", "private attachment");
         for path in ["inbox/2026-11-19/large.bin", "imported.bin"] {
             fs::File::create(project.path().join(path))?.set_len(320 * 1024 * 1024)?;
         }

@@ -47,10 +47,10 @@ async fn chunk(socket: &mut Socket, id: u64, size: u64, offset: u64, bytes: &[u8
     }
 }
 
-fn inbox_counts(state: &Path) -> Result<(usize, usize)> {
+fn inbox_counts(inbox: &Path) -> Result<(usize, usize)> {
     let mut partials = 0;
     let mut saved = 0;
-    for entry in walkdir::WalkDir::new(state.join("inbox")).into_iter()
+    for entry in walkdir::WalkDir::new(inbox).into_iter()
         .filter_entry(|entry| entry.file_name() != "upload-receipts")
     {
         let entry = entry?;
@@ -65,10 +65,10 @@ fn inbox_counts(state: &Path) -> Result<(usize, usize)> {
     Ok((partials, saved))
 }
 
-async fn expect_files(state: &Path, expected: (usize, usize)) -> Result<()> {
+async fn expect_files(inbox: &Path, expected: (usize, usize)) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if inbox_counts(state)? == expected {
+            if inbox_counts(inbox)? == expected {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -79,7 +79,15 @@ async fn expect_files(state: &Path, expected: (usize, usize)) -> Result<()> {
 #[tokio::test]
 async fn inbox_upload_streams_sparse_file_and_recovers_after_disconnect() -> Result<()> {
     let project = TempProject::new()?;
-    let workspace = mcp_app(&project);
+    let server_state = tempfile::tempdir()?;
+    crate::workspace_layout::initialize(project.path())?;
+    let workspace = Arc::new(Workspace::new(
+        project.path().canonicalize()?,
+        "127.0.0.1:7878".into(),
+        server_state.path().to_owned(),
+        Arc::new(Hub::new()),
+    ));
+    let inbox = project.path().join(crate::workspace_layout::Layout::Private.uploads());
     let mut source = fs::File::create_new(project.path().join("source.bin"))?;
     let size = 320 * 1024 * 1024 + 19;
     source.set_len(size)?;
@@ -105,18 +113,18 @@ async fn inbox_upload_streams_sparse_file_and_recovers_after_disconnect() -> Res
             chunk(&mut socket, 1, u64::MAX, 0, b"x", None).await?,
             ServerEvent::AttachmentUploaded { error: Some(error), .. } if error.contains("\u{7a7a}\u{304d}\u{5bb9}\u{91cf}\u{304c}\u{4e0d}\u{8db3}")
         ));
-        expect_files(state, (0, 0)).await?;
+        expect_files(&inbox, (0, 0)).await?;
         assert!(matches!(chunk(&mut socket, 2, size, 0, b"start", Some(KEY)).await?,
             ServerEvent::AttachmentProgress { offset: 5, .. }));
-        expect_files(state, (1, 0)).await?;
+        expect_files(&inbox, (1, 0)).await?;
         send(&mut socket, &ClientMsg::CancelAttachment { id: 2 }).await?;
-        expect_files(state, (0, 0)).await?;
+        expect_files(&inbox, (0, 0)).await?;
 
         assert!(matches!(chunk(&mut socket, 3, size, 0, b"start", Some(KEY)).await?,
             ServerEvent::AttachmentProgress { offset: 5, .. }));
         socket.close(None).await?;
         drop(socket);
-        expect_files(state, (0, 0)).await?;
+        expect_files(&inbox, (0, 0)).await?;
 
         let mut socket = connect(&incoming, protocol).await?;
         let mut hasher = Sha256::new();
@@ -139,8 +147,10 @@ async fn inbox_upload_streams_sparse_file_and_recovers_after_disconnect() -> Res
         let expected_digest = hasher.finalize();
         socket.close(None).await?;
         drop(socket);
-        expect_files(state, (0, 1)).await?;
+        expect_files(&inbox, (0, 1)).await?;
         assert!(!project.path().join(&path).exists());
+        assert!(!state.join(&path).exists());
+        assert_eq!(fs::metadata(project.path().join(".fuzukue").join(&path))?.len(), size);
         let error = crate::with_attachments(project.path(), state, "", std::slice::from_ref(&path))
             .unwrap_err().to_string();
         assert!(error.contains("saved in the inbox") || error.contains("\u{53d7}\u{4fe1}\u{7bb1}\u{306b}\u{4fdd}\u{5b58}\u{6e08}\u{307f}"));
@@ -149,7 +159,7 @@ async fn inbox_upload_streams_sparse_file_and_recovers_after_disconnect() -> Res
         let mut socket = connect(&incoming, protocol).await?;
         assert!(matches!(chunk(&mut socket, 5, size, 0, b"start", Some(KEY)).await?,
             ServerEvent::AttachmentUploaded { path: Some(found), error: None, .. } if found == path));
-        expect_files(state, (0, 1)).await?;
+        expect_files(&inbox, (0, 1)).await?;
         socket.close(None).await?;
 
         let response = router.clone().oneshot(Request::builder().uri(format!("/file?path={path}"))
@@ -176,7 +186,7 @@ async fn inbox_upload_streams_sparse_file_and_recovers_after_disconnect() -> Res
         let mut old = connect(&incoming, 5).await?;
         assert!(matches!(chunk(&mut old, 1, 0, 0, b"", None).await?,
             ServerEvent::AttachmentUploaded { path: Some(_), error: None, .. }));
-        expect_files(state, (0, 2)).await?;
+        expect_files(&inbox, (0, 2)).await?;
         Ok::<_, anyhow::Error>(())
     }).await;
     server.abort();

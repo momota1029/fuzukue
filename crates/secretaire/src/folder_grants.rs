@@ -19,6 +19,7 @@ const AUDIT_BLOCK: usize = 8192;
 /// These component sequences are blocked anywhere in a read path, including below a grant.
 /// Keep this list in sync with docs/folder-grants.md.
 pub(crate) const SENSITIVE_PATHS: &[&str] = &[
+    ".fuzukue/memos",
     ".ssh",
     ".gnupg",
     ".aws",

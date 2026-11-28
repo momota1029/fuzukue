@@ -11,6 +11,8 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_proto::{InboxProposal, ServerEvent, ATTACHMENT_CHUNK_BYTES};
 
+use crate::workspace_layout::{self, Layout};
+
 const FREE_SPACE_RESERVE: u64 = 16 * 1024 * 1024;
 const PARTIAL_PREFIX: &str = ".upload-";
 pub(crate) const UPLOAD_IDLE: Duration = Duration::from_secs(5 * 60);
@@ -21,11 +23,11 @@ const RECEIPT_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub(crate) struct Receipts(Mutex<Option<Instant>>);
 
 impl Receipts {
-    pub(crate) fn maybe_clean(&self, state: &Path) {
+    pub(crate) fn maybe_clean(&self, project: &Path, state: &Path) {
         let mut last = self.0.lock().unwrap();
         if last.is_none_or(|time| time.elapsed() >= UPLOAD_IDLE) {
             *last = Some(Instant::now());
-            if let Err(error) = clean_partials(state) {
+            if let Err(error) = clean_partials(project, state) {
                 tracing::warn!(%error, "Could not clean partial inbox uploads");
             }
         }
@@ -57,6 +59,17 @@ fn disk_error(error: io::Error) -> anyhow::Error {
     }
 }
 
+fn storage_error(error: anyhow::Error) -> anyhow::Error {
+    if let Some(kind) = error.chain().find_map(|cause| {
+        let kind = cause.downcast_ref::<io::Error>()?.kind();
+        matches!(kind, ErrorKind::StorageFull | ErrorKind::QuotaExceeded).then_some(kind)
+    }) {
+        disk_error(io::Error::from(kind))
+    } else {
+        error
+    }
+}
+
 fn require_space(available: u64, bytes: u64) -> Result<()> {
     ensure!(
         bytes <= available.saturating_sub(FREE_SPACE_RESERVE),
@@ -69,14 +82,19 @@ fn available_bytes(stat: rustix::fs::StatVfs) -> u64 {
     stat.f_bavail.saturating_mul(stat.f_frsize)
 }
 
-/// Remove crash leftovers once the workspace is loaded. Locks protect other servers' uploads.
-pub(crate) fn clean_partials(state: &Path) -> Result<()> {
-    let inbox = match directory(state, "inbox", false) {
-        Ok(path) => path,
-        Err(error) if error.downcast_ref::<io::Error>()
-            .is_some_and(|error| error.kind() == ErrorKind::NotFound) => return Ok(()),
-        Err(error) => return Err(error),
-    };
+/// Clean crash leftovers from both the current and historical inboxes.
+pub(crate) fn clean_partials(project: &Path, state: &Path) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for (base, relative) in inbox_locations(project, state)? {
+        let inbox = workspace_layout::directory(base, Path::new(relative), false)?;
+        if inbox.is_dir() && seen.insert(inbox.clone()) {
+            clean_inbox(&inbox)?;
+        }
+    }
+    Ok(())
+}
+
+fn clean_inbox(inbox: &Path) -> Result<()> {
     let receipts = inbox.join(RECEIPTS_DIR);
     if fs::symlink_metadata(&receipts).is_ok_and(|meta| meta.is_dir()) {
         for entry in fs::read_dir(receipts)?.flatten() {
@@ -214,7 +232,7 @@ impl Uploads {
             component(&name)?;
             if let Some((receipts, key)) = retry {
                 let _guard = receipts.0.lock().unwrap();
-                if let Some(path) = receipt_path(state, key, &name, size)? {
+                if let Some(path) = retry_path(project, state, key, &name, size)? {
                     return Ok(Ok(path));
                 }
             }
@@ -222,8 +240,7 @@ impl Uploads {
                 .context("サーバー時刻が不正です")?
                 .format("%Y-%m-%d")
                 .to_string();
-            fs::create_dir_all(state).map_err(disk_error)?;
-            let dir = directory(&directory(state, "inbox", true)?, &date, true)?;
+            let dir = directory(&upload_root(project, state)?, &date, true)?;
             require_space(available_bytes(rustix::fs::statvfs(&dir)?), size)?;
             let temp = tempfile::Builder::new()
                 .prefix(PARTIAL_PREFIX)
@@ -275,11 +292,11 @@ impl Uploads {
         // A retry can overlap the old connection's final chunk.
         let _guard = retry.map(|(receipts, _)| receipts.0.lock().unwrap());
         let receipt_dir = if let Some((_, key)) = retry {
-            let inbox = directory(state, "inbox", false)?;
-            let directory = directory(&inbox, RECEIPTS_DIR, true)?;
+            let inbox = dir.parent().context(crate::l10n::cli_text("layout-upload-directory"))?;
+            let directory = directory(inbox, RECEIPTS_DIR, true).map_err(storage_error)?;
             let lock = fs::File::open(&directory)?;
             rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
-            if let Some(path) = receipt_path(state, key, &name, size)? {
+            if let Some(path) = retry_path(project, state, key, &name, size)? {
                 return Ok(Ok(path));
             }
             Some((directory, key, temp.as_file().metadata()?, lock))
@@ -291,6 +308,9 @@ impl Uploads {
             .and_then(|s| s.to_str())
             .unwrap_or(&name);
         let ext = Path::new(&name).extension().and_then(|s| s.to_str());
+        let date = dir.file_name().and_then(|name| name.to_str())
+            .context(crate::l10n::cli_text("layout-upload-date"))?;
+        let locations = inbox_locations(project, state)?;
         for suffix in 1..=1000 {
             let candidate = if suffix == 1 {
                 name.clone()
@@ -299,30 +319,18 @@ impl Uploads {
             } else {
                 format!("{stem}-{suffix}")
             };
-            let path = dir.join(candidate);
-            let relative = path.strip_prefix(state)?;
-            if fs::symlink_metadata(&path).is_ok()
-                || project != state && fs::symlink_metadata(project.join(relative)).is_ok()
-            {
+            let path = dir.join(&candidate);
+            if locate_attachment(locations, date, &candidate)?.is_some() {
                 continue;
             }
-            let relative = relative.to_string_lossy().into_owned();
+            let relative = format!("inbox/{date}/{candidate}");
             if let Some((receipt_dir, key, meta, _lock)) = &receipt_dir {
                 // Commit the receipt first. It only resolves once this inode is published at the target.
                 let receipt = Receipt {
                     name: name.clone(), size, path: relative.clone(),
                     device: meta.dev(), inode: meta.ino(), modified: (meta.mtime(), meta.mtime_nsec()),
                 };
-                crate::durable::json(&receipt_dir.join(key), &receipt).map_err(|error| {
-                    if let Some(kind) = error.chain().find_map(|cause| {
-                        let kind = cause.downcast_ref::<io::Error>()?.kind();
-                        matches!(kind, ErrorKind::StorageFull | ErrorKind::QuotaExceeded).then_some(kind)
-                    }) {
-                        disk_error(io::Error::from(kind))
-                    } else {
-                        error
-                    }
-                })?;
+                crate::durable::json(&receipt_dir.join(key), &receipt).map_err(storage_error)?;
             }
             match temp.persist_noclobber(&path) {
                 Ok(_) => {
@@ -337,23 +345,29 @@ impl Uploads {
     }
 }
 
-fn receipt_path(state: &Path, key: &str, name: &str, size: u64) -> Result<Option<String>> {
-    let path = state.join("inbox").join(RECEIPTS_DIR).join(key);
-    let file = match crate::mcp::workspace_read::open_regular_source(&path) {
-        Ok(file) => file,
-        Err(error) if error.chain().any(|cause|
-            cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound)
-                || cause.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
-        ) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let receipt: Receipt = serde_json::from_reader(file.take(4096))?;
-    let published = attachment_at(state, &receipt.path).and_then(|path| Ok(fs::symlink_metadata(path)?));
-    if !published.is_ok_and(|meta| receipt.matches(&meta)) {
-        return Ok(None);
+fn retry_path(project: &Path, state: &Path, key: &str, name: &str, size: u64) -> Result<Option<String>> {
+    for (base, inbox) in inbox_locations(project, state)? {
+        let relative = Path::new(inbox).join(RECEIPTS_DIR);
+        let path = workspace_layout::directory(base, &relative, false)?.join(key);
+        let file = match crate::mcp::workspace_read::open_regular_source(&path) {
+            Ok(file) => file,
+            Err(error) if error.chain().any(|cause|
+                cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound)
+                    || cause.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
+            ) => continue,
+            Err(error) => return Err(error),
+        };
+        let receipt: Receipt = serde_json::from_reader(file.take(4096))?;
+        let published = attachment(project, state, &receipt.path)
+            .and_then(|path| Ok(fs::symlink_metadata(path)?));
+        if !published.is_ok_and(|meta| receipt.matches(&meta)) {
+            continue;
+        }
+        ensure!(receipt.name == name && receipt.size == size,
+            "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-retry-mismatch"));
+        return Ok(Some(receipt.path));
     }
-    ensure!(receipt.name == name && receipt.size == size, "{}", fuzukue_i18n::Locale::JAPANESE.text("upload-retry-mismatch"));
-    Ok(Some(receipt.path))
+    Ok(None)
 }
 
 fn component(name: &str) -> Result<()> {
@@ -386,20 +400,35 @@ pub(crate) fn directory(parent: &Path, name: &str, create: bool) -> Result<PathB
     Ok(path)
 }
 
-pub(crate) fn attachment(project: &Path, state: &Path, path: &str) -> Result<PathBuf> {
-    match attachment_at(state, path) {
-        Err(error) if error.downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == ErrorKind::NotFound) => attachment_at(project, path),
-        result => result,
+/// Workspace paths excluded from discovery and Git operations.
+pub(crate) fn is_workspace_upload_path(path: &Path) -> bool {
+    fuzukue_proto::is_inbox_upload_path(path) || path.starts_with(Layout::Private.uploads())
+}
+
+/// Use the active physical inbox while keeping wire IDs independent of layout.
+fn upload_root(project: &Path, state: &Path) -> Result<PathBuf> {
+    match Layout::read(project)? {
+        Layout::Legacy => {
+            fs::create_dir_all(state).map_err(disk_error)?;
+            directory(state, "inbox", true)
+        }
+        Layout::Private => workspace_layout::directory(project, Path::new(Layout::Private.uploads()), true)
+            .map_err(storage_error),
     }
 }
 
-pub(crate) fn open_attachment(project: &Path, state: &Path, path: &str) -> Result<fs::File> {
-    let full = attachment(project, state, path)?.canonicalize()?;
-    crate::mcp::workspace_read::open_regular_source(&full)
+/// State inbox IDs took precedence before workspace layout migration.
+fn inbox_locations<'a>(project: &'a Path, state: &'a Path) -> Result<[(&'a Path, &'static str); 3]> {
+    let legacy = (project, Layout::Legacy.uploads());
+    let private = (project, Layout::Private.uploads());
+    let [active, fallback] = match Layout::read(project)? {
+        Layout::Legacy => [legacy, private],
+        Layout::Private => [private, legacy],
+    };
+    Ok([(state, "inbox"), active, fallback])
 }
 
-fn attachment_at(project: &Path, path: &str) -> Result<PathBuf> {
+pub(crate) fn attachment(project: &Path, state: &Path, path: &str) -> Result<PathBuf> {
     let parts: Vec<_> = path.split('/').collect();
     let ["inbox", date, name] = parts.as_slice() else {
         anyhow::bail!("inbox/YYYY-MM-DD/ファイル名 を指定してください");
@@ -409,12 +438,28 @@ fn attachment_at(project: &Path, path: &str) -> Result<PathBuf> {
         "添付の日付が不正です"
     );
     component(name)?;
-    let path = directory(&directory(project, "inbox", false)?, date, false)?.join(name);
-    ensure!(
-        fs::symlink_metadata(&path)?.is_file(),
-        "通常のファイルではありません"
-    );
+    let (path, meta) = locate_attachment(inbox_locations(project, state)?, date, name)?
+        .ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
+    ensure!(meta.is_file(), crate::l10n::cli_text("layout-upload-regular"));
     Ok(path)
+}
+
+pub(crate) fn open_attachment(project: &Path, state: &Path, path: &str) -> Result<fs::File> {
+    let full = attachment(project, state, path)?;
+    crate::mcp::workspace_read::open_regular_source(&full)
+}
+
+fn locate_attachment(
+    locations: [(&Path, &str); 3], date: &str, name: &str,
+) -> Result<Option<(PathBuf, fs::Metadata)>> {
+    for (base, inbox) in locations {
+        let dated = Path::new(inbox).join(date);
+        let path = workspace_layout::directory(base, &dated, false)?.join(name);
+        if let Some(meta) = workspace_layout::metadata(&path)? {
+            return Ok(Some((path, meta)));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(serde::Deserialize)]
@@ -429,7 +474,6 @@ pub(crate) struct FileArgs {
 
 fn file(project: &Path, state: &Path, args: FileArgs) -> Result<serde_json::Value> {
     let source = attachment(project, state, &args.path)?;
-    let source_root = if source.starts_with(state) { state } else { project };
     let original = source
         .file_name()
         .and_then(|n| n.to_str())
@@ -540,7 +584,8 @@ fn file(project: &Path, state: &Path, args: FileArgs) -> Result<serde_json::Valu
     let mut remaining = Vec::new();
     for source in sources {
         if fs::remove_file(&source).is_err() {
-            remaining.push(source.strip_prefix(source_root)?.to_path_buf());
+            let day = Path::new(&args.path).parent().unwrap();
+            remaining.push(day.join(source.file_name().unwrap()));
         }
     }
     Ok(
@@ -856,7 +901,7 @@ mod tests {
         upload.temp.as_file().set_modified(old)?;
         upload.activity -= UPLOAD_IDLE * 2;
 
-        clean_partials(p)?;
+        clean_partials(p, p)?;
         assert!(!orphan.exists());
         assert!(active.exists());
         assert!(saved.exists());

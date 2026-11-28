@@ -105,16 +105,14 @@ pub(crate) enum Change {
     },
 }
 
-fn path(project: &Path, session: &str) -> Result<PathBuf> {
+fn path_in(threads: &Path, session: &str) -> Result<PathBuf> {
     // The ID becomes one path component, so separators and dots are refused.
     let plain = session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
     ensure!(crate::threads::is_thread(session) && plain, "Thread not found");
-    let threads = project.join("threads");
-    // No thread directory means there is no list yet.
-    if matches!(threads.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound) {
-        return Ok(threads.join(session).join(FILE_NAME));
+    if let Some(meta) = crate::workspace_layout::metadata(threads)? {
+        ensure!(meta.is_dir(), crate::l10n::cli_text("layout-thread-expected-directory"));
     }
-    let dir = crate::safe_join(project, "threads")?.join(session);
+    let dir = threads.join(session);
     for file in [&dir, &dir.join(FILE_NAME)] {
         match file.symlink_metadata() {
             Ok(meta) => ensure!(!meta.is_symlink(), "The TODO location is a symbolic link"),
@@ -123,6 +121,11 @@ fn path(project: &Path, session: &str) -> Result<PathBuf> {
         }
     }
     Ok(dir.join(FILE_NAME))
+}
+
+fn app_path(app: &Workspace, session: &str) -> Result<PathBuf> {
+    let thread = app.hub.thread_path(session)?;
+    path_in(thread.parent().context(crate::l10n::cli_text("layout-thread-directory-missing"))?, session)
 }
 
 /// `None` means the thread has no list yet. An error means the saved list is
@@ -352,7 +355,7 @@ impl List {
 
 /// The current list of one thread, or nothing when it never had one.
 fn snapshot(app: &Workspace, session: &str) -> Option<ServerEvent> {
-    match path(&app.project_dir, session).and_then(|path| read(&path)) {
+    match app_path(app, session).and_then(|path| read(&path)) {
         Ok(list) => list.map(|list| list.event(session)),
         Err(error) => {
             tracing::warn!("could not read the TODO list of {session}: {error:#}");
@@ -385,7 +388,7 @@ pub(crate) fn update(app: &Workspace, session: &str, changes: Vec<Change>) -> Re
     ensure!(!changes.is_empty(), "Supply at least one change");
     ensure!(changes.len() <= MAX_CHANGES, "Send at most {MAX_CHANGES} changes at once");
     let _lock = app.todos.0.lock().unwrap();
-    let path = path(&app.project_dir, session)?;
+    let path = app_path(app, session)?;
     let mut list = read(&path).context("The TODO list cannot be read and was left untouched. Tell the user")?
         .unwrap_or_default();
     let now = crate::usage::now();
@@ -414,7 +417,7 @@ pub(crate) fn update(app: &Workspace, session: &str, changes: Vec<Change>) -> Re
 pub(crate) fn list(app: &Workspace, session: &str, include_done: bool) -> Result<Value> {
     ensure!(app.hub.has_thread(session), "Thread not found");
     let _lock = app.todos.0.lock().unwrap();
-    let list = read(&path(&app.project_dir, session)?)
+    let list = read(&app_path(app, session)?)
         .context("The TODO list cannot be read. Tell the user")?
         .unwrap_or_default();
     let mut items: Vec<Value> = list.open_items().into_iter().map(|item| json!(item)).collect();
@@ -432,7 +435,7 @@ pub(crate) fn list(app: &Workspace, session: &str, include_done: bool) -> Result
 pub(crate) fn set_done(app: &Workspace, session: &str, id: &str, done: bool) -> Result<()> {
     ensure!(app.hub.has_thread(session), "Thread not found");
     let _lock = app.todos.0.lock().unwrap();
-    let path = path(&app.project_dir, session)?;
+    let path = app_path(app, session)?;
     let Some(mut list) = read(&path)? else { bail!("No TODO item {id}") };
     if (list.live(id)?.item.state == TodoState::Done) == done {
         // Another client got there first. Send the current list again.
@@ -456,7 +459,7 @@ pub(crate) fn set_done(app: &Workspace, session: &str, id: &str, done: bool) -> 
 /// receives the returned notices.
 pub(crate) fn turn_context(app: &Workspace, session: &str) -> (String, Notices) {
     let _lock = app.todos.0.lock().unwrap();
-    match path(&app.project_dir, session).and_then(|path| read(&path)) {
+    match app_path(app, session).and_then(|path| read(&path)) {
         Ok(list) => render(&list.unwrap_or_default()),
         Err(error) => {
             tracing::warn!("could not read the TODO list of {session}: {error:#}");
@@ -475,7 +478,7 @@ pub(crate) fn delivered(app: &Workspace, session: &str, notices: Notices) {
         return;
     }
     let _lock = app.todos.0.lock().unwrap();
-    let result = path(&app.project_dir, session).and_then(|path| {
+    let result = app_path(app, session).and_then(|path| {
         let Some(mut list) = read(&path)? else { return Ok(()) };
         // The visible list is unchanged, so the revision stays.
         if list.clear(&notices) {
@@ -581,8 +584,8 @@ fn render(list: &List) -> (String, Notices) {
 
 /// Removes the list of a thread that is being deleted for good. Other files in
 /// the thread directory stay as they are.
-pub(crate) fn purge(project: &Path, session: &str) -> Result<()> {
-    let path = path(project, session)?;
+pub(crate) fn purge(threads: &Path, session: &str) -> Result<()> {
+    let path = path_in(threads, session)?;
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

@@ -23,6 +23,7 @@ pub(crate) enum Payload {
     File {
         path: PathBuf,
     },
+    HomeMemo { path: String },
     Ledger(LedgerEntry),
     Comment {
         deck: String,
@@ -67,9 +68,12 @@ impl Store {
                 (&entry.item.kind, &entry.item.source_id, &entry.payload)
             {
                 // A restored thread keeps its list even if its entry lingered.
-                if !project.join(path).exists() {
-                    if let Err(error) = crate::todo::purge(project, id) {
-                        tracing::warn!("could not remove the TODO list of {id}: {error:#}");
+                if let Ok(path) = thread_trash_path(project, path, Some(id)) {
+                    let full = project.join(path);
+                    if !full.exists() {
+                        if let Err(error) = crate::todo::purge(full.parent().unwrap(), id) {
+                            tracing::warn!("could not remove the TODO list of {id}: {error:#}");
+                        }
                     }
                 }
             }
@@ -269,6 +273,25 @@ fn absent(path: &Path) -> Result<()> {
     }
 }
 
+fn thread_trash_path(project: &Path, relative: &Path, id: Option<&str>) -> Result<PathBuf> {
+    use crate::workspace_layout::{Layout, thread_directory};
+    let layout = Layout::read(project)?;
+    let name = relative.file_name().context(crate::l10n::cli_text("layout-thread-filename-missing"))?;
+    ensure!(layout.thread_roots().iter().any(|root| relative.parent() == Some(Path::new(root))),
+        crate::l10n::cli_text("layout-thread-trash-path"));
+    let mut sidecar = None;
+    for root in layout.thread_roots() {
+        let dir = thread_directory(project, root, false)?;
+        if dir.join(name).is_file() {
+            return Ok(Path::new(root).join(name));
+        }
+        if id.is_some_and(|id| crate::threads::is_thread(id) && dir.join(id).is_dir()) {
+            sidecar = Some(root);
+        }
+    }
+    Ok(Path::new(sidecar.unwrap_or(layout.thread_root())).join(name))
+}
+
 fn copy(source: &Path, target: &Path) -> Result<()> {
     let metadata = source.symlink_metadata()?;
     if metadata.is_dir() {
@@ -308,10 +331,11 @@ async fn delete(
         }
         TrashTarget::Memo { id } => {
             let _guard = app.file_save.lock().await;
+            let _home = crate::memos::home::lock(&app.memo_home)?;
             let _write = crate::cards::CARD_WRITE_LOCK.lock().unwrap();
-            let path = crate::memos::memo_folder(&app.project_dir, &id)?;
+            let path = crate::memos::home::folder(&app.memo_home, &app.project_dir, &id)?;
             let title = fuzukue_cards::read_card(
-                &app.project_dir.join(crate::memos::DECK),
+                path.parent().unwrap(),
                 &path.join("card.md"),
             )
             .ok()
@@ -326,7 +350,16 @@ async fn delete(
                     .to_owned()
             })
             .unwrap_or_default();
-            store.file(app, TrashKind::Memo, id, title, &path)?;
+            if let Some(relative) = crate::memos::home::trash_locator(&app.memo_home, &path) {
+                store.insert(TrashKind::Memo, id, title, Payload::HomeMemo { path: relative },
+                    Some(&path), || {
+                        let staging = tempfile::tempdir_in(path.parent().unwrap())?;
+                        fs::rename(&path, staging.path().join("data"))?;
+                        Ok(())
+                    })?;
+            } else {
+                store.file(app, TrashKind::Memo, id, title, &path)?;
+            }
             app.graph.invalidate();
         }
         TrashTarget::Ledger { key } => crate::references::ledger::trash_entry(app, key).await?,
@@ -440,6 +473,8 @@ async fn restore(app: &Arc<Workspace>, entry: Entry, data: &Path) -> Result<()> 
         Payload::File { path } => match entry.item.kind {
             TrashKind::Thread => {
                 let _start = app.prompt_start.lock().await;
+                let path = thread_trash_path(&app.project_dir, &path, entry.item.source_id.as_deref())?;
+                crate::workspace_layout::directory(&app.project_dir, path.parent().unwrap(), true)?;
                 let path = restore_file(app, &path, data)?;
                 app.hub.restore_thread(path)?;
                 if let Some(id) = &entry.item.source_id {
@@ -461,6 +496,12 @@ async fn restore(app: &Arc<Workspace>, entry: Entry, data: &Path) -> Result<()> 
             }
             _ => anyhow::bail!("Invalid trash file kind"),
         },
+        Payload::HomeMemo { path } => {
+            let _guard = app.file_save.lock().await;
+            let _home = crate::memos::home::lock(&app.memo_home)?;
+            let target = crate::memos::home::restore_target(&app.memo_home, &path)?;
+            crate::memos::home::copy_publish(data, &target)?;
+        }
         Payload::Ledger(entry) => crate::references::ledger::restore_entry(app, entry).await?,
         Payload::Report(report) => crate::review_reports::restore_report(app, report).await?,
         Payload::Extension(extension) => crate::extensions::restore(app, extension)?,

@@ -30,7 +30,14 @@ pub async fn read_handler(
         .await
         .map_err(|_| preview_response_error(PreviewError::Unavailable))?;
     tokio::task::spawn_blocking(move || {
-        let (bytes, kind) = read_preview(&app.project_dir, &path).map_err(preview_response_error)?;
+        let (bytes, kind) = if crate::memos::home::is_virtual(&path) {
+            let path = crate::memos::home::resolve(&app.memo_home, &path)
+                .map_err(|_| preview_response_error(PreviewError::Unavailable))?;
+            read_open(crate::mcp::workspace_read::open_regular_source(&path)
+                .map_err(|_| preview_response_error(PreviewError::Unavailable))?)
+        } else {
+            read_preview(&app.project_dir, &path)
+        }.map_err(preview_response_error)?;
         if let Kind::Image(format) = kind {
             source_file::inspect_image(&bytes, format).map_err(preview_response_error)?;
         }
@@ -50,6 +57,10 @@ fn read_preview(project: &Path, path: &str) -> Result<(Vec<u8>, Kind), PreviewEr
     let full = resolve(project, path).map_err(|_| PreviewError::Unavailable)?;
     let file = crate::file_browser::open_resolved_path(project, &full)
         .map_err(|_| PreviewError::Unavailable)?;
+    read_open(file)
+}
+
+fn read_open(file: std::fs::File) -> Result<(Vec<u8>, Kind), PreviewError> {
     let metadata = file.metadata().map_err(|_| PreviewError::Unavailable)?;
     if !metadata.is_file() {
         return Err(PreviewError::Unavailable);
@@ -183,7 +194,8 @@ fn splice(
 }
 
 pub async fn save(project: &Path, settings: &Path, edit: SourceEdit, human: Option<Arc<Workspace>>) -> Result<SourceSaveOutcome> {
-    let path = resolve(project, &edit.path)?;
+    let memo = crate::memos::home::is_virtual(&edit.path);
+    let path = resolve_edit(project, &edit.path, human.as_deref())?;
     let base = read_text(&path)?;
     if hash(&base) != edit.base_hash {
         return Ok(SourceSaveOutcome::Conflict { latest: base });
@@ -192,7 +204,8 @@ pub async fn save(project: &Path, settings: &Path, edit: SourceEdit, human: Opti
     ensure!(!text.contains('\0'), "UTF-8 のテキストファイルが必要");
 
     let language = fuzukue_view::source_language_with_text(&edit.path, &text);
-    if let Some(command) = formatter(settings, language)? {
+    let command = if memo { None } else { formatter(settings, language)? };
+    if let Some(command) = command {
         let formatted = format_text(project, &command, &text).await?;
         // A formatter may move or rewrite the edited node. Return the whole
         // buffer so the client can reparse and choose a fresh syntax range.
@@ -208,6 +221,15 @@ pub async fn save(project: &Path, settings: &Path, edit: SourceEdit, human: Opti
     .await?
 }
 
+fn resolve_edit(project: &Path, path: &str, human: Option<&Workspace>) -> Result<PathBuf> {
+    if crate::memos::home::is_virtual(path) {
+        let app = human.context(crate::l10n::cli_text("layout-memo-workspace-session"))?;
+        crate::memos::home::resolve(&app.memo_home, path)
+    } else {
+        resolve(project, path)
+    }
+}
+
 fn write_revision(
     project: &Path,
     requested: &str,
@@ -217,21 +239,28 @@ fn write_revision(
     range: Option<SourceRange>,
     human: Option<&Workspace>,
 ) -> Result<SourceSaveOutcome> {
+    let memo = crate::memos::home::is_virtual(requested);
+    let _home = if memo {
+        Some(crate::memos::home::lock(&human.context(crate::l10n::cli_text("layout-memo-session-missing"))?.memo_home)?)
+    } else {
+        None
+    };
+    let human_history = human.filter(|_| !memo);
     let _write = cards::CARD_WRITE_LOCK.lock().unwrap();
-    ensure!(resolve(project, requested)? == path, "保存先が変わった");
+    ensure!(resolve_edit(project, requested, human)? == path, crate::l10n::cli_text("layout-edit-path-changed"));
     let info = std::fs::metadata(path)?;
     let tmp = (text != base)
         .then(|| cards::replacement_file(path, info.permissions(), &text))
         .transpose()?;
-    let baseline = tmp.as_ref().and_then(|_| human?.before_human_file_save(path, &text));
-    ensure!(resolve(project, requested)? == path, "保存先が変わった");
+    let baseline = tmp.as_ref().and_then(|_| human_history?.before_human_file_save(path, &text));
+    ensure!(resolve_edit(project, requested, human)? == path, crate::l10n::cli_text("layout-edit-path-changed"));
     let latest = read_text(path)?;
     if latest != base {
         return Ok(SourceSaveOutcome::Conflict { latest });
     }
     let changed = tmp.is_some();
     if let Some(tmp) = tmp {
-        match human {
+        match human_history {
             Some(app) => app.history.write("human".into(), path, || tmp.persist(path))?,
             None => tmp.persist(path)?,
         };
@@ -240,7 +269,7 @@ fn write_revision(
         baseline.record();
     }
     drop(_write);
-    if let Some(app) = human.filter(|_| changed) {
+    if let Some(app) = human_history.filter(|_| changed) {
         if cards::is_card_source(project, path) || cards::is_harness_card(project, path).unwrap_or(false) {
             crate::extensions::card_saved(app, path);
         }

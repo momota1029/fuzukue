@@ -1,5 +1,13 @@
 use super::*;
 
+fn path(project: &Path, session: &str) -> Result<PathBuf> {
+    path_in(&project.join("threads"), session)
+}
+
+fn purge(project: &Path, session: &str) -> Result<()> {
+    super::purge(&project.join("threads"), session)
+}
+
 fn add(text: &str) -> Change {
     Change::Add { text: text.into(), state: None, wait: None, note: None }
 }
@@ -126,12 +134,12 @@ fn damaged_foreign_and_linked_files_are_never_replaced() -> Result<()> {
         fs::write(&outside, "{}")?;
         fs::remove_file(&path)?;
         std::os::unix::fs::symlink(&outside, &path)?;
-        assert!(super::path(project.path(), SESSION).is_err());
+        assert!(path_in(&project.path().join("threads"), SESSION).is_err());
         assert!(purge(project.path(), SESSION).is_err());
         assert_eq!(fs::read_to_string(&outside)?, "{}");
     }
     for foreign in ["../escape", "thread-/../../escape", "thread-a/b", "thread-a\\b", "thread-a.b"] {
-        assert!(super::path(project.path(), foreign).is_err(), "{foreign}");
+        assert!(path_in(&project.path().join("threads"), foreign).is_err(), "{foreign}");
     }
     Ok(())
 }

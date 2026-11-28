@@ -326,7 +326,7 @@ impl Scope {
     }
 
     pub(super) fn check_commit_path(&self, relative: &Path, host_access: bool) -> Result<()> {
-        ensure!(!fuzukue_proto::is_inbox_upload_path(relative),
+        ensure!(!crate::inbox::is_workspace_upload_path(relative),
             "Inbox attachments cannot be committed: {relative:?}");
         let (parent, name) = self.destination(relative)?;
         ensure!(host_access || self.writes.contains(relative),

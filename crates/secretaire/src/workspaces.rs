@@ -670,6 +670,13 @@ impl App {
         Ok(())
     }
 
+    pub(crate) fn private_layout_workspaces(&self) -> Vec<PathBuf> {
+        let entries = self.entries.lock().unwrap();
+        entries.values().map(|entry| &entry.known.path)
+            .filter(|path| crate::workspace_layout::requires_private_reader(path).unwrap_or(true))
+            .cloned().collect()
+    }
+
     pub(crate) fn drain_errors(&self, reason: &mut fuzukue_proto::SelfUpdateWaitReason) -> Vec<String> {
         Self::workspace_drain_errors(&self.loaded_workspaces(), reason)
     }
@@ -872,6 +879,7 @@ impl App {
         if let Some(workspace) = &entry.loaded {
             return Ok(workspace.clone());
         }
+        let lease = crate::workspace_layout::server_lease(&path)?;
         let state_dir = self.workspace_state_dir(id);
         let hub = Arc::new(Hub::with_timeline(&state_dir));
         hub.watch_activity(self.changed.clone());
@@ -880,6 +888,8 @@ impl App {
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
         let mut workspace = Workspace::new_with_root(path, self.addr.clone(), state_dir, hub, root);
+        workspace._layout_lease = Some(lease);
+        workspace.memo_home = self.home.clone();
         workspace.hold_planner_during_update = hold_planner_during_update;
         workspace.registry = Arc::downgrade(self);
         #[cfg(test)]
@@ -969,6 +979,7 @@ fn creation_paths(home: &Path, requested: &Path) -> Result<(PathBuf, PathBuf, Pa
 }
 
 fn write_skeleton(root: &Path, name: &str, kind: WorkspaceKind) -> Result<()> {
+    crate::workspace_layout::initialize(root)?;
     fs::write(
         root.join("fuzukue.toml"),
         toml::to_string(&BTreeMap::from([("title", name)]))?,
@@ -1071,7 +1082,8 @@ fn resolve(home: &Path, path: &str) -> Result<PathBuf> {
 pub fn checked_dir(home: &Path, path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize().context("ディレクトリを開けない")?;
     ensure!(
-        path.is_dir() && path != home && path.starts_with(home),
+        path.is_dir() && path != home && path.starts_with(home)
+            && !path.starts_with(home.join(".fuzukue/memos")),
         "ホーム配下のディレクトリを指定する"
     );
     Ok(path)
@@ -1111,6 +1123,8 @@ mod tests {
 
         assert_eq!(registry.create_in("~/project", "paper".into(), WorkspaceKind::Paper)?, "~/project/paper");
         assert!(home.join("project/paper/papers/draft/deck.toml").is_file());
+        assert_eq!(crate::workspace_layout::Layout::read(&home.join("project/paper"))?,
+            crate::workspace_layout::Layout::Private);
         assert!(registry.create_in("~/project", "paper".into(), WorkspaceKind::Empty).is_err());
         let listing = registry.browse("~/project", false)?;
         assert!(listing.entries.iter().any(|e| e.name == "paper" && e.workspace && e.git && e.fuzukue));

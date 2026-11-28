@@ -36,9 +36,9 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 | `search_mail {query, account?, folder?, from?, subject?, since?, until?, unseen?, gmail?, has_attachment?, limit?}` | 設定したメールソースで検索し、件名などのヘッダーとフラグを返す。 |
 | `read_mail {id, max_chars?}` | 指定された一通の本文をテキストにして返す。 |
 | `mail_thread {id}` | 検索で得た ID を起点に同じアカウントの閲覧可能なフォルダー内で会話をたどり、古い順で最大 50 通を返す。査読依頼はヘッダーのみ。 |
-| `save_attachment {id, part, deck?}` | 添付をプロジェクト内の `inbox/<日付>-<件名>/` に保存する。デッキを指定した場合は、その配下の `inbox/` を使う。 |
+| `save_attachment {id, part, deck?}` | 添付を仕事場の `.fuzukue/inbox/<日付>-<件名>/` に保存する。旧配置では仕事場の `inbox/`、デッキを指定した場合はその配下の `inbox/` を使う。 |
 | `mail_journal {account?, since?, new_only?}` | 編集システムのメールのヘッダーを検索し、前回の確認以降に見つけたメールに `NEW` を付ける。 |
-| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | プロジェクトの `outbox/` に .eml を作る。IMAP アカウントでは Thunderbird の作成画面を開く（試験機能）。 |
+| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | 仕事場の `.fuzukue/outbox/`（旧配置では `outbox/`）に .eml を作る。IMAP アカウントでは Thunderbird の作成画面を開く（試験機能）。 |
 
 メール設定がなければ、メール用 MCP ツールもプロンプトへの案内文も出しません。`kind = "imap"` のアカウントでは、`MailSource` を通して tokio 上の検証付き TLS 経由で IMAP サーバーに接続します。接続、認証、コマンドにはタイムアウトを設けます。 [async-imap の Session API](https://docs.rs/async-imap/latest/async_imap/struct.Session.html)
 

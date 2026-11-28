@@ -56,6 +56,10 @@ async fn unicode_manuscript_survives_preview_apply_discovery_and_build() -> Resu
     assert!(!dest.exists());
     invoke(&source, &dest, Some(plan_id))?;
     assert!(invoke(&source, &dest, Some(plan_id))?.contains("Already applied"));
+    let records = dest.join(".fuzukue/threads");
+    write(&records.join("synthetic.md"), "workspace changed after conversion")?;
+    assert!(invoke(&source, &dest, Some(plan_id)).is_err());
+    disk::remove_dir_all(&records)?;
 
     let deck = format!("papers/{title}");
     let out = dest.join(&deck);
@@ -63,6 +67,8 @@ async fn unicode_manuscript_survives_preview_apply_discovery_and_build() -> Resu
     assert!(!out.join("source/alias.tex").exists());
     assert!(!out.join("source/outside").exists());
     assert!(!dest.join("threads").exists());
+    assert_eq!(workspace_layout::Layout::read(&dest)?, workspace_layout::Layout::Private);
+    assert_eq!(disk::read_to_string(dest.join(".gitignore"))?, workspace_layout::IGNORE_RULES);
     assert!(dest.join("rule-packs/lab-equivalents/skills/book-harness/SKILL.md").is_file());
     assert!(!dest.join("rule-packs/lab-equivalents/skills/別のスキル").exists());
     let cfg = fuzukue_cards::DeckConfig::read(&out)?;

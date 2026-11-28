@@ -351,11 +351,12 @@ type Tracking = Result<Option<BTreeSet<PathBuf>>>;
 
 fn load_files(home: Option<(&Path, Tracking)>, project: (&Path, Tracking), paper: Option<&str>) -> Loaded {
     let mut loaded = Loaded::default();
+    let memo_home = home.as_ref().map(|(root, _)| *root);
     let home_text = home.map(|(root, tracking)| read_layer(root, tracking, &mut loaded.warnings))
         .unwrap_or_default();
     let (project, tracking) = project;
     let project_text = read_layer(project, tracking, &mut loaded.warnings);
-    let paper_text = paper.and_then(|deck| match read_paper(project, deck) {
+    let paper_text = paper.and_then(|deck| match read_paper(project, memo_home, deck) {
         Ok(text) => text,
         Err(error) => {
             loaded.warnings.push(harness_format!(
@@ -501,7 +502,7 @@ fn read_deck(root: &Path) -> Result<DeckConfig> {
     })
 }
 
-fn read_paper(project: &Path, deck: &str) -> Result<Option<String>> {
+fn read_paper(project: &Path, home: Option<&Path>, deck: &str) -> Result<Option<String>> {
     let key = crate::workspace::deck_path(project, deck)?;
     ensure!(key == deck, "paper deck must use its canonical workspace path");
     let root = project.join(key);
@@ -510,7 +511,10 @@ fn read_paper(project: &Path, deck: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let Some(id) = cfg.meta.writing_memo else { return Ok(None) };
-    let memo = crate::memos::memo_folder(project, &id)
+    let memo = match home {
+        Some(home) => crate::memos::home::folder(home, project, &id),
+        None => crate::memos::memo_folder(project, &id),
+    }
         .map_err(|_| anyhow::anyhow!("{}: invalid or missing memo path", project.join(crate::memos::DECK).display()))?;
     let path = memo.join("card.md");
     let text = read_text(&path, MAX_FILE)?;

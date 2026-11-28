@@ -28,7 +28,8 @@ pub(crate) fn prompt() -> String {
 const DIFF_LIMIT: usize = 64 * 1024;
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const DIFF_NOTE: &str = "\n… 差分は上限の 64 KiB で打ち切った\n";
-const INBOX_EXCLUDES: [&str; 2] = [
+const INBOX_EXCLUDES: [&str; 3] = [
+    ":(exclude,literal).fuzukue/inbox",
     ":(exclude,glob)inbox/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/**",
     ":(exclude,glob)inbox/folders/**",
 ];
@@ -381,7 +382,7 @@ impl Repo {
                 .is_empty(),
             "未解決の競合がある"
         );
-        let is_inbox = |path: &Path| fuzukue_proto::is_inbox_upload_path(path)
+        let is_inbox = |path: &Path| crate::inbox::is_workspace_upload_path(path)
             || self.state_inbox.as_ref().is_some_and(|inbox| path.starts_with(inbox));
         let state_exclude = self.state_inbox.as_ref()
             .map(|path| format!(":(exclude,literal){}", path.display()));
@@ -984,14 +985,20 @@ mod tests {
         let mut repo = repo(root).await?;
         repo.state_inbox = Some("state/inbox".into());
         let inbox = "inbox/2026-11-19/large.bin";
+        let private = ".fuzukue/inbox/2026-11-19/small.bin";
         let state_file = "state/inbox/2026-11-19/small.bin";
         let imported = "imported.bin";
         fs::create_dir_all(root.join("state/inbox/2026-11-19"))?;
         fs::write(root.join(state_file), "saved outside the project inbox")?;
         fs::create_dir_all(root.join("inbox/2026-11-19"))?;
+        fs::create_dir_all(root.join(".fuzukue/inbox/2026-11-19"))?;
+        fs::write(root.join(private), "small private attachment")?;
+        setup_git(root, &["add", "-f", "--", private])?;
         fs::File::create(root.join(inbox))?.set_len(320 * 1024 * 1024)?;
         fs::File::create(root.join(imported))?.set_len(320 * 1024 * 1024)?;
         fs::write(root.join("note.txt"), "test\n")?;
+        assert!(repo.commit(None, "notes with staged attachment").await.is_err());
+        setup_git(root, &["rm", "--cached", "--", private])?;
         repo.commit(None, "notes").await?;
         let tree = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]).await?;
         assert_eq!(tree, "note.txt\n");
@@ -1000,7 +1007,9 @@ mod tests {
         let tree = repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]).await?;
         assert_eq!(tree, "inbox/README.md\nnote.txt\n");
         assert!(repo.commit(Some(&[inbox.into()]), "attachment").await.is_err());
+        assert!(repo.commit(Some(&[private.into()]), "private attachment").await.is_err());
         assert!(repo.commit(Some(&[state_file.into()]), "state attachment").await.is_err());
+        assert!(root.join(private).is_file());
         assert!(root.join(state_file).is_file());
         for path in [inbox, imported] {
             assert_eq!(fs::metadata(root.join(path))?.len(), 320 * 1024 * 1024);
