@@ -295,6 +295,7 @@ PACKAGES
         tar -xzf "$archive" -C "$work" 2>/dev/null || verify_error
         bundle="$work/fuzukue.app"
         [ "$(plist CFBundleIdentifier "$bundle/Contents/Info.plist")" = com.fuzukue.desktop ] &&
+            [ "$(plist CFBundleIconFile "$bundle/Contents/Info.plist")" = fuzukue.icns ] &&
             [ "$(plist FuzukueReleaseTag "$bundle/Contents/Info.plist")" = "$tag" ] &&
             [ "$(plist FuzukueReleaseCommit "$bundle/Contents/Info.plist")" = "$commit" ] &&
             [ -s "$bundle/Contents/Resources/fuzukue.icns" ] &&
@@ -771,6 +772,8 @@ APPLESCRIPT
         bundle=$app
         say 'インストールできました。ホームの「アプリケーション」にある fuzukue を開けます。' \
             'fuzukue is installed. Open it from Applications in your home folder.'
+        say '開発元の警告で開けない場合は、配布元を確かめてから「システム設定」→「プライバシーとセキュリティ」を確認してください。' \
+            'If macOS blocks the app, verify its source, then check System Settings > Privacy & Security.'
         if ! "$skip_agents"; then login_hint || :; fi
         gh_hint || :
         if [ -z "$fixture" ]; then
