@@ -1,6 +1,6 @@
 # メール連携
 
-secretaire は読み取り専用の IMAP でメールサーバーにログインし、メールを検索・取得します。利用者の「サンダバとしてログインする話がいいです」という方針に沿った構成です。Thunderbird は下書きの確認と本人による送信に使います。
+secretaire は読み取り専用の IMAP または Thunderbird のローカル同期データから、メールを検索・取得します。Microsoft 365 などで Thunderbird がログインと同期を担当する場合は、[Thunderbird 同期の設定](thunderbird-bridge-research.md)を参照してください。メールツールの結果は利用中のモデル提供者へ送られます。利用前に所属機関の規則を確認してください。
 
 ## アカウント設定
 
@@ -33,14 +33,14 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 | ツール | 動作 |
 | --- | --- |
 | `mail_folders {account}` | フォルダー名と特殊用途のフラグを取得する。 |
-| `search_mail {query, account?, folder?, from?, subject?, since?, until?, unseen?, gmail?, has_attachment?, limit?}` | サーバーで検索し、件名などのヘッダーとフラグを返す。 |
+| `search_mail {query, account?, folder?, from?, subject?, since?, until?, unseen?, gmail?, has_attachment?, limit?}` | 設定したメールソースで検索し、件名などのヘッダーとフラグを返す。 |
 | `read_mail {id, max_chars?}` | 指定された一通の本文をテキストにして返す。 |
-| `mail_thread {id}` | 検索で得た ID を起点に同じ IMAP アカウント内の会話をたどり、古い順で最大 50 通を返す。査読依頼はヘッダーのみ。 |
+| `mail_thread {id}` | 検索で得た ID を起点に同じアカウントの閲覧可能なフォルダー内で会話をたどり、古い順で最大 50 通を返す。査読依頼はヘッダーのみ。 |
 | `save_attachment {id, part, deck?}` | 添付をプロジェクト内の `inbox/<日付>-<件名>/` に保存する。デッキを指定した場合は、その配下の `inbox/` を使う。 |
 | `mail_journal {account?, since?, new_only?}` | 編集システムのメールのヘッダーを検索し、前回の確認以降に見つけたメールに `NEW` を付ける。 |
-| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | プロジェクトの `outbox/` に .eml を作り、Thunderbird の作成画面を開く（試験機能）。 |
+| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | プロジェクトの `outbox/` に .eml を作る。IMAP アカウントでは Thunderbird の作成画面を開く（試験機能）。 |
 
-メール設定がなければ、メール用 MCP ツールもプロンプトへの案内文も出しません。設定があれば `MailSource` を通して各アカウントに接続し、tokio 上の検証付き TLS 経由で、保守されている IMAP クライアントを使用します。接続、認証、コマンドにはタイムアウトを設けます。 [async-imap の Session API](https://docs.rs/async-imap/latest/async_imap/struct.Session.html)
+メール設定がなければ、メール用 MCP ツールもプロンプトへの案内文も出しません。`kind = "imap"` のアカウントでは、`MailSource` を通して tokio 上の検証付き TLS 経由で IMAP サーバーに接続します。接続、認証、コマンドにはタイムアウトを設けます。 [async-imap の Session API](https://docs.rs/async-imap/latest/async_imap/struct.Session.html)
 
 認証後は `LIST`、`EXAMINE`、`UID SEARCH`、`UID FETCH` を使用します。非 ASCII の検索値は IMAP リテラルとして渡します。ヘッダー検索では `DATE FROM SUBJECT MESSAGE-ID AUTHENTICATION-RESULTS` と `FLAGS` を取得します。本文と添付は UID で一通ずつ取得し、既読フラグは変えません。送信、移動、削除、フラグの変更、リモートの下書き作成は行いません。 [IMAP の読み取りと検索の仕様](https://www.rfc-editor.org/rfc/rfc3501)
 
@@ -65,7 +65,7 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 
 ## Thunderbird の作成画面（trial — may be removed）
 
-`draft_mail` は UTF-8 の MIME 下書きを保存して、宛先・Cc・件名・本文・添付を埋めた Thunderbird の作成画面を起動します。送信は利用者が内容と差出人を確認し、Thunderbird で送信ボタンを押して行います。Linux は `thunderbird`、macOS は `open -a Thunderbird`、WSL は Windows の Thunderbird を使います。WSL の添付パスは `wslpath` で変換します。実行ファイルの場所は `[thunderbird]` の `executable` で指定できます。`compose_started` は起動コマンドを開始できたことを示します。起動コマンドを開始できない場合も .eml は保存されます。
+`draft_mail` は UTF-8 の MIME 下書きを保存します。Thunderbird メールソースでは保存した `.eml` を利用者が開きます。IMAP メールソースでは、宛先・Cc・件名・本文・添付を埋めた Thunderbird の作成画面の起動も試みます。送信は利用者が内容と差出人を確認し、Thunderbird で送信ボタンを押して行います。Linux は `thunderbird`、macOS は `open -a Thunderbird`、WSL は Windows の Thunderbird を使います。WSL の添付パスは `wslpath` で変換します。実行ファイルの場所は `[thunderbird]` の `executable` で指定できます。`compose_started` は起動コマンドを開始できたことを示します。起動コマンドを開始できない場合も .eml は保存されます。
 
 - 有効な返信元の `Message-ID` があるときは、`In-Reply-To`、`References`、`X-Unsent: 1` を書いた .eml を `-file` で開きます。Thunderbird はこのファイルを編集用の下書きとして開き、宛先・本文・添付とともに `References` を読み込みます。ツール結果は `compose_threading: "eml"` です。WSL では .eml のパスを変換します。 [Thunderbird の X-Unsent 対応](https://bugzilla.mozilla.org/show_bug.cgi?id=166541) [下書きの References 読み込み](https://github.com/mozilla/releases-comm-central/blob/master/mailnews/mime/src/mimedrft.cpp#L358)
 - 新規メールは `-compose` で開きます。返信元に有効な `Message-ID` がない場合も `-compose` を使い、返信元本文の先頭 1,500 文字を引用します。その場合は `compose_threading: "quoted"` と通知を返します。 [Thunderbird のコマンドラインヘルプ](https://searchfox.org/comm-central/source/mail/components/MessengerContentHandler.sys.mjs#1703)

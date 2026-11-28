@@ -201,7 +201,7 @@ fn journal_seeds_per_account_and_reports_new_once() -> Result<()> {
             mime::Headers::default(),
         )
     };
-    assert!(journal_items(&mut seen, "one", "INBOX", 19, vec![message(1)], true).is_empty());
+    assert!(journal_items(&mut seen, "one", "INBOX", 19, vec![message(1)], true, false).is_empty());
     write_seen(&path, &seen)?;
     let mut seen = read_seen(&path)?;
     let update = journal_items(
@@ -211,14 +211,15 @@ fn journal_seeds_per_account_and_reports_new_once() -> Result<()> {
         19,
         vec![message(1), message(2)],
         true,
+        true,
     );
     assert_eq!(update.len(), 1);
     assert_eq!(update[0].0.uid.get(), 2);
     assert!(update[0].2);
-    assert!(journal_items(&mut seen, "two", "INBOX", 19, vec![message(1)], true).is_empty());
-    assert!(journal_items(&mut seen, "one", "INBOX", 19, vec![message(2)], true).is_empty());
+    assert!(journal_items(&mut seen, "two", "INBOX", 19, vec![message(1)], true, false).is_empty());
+    assert!(journal_items(&mut seen, "one", "INBOX", 19, vec![message(2)], true, true).is_empty());
     assert_eq!(
-        journal_items(&mut seen, "one", "INBOX", 20, vec![message(2)], true).len(),
+        journal_items(&mut seen, "one", "INBOX", 20, vec![message(2)], true, true).len(),
         1
     );
     Ok(())

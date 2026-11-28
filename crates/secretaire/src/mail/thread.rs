@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 
 use super::{
     draft::msgids, ensure_review_allowed, imap, message_key, mime, wrap, ExaminedMailbox, Filter,
-    Folder, Header, HeaderFetch, ImapSource, ImapTransport, RawMessage, Uid, MAX_CHARS,
+    thunderbird, Folder, Header, HeaderFetch, ImapSource, ImapTransport, MessageId, RawMessage,
+    Uid, MAX_CHARS,
 };
 
 const MAX_MESSAGES: usize = 50;
@@ -20,15 +21,15 @@ pub(super) struct Thread {
     pub(super) validities: BTreeMap<String, u32>,
 }
 
-struct Member {
+struct Member<I> {
     folder: String,
-    uid: Uid,
+    uid: I,
     seen: bool,
     fields: mime::Headers,
 }
 
-impl Member {
-    fn new(folder: &str, header: Header) -> Result<Self> {
+impl<I> Member<I> {
+    fn new(folder: &str, header: Header<I>) -> Result<Self> {
         Ok(Self {
             folder: folder.into(),
             uid: header.uid,
@@ -47,17 +48,17 @@ impl Member {
 
 // The walk accepts only exact parsed IDs, since IMAP HEADER matches substrings.
 // Track physical locations even when Gmail labels or archives duplicate a message.
-struct Walk {
-    members: Vec<Member>,
-    examined: BTreeMap<String, BTreeSet<Uid>>,
+struct Walk<I> {
+    members: Vec<Member<I>>,
+    examined: BTreeMap<String, BTreeSet<I>>,
     displayed: BTreeSet<String>,
     known_ids: BTreeSet<String>,
     pending: Vec<String>,
     truncated: bool,
 }
 
-impl Walk {
-    fn new(root: Member) -> Self {
+impl<I: Clone + Ord> Walk<I> {
+    fn new(root: Member<I>) -> Self {
         let mut walk = Self {
             members: Vec::new(),
             examined: BTreeMap::new(),
@@ -70,11 +71,11 @@ impl Walk {
         walk
     }
 
-    fn add(&mut self, member: Member) {
+    fn add(&mut self, member: Member<I>) {
         self.examined
             .entry(member.folder.clone())
             .or_default()
-            .insert(member.uid);
+            .insert(member.uid.clone());
         let mid = msgids(&member.fields.message_id).into_iter().next();
         let display = mid.as_ref().is_none_or(|id| !self.displayed.contains(id));
         if display && self.members.len() == MAX_MESSAGES {
@@ -98,7 +99,7 @@ impl Walk {
         }
     }
 
-    fn consider(&mut self, member: Member, frontier: &BTreeSet<&str>) {
+    fn consider(&mut self, member: Member<I>, frontier: &BTreeSet<&str>) {
         if member.links().any(|id| frontier.contains(id.as_str())) {
             self.add(member);
         }
@@ -242,6 +243,65 @@ impl<T: ImapTransport> ImapSource<T> {
             data: json!({ "messages": messages, "truncated": truncated }),
             validities,
         })
+    }
+}
+
+impl thunderbird::Source {
+    pub(super) async fn thread(self, selected: &str, uid: String) -> Result<Value> {
+        let selected = selected.to_owned();
+        tokio::task::spawn_blocking(move || self.local_thread(&selected, uid)).await?
+    }
+
+    fn local_thread(&self, selected: &str, uid: String) -> Result<Value> {
+        let root = Member::new(selected, self.header(selected, uid)?)?;
+        let mut walk = Walk::new(root);
+        let folders = self.account.folder_names();
+        for _ in 0..MAX_DEPTH {
+            let frontier = std::mem::take(&mut walk.pending);
+            if frontier.is_empty() {
+                break;
+            }
+            let filters = [Filter::ThreadIds(frontier.clone())];
+            let frontier = frontier.iter().map(String::as_str).collect();
+            for folder in folders.clone() {
+                let examined = walk.examined.get(folder);
+                let found = self.search_blocking(folder, &filters, None, CANDIDATES_PER_FOLDER)?;
+                walk.truncated |= found.truncated;
+                let headers: Vec<_> = found.headers.into_iter()
+                    .filter(|header| examined.is_none_or(|uids| !uids.contains(&header.uid)))
+                    .collect();
+                for header in headers {
+                    walk.consider(Member::new(folder, header)?, &frontier);
+                }
+            }
+        }
+
+        let mut messages = Vec::new();
+        walk.members.sort_by(|a, b| a.folder.cmp(&b.folder));
+        for group in walk.members.chunk_by(|a, b| a.folder == b.folder) {
+            let folder = &group[0].folder;
+            let ids = group.iter().map(|member| member.uid.as_str()).collect();
+            let current = self.visit_ids(folder, &ids, |uid, bytes, seen| {
+                let fields = mime::Headers::parse(bytes)?;
+                let id = format!("{}:{folder}:{}", self.account.name, MessageId::from(uid.to_owned()));
+                let key = message_key(&id, 0);
+                let mut value = if self.review.is_match(&fields.subject) {
+                    mime::withheld(&id, &key, &fields, seen)
+                } else {
+                    let raw = RawMessage { id, key: key.clone(), bytes: bytes.to_vec(), seen };
+                    mime::read(&raw, MAX_CHARS)?
+                };
+                value["folder"] = json!(wrap(&key, folder));
+                messages.push((fields.when(), value));
+                Ok(())
+            })?;
+            ensure!(current == group.len(), "取得中に Thunderbird メールが変わった。検索し直す");
+        }
+        messages.sort_by_key(|(date, _)| (date.is_none(), *date));
+        Ok(json!({
+            "messages": messages.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),
+            "truncated": walk.truncated || !walk.pending.is_empty(),
+        }))
     }
 }
 

@@ -479,7 +479,9 @@ pub(super) fn write(
         (true, Some(_)) => Some("eml"),
         _ => None,
     };
-    if launcher.is_some() && !started {
+    if launcher.is_none() {
+        notices.push("同期サービスを停止してから、保存した .eml を Thunderbird の GUI で開く");
+    } else if !started {
         notices.push("Thunderbird を起動できない。保存済みの .eml を利用者が開く");
     }
     if reply.as_ref().is_some_and(|reply| reply.quote.is_some()) {

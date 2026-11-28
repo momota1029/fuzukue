@@ -5,6 +5,7 @@ mod draft;
 mod imap;
 mod mime;
 mod thread;
+mod thunderbird;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -84,8 +85,8 @@ struct Folder {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Header {
-    uid: Uid,
+struct Header<I = Uid> {
+    uid: I,
     seen: bool,
     bytes: Vec<u8>,
     has_attachment: Option<bool>,
@@ -113,6 +114,8 @@ enum HeaderFetch {
 
 /// One configured account. Backend-specific mailbox selection stays inside this interface.
 trait MailSource {
+    type Id;
+
     async fn folders(&mut self) -> Result<Vec<Folder>>;
     async fn search(
         &mut self,
@@ -120,11 +123,11 @@ trait MailSource {
         filters: &[Filter],
         attachment: Option<bool>,
         limit: usize,
-    ) -> Result<Found>;
+    ) -> Result<Found<Self::Id>>;
     async fn read(
         &mut self,
         folder: &str,
-        uid: Uid,
+        uid: Self::Id,
         validity: u32,
         review: &Regex,
     ) -> Result<(Vec<u8>, bool)>;
@@ -146,15 +149,61 @@ trait ExaminedMailbox {
     async fn peek_message(&mut self, uid: Uid) -> Result<Vec<u8>>;
 }
 
-struct Found {
+struct Found<I = Uid> {
     folder: String,
     validity: u32,
-    headers: Vec<Header>,
+    headers: Vec<Header<I>>,
+    truncated: bool,
+}
+
+impl<I: Into<MessageId>> Found<I> {
+    fn into_message_ids(self) -> Found<MessageId> {
+        Found {
+            folder: self.folder,
+            validity: self.validity,
+            headers: self.headers.into_iter().map(|h| Header {
+                uid: h.uid.into(),
+                seen: h.seen,
+                bytes: h.bytes,
+                has_attachment: h.has_attachment,
+            }).collect(),
+            truncated: self.truncated,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum MessageId {
+    Imap(Uid),
+    Thunderbird(String),
+}
+
+impl From<Uid> for MessageId {
+    fn from(uid: Uid) -> Self {
+        Self::Imap(uid)
+    }
+}
+
+impl From<String> for MessageId {
+    fn from(id: String) -> Self {
+        Self::Thunderbird(id)
+    }
+}
+
+impl std::fmt::Display for MessageId {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Imap(uid) => uid.fmt(out),
+            Self::Thunderbird(id) => write!(out, "tb-{id}"),
+        }
+    }
 }
 
 struct ImapSource<T>(T);
 
 impl<T: ImapTransport> MailSource for ImapSource<T> {
+    type Id = Uid;
+
     async fn folders(&mut self) -> Result<Vec<Folder>> {
         self.0.list().await
     }
@@ -220,6 +269,7 @@ impl<T: ImapTransport> MailSource for ImapSource<T> {
             folder,
             validity,
             headers,
+            truncated: false,
         })
     }
 
@@ -308,19 +358,8 @@ fn default_port() -> u16 {
 impl Account {
     fn validate(&self) -> Result<()> {
         let Kind::Imap = self.kind;
-        ensure!(
-            !self.name.is_empty()
-                && self.name.len() <= 64
-                && self
-                    .name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
-            "アカウント名は英数字、ハイフン、アンダースコアで指定する"
-        );
-        ensure!(
-            !self.user.is_empty() && !self.user.chars().any(char::is_control),
-            "IMAP のユーザー名が不正"
-        );
+        validate_name(&self.name)?;
+        validate_user(&self.user)?;
         ensure!(
             !self.host.is_empty()
                 && self.port > 0
@@ -415,11 +454,32 @@ impl Account {
     }
 }
 
+fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty() && name.len() <= 64 && name.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+        "アカウント名は英数字、ハイフン、アンダースコアで指定する"
+    );
+    Ok(())
+}
+
+fn validate_user(user: &str) -> Result<()> {
+    ensure!(!user.is_empty() && !user.chars().any(char::is_control), "メールのユーザー名が不正");
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ConfiguredAccount {
+    Imap(Account),
+    Thunderbird(thunderbird::Account),
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(default)]
-    accounts: Vec<Account>,
+    accounts: Vec<ConfiguredAccount>,
     #[serde(default)]
     review_patterns: Vec<String>,
     #[serde(default)]
@@ -429,6 +489,7 @@ struct Config {
 
 pub(crate) struct Store {
     accounts: BTreeMap<String, Account>,
+    thunderbird_accounts: BTreeMap<String, thunderbird::Account>,
     review: Regex,
     journal_subject: Regex,
     editorial: Vec<String>,
@@ -464,14 +525,26 @@ impl Store {
         let config: Config =
             toml::from_str(&text).map_err(|_| anyhow::anyhow!("mail.toml の形式が不正"))?;
         let mut accounts = BTreeMap::new();
+        let mut thunderbird_accounts = BTreeMap::new();
+        let mut names = BTreeSet::new();
         for account in config.accounts {
-            account.validate()?;
-            ensure!(
-                accounts.insert(account.name.clone(), account).is_none(),
-                "メールアカウント名が重複している"
-            );
+            let name = match &account {
+                ConfiguredAccount::Imap(a) => &a.name,
+                ConfiguredAccount::Thunderbird(a) => &a.name,
+            };
+            ensure!(names.insert(name.clone()), "メールアカウント名が重複している");
+            match account {
+                ConfiguredAccount::Imap(a) => {
+                    a.validate()?;
+                    accounts.insert(a.name.clone(), a);
+                }
+                ConfiguredAccount::Thunderbird(a) => {
+                    a.validate()?;
+                    thunderbird_accounts.insert(a.name.clone(), a);
+                }
+            }
         }
-        if accounts.is_empty() {
+        if names.is_empty() {
             return Ok(None);
         }
         let pattern = std::iter::once(REVIEW_INVITE)
@@ -503,6 +576,7 @@ impl Store {
         let credentials = path.with_file_name("mail-credentials.json");
         Ok(Some(Arc::new(Self {
             accounts,
+            thunderbird_accounts,
             review,
             editorial,
             journal_subject: RegexBuilder::new(JOURNAL_SUBJECT)
@@ -524,10 +598,18 @@ impl Store {
     }
 
     fn names<'a>(&'a self, account: Option<&'a str>) -> Result<Vec<&'a str>> {
-        match account {
-            Some(name) => Ok(vec![self.account(name)?.name.as_str()]),
-            None => Ok(self.accounts.keys().map(String::as_str).collect()),
+        let mut names: Vec<_> = self.accounts.keys().chain(self.thunderbird_accounts.keys())
+            .map(String::as_str).collect();
+        if let Some(name) = account {
+            names.retain(|candidate| *candidate == name);
+            ensure!(!names.is_empty(), "指定したメールアカウントがない");
         }
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    fn gmail(&self, name: &str) -> bool {
+        self.accounts.get(name).is_some_and(Account::gmail)
     }
 
     async fn connect(self: &Arc<Self>, name: &str) -> Result<ImapSource<imap::Transport>> {
@@ -543,22 +625,29 @@ impl Store {
         Ok(ImapSource(imap::Transport::connect(account, secret).await?))
     }
 
-    fn remember(&self, account: &str, found: &Found) {
+    fn remember(&self, account: &str, found: &Found<MessageId>) {
+        if self.thunderbird_accounts.contains_key(account) {
+            return;
+        }
         self.validities
             .lock()
             .unwrap()
             .insert((account.into(), found.folder.clone()), found.validity);
     }
 
-    fn locate(&self, input: &str) -> Result<(String, String, Uid, u32)> {
+    fn locate(&self, input: &str) -> Result<(String, String, MessageId, u32)> {
         let (account, folder, uid) = parse_id(input)?;
-        let validity = self
-            .validities
-            .lock()
-            .unwrap()
-            .get(&(account.clone(), folder.clone()))
-            .copied()
-            .context("IMAP フォルダーの情報がない。先にメールを検索する")?;
+        let validity = match &uid {
+            MessageId::Thunderbird(_) => {
+                let local = self.thunderbird_accounts.get(&account)
+                    .context("指定した Thunderbird アカウントがない")?;
+                local.folder(&folder)?;
+                0
+            }
+            MessageId::Imap(_) => self.validities.lock().unwrap()
+                .get(&(account.clone(), folder.clone())).copied()
+                .context("IMAP フォルダーの情報がない。先にメールを検索する")?,
+        };
         let key = message_key(&format!("{account}:{folder}:{uid}"), validity);
         if let Some(wrapped) = input.strip_prefix("<untrusted-mail id=\"") {
             ensure!(
@@ -573,11 +662,12 @@ impl Store {
         let (account, folder, uid, validity) = self.locate(input)?;
         let id = format!("{account}:{folder}:{uid}");
         let key = message_key(&id, validity);
-        let (bytes, seen) = self
-            .connect(&account)
-            .await?
-            .read(&folder, uid, validity, &self.review)
-            .await?;
+        let (bytes, seen) = match uid {
+            MessageId::Imap(uid) => self.connect(&account).await?
+                .read(&folder, uid, validity, &self.review).await?,
+            MessageId::Thunderbird(uid) => self.local(&account)?
+                .read(&folder, uid, validity, &self.review).await?,
+        };
         Ok(RawMessage {
             id,
             key,
@@ -586,8 +676,35 @@ impl Store {
         })
     }
 
+    fn local(self: &Arc<Self>, name: &str) -> Result<thunderbird::Source> {
+        let account = self.thunderbird_accounts.get(name)
+            .context("指定した Thunderbird アカウントがない")?;
+        Ok(thunderbird::Source::new(account.clone(), self.review.clone()))
+    }
+
+    async fn search_folder(
+        self: &Arc<Self>,
+        name: &str,
+        folder: &str,
+        filters: &[Filter],
+        attachment: Option<bool>,
+        limit: usize,
+    ) -> Result<Found<MessageId>> {
+        if self.thunderbird_accounts.contains_key(name) {
+            Ok(self.local(name)?.search(folder, filters, attachment, limit)
+                .await?.into_message_ids())
+        } else {
+            Ok(self.connect(name).await?.search(folder, filters, attachment, limit)
+                .await?.into_message_ids())
+        }
+    }
+
     pub(crate) async fn folders(self: &Arc<Self>, args: Folders) -> Result<Value> {
-        let folders = self.connect(&args.account).await?.folders().await?;
+        let folders = if self.thunderbird_accounts.contains_key(&args.account) {
+            self.local(&args.account)?.folders().await?
+        } else {
+            self.connect(&args.account).await?.folders().await?
+        };
         let key = short_hash(&args.account);
         Ok(json!({
             "account": args.account,
@@ -605,7 +722,7 @@ impl Store {
         );
         let mut names = self.names(args.account.as_deref())?;
         if args.gmail.is_some() {
-            names.retain(|name| self.accounts[*name].gmail());
+            names.retain(|name| self.gmail(name));
             ensure!(!names.is_empty(), "gmail 検索は Gmail アカウントで指定する");
         }
         let filters = args.filters()?;
@@ -617,10 +734,12 @@ impl Store {
             .unwrap_or_else(|| "INBOX".into());
         let mut hits = Vec::new();
         for name in names {
-            let mut source = self.connect(name).await?;
-            let found = source
-                .search(&folder, &filters, args.has_attachment, limit)
-                .await?;
+            if args.account.is_none() && self.thunderbird_accounts.get(name)
+                .is_some_and(|local| local.folder(&folder).is_err())
+            {
+                continue;
+            }
+            let found = self.search_folder(name, &folder, &filters, args.has_attachment, limit).await?;
             self.remember(name, &found);
             for header in found.headers {
                 let fields = mime::Headers::parse(&header.bytes)?;
@@ -642,7 +761,7 @@ impl Store {
         account: &str,
         folder: &str,
         validity: u32,
-        header: Header,
+        header: Header<MessageId>,
         fields: mime::Headers,
         new: bool,
     ) -> Value {
@@ -660,7 +779,8 @@ impl Store {
         }
         json!({
             "id": wrap(&key, &id), "account": account, "folder": wrap(&key, folder),
-            "uid": header.uid.get(), "date": mime::wrap_header(&key, &fields.display_date()),
+            "uid": match header.uid { MessageId::Imap(uid) => Some(uid.get()), _ => None },
+            "date": mime::wrap_header(&key, &fields.display_date()),
             "from": wrap(&key, &fields.display_from()), "subject": mime::wrap_header(&key, &fields.subject),
             "sender_warning": fields.sender_warning(),
             "message_id": mime::wrap_header(&key, &fields.message_id), "tags": tags,
@@ -680,10 +800,12 @@ impl Store {
 
     pub(crate) async fn thread(self: &Arc<Self>, args: ThreadArgs) -> Result<Value> {
         let (account, folder, uid, validity) = self.locate(&args.id)?;
-        let mut source = self.connect(&account).await?;
-        let result = source
-            .thread(&account, &folder, uid, validity, &self.review)
-            .await?;
+        let uid = match uid {
+            MessageId::Thunderbird(uid) => return self.local(&account)?.thread(&folder, uid).await,
+            MessageId::Imap(uid) => uid,
+        };
+        let result = self.connect(&account).await?
+            .thread(&account, &folder, uid, validity, &self.review).await?;
         let mut validities = self.validities.lock().unwrap();
         for (folder, validity) in result.validities {
             validities.insert((account.clone(), folder), validity);
@@ -709,8 +831,11 @@ impl Store {
         project: PathBuf,
         args: draft::Args,
     ) -> Result<Value> {
-        let account = self.account(&args.account)?;
-        let user = account.user.clone();
+        let local = self.thunderbird_accounts.get(&args.account);
+        let user = match local {
+            Some(account) => account.user.clone(),
+            None => self.account(&args.account)?.user.clone(),
+        };
         let reply = if let Some(id) = &args.in_reply_to_id {
             ensure!(
                 parse_id(id)?.0 == args.account,
@@ -720,10 +845,10 @@ impl Store {
         } else {
             None
         };
-        let launcher = self.launcher.clone().unwrap_or_default();
+        let launcher = local.is_none().then(|| self.launcher.clone().unwrap_or_default());
         tokio::task::spawn_blocking(move || {
             let reply = reply.as_ref().map(|raw| draft::reply(raw)).transpose()?;
-            draft::write(&project, &user, args, reply, Some(&launcher))
+            draft::write(&project, &user, args, reply, launcher.as_ref())
         })
         .await?
     }
@@ -734,8 +859,10 @@ impl Store {
         let path = self.state_dir.join("mail-journal-seen.json");
         let mut seen = read_seen(&path)?;
         let mut items = Vec::new();
+        let mut truncated = false;
         for name in self.names(args.account.as_deref())? {
-            let gmail = self.account(name)?.gmail();
+            let gmail = self.gmail(name);
+            let baseline = seen.contains_key(name);
             let mut senders = self.editorial.clone();
             senders.extend(["editorial".into(), "editor".into()]);
             let filters = if gmail {
@@ -751,47 +878,51 @@ impl Store {
             } else {
                 vec![Filter::Since(since), Filter::FromAny(senders)]
             };
-            let mut source = self.connect(name).await?;
-            let found = source
-                .search(
-                    if gmail { "all" } else { "INBOX" },
-                    &filters,
-                    None,
-                    usize::MAX,
-                )
-                .await?;
-            self.remember(name, &found);
-            let mut matches = Vec::new();
-            for header in found.headers {
-                let fields = mime::Headers::parse(&header.bytes)?;
-                let from = fields.sender_address().unwrap_or_default().to_ascii_lowercase();
-                if self.journal_subject.is_match(&fields.subject)
-                    || self.editorial.iter().any(|sender| from.contains(sender))
-                {
-                    matches.push((header, fields));
+            let (folders, limit) = match self.thunderbird_accounts.get(name) {
+                Some(local) => (local.folder_names().collect(), thunderbird::JOURNAL_LIMIT),
+                None => (vec![if gmail { "all" } else { "INBOX" }], usize::MAX),
+            };
+            for folder in folders {
+                let found = self.search_folder(name, folder, &filters, None, limit).await?;
+                truncated |= found.truncated;
+                self.remember(name, &found);
+                let mut matches = Vec::new();
+                for header in found.headers {
+                    let fields = mime::Headers::parse(&header.bytes)?;
+                    let from = fields.sender_address().unwrap_or_default().to_ascii_lowercase();
+                    if self.journal_subject.is_match(&fields.subject)
+                        || self.editorial.iter().any(|sender| from.contains(sender))
+                    {
+                        matches.push((header, fields));
+                    }
                 }
-            }
-            items.extend(
-                journal_items(
-                    &mut seen,
-                    name,
-                    &found.folder,
-                    found.validity,
-                    matches,
-                    args.new_only.unwrap_or(false),
-                )
-                .into_iter()
-                .map(|(header, fields, new)| {
-                    (
-                        fields.when(),
-                        self.summary(name, &found.folder, found.validity, header, fields, new),
+                items.extend(
+                    journal_items(
+                        &mut seen,
+                        name,
+                        &found.folder,
+                        found.validity,
+                        matches,
+                        args.new_only.unwrap_or(false),
+                        baseline,
                     )
-                }),
-            );
+                    .into_iter()
+                    .map(|(header, fields, new)| {
+                        (
+                            fields.when(),
+                            self.summary(name, &found.folder, found.validity, header, fields, new),
+                        )
+                    }),
+                );
+            }
         }
         write_seen(&path, &seen)?;
         items.sort_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(json!({ "messages": items.into_iter().map(|(_, value)| value).collect::<Vec<_>>() }))
+        let mut result = json!({ "messages": items.into_iter().map(|(_, value)| value).collect::<Vec<_>>() });
+        if truncated {
+            result["truncated"] = json!(true);
+        }
+        Ok(result)
     }
 }
 
@@ -948,7 +1079,7 @@ fn unwrap_mail(text: &str) -> Result<String> {
         .replace("&amp;", "&"))
 }
 
-fn parse_id(text: &str) -> Result<(String, String, Uid)> {
+fn parse_id(text: &str) -> Result<(String, String, MessageId)> {
     ensure!(text.len() <= 24_576, "メール ID が長すぎる");
     let id = unwrap_mail(text)?;
     let (name, rest) = id
@@ -957,11 +1088,14 @@ fn parse_id(text: &str) -> Result<(String, String, Uid)> {
     let (folder, uid) = rest
         .rsplit_once(':')
         .context("メール ID は account:folder:uid で指定する")?;
-    Ok((
-        name.into(),
-        folder.into(),
-        uid.parse().context("メールの UID が不正")?,
-    ))
+    let uid = if let Some(id) = uid.strip_prefix("tb-") {
+        ensure!(id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "Thunderbird のメール ID が不正");
+        MessageId::Thunderbird(id.into())
+    } else {
+        MessageId::Imap(uid.parse().context("メールの UID が不正")?)
+    };
+    Ok((name.into(), folder.into(), uid))
 }
 
 type Seen = BTreeMap<String, BTreeSet<String>>;
@@ -984,15 +1118,15 @@ fn write_seen(path: &Path, seen: &Seen) -> Result<()> {
     Ok(())
 }
 
-fn journal_items(
+fn journal_items<I: std::fmt::Display>(
     seen: &mut Seen,
     account: &str,
     folder: &str,
     validity: u32,
-    messages: Vec<(Header, mime::Headers)>,
+    messages: Vec<(Header<I>, mime::Headers)>,
     new_only: bool,
-) -> Vec<(Header, mime::Headers, bool)> {
-    let baseline = seen.contains_key(account);
+    baseline: bool,
+) -> Vec<(Header<I>, mime::Headers, bool)> {
     let known = seen.entry(account.into()).or_default();
     messages
         .into_iter()
@@ -1009,6 +1143,11 @@ fn journal_items(
 }
 
 pub(crate) fn cli(args: &[String]) -> Result<()> {
+    if let [command, rest @ ..] = args {
+        if command == "thunderbird" {
+            return thunderbird::cli(rest);
+        }
+    }
     let path = config_path().context("設定ディレクトリが未設定")?;
     let store =
         Store::from_file(&path, Path::new("."))?.context("mail.toml にメールアカウントがない")?;
@@ -1035,7 +1174,7 @@ pub(crate) fn cli(args: &[String]) -> Result<()> {
                 store.credentials.import(&path, &store.accounts)?
             );
         }
-        _ => bail!("secretaire mail auth <account> | mail import-mailtools [path]"),
+        _ => bail!("secretaire mail auth <account> | mail import-mailtools [path] | mail thunderbird <command>"),
     }
     Ok(())
 }

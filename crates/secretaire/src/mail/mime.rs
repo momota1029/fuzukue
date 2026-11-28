@@ -492,6 +492,20 @@ pub(super) fn withheld(id: &str, key: &str, fields: &Headers, seen: bool) -> Val
     value
 }
 
+pub(super) fn header_contains(bytes: &[u8], query: &str) -> bool {
+    let query = query.to_lowercase();
+    mailparse::parse_headers(bytes).is_ok_and(|(headers, _)| {
+        headers.iter().any(|header| {
+            !header.get_key_ref().to_ascii_lowercase().starts_with("x-mozilla-")
+                && decode_header(header).to_lowercase().contains(&query)
+        })
+    })
+}
+
+pub(super) fn has_attachment(bytes: &[u8]) -> Result<bool> {
+    Ok(!message_parts(&parsed(bytes)?).attachments.is_empty())
+}
+
 pub(super) fn body_text(bytes: &[u8]) -> Result<String> {
     message_parts(&parsed(bytes)?)
         .body

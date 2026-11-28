@@ -920,7 +920,7 @@ impl Tool {
                 &[],
             ),
             Self::SearchMail => (
-                harness_text!("Search IMAP for headers and flags. Use read_mail for individual messages. Pass an empty query to search by filters alone.", "IMAP で検索し、ヘッダーとフラグを返す。本文は read_mail で一通ずつ読む。query を空にすると条件だけで検索する。"),
+                harness_text!("Search the configured mail sources for headers and flags. Use read_mail for individual messages. Pass an empty query to search by filters alone.", "設定済みのメールソースで検索し、ヘッダーとフラグを返す。本文は read_mail で一通ずつ読む。query を空にすると条件だけで検索する。"),
                 json!({
                     "query": { "type": "string" },
                     "account": { "type": "string" },
@@ -945,7 +945,7 @@ impl Tool {
                 &["id"],
             ),
             Self::MailThread => (
-                harness_text!("From a search-result ID, return up to 50 messages in the same IMAP account’s conversation, oldest first. Review invitations include headers only.", "検索で得た ID を起点に、同じ IMAP アカウント内の会話を最大 50 通、古い順で返す。査読依頼はヘッダーのみ。"),
+                harness_text!("From a search-result ID, return up to 50 messages in the same account’s conversation, oldest first. Review invitations include headers only.", "検索で得た ID を起点に、同じアカウント内の会話を最大 50 通、古い順で返す。査読依頼はヘッダーのみ。"),
                 json!({ "id": { "type": "string" } }),
                 &["id"],
             ),
@@ -959,7 +959,7 @@ impl Tool {
                 &["id", "part"],
             ),
             Self::DraftMail => (
-                harness_text!("Create an EML draft in the project’s outbox/ and use the experimental Thunderbird compose integration. The user sends the message.", "プロジェクトの outbox/ に EML を作り、試験機能として Thunderbird の作成画面を開く。送信は利用者本人が行う。"),
+                harness_text!("Create an EML draft in the project’s outbox/ and open Thunderbird compose for IMAP accounts when available. The user sends the message.", "プロジェクトの outbox/ に EML を作り、IMAP アカウントでは試験機能として Thunderbird の作成画面を開く。送信は利用者本人が行う。"),
                 json!({
                     "account": { "type": "string" },
                     "to": { "type": "string" },
@@ -981,7 +981,7 @@ impl Tool {
                 &[],
             ),
             Self::MailFolders => (
-                harness_text!("List IMAP folders and special-use flags for the given account.", "指定アカウントの IMAP フォルダーと特殊用途のフラグを返す。"),
+                harness_text!("List readable folders and their available special-use flags for the given account.", "指定アカウントの読み取り可能なフォルダーと、利用できる特殊用途フラグを返す。"),
                 json!({ "account": { "type": "string" } }),
                 &["account"],
             ),
