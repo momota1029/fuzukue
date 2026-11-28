@@ -15,6 +15,12 @@
     <string name="app_name">fuzukue</string>
     <string name="approval_pending">承認待ち</string>
     <string name="workspace_approvals">ワークスペースの承認</string>
+    <string name="permission_mode">仕事場の権限</string>
+    <string name="permission_mode_default">確認</string>
+    <string name="permission_mode_edits">編集のみ</string>
+    <string name="permission_mode_plan">プランのみ</string>
+    <string name="permission_mode_auto">自動</string>
+    <string name="permission_mode_all">全て許可</string>
     <string name="worker_approval_policy">作業役の承認方針</string>
     <string name="worker_approval_ask">毎回確認</string>
     <string name="worker_approval_advisor">方針役に相談</string>

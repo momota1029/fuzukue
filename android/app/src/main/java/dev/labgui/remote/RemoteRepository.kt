@@ -54,6 +54,8 @@ internal data class RemoteState(
     val approvals: Map<String, ServerEvent.ApprovalRequested> = emptyMap(),
     val approvalDock: ApprovalDockState = ApprovalDockState(),
     val workerApprovalPolicy: WorkerApprovalPolicy? = null,
+    val permissionMode: PermissionMode? = null,
+    val permissionModeSupported: Boolean = false,
     val shellApprovalRules: List<ShellApprovalRule>? = null,
     val resolving: Set<String> = emptySet(),
     val outboxes: Map<ConversationTarget, PromptOutbox> = emptyMap(),
@@ -549,6 +551,12 @@ internal class RemoteRepository(
         }
     }
 
+    fun setPermissionMode(mode: PermissionMode) {
+        if (serverProtocol >= PERMISSION_MODE_PROTOCOL && state.value.permissionMode != null && state.value.permissionMode != mode) {
+            sendToWorkspace(ClientMessage.SetPermissionMode(mode = mode))
+        }
+    }
+
     fun setWorkerApprovalPolicy(policy: WorkerApprovalPolicy) {
         val current = state.value.workerApprovalPolicy ?: return
         if (current != policy) sendToWorkspace(ClientMessage.SetWorkerApprovalPolicy(policy))
@@ -723,7 +731,8 @@ internal class RemoteRepository(
                     return
                 }
                 serverProtocol = agreed
-                mutableState.value = state.value.copy(toolDetailsSupported = selectionScoped && agreed >= TOOL_DETAILS_PROTOCOL)
+                mutableState.value = state.value.copy(toolDetailsSupported = selectionScoped && agreed >= TOOL_DETAILS_PROTOCOL,
+                    permissionModeSupported = agreed >= PERMISSION_MODE_PROTOCOL, permissionMode = null)
                 updateProtocol = updateRange
                 approvalQueueSupported = event.approvalQueue
                 welcomed = true
@@ -780,6 +789,7 @@ internal class RemoteRepository(
                         selection = current.selection.takeUnless { changed },
                         outboxes = current.outboxes,
                         toolDetailsSupported = current.toolDetailsSupported,
+                        permissionModeSupported = current.permissionModeSupported,
                         drain = current.drain.takeIf { receivedDrainStatus },
                         heldConversations = current.heldConversations.takeIf { receivedDrainStatus }.orEmpty(),
                     )
@@ -824,7 +834,9 @@ internal class RemoteRepository(
                     }.orEmpty(),
                 )
             }
-            ServerEvent.PartnerDefaults -> current
+            is ServerEvent.PartnerDefaults -> if (serverProtocol >= PERMISSION_MODE_PROTOCOL) {
+                current.copy(permissionMode = event.settings.permissionMode)
+            } else current
             is ServerEvent.Notify -> {
                 val workspace = frame.workspace ?: return
                 // The live approval event for the selected workspace identifies the

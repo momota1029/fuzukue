@@ -99,6 +99,18 @@ class ProtocolTest {
             decodeEvent("""{"type":"self_update_status","status":{"active":false,"steps":[{"kind":"swap","state":"passed","log":"details"}]}}"""))
     }
 
+    @Test fun permissionModesRoundTripAndDocumentEventsRemainOptional() {
+        val modes = listOf("default" to PermissionMode.Default, "acceptEdits" to PermissionMode.AcceptEdits,
+            "plan" to PermissionMode.Plan, "auto" to PermissionMode.Auto, "allowAll" to PermissionMode.AllowAll,
+            "bypassPermissions" to PermissionMode.BypassPermissions)
+        for ((wire, mode) in modes) {
+            assertEquals(ServerEvent.PartnerDefaults(PermissionSettings(mode)),
+                decodeEvent("""{"type":"partner_default_changed","settings":{"permission_mode":"$wire"}}"""))
+            assertMessage("""{"type":"set_permission_mode","mode":"$wire"}""", ClientMessage.SetPermissionMode(mode = mode))
+        }
+        assertEquals(ServerEvent.Unknown("document_created"), decodeEvent("""{"type":"document_created","request":1,"result":{"Ok":"a.md"}}"""))
+    }
+
     @Test fun savedShellRulesExtendTheExistingApprovalProtocol() {
         assertEquals(ServerEvent.WorkerApprovalPolicyChanged(WorkerApprovalPolicy.Ask),
             decodeEvent("""{"type":"worker_approval_policy_changed","policy":"ask"}"""))

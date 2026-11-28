@@ -14,7 +14,10 @@ internal const val JOB_SUMMARY_PROTOCOL = 74
 internal const val TOOL_DETAILS_PROTOCOL = 75
 // TODO events are safely ignored until Android exposes them.
 internal const val TODO_PROTOCOL = 76
-const val PROTOCOL_VERSION = TODO_PROTOCOL
+internal const val PERMISSION_MODE_PROTOCOL = 77
+// Document creation is optional; Android does not request it yet.
+internal const val NEW_DOCUMENT_PROTOCOL = 78
+const val PROTOCOL_VERSION = NEW_DOCUMENT_PROTOCOL
 internal const val MIN_PROTOCOL_VERSION = 18
 internal const val THREAD_HISTORY_PROTOCOL = 62
 internal const val FOLDER_ACCESS_REQUEST = "folder-access-"
@@ -105,6 +108,9 @@ sealed interface ClientMessage {
 
     @Serializable @SerialName("resolve")
     data class Resolve(@SerialName("request_id") val requestId: String, val decision: String) : ClientMessage
+
+    @Serializable @SerialName("set_permission_mode")
+    data class SetPermissionMode(val session: String? = null, val mode: PermissionMode?) : ClientMessage
 
     @Serializable @SerialName("set_worker_approval_policy")
     data class SetWorkerApprovalPolicy(val policy: WorkerApprovalPolicy) : ClientMessage
@@ -228,6 +234,19 @@ data class DrainStatus(
         else -> false
     }
 }
+
+@Serializable
+enum class PermissionMode {
+    @SerialName("default") Default,
+    @SerialName("acceptEdits") AcceptEdits,
+    @SerialName("plan") Plan,
+    @SerialName("auto") Auto,
+    @SerialName("allowAll") AllowAll,
+    @SerialName("bypassPermissions") BypassPermissions,
+}
+
+@Serializable
+data class PermissionSettings(@SerialName("permission_mode") val permissionMode: PermissionMode = PermissionMode.AcceptEdits)
 
 @Serializable
 enum class WorkerApprovalPolicy {
@@ -390,7 +409,7 @@ sealed interface ServerEvent {
     @Serializable data class ThreadHistoryFailed(val session: String, val request: ULong, val reason: String? = null) : ServerEvent
     @Serializable data class ThreadHistoryInvalidated(val session: String) : ServerEvent
     @Serializable data class ThreadRestored(val session: String, val events: List<JsonObject>) : ServerEvent
-    data object PartnerDefaults : ServerEvent
+    @Serializable data class PartnerDefaults(val settings: PermissionSettings) : ServerEvent
 
     sealed interface InThread : ServerEvent { val session: String }
 
@@ -498,7 +517,7 @@ object Protocol {
             "error", "workspace_error" -> json.decodeFromJsonElement<ServerEvent.Error>(event)
             "chat_waiting" -> json.decodeFromJsonElement<ServerEvent.WaitingChanged>(event)
             "drain_status" -> json.decodeFromJsonElement<ServerEvent.DrainChanged>(event)
-            "partner_default_changed" -> ServerEvent.PartnerDefaults
+            "partner_default_changed" -> json.decodeFromJsonElement<ServerEvent.PartnerDefaults>(event)
             "local_notice" -> if ((event["item"] as? JsonPrimitive)?.content == COMPOSER_NOTICE_ITEM) {
                 json.decodeFromJsonElement<ServerEvent.ComposerNotice>(event)
             } else {

@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
                     onRememberShellApproval = remote::rememberShellApproval,
                     onRevokeShellApproval = remote::revokeShellApproval,
                     onWorkerApprovalPolicy = remote::setWorkerApprovalPolicy,
+                    onPermissionMode = remote::setPermissionMode,
                     attachments = remote.attachments,
                 )
             }

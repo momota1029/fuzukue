@@ -114,6 +114,7 @@ internal fun RemoteApp(
     onRememberShellApproval: (String, String?) -> Unit = { _, _ -> },
     onRevokeShellApproval: (String) -> Unit = {},
     onWorkerApprovalPolicy: (WorkerApprovalPolicy) -> Unit = {},
+    onPermissionMode: (PermissionMode) -> Unit = {},
     attachments: Attachments? = null,
     drafts: ConversationDrafts? = null,
 ) {
@@ -173,6 +174,7 @@ internal fun RemoteApp(
                         { connecting = false; onDisconnect() },
                         onOpenLicenses = { licenses = true },
                         onWorkerApprovalPolicy = onWorkerApprovalPolicy,
+                        onPermissionMode = onPermissionMode,
                         onRevokeShellApproval = onRevokeShellApproval,
                         updates = {
                             UpdatePanel(updateUrl, { updateUrl = it }, updates, installError,
@@ -276,7 +278,8 @@ private fun SettingsPanel(
     showPlanAboveConversation: Boolean, onShowPlanAboveConversation: (Boolean) -> Unit,
     state: RemoteState, settingsError: String?,
     onConnect: () -> Unit, onDisconnect: () -> Unit, onOpenLicenses: () -> Unit,
-    onWorkerApprovalPolicy: (WorkerApprovalPolicy) -> Unit, onRevokeShellApproval: (String) -> Unit,
+    onWorkerApprovalPolicy: (WorkerApprovalPolicy) -> Unit, onPermissionMode: (PermissionMode) -> Unit,
+    onRevokeShellApproval: (String) -> Unit,
     updates: @Composable () -> Unit,
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -312,7 +315,7 @@ private fun SettingsPanel(
                     Text(stringResource(R.string.connect))
                 }
             }
-            WorkspaceApprovals(state, onWorkerApprovalPolicy, onRevokeShellApproval)
+            WorkspaceApprovals(state, onWorkerApprovalPolicy, onPermissionMode, onRevokeShellApproval)
             updates()
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -346,28 +349,53 @@ private fun SettingsPanel(
 private fun WorkspaceApprovals(
     state: RemoteState,
     onPolicy: (WorkerApprovalPolicy) -> Unit,
+    onPermissionMode: (PermissionMode) -> Unit,
     onRevoke: (String) -> Unit,
 ) {
     val policy = state.workerApprovalPolicy ?: return
     Panel {
         Text(stringResource(R.string.workspace_approvals), style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(R.string.worker_approval_policy), style = MaterialTheme.typography.titleSmall)
-        Column(Modifier.selectableGroup()) {
-            for (option in WorkerApprovalPolicy.entries) {
-                val label = when (option) {
-                    WorkerApprovalPolicy.Ask -> R.string.worker_approval_ask
-                    WorkerApprovalPolicy.Advisor -> R.string.worker_approval_advisor
-                    WorkerApprovalPolicy.Auto -> R.string.worker_approval_auto
+        if (state.permissionModeSupported) {
+            val mode = state.permissionMode
+            if (mode != null) {
+                Text(stringResource(R.string.permission_mode), style = MaterialTheme.typography.titleSmall)
+                Column(Modifier.selectableGroup()) {
+                    for (option in listOf(PermissionMode.Default, PermissionMode.AcceptEdits, PermissionMode.Plan, PermissionMode.Auto, PermissionMode.AllowAll)) {
+                        val label = when (option) {
+                            PermissionMode.Default -> R.string.permission_mode_default
+                            PermissionMode.AcceptEdits -> R.string.permission_mode_edits
+                            PermissionMode.Plan -> R.string.permission_mode_plan
+                            PermissionMode.Auto -> R.string.permission_mode_auto
+                            PermissionMode.AllowAll, PermissionMode.BypassPermissions -> R.string.permission_mode_all
+                        }
+                        val selected = mode == option || (option == PermissionMode.AllowAll && mode == PermissionMode.BypassPermissions)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = selected, enabled = state.canSend,
+                            role = Role.RadioButton, onClick = { onPermissionMode(option) }), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = selected, enabled = state.canSend, onClick = null)
+                            Text(stringResource(label), Modifier.padding(start = 12.dp))
+                        }
+                    }
                 }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                        selected = policy == option, enabled = state.canSend,
-                        role = Role.RadioButton, onClick = { onPolicy(option) },
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = policy == option, enabled = state.canSend, onClick = null)
-                    Text(stringResource(label), Modifier.padding(start = 12.dp))
+            }
+        } else {
+            Text(stringResource(R.string.worker_approval_policy), style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.selectableGroup()) {
+                for (option in WorkerApprovalPolicy.entries) {
+                    val label = when (option) {
+                        WorkerApprovalPolicy.Ask -> R.string.worker_approval_ask
+                        WorkerApprovalPolicy.Advisor -> R.string.worker_approval_advisor
+                        WorkerApprovalPolicy.Auto -> R.string.worker_approval_auto
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                            selected = policy == option, enabled = state.canSend,
+                            role = Role.RadioButton, onClick = { onPolicy(option) },
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = policy == option, enabled = state.canSend, onClick = null)
+                        Text(stringResource(label), Modifier.padding(start = 12.dp))
+                    }
                 }
             }
         }

@@ -237,6 +237,32 @@ class RemoteRepositoryTest {
         assertEquals(listOf(b, expired), state.approvalDock.decisions.getValue("s").failures.map { it.approval })
     }
 
+    @Test fun workspacePermissionUsesNegotiatedProtocolAndServerState() {
+        val socket = finishConnect(protocol = 78)
+        assertTrue(state.permissionModeSupported)
+        repository.setPermissionMode(PermissionMode.Auto)
+        assertCommands(socket)
+        socket.event("""{"type":"partner_default_changed","settings":{"permission_mode":"allowAll"}}""")
+        assertEquals(PermissionMode.AllowAll, state.permissionMode)
+        repository.setPermissionMode(PermissionMode.AllowAll)
+        repository.setPermissionMode(PermissionMode.Plan)
+        assertEquals(PermissionMode.AllowAll, state.permissionMode)
+        assertCommands(socket, """{"type":"in_workspace","id":"lab","request":{"type":"set_permission_mode","mode":"plan"}}""")
+        socket.event("""{"type":"partner_default_changed","settings":{"permission_mode":"plan"}}""")
+        assertEquals(PermissionMode.Plan, state.permissionMode)
+    }
+
+    @Test fun oldServerKeepsTheLegacyPolicyControl() {
+        val socket = finishConnect(protocol = 76)
+        assertFalse(state.permissionModeSupported)
+        socket.event("""{"type":"partner_default_changed","settings":{"permission_mode":"bypassPermissions"}}""")
+        socket.event("""{"type":"worker_approval_policy_changed","policy":"ask"}""")
+        repository.setPermissionMode(PermissionMode.Auto)
+        repository.setWorkerApprovalPolicy(WorkerApprovalPolicy.Advisor)
+        assertNull(state.permissionMode)
+        assertCommands(socket, """{"type":"in_workspace","id":"lab","request":{"type":"set_worker_approval_policy","policy":"advisor"}}""")
+    }
+
     @Test fun shellRuleChangesUseTheCurrentWorkspaceAndServerCapability() {
         val socket = finishConnect()
         socket.event("""{"type":"approval_requested","session":"s","request_id":"live","summary":"Bash: pwd","shell_directory":"/work"}""")

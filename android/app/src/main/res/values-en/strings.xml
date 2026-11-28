@@ -15,6 +15,12 @@
     <string name="app_name">fuzukue</string>
     <string name="approval_pending">Awaiting approval</string>
     <string name="workspace_approvals">Workspace approvals</string>
+    <string name="permission_mode">Workspace permission</string>
+    <string name="permission_mode_default">Ask</string>
+    <string name="permission_mode_edits">Edits only</string>
+    <string name="permission_mode_plan">Plan only</string>
+    <string name="permission_mode_auto">Automatic</string>
+    <string name="permission_mode_all">Allow all</string>
     <string name="worker_approval_policy">Worker approval policy</string>
     <string name="worker_approval_ask">Ask every time</string>
     <string name="worker_approval_advisor">Consult the advisor</string>

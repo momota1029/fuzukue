@@ -179,6 +179,22 @@ class AppShotTest {
         compose.runOnIdle { assertEquals(listOf("shell" to "rg"), saved) }
     }
 
+    @Test fun workspacePermissionSettingsOfferFiveLevels() {
+        val selected = mutableListOf<PermissionMode>()
+        compose.setContent {
+            RemoteTheme {
+                RemoteApp(connected.copy(workerApprovalPolicy = WorkerApprovalPolicy.Ask,
+                    permissionModeSupported = true, permissionMode = PermissionMode.AllowAll),
+                    showSettingsInitially = true, onPermissionMode = { selected.add(it) })
+            }
+        }
+        compose.onNodeWithText("仕事場の権限").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("自動").performScrollTo().performClick()
+        compose.onNodeWithText("全て許可").performScrollTo().assertIsDisplayed()
+        compose.onRoot().captureRoboImage("build/shots/permission-settings.png")
+        compose.runOnIdle { assertEquals(listOf(PermissionMode.Auto), selected) }
+    }
+
     @Test fun workspaceApprovalSettingsOfferPolicyAndRuleRevocation() {
         val policies = mutableListOf<WorkerApprovalPolicy>()
         val revoked = mutableListOf<String>()
