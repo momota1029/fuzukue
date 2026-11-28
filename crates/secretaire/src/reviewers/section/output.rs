@@ -37,7 +37,7 @@ impl Plan {
             .meta
             .build
             .as_ref()
-            .and_then(|build| build.tex_root.as_ref())
+            .and_then(|build| build.default_tex_root())
         {
             paths.push(deck.join(root));
             paths.extend(targets.iter().flat_map(|card| card_paths(deck, card)));

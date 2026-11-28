@@ -397,10 +397,43 @@ pub struct HarnessBuild {
     pub tex: Vec<TexTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tex_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<ManuscriptEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<latex_book::Engine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub latexmk_extra: Vec<String>,
+}
+
+/// A separately buildable manuscript, with paths relative to its deck.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ManuscriptEntry {
+    pub tex_root: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<latex_book::Engine>,
+}
+
+impl ManuscriptEntry {
+    pub fn pdf(&self) -> PathBuf {
+        Path::new("build/entries").join(&self.tex_root).with_extension("pdf")
+    }
+}
+
+impl HarnessBuild {
+    pub fn default_tex_root(&self) -> Option<&Path> {
+        self.entries.first().map(|entry| entry.tex_root.as_path()).or(self.tex_root.as_deref())
+    }
+
+    pub fn default_pdf(&self) -> Option<PathBuf> {
+        self.entries.first().map(ManuscriptEntry::pdf).or_else(|| {
+            let name = self.tex_root.as_ref()?.file_name()?;
+            Some(Path::new("build").join(name).with_extension("pdf"))
+        })
+    }
+
+    pub fn entry_for_pdf(&self, pdf: &Path) -> Option<&ManuscriptEntry> {
+        self.entries.iter().find(|entry| entry.pdf() == pdf)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -511,6 +544,19 @@ impl DeckConfig {
             raw.dirs
         };
         let mut meta = raw.meta;
+        if let Some(build) = &meta.build {
+            anyhow::ensure!(build.entries.is_empty() || build.tex_root.is_none(),
+                "[build].entries and [build].tex_root are mutually exclusive");
+            let mut outputs = std::collections::BTreeSet::new();
+            for entry in &build.entries {
+                anyhow::ensure!(
+                    entry.tex_root.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                        && entry.tex_root.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tex")),
+                    "Invalid manuscript TeX entry: {:?}", entry.tex_root
+                );
+                anyhow::ensure!(outputs.insert(entry.pdf()), "Duplicate manuscript output: {:?}", entry.pdf());
+            }
+        }
         meta.bibliography = meta.bibliography.filter(|path| !path.as_os_str().is_empty());
         let macros_file = raw.macros.as_ref().and_then(toml::Value::as_str).map(PathBuf::from);
         // マクロは文字列（引数なし）か [定義, 引数の数] の配列。どちらの表にも書ける。

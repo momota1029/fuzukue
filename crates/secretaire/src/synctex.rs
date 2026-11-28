@@ -4,7 +4,7 @@
 //! 2. `synctex edit -o page:x:y:pdf` で tex のファイルと行を得る。
 //! 3. ハーネスのソースマップ、フォルダの `card.md`、または `% card <id>` の目印からカードを得る。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use tokio::process::Command;
@@ -68,7 +68,8 @@ pub(crate) async fn resolve_source(project: &Path, pdf: &Path, file: &str, line:
     let build = pdf.parent().context("PDF の親ディレクトリがない")?;
     let input = Path::new(file);
     // TeX の作業ディレクトリを基準にした相対パスも SyncTeX に記録される。
-    let full = build.join(input).canonicalize()
+    let full = manuscript_directory(&root, pdf).map(|dir| dir.join(input).canonicalize())
+        .unwrap_or_else(|| build.join(input).canonicalize())
         .or_else(|_| root.join(input).canonicalize())
         .or_else(|_| build.join("..").join(input).canonicalize())
         .unwrap_or_else(|_| input.to_path_buf());
@@ -94,6 +95,18 @@ pub(crate) async fn resolve_source(project: &Path, pdf: &Path, file: &str, line:
     };
     let file = full.strip_prefix(&root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| file.into());
     Ok(Located { file, line, card })
+}
+
+fn manuscript_directory(project: &Path, pdf: &Path) -> Option<PathBuf> {
+    let entries = pdf.ancestors().find(|path| path.ends_with("build/entries"))?;
+    let deck = entries.parent()?.parent()?;
+    if !deck.starts_with(project) {
+        return None;
+    }
+    let cfg = fuzukue_cards::DeckConfig::read(deck).ok()?;
+    let entry = cfg.meta.build.as_ref()?.entry_for_pdf(pdf.strip_prefix(deck).ok()?)?;
+    let source = deck.join(&entry.tex_root).canonicalize().ok()?;
+    source.parent().filter(|parent| parent.starts_with(deck)).map(Path::to_path_buf)
 }
 
 async fn harness_source(project: &Path, pdf: &Path, input: &Path, line: u64) -> Result<Option<Located>> {

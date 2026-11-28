@@ -1992,7 +1992,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
     let tools = listed["tools"].as_array().unwrap();
     let expected: &[(&str, &[(&str, &str)], &[&str])] = &[
         ("codex_run", &[("prompt", "string")], &["prompt"]),
-        ("build_paper", &[("deck", "string")], &[]),
+        ("build_paper", &[("deck", "string"), ("entry", "string")], &[]),
         ("build_papers", &[("output", "string")], &[]),
         ("check_cards", &[("deck", "string")], &[]),
         ("check_bibliography", &[("bib", "string")], &[]),

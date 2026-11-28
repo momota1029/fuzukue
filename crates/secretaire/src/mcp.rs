@@ -657,7 +657,7 @@ impl Tool {
             ),
             Self::BuildPaper => (
                 harness_text!("Build a PDF from a paper, book, slide, or document deck. Return the outcome, TeX root, engine, PDF path, build log, and advisory PDF audit results. The interface also shows the result.", "デッキの論文・本・スライド・書類を PDF に組み立て、成否、TeX root、エンジン、PDF のパス、ビルドログ、PDF の点検結果を返す。結果は画面にも表示する。"),
-                json!({ "deck": deck }),
+                json!({ "deck": deck, "entry": { "type": "string", "description": crate::l10n::cli_text("tolab-entry-argument") } }),
                 &[],
             ),
             Self::BuildPapers => (
@@ -2538,11 +2538,17 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             json!({ "deck": deck })
         }
         Tool::BuildPaper => {
-            let DeckArgs { deck } = parse_args(args)?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                deck: Option<String>,
+                entry: Option<String>,
+            }
+            let Args { deck, entry } = parse_args(args)?;
             let deck = deck.unwrap_or_else(|| app.current_deck());
             deck_path(project, &deck)?;
             let built = app
-                .build_paper(deck)
+                .build_paper_entry(deck, entry)
                 .await?
                 .context("PDF の組み立てに失敗した")?;
             if built.ok {
@@ -2598,7 +2604,12 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             }
             let Args { bib } = parse_args(args)?;
             references::run(app, move |project| {
-                let bib = bib.as_deref().unwrap_or("index.bib");
+                let default = if project.join("index.bib").is_file() {
+                    "index.bib"
+                } else {
+                    "references/index.bib"
+                };
+                let bib = bib.as_deref().unwrap_or(default);
                 let path = checked_path(project, bib, "bib")?;
                 ensure!(path.is_file(), "{bib} はファイルではない");
                 references::bibliography::check(project, bib, &path)

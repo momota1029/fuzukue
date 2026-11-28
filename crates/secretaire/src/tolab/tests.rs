@@ -39,7 +39,7 @@ async fn unicode_manuscript_survives_preview_apply_discovery_and_build() -> Resu
     write(&main, tex)?;
     write(&original.join("節 資料/本文 (A).tex"), "Synthetic section.\n")?;
     write(&source.join("output").join(format!("{name}.pdf")), b"%PDF-1.4\n")?;
-    write(&source.join(".claude/skills/book-harness/SKILL.md"), "old contents")?;
+    write(&source.join("skills/book-harness/SKILL.md"), "old contents")?;
     write(&source.join("skills/別のスキル/SKILL.md"), "manual")?;
     write(&source.join("threads/secret.tex"), "excluded")?;
     write(&source.join("references/資料/別.tex"), "unmapped")?;
@@ -146,7 +146,9 @@ fn rejects_symlink_ancestors_and_bounds_selected_files() -> Result<()> {
     assert!(argument_path(root.path().join(".local/state/private").into_os_string()).is_err());
     let dest = root.path().join("新規");
     disk::OpenOptions::new().write(true).open(pdf)?.set_len(MAX_FILE + 1)?;
-    assert!(invoke(&source, &dest, None).is_err());
+    let preview = invoke(&source, &dest, None)?;
+    assert!(preview.contains("exceeds the 1 GiB per-file limit"), "{preview}");
+    assert!(invoke(&source, &dest, Some(id(&preview))).is_err());
     assert!(!dest.exists());
     Ok(())
 }
@@ -167,7 +169,7 @@ fn normalized_collisions_and_tex_restrictions_are_explained() -> Result<()> {
     assert!(preview.contains("Unicode or case-insensitive deck-name collision"), "{preview}");
     assert!(preview.contains("title retained as \"記号#と%\""), "{preview}");
     assert!(preview.contains("latexmk rejects"), "{preview}");
-    assert!(preview.contains("曖昧") && preview.contains("cannot choose a single TeX root or PDF"));
+    assert!(preview.contains("曖昧") && preview.contains("no standalone TeX, paper cards, or local manuscript PDF"));
     invoke(&source, &dest, Some(id(&preview)))?;
     let mut configs = Vec::new();
     for deck in fuzukue_cards::find_decks(&dest) {
@@ -206,5 +208,148 @@ fn legacy_research_notes_and_reference_files_use_unicode_paths() -> Result<()> {
     assert!(listed.contains(&nfc(key)) && listed.contains(&nfc(file)), "{listed}");
     let extracted = crate::references::read(root.path(), &nfc(key), Some(&nfc(file)), None)?;
     assert!(extracted.to_string().contains("Sample reference text."));
+    Ok(())
+}
+
+#[test]
+fn large_inventory_has_a_complete_read_only_preview() -> Result<()> {
+    let root = TestDir::new();
+    let source = root.path().join("old");
+    let dest = root.path().join("missing/new");
+    write(&source.join("writing/draft/main.tex"), r"\documentclass{article}")?;
+    for i in 0..4200 {
+        write(&source.join(format!("unmapped/{i:04}.txt")), "")?;
+    }
+    for folder in ["vendor", ".cache", "threads", "memos", "diary"] {
+        write(&source.join(folder).join("protected-fixture.tex"), "never selected")?;
+    }
+    let preview = invoke(&source, &dest, None)?;
+    assert_eq!(preview.matches("Unmapped: \"unmapped/").count(), 4200);
+    assert!(preview.contains("Copy: \"writing/draft/main.tex\""));
+    assert!(preview.contains("Unmapped: \"vendor\"") && preview.contains("Unmapped: \"threads\""));
+    assert!(!preview.contains("protected-fixture.tex"));
+    assert!(!dest.parent().unwrap().exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn multiple_manuscripts_build_independently_and_preserve_related_pdfs() -> Result<()> {
+    let root = TestDir::new();
+    let source = root.path().join("old");
+    let dest = root.path().join("new");
+    write(&source.join("writing/draft/main.tex"), r"\documentclass{article}
+\begin{document}
+\input{chapters/intro}
+\end{document}
+")?;
+    write(&source.join("writing/draft/chapters/intro.tex"), r"\iffalse\documentclass{article}\fi A fixture.")?;
+    write(&source.join("writing/draft/chapters/fragment.tex"), "% \\documentclass{article}\nFragment.")?;
+    write(&source.join("writing/draft/en/main.tex"), r"\documentclass{article}
+\begin{document}English fixture.\end{document}
+")?;
+    for pdf in ["writing/draft/main.pdf", "writing/draft/en/main.pdf", "output/draft-cards.pdf",
+        "output/draft-en-full.pdf", "output/draft-supplement.pdf", "output/draftsperson.pdf"]
+    {
+        write(&source.join(pdf), b"%PDF-1.4\n")?;
+    }
+    let preview = invoke(&source, &dest, None)?;
+    assert!(!dest.exists());
+    invoke(&source, &dest, Some(id(&preview)))?;
+    let deck = "papers/draft";
+    let cfg = fuzukue_cards::DeckConfig::read(&dest.join(deck))?;
+    let entries = &cfg.meta.build.unwrap().entries;
+    assert_eq!(entries.iter().map(|entry| entry.tex_root.as_path()).collect::<Vec<_>>(),
+        [Path::new("source/main.tex"), Path::new("source/en/main.tex")]);
+    assert!(dest.join(deck).join("source/chapters/intro.tex").is_file());
+    let fuzukue_proto::ServerEvent::Artifacts { pdfs, .. } = crate::cards::artifacts(&dest) else {
+        panic!("expected artifacts");
+    };
+    let tabs = crate::workspace::scan(&dest, &pdfs);
+    assert_eq!(tabs[0].papers[0].tex_entries.len(), 2);
+    assert_eq!(tabs[0].papers[0].pdfs.len(), 5);
+    assert!(pdfs.contains(&format!("{deck}/build/draft-en-full.pdf")));
+    assert!(pdfs.contains(&format!("{deck}/build/draft-cards.pdf")));
+    assert!(pdfs.contains(&format!("{deck}/build/draft-supplement.pdf")));
+    assert!(preview.contains("Unmapped: \"output/draftsperson.pdf\""));
+
+    let cancel = crate::cancellation::Cancellation::default();
+    assert!(crate::build::build_entry(&dest, deck, Some(Path::new("source/unconfigured.tex")), &cancel).await.is_err());
+    if crate::test_support::tex::ready("pdflatex", &["latexmk"])? {
+        let pdf_paths: Vec<_> = entries.iter().map(|entry| dest.join(deck).join(entry.pdf())).collect();
+        for pdf in &pdf_paths {
+            disk::remove_file(pdf)?;
+        }
+        for (entry, pdf) in entries.iter().zip(&pdf_paths) {
+            let result = crate::build::build_entry(&dest, deck, Some(&entry.tex_root), &cancel).await?;
+            assert!(result.ok, "{}", result.log);
+            assert_eq!(dest.join(result.pdf), *pdf);
+            assert!(disk::metadata(pdf)?.len() > 100);
+            let located = crate::synctex::resolve_source(&dest, pdf, "./main.tex", 1).await?;
+            assert_eq!(located.file, format!("{deck}/{}", entry.tex_root.display()));
+        }
+        assert_ne!(disk::read(&pdf_paths[0])?, disk::read(&pdf_paths[1])?);
+    }
+    Ok(())
+}
+
+#[test]
+fn card_only_harnesses_and_reading_material_open_after_relocation() -> Result<()> {
+    let root = TestDir::new();
+    let source = root.path().join("old");
+    let dest = root.path().join("new");
+    for (paper, variant, id) in [
+        ("card-paper", "harness", "local"),
+        ("card-paper", "harness-en", "english"),
+        ("other", "harness", "external"),
+    ] {
+        let base = source.join("writing").join(paper).join(variant);
+        let mut config = "cards_dir = 'cards'\n".to_string();
+        if variant == "harness-en" {
+            config.push_str("path_base = 'workspace'\nlanguage = 'en'\n[external_harnesses]\nother = 'writing/other/harness'\n");
+        }
+        write(&base.join("harness.toml"), config)?;
+        write(&base.join("structure.yaml"), format!("sections:\n- title: Fixture\n  items: [{{card: {id}}}]\n"))?;
+        write(&base.join("dependencies.yaml"), "{}")?;
+        write(&base.join("planned.md"), "# Synthetic plan")?;
+        write(&base.join(format!("cards/def/{id}.md")), format!("---\nid: {id}\nkind: definition\ntitle: Fixture\n---\n## Statement\nFixture body."))?;
+    }
+    write(&source.join("output/card-paper-cards.pdf"), "%PDF-1.4\n")?;
+    write(&source.join("output/card-paper-en.pdf"), "%PDF-1.4\n")?;
+    write(&source.join("reference/citation/ref.toml"), "title = 'Synthetic Citation'\nbib_key = 'citation'\n")?;
+    write(&source.join("reference/citation/citation.txt"), "Synthetic reference text.")?;
+    write(&source.join("reference/_template/reference.md"), "# Reference template")?;
+    write(&source.join("reference/flat.txt"), "Synthetic flat reference.")?;
+    write(&source.join("reference/flat.reference.md"), "# Synthetic Flat")?;
+    write(&source.join("reading/citation/reference.md"), "# Synthetic Reading")?;
+    write(&source.join("reading/citation/sections/intro.md"), "Synthetic reading text.")?;
+    write(&source.join("index.bib"), "@article{citation, title={Synthetic Citation}}")?;
+
+    let preview = invoke(&source, &dest, None)?;
+    assert!(preview.contains("Unmapped: \"reference/_template/reference.md\""));
+    invoke(&source, &dest, Some(id(&preview)))?;
+    for (variant, id) in [("harness", "local"), ("harness-en", "english")] {
+        let deck = dest.join("papers/card-paper/source").join(variant);
+        let cfg = fuzukue_cards::DeckConfig::read(&deck)?;
+        assert!(cfg.harness);
+        assert!(deck.join("legacy-harness.toml").is_file());
+        assert!(deck.join("dependencies.yaml").is_file() && deck.join("planned.md").is_file());
+        assert_eq!(cfg.meta.outputs.len(), 1);
+        assert!(deck.join(&cfg.meta.outputs[0]).is_file());
+        let graph = fuzukue_cards::Graph::load_deck(&deck, &cfg, &dest)?;
+        assert!(graph.cards.contains_key(id));
+        if variant == "harness-en" {
+            assert_eq!(cfg.meta.language.as_deref(), Some("en"));
+            assert!(graph.cards.contains_key("other:external"));
+        }
+        let (_, sections) = crate::cards::read_structure(&deck)?;
+        assert!(matches!(&sections[0].items[0], fuzukue_proto::DocItem::Card { id: card } if card == id));
+    }
+    assert!(dest.join("references/index.bib").is_file());
+    crate::references::refresh(&dest)?;
+    let references = crate::references::list(&dest)?.to_string();
+    assert!(references.contains("Synthetic Citation") && references.contains("Synthetic Reading")
+        && references.contains("Synthetic Flat"), "{references}");
+    assert!(crate::references::read(&dest, "reading-citation", Some("sections/intro.md"), None)?
+        .to_string().contains("Synthetic reading text."));
     Ok(())
 }

@@ -215,7 +215,7 @@ fn is_source_change(project: &Path, path: &Path) -> bool {
 /// デッキの並び（structure.yaml）と、プリアンブルおよび設定のマクロ。
 pub(crate) fn document_for_deck(deck: &Path, built_pdf: Option<&Path>) -> ServerEvent {
     let cfg = DeckConfig::read(deck).ok();
-    let (title, sections) = cfg.as_ref().map(|cfg| document_outline(deck, cfg)).unwrap_or_default();
+    let (title, sections) = cfg.as_ref().map(|cfg| document_outline(deck, cfg, built_pdf)).unwrap_or_default();
     let references = cfg.as_ref().and_then(|cfg| crate::paper_refs::read(deck, cfg, built_pdf));
     let title = deck_display_title(deck, cfg.as_ref(), title.as_deref());
     let math_macros: Vec<_> = cfg
@@ -320,11 +320,16 @@ pub fn read_structure(deck: &Path) -> anyhow::Result<(Option<String>, Vec<DocSec
     read_document_structure(deck, &DeckConfig::read(deck)?)
 }
 
-fn document_outline(deck: &Path, cfg: &DeckConfig) -> (Option<String>, Vec<DocSection>) {
+fn document_outline(deck: &Path, cfg: &DeckConfig, built_pdf: Option<&Path>) -> (Option<String>, Vec<DocSection>) {
     let structure = crate::build::read_structure(deck, cfg).ok();
     let (title, mut sections) = structure.as_ref().map(|v| structure_outline(v, cfg)).unwrap_or_default();
     if !cfg.meta.imported_latex && (cfg.harness || matches!(cfg.meta.kind.as_str(), "paper" | "book")) {
-        if let Some(root) = cfg.meta.build.as_ref().and_then(|build| build.tex_root.as_deref()) {
+        let root = cfg.meta.build.as_ref().and_then(|build| {
+            built_pdf.and_then(|pdf| build.entry_for_pdf(pdf.strip_prefix(deck).ok()?))
+                .map(|entry| entry.tex_root.as_path())
+                .or_else(|| build.default_tex_root())
+        });
+        if let Some(root) = root {
             if let Ok(source) = fuzukue_cards::latex_book::manuscript_sections(deck, root, &sections) {
                 return (title, source);
             }
@@ -401,7 +406,7 @@ fn tex_access(project: &Path, deck: &Path, graph: &fuzukue_cards::Graph) -> Acce
     if cfg.meta.imported_latex {
         // There is no recorded switch to card ownership for imported decks yet.
         Access::ImportedManuscript
-    } else if cfg.meta.build.as_ref().is_some_and(|build| build.tex_root.is_some()) {
+    } else if cfg.meta.build.as_ref().is_some_and(|build| build.default_tex_root().is_some()) {
         Access::ManuscriptBuild
     } else if matches!(cfg.meta.kind.as_str(), "paper" | "book")
         && deck.join(&cfg.structure).is_file()

@@ -36,6 +36,12 @@ fn paper_project(deck: &Path) -> &Path {
 }
 
 fn pdf_build_deck(path: &str) -> Option<&str> {
+    if path.starts_with("build/entries/") {
+        return Some("");
+    }
+    if let Some((deck, _)) = path.split_once("/build/entries/") {
+        return Some(deck);
+    }
     let (parent, _) = path.rsplit_once('/')?;
     if parent == "build" {
         Some("")
@@ -326,7 +332,12 @@ impl Workbench {
             }
         }
         let outputs = output_pdfs(&self.deck, &self.pdfs);
-        discover_paper_pdf(&self.deck, &self.pdfs, &outputs)
+        discover_paper_pdf(&self.deck, &self.pdfs, &outputs).or_else(|| {
+            match self.declared_paper_outputs().as_slice() {
+                [pdf] => Some((*pdf).clone()),
+                _ => None,
+            }
+        })
     }
 
     fn choose_paper_output(&mut self, path: String, cx: &mut Context<Self>) {
@@ -712,6 +723,17 @@ impl Workbench {
         view.update(cx, |view, cx| view.set_highlights(highlights, cx));
     }
 
+    fn declared_paper_outputs(&self) -> Vec<&String> {
+        let mut outputs: Vec<_> = self.tabs.iter().flat_map(|tab| &tab.papers)
+            .filter(|paper| paper.decks.contains(&self.deck))
+            .flat_map(|paper| &paper.pdfs)
+            .filter(|pdf| self.pdfs.contains(pdf))
+            .collect();
+        outputs.sort_unstable();
+        outputs.dedup();
+        outputs
+    }
+
     pub(super) fn render_paper_pdf(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let path = self.paper_pdf_path();
         let pane = v_flex()
@@ -719,14 +741,36 @@ impl Workbench {
             .min_h_0()
             .overflow_hidden()
             .bg(cx.theme().muted);
+        let entry = path.as_ref().and_then(|pdf| {
+            let target = self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
+                .find(|target| target.deck == self.deck && target.pdf == *pdf)?;
+            Some(Path::new(&target.tex).strip_prefix(&self.deck).ok()?.to_str()?.to_owned())
+        });
         let build = Button::new("build-paper-pdf")
             .small()
             .label(tr!("paper-build-pdf"))
             .disabled(self.paper_jobs.contains_key(&(self.deck.clone(), None)))
-            .on_click(cx.listener(|this, _, _, _| {
-                let _ = this.out.send(ClientMsg::BuildPaper { deck: this.deck.clone() });
+            .on_click(cx.listener(move |this, _, _, _| {
+                let _ = this.out.send(ClientMsg::BuildPaper { deck: this.deck.clone(), entry: entry.clone() });
             }));
-        let toolbar = h_flex().flex_shrink_0().p_2().gap_2().child(build);
+        let mut toolbar = h_flex().flex_shrink_0().p_2().gap_2().child(build);
+        let declared = self.declared_paper_outputs();
+        if declared.len() > 1 {
+            use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+            let choices: Vec<_> = declared.into_iter().cloned().collect();
+            let entity = cx.weak_entity();
+            toolbar = toolbar.child(Button::new("paper-pdf-outputs").small().label(tr!("paper-output-pdfs"))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for pdf in &choices {
+                        let pdf = pdf.clone();
+                        let entity = entity.clone();
+                        menu = menu.item(PopupMenuItem::new(pdf.clone()).on_click(move |_, _, cx| {
+                            let _ = entity.update(cx, |this, cx| this.choose_paper_output(pdf.clone(), cx));
+                        }));
+                    }
+                    menu
+                }));
+        }
         if let Some((_, view)) = self.pdf.as_ref().filter(|(pdf, _)| Some(pdf) == path.as_ref()) {
             // The viewer fills its parent. Give it only the space below the toolbar
             // so the PDF viewport and its drag-scroll edges stay inside the pane.
@@ -746,6 +790,9 @@ impl Workbench {
             .on_click(cx.listener(|this, _, window, cx| this.open_file_browser(window, cx)));
         let pane = pane.child(toolbar.child(browse));
         let mut candidates = output_pdfs(&self.deck, &self.pdfs);
+        candidates.extend(self.declared_paper_outputs());
+        candidates.sort_unstable();
+        candidates.dedup();
         candidates.sort_by_key(|path| (Reverse(self.paper_pdf.modified.get(*path).copied()), *path));
         if candidates.is_empty() {
             return pane.child(body.child(tr!("paper-no-pdf-has-been-built",

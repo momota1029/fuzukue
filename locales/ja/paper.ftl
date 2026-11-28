@@ -95,6 +95,7 @@ material-chat = 会話
 material-chat-return = 会話に戻る
 material-tex-pdf = TeX × PDF
 material-tex = TeX
+material-tex-entry = 原稿
 material-pdf = PDF
 material-documents = 資料
 material-document = 資料を見る

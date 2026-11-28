@@ -1010,7 +1010,7 @@ html_out = "website/private/cards/sample-paper"
             if deck == DECK && cards.iter().any(|card| card.id == "ctg:source"
                 && card.external && card.body.contains("External definition."))));
 
-        crate::handle(&app, ClientMsg::BuildPaper { deck: DECK.into() }).await?;
+        crate::handle(&app, ClientMsg::BuildPaper { deck: DECK.into(), entry: None }).await?;
         let pdf = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 if let ServerEvent::BuildResult { deck, ok, pdf, log, .. } = events.recv().await?.event {

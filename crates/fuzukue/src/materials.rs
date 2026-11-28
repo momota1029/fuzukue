@@ -1,6 +1,6 @@
 use std::{path::{Component, Path, PathBuf}, time::Duration};
 
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants},
@@ -8,6 +8,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::{Context, Div, EntityInputHandler as _, Focusable as _, Task, Window, div, prelude::*, px};
+use fuzukue_proto::{ClientMsg, PaperTexEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::{RightPane, Workbench, icons::Symbol, settings_file};
@@ -388,6 +389,11 @@ impl Workbench {
         if self.threads_loaded && !self.materials.restore {
             self.materials.tabs.active_thread.clone_from(&self.active);
         }
+        if self.tex_screen() && !self.materials.tabs.tex_pdf_pinned {
+            if let Some(Material::Tex { path }) = self.materials.tabs.tex.clone() {
+                self.use_unique_tex_output(&path);
+            }
+        }
         if self.tex_screen() && self.pdf_path.as_deref() != self.tex_pdf_path() {
             if let Some(path) = self.tex_pdf_path().map(str::to_owned) {
                 self.load_pdf(path, Some(window), cx);
@@ -477,7 +483,23 @@ impl Workbench {
         self.schedule_material_save(cx);
     }
 
+    fn manuscript_entries(&self) -> impl Iterator<Item = &PaperTexEntry> {
+        self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
+    }
+
     fn use_unique_tex_output(&mut self, source: &str) {
+        if !self.materials.tabs.tex_pdf_pinned {
+            let paired = self.manuscript_entries().find(|entry| entry.tex == source).map(|entry| entry.pdf.clone());
+            if let Some(pdf) = paired {
+                self.materials.tabs.pdf = self.pdfs.contains(&pdf).then(|| Material::pdf(&pdf));
+                if let Some(item) = self.materials.tabs.pdf.clone() {
+                    if self.materials.tab(&item).is_none() {
+                        self.materials.open(item.clone(), &self.active, item.name().into());
+                    }
+                }
+                return;
+            }
+        }
         if self.materials.tabs.pdf.is_some() {
             return;
         }
@@ -789,6 +811,12 @@ impl Workbench {
         let closed: Vec<_> = self.materials.tabs.closed.iter().rev().map(|tab| {
             (tab.item.clone(), self.material_label(tab))
         }).collect();
+        let current_source = self.materials.tabs.tex.as_ref().map(Material::location);
+        let current_entry = self.manuscript_entries().find(|entry| Some(entry.tex.as_str()) == current_source);
+        let entry_deck = current_entry.map_or(self.deck.as_str(), |entry| entry.deck.as_str());
+        let mut seen = std::collections::BTreeSet::new();
+        let entries: Vec<_> = self.manuscript_entries().filter(|entry| entry.deck == entry_deck
+            && seen.insert(&entry.tex)).map(|entry| entry.tex.clone()).collect();
         h_flex().flex_1().min_w_0().h_full().gap_1().px_2().overflow_hidden().text_color(theme.foreground)
             .children(sidebar_hidden(window).then(|| {
                 Button::new("sidebar-mobile-toggle").ghost().xsmall().icon(Symbol::PanelsTopLeft.icon())
@@ -813,6 +841,34 @@ impl Workbench {
                 })))
             .child(crate::pill("material-tex-screen", tr!("material-tex-pdf"), editing, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.switch_material_screen(true, window, cx))))
+            .when(editing && !entries.is_empty(), |bar| {
+                let picker = cx.weak_entity();
+                bar.child(Button::new("manuscript-entries").ghost().xsmall()
+                    .label(tr!("material-tex-entry"))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for source in &entries {
+                            let source = source.clone();
+                            let picker = picker.clone();
+                            menu = menu.item(PopupMenuItem::new(source.clone()).on_click(move |_, window, cx| {
+                                let _ = picker.update(cx, |this, cx| {
+                                    this.materials.tabs.tex_pdf_pinned = false;
+                                    this.open_source_file(source.clone(), None, window, cx);
+                                });
+                            }));
+                        }
+                        menu
+                    }))
+                    .children(current_entry.and_then(|entry| {
+                        let deck = entry.deck.clone();
+                        let root = Path::new(&entry.tex).strip_prefix(Path::new(&deck)).ok()?.to_str()?.to_owned();
+                        Some(Button::new("build-manuscript-entry").ghost().xsmall()
+                            .label(tr!("paper-build-pdf"))
+                            .disabled(self.paper_jobs.contains_key(&(deck.clone(), None)))
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                let _ = this.out.send(ClientMsg::BuildPaper { deck: deck.clone(), entry: Some(root.clone()) });
+                            })))
+                    }))
+            })
             .when(narrow && dual && (editing || !single), |bar| bar.child(
                 crate::pill("material-narrow-pane", if editing {
                     if self.materials.narrow_tex { tr!("material-tex") } else { tr!("material-pdf") }

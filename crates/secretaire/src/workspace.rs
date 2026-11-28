@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fuzukue_cards::DeckConfig;
-use fuzukue_proto::{PaperView, RelatedTab, TabView};
+use fuzukue_proto::{PaperTexEntry, PaperView, RelatedTab, TabView};
 use regex::Regex;
 
 fn frontmatter(text: &str) -> serde_yaml::Value {
@@ -48,7 +48,7 @@ fn papers_for(project: &Path, paths: &BTreeMap<PathBuf, usize>, pdfs: &[String])
             let pdfs = pdfs.iter().filter(|p| p.nfc().collect::<String>().starts_with(&prefix)
                 || decks.iter().any(|d| Path::new(p).starts_with(Path::new(d).join("build"))))
                 .cloned().collect();
-            Some(PaperView { name, refs, decks, pdfs })
+            Some(PaperView { name, refs, decks, pdfs, tex_entries: Vec::new() })
         })
         .collect();
     // 参照の多い順（その研究の中心の原稿が上に来る）
@@ -82,10 +82,27 @@ fn scan_decks(project: &Path, root: &Path) -> Vec<TabView> {
     let paper_view = |path: &str| {
         let cfg = decks.iter().find(|(p, _)| p == path).map(|(_, cfg)| cfg);
         let name = deck_title(&project.join(path), cfg);
-        let pdfs = cfg.into_iter().flat_map(|cfg| &cfg.meta.outputs)
+        let target = |tex: &Path, pdf: PathBuf| PaperTexEntry {
+            deck: path.to_owned(),
+            tex: rel(project, &project.join(path).join(tex)),
+            pdf: rel(project, &project.join(path).join(pdf)),
+        };
+        let mut tex_entries = Vec::new();
+        if let Some(build) = cfg.and_then(|cfg| cfg.meta.build.as_ref()) {
+            tex_entries.extend(build.entries.iter().map(|entry| target(&entry.tex_root, entry.pdf())));
+            if let Some(root) = &build.tex_root {
+                if let Some(name) = root.file_name() {
+                    tex_entries.push(target(root, Path::new("build").join(name).with_extension("pdf")));
+                }
+            }
+        }
+        let mut pdfs: Vec<_> = cfg.into_iter().flat_map(|cfg| &cfg.meta.outputs)
             .map(|output| norm(PathBuf::from(path).join(output)))
+            .chain(tex_entries.iter().map(|entry| entry.pdf.clone()))
             .filter(|pdf| project.join(pdf).is_file()).collect();
-        PaperView { name, refs: 0, decks: vec![path.to_string()], pdfs }
+        pdfs.sort();
+        pdfs.dedup();
+        PaperView { name, refs: 0, decks: vec![path.to_string()], pdfs, tex_entries }
     };
     let mut tabs = Vec::new();
     let mut claimed = BTreeSet::new();
@@ -149,7 +166,11 @@ fn scan_decks(project: &Path, root: &Path) -> Vec<TabView> {
             .collect();
         let m = &cfg.meta;
         tabs.push(TabView {
-            id: path.rsplit('/').next().unwrap_or(path).to_string(),
+            id: if path.starts_with("papers/") && path.matches('/').count() > 1 {
+                path.clone()
+            } else {
+                path.rsplit('/').next().unwrap_or(path).to_owned()
+            },
             title: paper.name.clone(),
             summary: m.summary.clone(),
             status: m.status.clone(),
@@ -324,12 +345,12 @@ pub fn scan(project: &Path, pdfs: &[String]) -> Vec<TabView> {
                 let pdfs = pdfs.iter()
                     .filter(|pdf| path.is_empty() || Path::new(pdf).starts_with(&prefix))
                     .cloned().collect();
-                papers.push(PaperView { name: name.clone(), refs: 0, decks: vec![path], pdfs });
+                papers.push(PaperView { name: name.clone(), refs: 0, decks: vec![path], pdfs, tex_entries: Vec::new() });
             }
         }
         if papers.is_empty() || (project.join("cards").is_dir() && !papers.iter().any(|p| p.decks.iter().any(String::is_empty))) {
             let decks = if project.join("cards").is_dir() { vec![String::new()] } else { Vec::new() };
-            papers.insert(0, PaperView { name: name.clone(), refs: 0, decks, pdfs: pdfs.to_vec() });
+            papers.insert(0, PaperView { name: name.clone(), refs: 0, decks, pdfs: pdfs.to_vec(), tex_entries: Vec::new() });
         }
         let title = if let [paper] = papers.as_slice() {
             let mut titles = paper.decks.iter().map(|deck| paper_title(&project.join(deck)));

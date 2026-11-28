@@ -1305,7 +1305,7 @@ pub enum ClientMsg {
     SaveCard { request: u64, deck: String, card: String, part: CardEditPart, body: String, base_hash: String },
     RecordSourceFingerprint { request: u64, deck: String, card: String, revision: TranslationRevision },
     /// デッキ（論文・本）から PDF を作る。答えは `BuildResult`。
-    BuildPaper { deck: String },
+    BuildPaper { deck: String, #[serde(default, skip_serializing_if = "Option::is_none")] entry: Option<String> },
     CancelBuild { deck: String },
     ListTests,
     RunTests { suite: String, filter: Option<String> },
@@ -2117,6 +2117,15 @@ pub struct PaperView {
     /// カードのデッキ（プロジェクトからの相対パス）
     pub decks: Vec<String>,
     pub pdfs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tex_entries: Vec<PaperTexEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperTexEntry {
+    pub deck: String,
+    pub tex: String,
+    pub pdf: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

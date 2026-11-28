@@ -21,14 +21,15 @@ pub(crate) fn read(
         return None;
     }
     let graph = Graph::open_local(deck).ok()?;
-    let pdf = match built_pdf {
-        Some(path) => path.to_owned(),
-        None if build::uses_harness(cfg, &graph) => out
-            .join(harness::targets(cfg).ok()?.first()?.0)
-            .with_extension("pdf"),
-        None => out
-            .join(build::deck_target(&cfg.meta))
-            .with_extension("pdf"),
+    let manuscript_pdf = cfg.meta.build.as_ref().and_then(|build| build.default_pdf());
+    let pdf = if let Some(path) = built_pdf {
+        path.to_owned()
+    } else if let Some(path) = manuscript_pdf {
+        deck.join(path)
+    } else if build::uses_harness(cfg, &graph) {
+        out.join(harness::targets(cfg).ok()?.first()?.0).with_extension("pdf")
+    } else {
+        out.join(build::deck_target(&cfg.meta)).with_extension("pdf")
     };
     let aux_path = pdf.with_extension("aux");
     let bbl_path = pdf.with_extension("bbl");

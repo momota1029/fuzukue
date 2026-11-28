@@ -572,6 +572,7 @@ struct BuildLog {
     tail: String,
     diagnostics: Option<batch::Diagnostics>,
     recorded: Option<Vec<RecordedRun>>,
+    output_log: Option<PathBuf>,
 }
 
 pub(crate) struct RecordedRun {
@@ -687,7 +688,7 @@ impl BuildLog {
             }
         };
         let log_path = if self.tex_root.is_some() {
-            let path = Path::new("build/fuzukue-latexmk-output.txt");
+            let path = self.output_log.as_deref().unwrap_or(Path::new("build/fuzukue-latexmk-output.txt"));
             match self.save(&deck.join(path)) {
                 Ok(()) => Some(deck_rel.join(path).to_string_lossy().into_owned()),
                 Err(error) => {
@@ -723,18 +724,19 @@ impl BuildLog {
 /// デッキ（プロジェクトからの相対パス）の PDF を作る。
 #[cfg(test)]
 pub async fn build(project: &Path, deck_rel: &str) -> Result<Built> {
-    build_cancellable(project, deck_rel, &Cancellation::default()).await
+    build_entry(project, deck_rel, None, &Cancellation::default()).await
 }
 
-pub(crate) async fn build_cancellable(
+pub(crate) async fn build_entry(
     project: &Path,
     deck_rel: &str,
+    entry: Option<&Path>,
     cancel: &Cancellation,
 ) -> Result<Built> {
     cancel.check()?;
     let deck = fuzukue_cards::workspace_paths::resolve(project, project, Path::new(deck_rel))?;
     let mut log = BuildLog::default();
-    let result = build_deck(project, deck_rel, &deck, cancel, &mut log).await;
+    let result = build_deck(project, deck_rel, &deck, entry, cancel, &mut log).await;
     log.finish(&deck, Path::new(deck_rel), result)
 }
 
@@ -746,7 +748,7 @@ pub(crate) async fn build_recorded(project: &Path, deck_rel: &str, cancel: &Canc
         recorded: Some(Vec::new()),
         ..BuildLog::default()
     };
-    let result = build_deck(project, deck_rel, &deck, cancel, &mut log).await;
+    let result = build_deck(project, deck_rel, &deck, None, cancel, &mut log).await;
     let diagnostics = serde_json::to_value(log.diagnostics.as_ref())?;
     let runs = log.recorded.take().unwrap_or_default();
     let built = log.finish(&deck, Path::new(deck_rel), result)?;
@@ -757,6 +759,7 @@ async fn build_deck(
     project: &Path,
     deck_rel: &str,
     deck: &Path,
+    entry: Option<&Path>,
     cancel: &Cancellation,
     log: &mut BuildLog,
 ) -> Result<BuildOutputs> {
@@ -767,26 +770,45 @@ async fn build_deck(
         .map(|build| build.latexmk_extra.as_slice())
         .unwrap_or_default();
     validate_extra_args(extra)?;
-    if let Some(root) = settings.and_then(|build| build.tex_root.as_deref()) {
-        let engine = settings
-            .and_then(|build| build.engine)
+    let entries = settings.map(|build| build.entries.as_slice()).unwrap_or_default();
+    let legacy = settings.and_then(|build| build.tex_root.as_deref());
+    let selected = match entry {
+        Some(root) if legacy == Some(root) => None,
+        Some(root) => Some(entries.iter().find(|entry| entry.tex_root == root)
+            .with_context(|| crate::l10n::cli_format("tolab-unknown-entry", &[("path", format!("{root:?}"))]))?),
+        None => entries.first(),
+    };
+    let root = selected.map(|entry| entry.tex_root.as_path())
+        .or(legacy);
+    if let Some(root) = root {
+        let engine = selected.and_then(|entry| entry.engine)
+            .or_else(|| settings.and_then(|build| build.engine))
             .unwrap_or(Engine::UpLaTeX);
         log.engine = Some(engine.name());
         let deck = deck.canonicalize()?;
         let source = resolve_tex_root(&deck, root)?;
         let root = source.strip_prefix(&deck)?;
         log.start(&Path::new(deck_rel).join(root), engine);
-        let out = deck.join("build");
-        ensure!(!out.is_symlink(), "build/ には実ディレクトリが必要");
+        let name = source.file_name().context("Missing TeX root filename")?;
+        let pdf = selected.map(|entry| entry.pdf())
+            .unwrap_or_else(|| Path::new("build").join(name).with_extension("pdf"));
+        ensure!(pdf.file_stem() == source.file_stem(), "TeX root resolves to a different filename: {:?}", source);
+        let mut out = deck.clone();
+        for component in pdf.parent().unwrap().components() {
+            out.push(component.as_os_str());
+            ensure!(!out.is_symlink(), "Build directory is a symlink: {:?}", out);
+        }
         tokio::fs::create_dir_all(&out).await?;
+        if selected.is_some() {
+            log.output_log = Some(pdf.with_extension("latexmk-output.txt"));
+        }
         let mut command = source_command(&source, &out, engine, extra)?;
-        let name = source.file_name().context("TeX root のファイル名がない")?;
         let log_path = out.join(name).with_extension("log");
         let run = log.run(&mut command, &log_path, cancel).await?;
         log.diagnose(&run, &log_path);
         return Ok(BuildOutputs {
             ok: run.status.success(),
-            pdf: Path::new("build").join(name).with_extension("pdf"),
+            pdf,
             additional_pdfs: Vec::new(),
         });
     }

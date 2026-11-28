@@ -98,6 +98,7 @@ material-chat = Conversation
 material-chat-return = Back to conversation
 material-tex-pdf = TeX × PDF
 material-tex = TeX
+material-tex-entry = Manuscript
 material-pdf = PDF
 material-documents = Materials
 material-document = Show material

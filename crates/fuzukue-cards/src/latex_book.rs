@@ -5,6 +5,32 @@ mod verify;
 
 pub use reading::{harness_manuscript_sections, manuscript_sections};
 
+/// Find a literal document class and static TeX inputs, skipping comments and verbatim.
+pub fn manuscript_sources(tex: &str) -> (Option<&str>, Vec<&str>) {
+    let mut class = None;
+    let mut inputs = Vec::new();
+    for token in scan::tokens(tex) {
+        match &tex[token.clone()] {
+            "\\documentclass" => {
+                class = scan::argument(tex, scan::optional(tex, token.end), '{', '}')
+                    .map(|(name, _)| name.trim());
+            }
+            "\\input" | "\\include" | "\\subfile" => {
+                let raw = scan::argument(tex, token.end, '{', '}').map(|(name, _)| name.trim())
+                    .or_else(|| {
+                        let tail = &tex[scan::whitespace(tex, token.end)..];
+                        Some(tail.split_whitespace().next()?)
+                    });
+                if let Some(path) = raw.filter(|path| !path.is_empty() && !path.contains(['\\', '#', '{', '}', '%'])) {
+                    inputs.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+    (class, inputs)
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;

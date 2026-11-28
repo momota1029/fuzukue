@@ -19,7 +19,7 @@ use super::scan::{argument, tokens};
 pub enum Engine {
     #[serde(rename = "uplatex-dvipdfmx")]
     UpLaTeX,
-    #[serde(skip)]
+    #[serde(rename = "platex-dvipdfmx")]
     PLaTeX,
     PdfLaTeX,
     LuaLaTeX,
@@ -37,7 +37,7 @@ impl Engine {
         }
     }
 
-    pub(super) fn detect(tex: &str, language: Option<&str>) -> Result<Self> {
+    pub fn detect(tex: &str, language: Option<&str>) -> Result<Self> {
         static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?im)^[ \t]*%\s*!\s*TeX\s+(?:TS-)?program\s*=\s*([A-Za-z]+)").unwrap()
         });

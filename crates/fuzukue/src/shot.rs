@@ -1147,7 +1147,7 @@ impl Runner {
                 ensure!(!self.read_only, "build_paper requires a local fixture server");
                 let count = self.update(cx, |view, _, _| {
                     ensure!(view.right == RightPane::Read, "paper view is closed");
-                    view.out.send(fuzukue_proto::ClientMsg::BuildPaper { deck: view.deck.clone() })?;
+                    view.out.send(fuzukue_proto::ClientMsg::BuildPaper { deck: view.deck.clone(), entry: None })?;
                     Ok::<_, anyhow::Error>(view.shot_activity.as_ref().unwrap().count("build_result"))
                 })??;
                 self.wait_for(cx, "paper build", 90_000, |view, _| {

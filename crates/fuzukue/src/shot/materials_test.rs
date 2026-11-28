@@ -10,11 +10,12 @@ const SUPPLEMENT: &str = "supplement";
 const MAIN_PDF: &str = "book/build/review.pdf";
 const OTHER_PDF: &str = "supplement/build/review.pdf";
 const TEX: &str = "book/chapter.tex";
+const OTHER_TEX: &str = "book/appendix.tex";
 const CARD: &str = "shared";
 const QUOTE: &str = "Keep the observation point fixed.";
 const DRAFT: &str = "Ask about the examples.";
 
-fn documents() -> [(String, Vec<u8>); 4] {
+fn documents() -> [(String, Vec<u8>); 5] {
     [
         (format!("/file/{MAIN_PDF}"), super::tests::test_pdf_pages(&[
             ("Book page one", 1100, 1000), ("Book page two", 1100, 1000), ("Book page three", 1100, 1000),
@@ -23,6 +24,7 @@ fn documents() -> [(String, Vec<u8>); 4] {
             ("Supplement page one", 1100, 1000), ("Supplement page two", 1100, 1000),
         ])),
         (format!("/editor/{TEX}"), b"\\section{Observations}\nFixed point.\nTemperature record.\n".to_vec()),
+        (format!("/editor/{OTHER_TEX}"), b"Appendix source.".to_vec()),
         ("/editor/field-notes.md".into(), b"".to_vec()),
     ]
 }
@@ -239,6 +241,59 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 assert!(runner.update(cx, |view, _, _| {
                     view.active == "planning" && view.source.active_path() == Some("field-notes.md")
                 })?);
+                Ok(())
+            }.await;
+            let _ = result.send(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    let _ = stop.send(());
+    server.join().unwrap();
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn manuscript_entries_pair_sources_and_send_the_selected_build() {
+    let (address, stop, server) = serve_documents();
+    let scratch = tempfile::tempdir().unwrap();
+    let (result, completed) = mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench(cx).unwrap();
+        cx.spawn(async move |cx| {
+            let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome: Result<()> = async {
+                seed(&runner, address, &scratch.path().join("settings.toml"), cx)?;
+                let (out, sent) = mpsc::channel();
+                runner.update(cx, |view, _, cx| {
+                    install_deck(view, BOOK, cx);
+                    view.out = out.into();
+                    let tab = serde_json::from_value(serde_json::json!({
+                        "id": BOOK, "title": "Fixture", "summary": "", "status": "", "next": "",
+                        "deck": BOOK, "kind": "paper", "notes": [], "lean": [], "related": [],
+                        "papers": [{
+                            "name": "Fixture", "refs": 0, "decks": [BOOK], "pdfs": [MAIN_PDF, OTHER_PDF],
+                            "tex_entries": [
+                                {"deck": BOOK, "tex": TEX, "pdf": MAIN_PDF},
+                                {"deck": BOOK, "tex": OTHER_TEX, "pdf": OTHER_PDF}
+                            ]
+                        }]
+                    })).unwrap();
+                    view.on_event(ServerEvent::Workspace { tabs: vec![tab], deck: BOOK.into() }, cx);
+                })?;
+                click(&mut runner, cx, "material-tex-screen").await?;
+                click(&mut runner, cx, "manuscript-entries").await?;
+                runner.step(Step::Key { key: "down".into() }, cx).await?;
+                runner.step(Step::Key { key: "enter".into() }, cx).await?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 0).await?;
+                runner.update(cx, |view, window, cx| view.open_source_file(OTHER_TEX.into(), None, window, cx))?;
+                wait_pdf(&mut runner, cx, OTHER_PDF, 0).await?;
+                click(&mut runner, cx, "build-manuscript-entry").await?;
+                assert!(sent.try_iter().any(|message| matches!(
+                    message, ClientMsg::BuildPaper { deck, entry: Some(entry) }
+                        if deck == BOOK && entry == "appendix.tex"
+                )));
                 Ok(())
             }.await;
             let _ = result.send(outcome);

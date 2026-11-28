@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
@@ -17,11 +18,11 @@ use unicode_normalization::UnicodeNormalization;
 use crate::confined_fs::{open_beneath, open_root, DIR_FLAGS};
 use crate::workspace_layout;
 
+mod selection;
+
 const MANIFEST: &str = "tolab-manifest.json";
-const MAX_ENTRIES: usize = 4096;
-const MAX_DEPTH: usize = 32;
-const MAX_FILE: u64 = 128 * 1024 * 1024;
-const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+const MAX_DEPTH: usize = 64;
+const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const PRIVATE_DIR: Mode = Mode::RUSR.union(Mode::WUSR).union(Mode::XUSR);
 const PRIVATE_FILE: Mode = Mode::RUSR.union(Mode::WUSR);
 const EQUIVALENTS: [(&str, &str); 2] = [
@@ -33,7 +34,7 @@ const EQUIVALENTS: [(&str, &str); 2] = [
 enum Kind {
     File,
     Directory,
-    Skipped,
+    Skipped(&'static str),
 }
 
 type Inventory = BTreeMap<PathBuf, Kind>;
@@ -53,13 +54,23 @@ fn name_key(s: &str) -> String {
 
 fn saved_data(name: &str) -> bool {
     matches!(
-        name_key(name).as_str(),
-        ".fuzukue" | "threads" | "inbox" | "memos" | "diary"
-    )
+        name_key(name).split('.').next().unwrap_or_default(),
+        "threads" | "thread" | "inbox" | "memos" | "memo" | "diary"
+    ) || name.eq_ignore_ascii_case(".fuzukue")
 }
 
-fn excluded(name: &str) -> bool {
-    name.starts_with('.') || saved_data(name) || name_key(name) == "node_modules"
+fn exclusion(name: &str) -> Option<&'static str> {
+    if saved_data(name) {
+        Some("tolab-skip-records")
+    } else if name.starts_with('.') {
+        Some("tolab-skip-hidden")
+    } else if matches!(name_key(name).as_str(),
+        "node_modules" | "vendor" | "target" | "_build" | "dist" | "__pycache__" | "_minted"
+    ) || name.starts_with("_minted-") {
+        Some("tolab-skip-generated")
+    } else {
+        None
+    }
 }
 
 fn components(path: &Path) -> impl Iterator<Item = &OsStr> {
@@ -85,45 +96,56 @@ fn argument_path(path: OsString) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn children(dir: &OwnedFd) -> Result<Vec<(String, FileType)>> {
-    let mut names = Vec::new();
-    for entry in Dir::read_from(dir)? {
-        let entry = entry?;
-        let raw = entry.file_name();
-        if matches!(raw.to_bytes(), b"." | b"..") {
-            continue;
+fn children(dir: &OwnedFd) -> Result<impl Iterator<Item = Result<(OsString, FileType, u64)>> + '_> {
+    Ok(Dir::read_from(dir)?.filter_map(move |entry| {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error.into())),
+        };
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            return None;
         }
-        ensure!(names.len() < MAX_ENTRIES, crate::l10n::cli_text("tolab-directory-limit"));
-        let name = raw.to_str().context(crate::l10n::cli_text("tolab-filename-utf8"))?;
-        let info = fs::statat(dir, raw, AtFlags::SYMLINK_NOFOLLOW)?;
-        names.push((name.to_owned(), FileType::from_raw_mode(info.st_mode)));
-    }
-    names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Ok(names)
+        Some(fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map(|stat| {
+            (OsStr::from_bytes(name.to_bytes()).to_owned(), FileType::from_raw_mode(stat.st_mode), stat.st_size as u64)
+        }).map_err(Into::into))
+    }))
 }
 
 fn scan(dir: &OwnedFd, prefix: &Path, depth: usize, inventory: &mut Inventory, source: bool) -> Result<()> {
-    for (name, file_type) in children(dir)? {
-        let max_entries = if source { MAX_ENTRIES } else { MAX_ENTRIES * 4 };
-        let max_depth = if source { MAX_DEPTH } else { MAX_DEPTH + 3 };
-        ensure!(inventory.len() < max_entries, crate::l10n::cli_format("tolab-entry-limit", &[("max_entries", max_entries.to_string())]));
-        ensure!(depth <= max_depth, crate::l10n::cli_format("tolab-depth-limit", &[("max_depth", max_depth.to_string())]));
+    for child in children(dir)? {
+        let (name, file_type, bytes) = child?;
+        let Some(utf8) = name.to_str() else {
+            // A byte-escaped path in the preview identifies the excluded entry.
+            let path = prefix.join(format!("{name:?}"));
+            inventory.insert(path, Kind::Skipped("tolab-skip-encoding"));
+            continue;
+        };
         let path = prefix.join(&name);
         // A repeated apply checks the one generated marker without scanning app records.
-        let skipped = if source {
-            excluded(&name)
-        } else if prefix == Path::new(workspace_layout::PRIVATE) {
-            path != Path::new(workspace_layout::VERSION) || file_type != FileType::RegularFile
+        let reason = if source {
+            exclusion(utf8).or_else(|| {
+                (depth > MAX_DEPTH).then_some("tolab-skip-depth")
+            }).or_else(|| {
+                (utf8.chars().any(char::is_control) || utf8.contains('\\')).then_some("tolab-skip-encoding")
+            })
+        } else if (prefix == Path::new(workspace_layout::PRIVATE)
+            && (path != Path::new(workspace_layout::VERSION) || file_type != FileType::RegularFile))
+            || (saved_data(utf8) && path != Path::new(workspace_layout::PRIVATE))
+            || depth > MAX_DEPTH + 8
+        {
+            Some("tolab-skip-records")
         } else {
-            saved_data(&name) && path != Path::new(workspace_layout::PRIVATE)
+            None
         };
-        let kind = if skipped {
-            Kind::Skipped
+        let kind = if let Some(reason) = reason {
+            Kind::Skipped(reason)
         } else {
             match file_type {
                 FileType::Directory => Kind::Directory,
-                FileType::RegularFile => Kind::File,
-                _ => Kind::Skipped,
+                FileType::RegularFile if bytes <= MAX_FILE => Kind::File,
+                FileType::RegularFile => Kind::Skipped("tolab-skip-large"),
+                _ => Kind::Skipped("tolab-skip-special"),
             }
         };
         inventory.insert(path.clone(), kind);
@@ -145,9 +167,9 @@ fn regular_file(root: &OwnedFd, path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn hash_file(root: &OwnedFd, path: &Path, budget: &mut u64, output: Option<File>) -> Result<String> {
+fn hash_file(root: &OwnedFd, path: &Path, output: Option<File>) -> Result<String> {
     let mut input = regular_file(root, path)?;
-    let mut remaining = (*budget).min(MAX_FILE);
+    let mut remaining = MAX_FILE;
     let mut hasher = Sha256::new();
     let mut output = output;
     let mut chunk = [0; 64 * 1024];
@@ -158,7 +180,6 @@ fn hash_file(root: &OwnedFd, path: &Path, budget: &mut u64, output: Option<File>
         }
         ensure!(n as u64 <= remaining, crate::l10n::cli_format("tolab-byte-limit", &[("path", format!("{path:?}"))]));
         remaining -= n as u64;
-        *budget -= n as u64;
         hasher.update(&chunk[..n]);
         if let Some(file) = output.as_mut() {
             file.write_all(&chunk[..n])?;
@@ -172,21 +193,23 @@ fn hash_file(root: &OwnedFd, path: &Path, budget: &mut u64, output: Option<File>
 
 fn skills(source: &OwnedFd) -> Result<BTreeSet<String>> {
     let mut found = BTreeSet::new();
-    for path in ["skills", ".agents/skills", ".claude/skills"] {
+    for path in ["skills"] {
         let root = match open_beneath(source, Path::new(path), DIR_FLAGS, true) {
             Ok(root) => root,
             Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
             Err(error) => return Err(error.into()),
         };
-        for (name, kind) in children(&root)? {
-            if kind != FileType::Directory || excluded(&name) {
+        for child in children(&root)? {
+            let (name, kind, _) = child?;
+            let Some(name) = name.to_str() else { continue };
+            if kind != FileType::Directory || exclusion(name).is_some() {
                 continue;
             }
             let dir = open_beneath(&root, Path::new(&name), DIR_FLAGS, true)?;
             if fs::statat(&dir, "SKILL.md", AtFlags::SYMLINK_NOFOLLOW)
                 .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
             {
-                found.insert(name);
+                found.insert(name.to_owned());
             }
         }
     }
@@ -199,16 +222,6 @@ fn extension(path: &Path, suffix: &str) -> bool {
 
 fn stem(path: &Path) -> &str {
     path.file_stem().and_then(OsStr::to_str).unwrap()
-}
-
-fn manuscript_file(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(OsStr::to_str) else { return false };
-    !excluded(name) && !components(path.parent().unwrap()).any(|part| {
-        let part = part.to_str().unwrap();
-        excluded(part) || matches!(name_key(part).as_str(),
-            "build" | "output" | "cards" | "references" | "reference" | "skills")
-    }) && ["tex", "bib", "sty", "cls", "bst", "png", "jpg", "jpeg", "eps", "svg"]
-        .iter().any(|ext| extension(path, ext))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -250,140 +263,22 @@ fn aliased_paths(paths: &[&Path]) -> Option<(PathBuf, PathBuf)> {
 #[derive(Default)]
 struct Plan {
     projects: Vec<(PathBuf, PathBuf)>,
+    entries: BTreeMap<PathBuf, PathBuf>,
     copies: BTreeMap<PathBuf, PathBuf>, // destination -> source
     generated: BTreeMap<PathBuf, String>,
     warnings: Vec<LocalizedMessage>,
-    unmapped: Vec<PathBuf>,
+    unmapped: BTreeMap<PathBuf, &'static str>,
     skills: BTreeSet<String>,
-}
-
-#[derive(Serialize)]
-struct DeckConfig<'a> {
-    kind: &'static str,
-    title: &'a str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    outputs: Vec<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    build: Option<BuildConfig>,
-}
-
-#[derive(Serialize)]
-struct BuildConfig {
-    auto: bool,
-    tex_root: PathBuf,
 }
 
 fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
     let mut inventory = Inventory::new();
     scan(source, Path::new(""), 1, &mut inventory, true)?;
     let mut plan = Plan::default();
-    let files: Vec<_> = inventory.iter().filter(|(_, kind)| **kind == Kind::File)
-        .map(|(path, _)| path.as_path()).collect();
-    let mut roots: Vec<_> = inventory.iter()
-        .filter(|(path, kind)| **kind == Kind::Directory
-            && path.parent().is_some_and(|p| p == Path::new("writing") || p == Path::new("papers"))
-            && !saved_data(path.file_name().unwrap().to_str().unwrap()))
-        .map(|(path, _)| path.as_path()).collect();
-    if roots.is_empty() {
-        roots.push(Path::new(""));
-    }
-    let mut names = BTreeSet::new();
-    let mut copied = BTreeSet::new();
-    for root in roots {
-        let title = nfc(root.file_name().or_else(|| source_path.file_name())
-            .and_then(OsStr::to_str).context(crate::l10n::cli_text("tolab-source-name"))?);
-        let top: Vec<_> = files.iter().copied()
-            .filter(|path| path.parent() == Some(root)).collect();
-        let tex: Vec<_> = top.iter().copied().filter(|path| path.extension() == Some(OsStr::new("tex"))).collect();
-        let pdf: Vec<_> = top.iter().copied().filter(|path| extension(path, "pdf")).collect();
-        let project = if root.as_os_str().is_empty() { Path::new(".") } else { root };
-        let main = match (tex.as_slice(), pdf.as_slice()) {
-            ([main], _) => Some(*main),
-            ([], [_]) => None,
-            _ => {
-                plan.warnings.push(LocalizedMessage::new("tolab-ambiguous-manuscript", [("project", format!("{project:?}"))]));
-                continue;
-            }
-        };
-        let stem_name = stem(main.unwrap_or_else(|| pdf[0]));
-        let deps: Vec<_> = files.iter().copied().filter_map(|path| {
-            let rel = path.strip_prefix(root).ok()?;
-            manuscript_file(rel).then_some(rel)
-        }).collect();
-        if let Some((a, b)) = aliased_paths(&deps) {
-            plan.warnings.push(LocalizedMessage::new("tolab-aliased-manuscript", [("project", format!("{project:?}")), ("a", format!("{a:?}")), ("b", format!("{b:?}"))]));
-            continue;
-        }
-        let (name, reason) = deck_name(&title, project, &mut names);
-        let deck = Path::new("papers").join(name);
-        if let Some(reason) = reason {
-            plan.warnings.push(LocalizedMessage::new(reason, [
-                ("project", format!("{project:?}")),
-                ("deck", format!("{deck:?}")),
-                ("title", format!("{title:?}")),
-            ]));
-        }
-        let build_name = main.map(|path| {
-            let filename = path.file_name().unwrap().to_str().unwrap();
-            if crate::build::latexmk_accepts_root_name(filename) {
-                return filename.to_owned();
-            }
-            let hash = digest(nfc(text(path)).as_bytes());
-            let mut occupied: BTreeSet<_> = deps.iter().map(|p| name_key(text(p))).collect();
-            let base = format!("tolab-root-{}", &hash[..16]);
-            let name = (0..).map(|i| if i == 0 { format!("{base}.tex") } else { format!("{base}-{i}.tex") })
-                .find(|name| occupied.insert(name_key(name))).unwrap();
-            plan.warnings.push(LocalizedMessage::new("tolab-aliased-tex-root", [("path", format!("{path:?}")), ("name", format!("{name:?}"))]));
-            name
-        });
-        let output_stem = build_name.as_ref().map_or(stem_name, |name| stem(Path::new(name)));
-        let root_build = root.join("build");
-        let mut candidates = files.iter().copied().filter(|path| {
-            if !extension(path, "pdf") {
-                return false;
-            }
-            let parent = path.parent();
-            let same_stem = nfc(stem(path)) == nfc(stem_name);
-            (same_stem && (parent == Some(root) || parent == Some(root_build.as_path())))
-                || (parent == Some(Path::new("output")) && (same_stem || nfc(stem(path)) == title))
-        });
-        let pdf = match (candidates.next(), candidates.next()) {
-            (Some(_), Some(_)) => {
-                plan.warnings.push(LocalizedMessage::new("tolab-ambiguous-pdf", [("project", format!("{project:?}"))]));
-                None
-            }
-            (Some(path), None) if copied.contains(path) => {
-                plan.warnings.push(LocalizedMessage::new("tolab-shared-pdf", [("path", format!("{path:?}"))]));
-                None
-            }
-            (path, _) => path,
-        };
-        let mut outputs = Vec::new();
-        if let Some(path) = pdf {
-            let output = Path::new("build").join(format!("{output_stem}.pdf"));
-            plan.copies.insert(deck.join(&output), path.to_owned());
-            copied.insert(path.to_owned());
-            outputs.push(output);
-        }
-        let build = build_name.map(|name| BuildConfig {
-            auto: false,
-            tex_root: Path::new("source").join(name),
-        });
-        for rel in deps {
-            let path = root.join(rel);
-            let target = if Some(path.as_path()) == main {
-                deck.join(&build.as_ref().unwrap().tex_root)
-            } else {
-                deck.join("source").join(rel)
-            };
-            copied.insert(path.clone());
-            plan.copies.insert(target, path);
-        }
-        let config = DeckConfig { kind: "paper", title: &title, outputs, build };
-        plan.generated.insert(deck.join("deck.toml"), toml::to_string(&config)?);
-        plan.projects.push((project.to_owned(), deck));
-    }
-
+    selection::papers(source, source_path, &inventory, &mut plan)?;
+    selection::references(&inventory, &mut plan);
+    plan.projects.sort();
+    selection::harnesses(source, &mut plan)?;
     plan.skills = skills(source)?;
     let mut config = "title = \"lab\"\n".to_owned();
     for (name, skill) in EQUIVALENTS {
@@ -403,8 +298,20 @@ fn plan(source: &OwnedFd, source_path: &Path) -> Result<Plan> {
     plan.generated.insert("fuzukue.toml".into(), config);
     plan.generated.insert(".gitignore".into(), workspace_layout::IGNORE_RULES.into());
     plan.generated.insert(workspace_layout::VERSION.into(), workspace_layout::VERSION_CONTENT.into());
-    plan.unmapped = inventory.into_iter().filter(|(path, kind)| *kind != Kind::Directory && !copied.contains(path))
-        .map(|(path, _)| path).collect();
+    let copied: BTreeSet<_> = plan.copies.values().collect();
+    plan.unmapped = inventory.into_iter().filter_map(|(path, kind)| {
+        if copied.contains(&path) {
+            return None;
+        }
+        let reason = match kind {
+            Kind::Directory => return None,
+            Kind::File if components(&path).any(|part| part == "build" || part == "output")
+                && !extension(&path, "pdf") => "tolab-skip-generated",
+            Kind::File => "tolab-skip-unmapped",
+            Kind::Skipped(reason) => reason,
+        };
+        Some((path, reason))
+    }).collect();
     Ok(plan)
 }
 
@@ -421,18 +328,18 @@ struct Manifest<'a> {
     source: &'a Path,
     destination: &'a Path,
     files: Vec<Entry<'a>>,
-    unmapped: &'a [PathBuf],
+    unmapped: &'a BTreeMap<PathBuf, &'static str>,
     skills: &'a BTreeSet<String>,
     projects: &'a [(PathBuf, PathBuf)],
+    entries: &'a BTreeMap<PathBuf, PathBuf>,
     warnings: &'a [LocalizedMessage],
 }
 
 impl Plan {
     fn manifest<'a>(&'a self, source: &OwnedFd, source_path: &'a Path, dest: &'a Path) -> Result<Manifest<'a>> {
-        let mut budget = MAX_TOTAL;
         let mut files = Vec::with_capacity(self.copies.len() + self.generated.len());
         for (path, original) in &self.copies {
-            files.push(Entry { path, source: Some(original), sha256: hash_file(source, original, &mut budget, None)? });
+            files.push(Entry { path, source: Some(original), sha256: hash_file(source, original, None)? });
         }
         for (path, data) in &self.generated {
             files.push(Entry { path, source: None, sha256: digest(data.as_bytes()) });
@@ -445,6 +352,7 @@ impl Plan {
             unmapped: &self.unmapped,
             skills: &self.skills,
             projects: &self.projects,
+            entries: &self.entries,
             warnings: &self.warnings,
         })
     }
@@ -522,7 +430,6 @@ fn manifest_matches(root: &OwnedFd, expected: &[u8], files: &[Entry<'_>]) -> Res
     scan(root, Path::new(""), 1, &mut inventory, false)?;
     let mut paths = BTreeMap::new();
     paths.insert(MANIFEST.to_owned(), Kind::File);
-    let mut budget = MAX_TOTAL + 64 * 1024;
     for entry in files {
         let path = entry.path;
         paths.insert(nfc(text(entry.path)), Kind::File);
@@ -530,7 +437,7 @@ fn manifest_matches(root: &OwnedFd, expected: &[u8], files: &[Entry<'_>]) -> Res
             paths.insert(nfc(text(parent)), Kind::Directory);
         }
         ensure!(
-            hash_file(root, entry.path, &mut budget, None)? == entry.sha256,
+            hash_file(root, entry.path, None)? == entry.sha256,
             crate::l10n::cli_format("tolab-edited", &[("path", format!("{path:?}"))])
         );
     }
@@ -570,7 +477,8 @@ fn create_file(root: &OwnedFd, path: &Path, dirs: &mut BTreeSet<PathBuf>) -> Res
 }
 
 fn clear_stage(dir: &OwnedFd) -> Result<()> {
-    for (name, kind) in children(dir)? {
+    for child in children(dir)? {
+        let (name, kind, _) = child?;
         let flags = if kind == FileType::Directory {
             let child = open_beneath(dir, Path::new(&name), DIR_FLAGS, true)?;
             clear_stage(&child)?;
@@ -593,13 +501,12 @@ fn write_workspace(source: &OwnedFd, target: Destination<'_>, plan: &Plan, files
     fs::mkdirat(&parent, &name, PRIVATE_DIR)?;
     let stage = open_beneath(&parent, Path::new(&name), DIR_FLAGS, true)?;
     let result = (|| -> Result<()> {
-        let mut budget = MAX_TOTAL;
         let mut dirs = BTreeSet::new();
         for entry in files {
             let mut file = create_file(&stage, entry.path, &mut dirs)?;
             if let Some(original) = entry.source {
                 ensure!(
-                    hash_file(source, original, &mut budget, Some(file))? == entry.sha256,
+                    hash_file(source, original, Some(file))? == entry.sha256,
                     crate::l10n::cli_format("tolab-source-changed", &[("original", format!("{original:?}"))])
                 );
             } else {
@@ -650,6 +557,9 @@ fn run(source_path: PathBuf, dest: PathBuf, approved: Option<&OsStr>, locale: Lo
     for (old, new) in &plan.projects {
         writeln!(output, "{}", crate::l10n::format(locale, "tolab-deck", &[("old", format!("{old:?}")), ("new", format!("{new:?}"))]))?;
     }
+    for (tex, pdf) in &plan.entries {
+        writeln!(output, "{}", crate::l10n::format(locale, "tolab-entry", &[("tex", format!("{tex:?}")), ("pdf", format!("{pdf:?}"))]))?;
+    }
     for (target, source) in &plan.copies {
         writeln!(output, "{}", crate::l10n::format(locale, "tolab-copy", &[("source", format!("{source:?}")), ("target", format!("{target:?}"))]))?;
     }
@@ -662,10 +572,11 @@ fn run(source_path: PathBuf, dest: PathBuf, approved: Option<&OsStr>, locale: Lo
         let warning = crate::l10n::render(locale, message);
         writeln!(output, "{}", crate::l10n::format(locale, "tolab-review", &[("warning", warning.to_string())]))?;
     }
-    for path in &plan.unmapped {
-        writeln!(output, "{}", crate::l10n::format(locale, "tolab-unmapped", &[("path", format!("{path:?}"))]))?;
+    for (path, reason) in &plan.unmapped {
+        writeln!(output, "{}", crate::l10n::format(locale, "tolab-unmapped", &[
+            ("path", format!("{path:?}")), ("reason", locale.text(reason).to_owned())
+        ]))?;
     }
-    ensure!(!plan.projects.is_empty(), crate::l10n::cli_text("tolab-no-manuscript"));
     let Some(approved) = approved else {
         if target.existing.is_some() {
             writeln!(output, "{}", crate::l10n::format(locale, "tolab-destination-exists", &[]))?;
@@ -673,6 +584,7 @@ fn run(source_path: PathBuf, dest: PathBuf, approved: Option<&OsStr>, locale: Lo
         writeln!(output, "{}", crate::l10n::format(locale, "tolab-preview-only", &[("id", id.to_string())]))?;
         return Ok(());
     };
+    ensure!(!plan.copies.is_empty(), crate::l10n::cli_text("tolab-no-material"));
     ensure!(approved == OsStr::new(&id), crate::l10n::cli_text("tolab-approval-required"));
     if let Some(existing) = target.existing {
         manifest_matches(&existing, &bytes, &manifest.files)?;

@@ -4245,12 +4245,12 @@ async fn handle_from_client(
         ClientMsg::StartResearchIssue { .. } | ClientMsg::AcceptResearchIssue { .. } => {
             anyhow::bail!("研究 Issue の要求にはプロトコル 13 が必要");
         }
-        ClientMsg::BuildPaper { deck } => {
+        ClientMsg::BuildPaper { deck, entry } => {
             let _guard = app.file_save.lock().await;
             let root = safe_join(&app.project_dir, &deck)?;
             // ビルドを押したら、そのデッキでたまっている人の編集を待たずに確認へ回す。
             app.human_deck_closed(&root, std::time::Duration::ZERO);
-            app.build_paper(deck);
+            app.build_paper_entry(deck, entry);
         }
         ClientMsg::ListTests | ClientMsg::RunTests { .. } | ClientMsg::StopTests { .. }
         | ClientMsg::LspBuffer { .. } | ClientMsg::LspRequest { .. } => {}

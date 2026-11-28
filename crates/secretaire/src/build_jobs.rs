@@ -136,8 +136,14 @@ impl Workspace {
     ) -> Option<ServerEvent> {
         let root = safe_join(&self.project_dir, &deck).ok()?;
         let output = safe_join(&self.project_dir, &pdf).ok()?;
-        if output.parent()? != root.join("build") || output.extension()?.to_str()? != "pdf" {
+        if output.extension()?.to_str()? != "pdf" {
             return None;
+        }
+        if output.parent()? != root.join("build") {
+            let cfg = fuzukue_cards::DeckConfig::read(&root).ok()?;
+            if cfg.meta.build?.entry_for_pdf(output.strip_prefix(&root).ok()?).is_none() {
+                return None;
+            }
         }
         let project = self.project_dir.clone();
         let (digest, regions) =
@@ -299,9 +305,18 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn build_paper(
         self: &Arc<Self>,
         deck: String,
+    ) -> tokio::task::JoinHandle<Result<Built>> {
+        self.build_paper_entry(deck, None)
+    }
+
+    pub(crate) fn build_paper_entry(
+        self: &Arc<Self>,
+        deck: String,
+        entry: Option<String>,
     ) -> tokio::task::JoinHandle<Result<Built>> {
         let app = self.clone();
         tokio::spawn(async move {
@@ -309,7 +324,7 @@ impl Workspace {
             let _work = app.admit_work()?;
             let cancel = Arc::new(Cancellation::default());
             app.start_build(&deck, cancel.clone());
-            app.finish_build(deck, &cancel, false).await
+            app.finish_build_entry(deck, entry.as_deref().map(Path::new), &cancel, false).await
         })
     }
 
@@ -391,7 +406,17 @@ impl Workspace {
         cancel: &Cancellation,
         automatic: bool,
     ) -> Result<Built> {
-        let mut result = build::build_cancellable(&self.project_dir, &deck, cancel).await;
+        self.finish_build_entry(deck, None, cancel, automatic).await
+    }
+
+    async fn finish_build_entry(
+        &self,
+        deck: String,
+        entry: Option<&Path>,
+        cancel: &Cancellation,
+        automatic: bool,
+    ) -> Result<Built> {
+        let mut result = build::build_entry(&self.project_dir, &deck, entry, cancel).await;
         if let Some(built) = result.as_mut().ok().filter(|built| built.ok && cancel.check().is_ok()) {
             for pdf in std::iter::once(&built.pdf).chain(&built.additional_pdfs) {
                 built.pdf_audit.push(crate::pdf_audit::audit(&self.project_dir, pdf).await);

@@ -380,12 +380,13 @@ pub(crate) async fn run(
     let mut rows = Vec::new();
     for deck in fuzukue_cards::find_decks(&snapshot) {
         cancel.check()?;
-        if DeckConfig::read_in_workspace(&deck, &snapshot).is_ok_and(|cfg| {
+        let cfg = DeckConfig::read_in_workspace(&deck, &snapshot);
+        if cfg.as_ref().is_ok_and(|cfg| {
             !(crate::workspace::is_paper(&deck, &cfg)
                 || matches!(cfg.meta.kind.as_str(), "book" | "slides" | "document")
                 || cfg.meta.imported_latex
-                || cfg.meta.build.is_some_and(|build| build.tex_root.is_some())
-                || deck.join(cfg.structure).is_file())
+                || cfg.meta.build.as_ref().is_some_and(|build| build.default_tex_root().is_some())
+                || deck.join(&cfg.structure).is_file())
         }) {
             continue;
         }
@@ -395,31 +396,38 @@ pub(crate) async fn run(
         } else {
             deck_rel.to_string_lossy()
         };
-        let mut log = BuildLog {
-            diagnostics: Some(Diagnostics::default()),
-            ..BuildLog::default()
+        let entries = cfg.as_ref().ok().and_then(|cfg| cfg.meta.build.as_ref())
+            .map(|build| build.entries.as_slice()).unwrap_or_default();
+        let roots: Vec<_> = if entries.is_empty() { vec![None] } else {
+            entries.iter().map(|entry| Some(entry.tex_root.as_path())).collect()
         };
-        let result = super::build_deck(&snapshot, &deck_name, &deck, &cancel, &mut log).await;
-        cancel.check()?;
-        let mut diagnostics = log.diagnostics.unwrap_or_default();
-        let status = match result {
-            Ok(output) if output.ok && diagnostics.warnings => Status::Warnings,
-            Ok(output) if output.ok => Status::Success,
-            Ok(_) => Status::Failed,
-            Err(error) => {
-                diagnostics.error(format!("{error:#}"));
-                Status::Failed
+        for root in roots {
+            let mut log = BuildLog {
+                diagnostics: Some(Diagnostics::default()),
+                ..BuildLog::default()
+            };
+            let result = super::build_deck(&snapshot, &deck_name, &deck, root, &cancel, &mut log).await;
+            cancel.check()?;
+            let mut diagnostics = log.diagnostics.unwrap_or_default();
+            let status = match result {
+                Ok(output) if output.ok && diagnostics.warnings => Status::Warnings,
+                Ok(output) if output.ok => Status::Success,
+                Ok(_) => Status::Failed,
+                Err(error) => {
+                    diagnostics.error(format!("{error:#}"));
+                    Status::Failed
+                }
+            };
+            if let Some(error) = &mut diagnostics.first_error {
+                *error = error.replace(snapshot.to_string_lossy().as_ref(), ".");
             }
-        };
-        if let Some(error) = &mut diagnostics.first_error {
-            *error = error.replace(snapshot.to_string_lossy().as_ref(), ".");
+            rows.push(Row {
+                deck: root.map_or_else(|| deck_name.to_string(), |root| format!("{deck_name}/{}", root.display())),
+                status,
+                engine: log.engine,
+                diagnostics,
+            });
         }
-        rows.push(Row {
-            deck: deck_name.into_owned(),
-            status,
-            engine: log.engine,
-            diagnostics,
-        });
     }
     let summary = Summary::from_rows(&rows);
     let markdown = markdown(&summary, &rows);
