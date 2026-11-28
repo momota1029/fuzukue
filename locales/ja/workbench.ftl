@@ -19,7 +19,6 @@ workbench-connected = 接続済み
 workbench-connecting = 接続中…
 workbench-connections = 絡み合い
 workbench-contains-sorry = sorry が残る
-workbench-ctrl-click-click-on-mac-or-double-click-to = Ctrl（Mac は ⌘）+クリックかダブルクリックで、そこを書いているカードへ
 workbench-deck = デッキ
 workbench-deck-overview = デッキの概要
 workbench-back-to-overview = 概要に戻る

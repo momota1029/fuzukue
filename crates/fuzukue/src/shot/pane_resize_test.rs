@@ -118,7 +118,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                         })?;
                         runner.frame(cx)?;
                         let closed_header_y = runner.update(cx, |_, window, _| {
-                            window.shot_element_bounds("thread-header").unwrap().top()
+                            window.shot_element_bounds("paper-chat-column").unwrap().top()
                         })?;
 
                         let click = |runner: &Runner, cx: &mut AsyncApp, id: &str| {
@@ -188,7 +188,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                 runner.update(cx, |_, window, _| -> Result<()> {
                                     let bounds = |id: &str| window.shot_element_bounds(id)
                                         .with_context(|| format!("{id} is missing at {width}px ({close_id})"));
-                                    let chat = bounds("thread-header")?;
+                                    let chat = bounds("paper-chat-column")?;
                                     let pane = bounds(match close_id {
                                         "history-close" => "history-panel",
                                         "close-paper" => "paper-centre-column",
@@ -218,19 +218,10 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                             "splitter has unexpected hit area or divider at {width}px");
                                         ensure!(split.top() == chat.top() && pane.top() == chat.top(),
                                             "a row sits above the split at {width}px ({close_id})");
-                                        let (left, right) = if close_id == "close-paper" {
-                                            (header, chat)
-                                        } else {
-                                            (chat, header)
-                                        };
-                                        ensure!(left.right() <= divider.left() && right.left() >= divider.right(),
+                                        ensure!(chat.right() <= divider.left() && header.left() >= divider.right(),
                                             "{header_id} spans the chat and pane columns at {width}px");
-                                        let flush = if close_id == "close-paper" {
-                                            pane.right() == divider.left()
-                                        } else {
-                                            pane.left() == divider.right()
-                                        };
-                                        ensure!(flush, "divider did not meet the pane edge at {width}px ({close_id})");
+                                        ensure!(pane.left() == divider.right(),
+                                            "divider did not meet the pane edge at {width}px ({close_id})");
                                     }
                                     Ok(())
                                 })??;
@@ -253,7 +244,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                         && window.shot_element_bounds("workbench-right-pane").is_none()
                                         && window.shot_element_bounds("history-panel").is_none(),
                                         "{close_id} did not close its pane at {width}px (escape={escape})");
-                                    ensure!(window.shot_element_bounds("thread-header").unwrap().top() == closed_header_y,
+                                    ensure!(window.shot_element_bounds("paper-chat-column").unwrap().top() == closed_header_y,
                                         "closing {header_id} moved the chat header at {width}px");
                                     Ok(())
                                 })??;

@@ -16,7 +16,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
 };
-use gpui_kit::base::Disableable as _;
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::{
     div, img, prelude::*, px, Context, Entity, Focusable as _, MouseButton, ObjectFit,
     RenderImage, SharedString, Subscription, Task, Window,
@@ -158,6 +158,18 @@ impl SourcePane {
             .any(|doc| doc.dirty || doc.pending.is_some())
     }
 
+    pub(super) fn material_lines<'a>(&'a self, cx: &'a gpui_kit::App) -> impl Iterator<Item = (&'a str, usize)> + 'a {
+        self.tabs.iter().filter_map(move |tab| {
+            if !crate::materials::is_tex(&tab.path) { return None; }
+            let editor = tab.document.as_ref()?.editor.read(cx);
+            Some((tab.path.as_str(), editor.cursor_position().line as usize + 1))
+        })
+    }
+
+    pub(super) fn material_dirty(&self, path: &str) -> bool {
+        self.tabs.iter().any(|tab| tab.path == path && tab.document.as_ref().is_some_and(|doc| doc.dirty))
+    }
+
     pub(super) fn has_open_path(&self, path: &str) -> bool {
         self.tabs.iter().any(|tab| tab.path == path)
     }
@@ -246,7 +258,9 @@ impl Workbench {
         // An incoming request may show a source without interrupting typing.
         // Keep other focused controls in place and load a tab in the background.
         let composer_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let mode = if window.focused(cx).is_none()
+        let mode = if crate::materials::is_tex(&path) && composer_focused {
+            SourceOpen::Background
+        } else if window.focused(cx).is_none()
             || composer_focused
             || self.chat_focus.contains_focused(window, cx)
             || self.view_focus.is_focused(window)
@@ -267,6 +281,16 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let reveal = !matches!(mode, SourceOpen::Background);
+        let path = if crate::materials::is_tex(&path) {
+            let Some(path) = crate::materials::relative_path(&path) else { return };
+            self.remember_tex_material(&path, reveal, cx);
+            path
+        } else {
+            if reveal {
+                self.leave_tex_screen();
+            }
+            path
+        };
         if reveal {
             self.right = RightPane::Source;
         }
@@ -564,6 +588,14 @@ impl Workbench {
         }
     }
 
+    pub(super) fn close_source_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.source.tabs.iter().find(|tab| tab.path == path).map(|tab| tab.id) else {
+            return false;
+        };
+        self.close_source(id, false, window, cx);
+        true
+    }
+
     fn close_source(
         &mut self,
         id: u64,
@@ -592,6 +624,7 @@ impl Workbench {
                 });
             }
         }
+        self.capture_material_positions(cx);
         let tab = self.source.tabs.remove(index);
         if let Some(image) = tab.image {
             let _ = window.drop_image(image.render);
@@ -612,6 +645,9 @@ impl Workbench {
                 self.right = RightPane::Library;
                 self.reset_library_search(false, cx);
             }
+        }
+        if crate::materials::is_tex(&tab.path) {
+            self.close_tex_material(&tab.path, window, cx);
         }
         cx.notify();
     }
@@ -891,6 +927,19 @@ impl Workbench {
         cx.notify();
     }
 
+    fn draft_tex_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.source.active_tab() else { return };
+        let Some(document) = &tab.document else { return };
+        if super::composing(&document.editor, window, cx) {
+            return;
+        }
+        let editor = document.editor.read(cx);
+        let line = editor.cursor_position().line as usize + 1;
+        let quote = editor.selected_text().to_string();
+        let location = format!("[[file:{}#L{line}]]", tab.path);
+        self.draft_material_quote(&location, &quote, window, cx);
+    }
+
     pub(super) fn render_source_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::pane_resize::PANE_INSET;
         let theme = cx.theme().clone();
@@ -945,8 +994,14 @@ impl Workbench {
             .child(
                 h_flex().id("source-pane-header").h_8().flex_none().min_w_0().px(PANE_INSET)
                     .gap_2().border_b_1().border_color(theme.sidebar_border)
-                    .child(tabs)
-                    .children((self.pane_close_id() == Some("close-source"))
+                    .when(!self.tex_screen(), |bar| bar.child(tabs))
+                    .when(self.tex_screen(), |bar| bar
+                        .child(div().text_xs().font_bold().flex_1().child(tr!("material-tex")))
+                        .child(source_button("source-draft-location", tr!("material-draft"), false, cx)
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                this.draft_tex_material(window, cx);
+                            }))))
+                    .children((!self.tex_screen() && self.pane_close_id() == Some("close-source"))
                         .then(|| self.pane_close_button("close-source", cx))),
             )
             .capture_key_down(
@@ -1025,7 +1080,7 @@ impl Workbench {
                 };
                 header.child(div().id("source-lsp-status").whitespace_nowrap().text_xs().text_color(color).child(label))
             })
-            .child(
+            .when(!self.tex_screen(), |header| header.child(
                 source_button(
                     "source-dock-toggle",
                     if self.source.centered { tr!("editor-move-to-right-pane") } else { tr!("editor-move-to-center") },
@@ -1036,7 +1091,7 @@ impl Workbench {
                     this.source.centered = !this.source.centered;
                     cx.notify();
                 })),
-            );
+            ));
         if let Some(image) = &tab.image {
             let label = if image.actual_size {
                 tr!("editor-image-fit")

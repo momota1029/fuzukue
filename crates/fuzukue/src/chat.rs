@@ -2654,7 +2654,7 @@ impl Workbench {
                             body
                         };
                         if !message.attachments.is_empty() {
-                            body = body.child(this.message_attachments(chat, ix.to_string(), &message.attachments));
+                            body = body.child(this.message_attachments(chat, ix.to_string(), &message.attachments, &entity));
                         }
                     }
                     Content::AutoAttached(route) => {
@@ -2882,7 +2882,7 @@ impl Workbench {
                                                     .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("chat-to-worker")))
                                                     .children((!text.trim().is_empty()).then(|| div().child(text.clone())))
                                                     .children((!attachments.is_empty()).then(|| {
-                                                        this.message_attachments(chat, format!("{ix}-steer-{index}"), attachments)
+                                                        this.message_attachments(chat, format!("{ix}-steer-{index}"), attachments, &entity)
                                                     })),
                                             )
                                             .child(message_actions()
@@ -3731,14 +3731,26 @@ const MAX_DRAFT_CHARS: usize = 20_000;
 struct ComposerDraft {
     text: String,
     attachments: Vec<SavedAttachment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    card_quotes: Vec<SavedCardQuote>,
     #[serde(flatten)]
     extra: toml::Table,
 }
 
 impl ComposerDraft {
     fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.attachments.is_empty() && self.extra.is_empty()
+        self.text.is_empty() && self.attachments.is_empty() && self.card_quotes.is_empty() && self.extra.is_empty()
     }
+
+    fn retain_card_quotes(&mut self) {
+        self.card_quotes.retain(|quote| !quote.block.is_empty() && self.text.contains(&quote.block));
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct SavedCardQuote {
+    block: String,
+    anchor: crate::materials::CardQuoteAnchor,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -3783,6 +3795,7 @@ impl DraftMap {
                 return false;
             }
             draft.text = text.to_owned();
+            draft.retain_card_quotes();
             true
         })
     }
@@ -3821,6 +3834,7 @@ impl DraftMap {
         for draft in drafts.0.values_mut().flat_map(|threads| threads.values_mut()) {
             draft.text.truncate(draft_text_end(&draft.text));
             draft.attachments.truncate(MAX_ATTACHMENTS);
+            draft.retain_card_quotes();
         }
         Ok(drafts)
     }
@@ -4241,10 +4255,19 @@ impl Workbench {
         }
     }
 
-    fn message_attachments(&self, chat: &Chat, id: String, paths: &[String]) -> impl IntoElement {
+    fn message_attachments(&self, chat: &Chat, id: String, paths: &[String], entity: &Entity<Self>) -> impl IntoElement {
         h_flex().flex_wrap().gap_1().max_w_full()
             .children(paths.iter().enumerate().map(|(index, path)| {
                 let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+                if crate::materials::is_pdf(path) {
+                    let path = path.clone();
+                    let entity = entity.downgrade();
+                    return Button::new(format!("chat-message-pdf-{id}-{index}")).ghost().xsmall()
+                        .icon(Symbol::FileText.icon()).label(name)
+                        .on_click(move |_, window, cx| {
+                            let _ = entity.update(cx, |this, cx| this.open_pdf(path.clone(), Some(window), cx));
+                        }).into_any_element();
+                }
                 AttachmentThumbnail {
                     id: format!("chat-message-image-{id}-{index}").into(),
                     name: name.clone(),
@@ -4252,7 +4275,7 @@ impl Workbench {
                     decoded: chat.inbox.get(path).and_then(|entry| entry.preview.clone()),
                     saved: (!fuzukue_proto::is_folder_attachment(path))
                         .then(|| (self.connection_epoch, self.http.clone(), ImageSource::Attachment(path.clone()))),
-                }
+                }.into_any_element()
             }))
     }
 
@@ -4662,6 +4685,14 @@ impl Workbench {
     }
 
     pub(super) fn record_composer_text(&mut self, cx: &mut Context<Self>) {
+        self.record_composer_content(None, cx);
+    }
+
+    pub(super) fn record_composer_content(
+        &mut self,
+        card_quote: Option<(String, crate::materials::CardQuoteAnchor)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(drafts) = self.composer_markdown.drafts.as_mut() else { return };
         let Some((workspace, thread, epoch)) = drafts.shown.as_ref() else { return };
         if self.workspaces.active.as_ref() != Some(workspace) || self.active != *thread
@@ -4669,7 +4700,18 @@ impl Workbench {
         {
             return;
         }
-        if drafts.drafts.set_text(workspace, thread, &self.input.read(cx).value()) {
+        let mut changed = drafts.drafts.set_text(workspace, thread, &self.input.read(cx).value());
+        if let Some((block, anchor)) = card_quote {
+            changed |= drafts.drafts.edit(workspace, thread, |draft| {
+                let quote = SavedCardQuote { block, anchor };
+                if !draft.text.contains(&quote.block) || draft.card_quotes.contains(&quote) {
+                    return false;
+                }
+                draft.card_quotes.push(quote);
+                true
+            });
+        }
+        if changed {
             drafts.schedule_save(cx);
         }
     }

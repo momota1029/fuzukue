@@ -38,6 +38,7 @@ mod image_render;
 mod library;
 mod menu_bar;
 mod settings_file;
+mod materials;
 mod review_findings;
 mod review_reports;
 mod extensions;
@@ -191,6 +192,8 @@ struct Workbench {
     pane_resize: pane_resize::PaneResize,
     /// 開いている PDF（サーバー上の相対パス）と、そのビュー
     pdf: Option<(String, Entity<PdfView>)>,
+    materials: materials::Materials,
+    retired_pdfs: Vec<Entity<PdfView>>,
     pdf_status: Option<SharedString>,
     pdf_path: Option<String>,
     pdf_request: u64,
@@ -286,8 +289,9 @@ struct Workbench {
     palette_previous_focus: Option<gpui_kit::WeakFocusHandle>,
     palette_graph: Option<(String, Vec<fuzukue_proto::DeckRoute>)>,
     palette_search: Option<Task<()>>,
+    palette_cards: (u64, Vec<fuzukue_proto::LibraryHit>),
     /// PDF が開いたら移動するページ（0 始まり）
-    pdf_goto: Option<usize>,
+    pdf_goto: Option<(String, usize)>,
     /// 逆引きや保存の結果の一言
     notice: Option<SharedString>,
     link_tx: futures::channel::mpsc::UnboundedSender<MarkdownLink>,
@@ -387,7 +391,7 @@ enum ReadRow {
 /// 探す（Ctrl+K）で選んだものを開く方法。
 #[derive(Clone)]
 enum PaletteItem {
-    Card(String),
+    Card(String, String),
     Source(String),
     Pdf(String),
     Tab(String),
@@ -570,7 +574,12 @@ impl Workbench {
                 if this.workspace_browser_open() {
                     return false;
                 }
-                if this.file_browser_supported()
+                if event.keystroke.key.eq_ignore_ascii_case("k")
+                    && mods.number_of_modifiers() == 1 && mods.secondary(cx)
+                {
+                    this.open_palette(window, cx);
+                    true
+                } else if this.file_browser_supported()
                     && event.keystroke.key.eq_ignore_ascii_case("o")
                     && mods.number_of_modifiers() == 1 && (mods.control || mods.secondary(cx))
                 {
@@ -617,6 +626,7 @@ impl Workbench {
         );
         connection.track_server(cx);
         cx.on_app_quit(|this, cx| {
+            this.flush_materials(cx);
             this.connection.shutdown();
             conn::Connection::close_parked_servers(cx);
             if let Some(handoff) = this.distribution.handoff.take() {
@@ -647,10 +657,10 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             while let Some(link) = link_rx.next().await {
                 let result = this.update_in(cx, |this, window, cx| match link {
-                    MarkdownLink::Card(id) => this.jump_to_card(id, cx),
+                    MarkdownLink::Card(id) => this.open_card_link(id, cx),
                     MarkdownLink::File(target) => {
                         if let Some((path, lines)) = fuzukue_view::decode_file_link(&target) {
-                            this.open_source_file(path.into_owned(), lines, window, cx);
+                            this.open_material_file(path.into_owned(), lines, window, cx);
                         }
                     }
                 });
@@ -744,6 +754,8 @@ impl Workbench {
             reader_selection_scope: TextSelectionScopeId::new(),
             pane_resize,
             pdf: None,
+            materials: Default::default(),
+            retired_pdfs: Vec::new(),
             pdf_status: None,
             pdf_path: None,
             pdf_request: 0,
@@ -786,6 +798,7 @@ impl Workbench {
             palette_previous_focus: None,
             palette_graph: None,
             palette_search: None,
+            palette_cards: Default::default(),
             stats: std::collections::BTreeMap::new(),
             doc_title: String::new(),
             doc_sections: Vec::new(),
@@ -834,6 +847,19 @@ impl Workbench {
         let workbench = cx.entity().downgrade();
         me.read_list.set_item_measurement_readiness(move |index, cx| {
             workbench.upgrade().is_none_or(|entity| entity.read(cx).paper_row_ready(index, cx))
+        });
+        let workbench = cx.entity().downgrade();
+        me.read_list.set_scroll_handler(move |_, window, cx| {
+            let workbench = workbench.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = workbench.update(cx, |this, cx| {
+                    if this.paper_jump.take().is_some() {
+                        let end = this.read_rows.len();
+                        this.read_list.remeasure_items(end..end + 1);
+                    }
+                    this.capture_material_positions(cx);
+                });
+            });
         });
         me.chat("", cx);
         me.distribution_timer(cx);
@@ -991,7 +1017,8 @@ impl Workbench {
                     CommentTarget { card, proof: false, quote: Some(quote), source: Some(source) }
                 };
                 let mut offset = position - bounds.origin;
-                offset.x = offset.x.clamp(px(0.), (bounds.size.width - px(84.)).max(px(0.)));
+                let popup_width = if this.material_card_active(&target.card) { px(250.) } else { px(84.) };
+                offset.x = offset.x.clamp(px(0.), (bounds.size.width - popup_width).max(px(0.)));
                 offset.y = (offset.y - px(34.)).clamp(px(0.), (bounds.size.height - px(28.)).max(px(0.)));
                 this.prose_popup = passage.clone().filter(|_| part.is_none());
                 this.comment_popup = Some((target, offset));
@@ -1252,10 +1279,29 @@ impl Workbench {
         }
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
         let mut out: Vec<_> = ranked.into_iter().map(|(_, _, label, item)| (label, item)).collect();
+        if let Some((deck, id)) = query.trim().rsplit_once('#') {
+            if !id.is_empty() && (deck == "." || materials::relative_path(deck).is_some()) {
+                let deck = wire_deck(deck).to_owned();
+                return vec![(tr!("workbench-card", title = format!("{id} · {}", self.deck_title(&deck))),
+                    PaletteItem::Card(deck, id.to_owned()))];
+            }
+        }
         for c in self.cards.iter().filter(|c| !c.external) {
             if hit(&c.id) || hit(&c.title) {
                 let title = if c.title.is_empty() { c.id.clone() } else { format!("{} ({})", c.title, c.id) };
-                out.push((tr!("workbench-card", title = title.to_string()), PaletteItem::Card(c.id.clone())));
+                out.push((format!("{} · {}", tr!("workbench-card", title = title), self.deck_title(&self.deck)),
+                    PaletteItem::Card(self.deck.clone(), c.id.clone())));
+            }
+        }
+        for record in &self.palette_cards.1 {
+            if let (Some(deck), fuzukue_proto::LibraryLocation::Card { card }) = (&record.deck, &record.location) {
+                let deck = wire_deck(deck);
+                if (hit(&record.title) || hit(card))
+                    && !out.iter().any(|(_, item)| matches!(item, PaletteItem::Card(d, id) if d == deck && id == card))
+                {
+                    let name = format!("{} · {}", record.title, self.deck_title(deck));
+                    out.push((tr!("workbench-card", title = name), PaletteItem::Card(deck.into(), card.clone())));
+                }
             }
         }
         for p in &self.pdfs {
@@ -1312,12 +1358,23 @@ impl Workbench {
             }
             InputEvent::Change => {
                 this.palette_search = None;
+                this.palette_cards.0 = this.palette_cards.0.wrapping_add(1);
+                this.palette_cards.1.clear();
                 let query = input.read(cx).value().trim().to_lowercase();
                 if this.protocol >= 13 && !query.is_empty() && query.chars().count() <= 250 {
                     let out = this.out.clone();
+                    let request = this.palette_cards.0 | (1 << 63);
+                    let library = this.protocol >= fuzukue_proto::LIBRARY_PROTOCOL
+                        && this.library.move_target.is_none();
                     this.palette_search = Some(cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(120)).await;
-                        let _ = out.send(ClientMsg::SearchDecks { query });
+                        let _ = out.send(ClientMsg::SearchDecks { query: query.clone() });
+                        if library {
+                            let _ = out.send(ClientMsg::SearchLibrary {
+                                request, query, kinds: vec![fuzukue_proto::LibraryKind::Card],
+                                deck: None, sort: Default::default(), offset: 0, limit: 12,
+                            });
+                        }
                     }));
                 }
                 cx.notify();
@@ -1339,6 +1396,8 @@ impl Workbench {
             }
         }
         self.palette_search = None;
+        self.palette_cards.0 = self.palette_cards.0.wrapping_add(1);
+        self.palette_cards.1.clear();
         self.library.move_target = None;
     }
 
@@ -1361,8 +1420,8 @@ impl Workbench {
         self.agent_management.tab = Default::default();
         self.sidebar.server_settings = false;
         match item {
-            PaletteItem::Source(path) => self.open_source_file(path, None, window, cx),
-            PaletteItem::Card(id) => self.jump_to_card(id, cx),
+            PaletteItem::Source(path) => self.open_material_file(path, None, window, cx),
+            PaletteItem::Card(deck, id) => self.open_card_material(deck, id, false, None, cx),
             PaletteItem::Pdf(p) => self.open_artifact_pdf(p, Some(window), cx),
             PaletteItem::Tab(id) => self.select_tab(id, cx),
             PaletteItem::Deck(d) => self.open_paper_deck(d, cx),
@@ -1500,9 +1559,10 @@ impl Workbench {
     fn switch_session(&mut self, session: String, cx: &mut Context<Self>) {
         self.chat(&session, cx);
         if self.active != session {
+            self.capture_material_positions(cx);
             self.usage_popover_open = false;
             self.approvals.clear_controls();
-            self.pending_paper_open = None;
+            self.material_navigation_changed();
             self.github.unread.remove(&self.active);
             if let Some(chat) = self.chats.get_mut(&self.active) {
                 chat.clear_transcript_hover();
@@ -1728,7 +1788,13 @@ impl Workbench {
                         ServerEvent::MemoResult { request, error } => self.on_memo_result(request, error, window, cx),
                         ServerEvent::LedgerResult { request, view } => self.on_ledger_result(request, view, cx),
                         ServerEvent::LedgerChanged => self.ledger_changed(cx),
-                        ServerEvent::LibraryResults { request, hits, more, decks } => self.on_library_results(request, hits, more, decks),
+                        ServerEvent::LibraryResults { request, hits, more, decks } => {
+                            if request >> 63 == 0 {
+                                self.on_library_results(request, hits, more, decks);
+                            } else if self.palette.is_some() && request == (self.palette_cards.0 | (1 << 63)) {
+                                self.palette_cards.1 = hits;
+                            }
+                        }
                         ServerEvent::SymbolResults { request, results } => self.on_symbol_results(request, results, window, cx),
                         ServerEvent::Located { pdf, file, line, card } if !self.receiving_backlog => {
                             self.on_pdf_source_location(pdf, file, line, card, window, cx);
@@ -1752,9 +1818,7 @@ impl Workbench {
                         ServerEvent::OpenFile { session, path, lines }
                             if !self.receiving_backlog && session == self.active =>
                         {
-                            if std::path::Path::new(&path)
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                            if materials::is_pdf(&path)
                             {
                                 self.open_pdf(path, Some(window), cx);
                             } else {
@@ -1785,6 +1849,7 @@ impl Workbench {
         self.dismiss_screenshot_preview(window, cx);
         self.screenshots = Default::default();
         self.files.reset();
+        self.clear_materials(cx);
         self.source.clear(window);
         self.tests = Default::default();
         self.symbols.clear();
@@ -2228,7 +2293,9 @@ impl Workbench {
                 self.pdf_audit = pdf_audit;
                 if ok {
                     self.notice = Some(tr!("workbench-built", pdf = pdf.to_string()).into());
-                    if self.right != RightPane::Read && self.pdf.as_ref().is_none_or(|(p, _)| *p != pdf) {
+                    if self.pdf_path.as_deref() == Some(&pdf) && self.pdf.is_some() {
+                        self.reload_pdf(pdf, cx);
+                    } else if self.right == RightPane::None && !self.has_material_tabs() {
                         self.open_artifact_pdf(pdf, None, cx);
                     }
                 } else if self.protocol < 3 {
@@ -2367,6 +2434,7 @@ impl Workbench {
             }
             ServerEvent::FileChanged { path } => {
                 if self.pdf_path.as_ref() == Some(&path) {
+                    self.invalidate_material_pdf_map(&path);
                     if self.protocol >= 10 && self.paper_pdf_visible() {
                         self.request_current_pdf_map(&path, cx);
                     } else if self.pdf.is_some() {
@@ -2433,6 +2501,7 @@ impl Workbench {
             }
             ServerEvent::ResponseTooLarge { message } => self.notice = Some(message.into()),
             ServerEvent::Error { message } => {
+                self.legacy_pdf_lookup_error(&message);
                 self.agent_models.save_failed();
                 let session = self.active.clone();
                 self.chat(&session, cx).push_error(message, cx);
@@ -2449,6 +2518,10 @@ impl Render for Workbench {
         self.sync_chat_activity_clock(cx);
         self.sync_blocker_expiry(cx);
         self.sync_usage_clock(cx);
+        for pdf in self.retired_pdfs.drain(..) {
+            pdf.update(cx, |pdf, cx| pdf.release(window, cx));
+        }
+        self.sync_materials(window, cx);
         self.ensure_paper_pdf(window, cx);
         if self.right == RightPane::Card {
             if let Some(card) = self.selected.clone() {
@@ -2469,7 +2542,8 @@ impl Render for Workbench {
             .children((!self.settings_open).then(|| self.render_model_setup(false, cx)).flatten())
             .children((!self.settings_open).then(|| self.render_update_notice(cx)).flatten());
         let symbols = self.render_symbol_panel(cx).filter(|_| !self.settings_open);
-        let chat_visible = symbols.is_none();
+        let chat_visible = symbols.is_none() && !self.tex_screen()
+            && !self.single_material_pane(window);
         let chat_col = if let Some(panel) = symbols {
             let panel = if self.pane_close_id() == Some("symbol-close") {
                 self.render_pane_notice(panel.into_any_element(), cx)
@@ -2540,13 +2614,8 @@ impl Render for Workbench {
             .capture_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, _| {
                 this.approval_shortcut_released(&event.keystroke);
             }))
-            // Ctrl+K（Mac は ⌘K）で探す、Esc で閉じる
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
-                let k = ev.keystroke.key.as_str();
-                if k == "escape" && !window.has_active_dialog(cx) && this.close_on_escape(window, cx) {
-                    cx.stop_propagation();
-                } else if !this.workspace_browser_open() && k == "k" && ev.keystroke.modifiers.secondary(cx) {
-                    this.open_palette(window, cx);
+                if ev.keystroke.key == "escape" && !window.has_active_dialog(cx) && this.close_on_escape(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -2554,7 +2623,7 @@ impl Render for Workbench {
                 v_flex().size_full()
                     .child(self.render_menu_bar(window, cx))
                     .children(self.render_workspace_request_notice(chat_visible, cx))
-                    .child(div().flex_1().min_h_0().w_full().child(root)),
+                    .child(div().id("workbench-content").flex_1().min_h_0().w_full().child(root)),
             )
             .children(self.render_pdf_popup(window, cx))
             .children(self.render_history(cx))
@@ -2672,6 +2741,8 @@ impl Workbench {
     }
 
     fn close_right_pane(&mut self, cx: &mut Context<Self>) {
+        self.capture_material_positions(cx);
+        self.material_navigation_changed();
         self.pending_paper_open = None;
         self.deck_overview.clear_deck_request();
         if self.right == RightPane::BranchReview {
@@ -2742,18 +2813,12 @@ impl Workbench {
     }
 
     fn open_artifact_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let deck = path.rsplit_once("/build/").map(|(deck, _)| deck)
-            .or_else(|| path.starts_with("build/").then_some(""));
-        if let Some(deck) = deck.filter(|deck| self.paper_deck(deck)).map(str::to_owned) {
-            self.open_paper_pdf_artifact(deck, path, cx);
-        } else {
-            self.open_pdf(path, window, cx);
-        }
+        self.open_pdf(path, window, cx);
     }
 
-    /// PDF を開く。別の PDF を開いていたら、そのビューを片づけてから作り直す。
     fn open_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.right = RightPane::Pdf;
+        let Some(path) = materials::relative_path(&path) else { return };
+        self.remember_pdf_material(&path, cx);
         self.load_pdf(path, window, cx);
     }
 
@@ -2766,15 +2831,19 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if let (Some((_, old)), Some(window)) = (self.pdf.take(), window) {
-            old.update(cx, |v, cx| v.release(window, cx));
+        let old = self.pdf.take();
+        if let Some((_, old)) = old {
+            if let Some(window) = window {
+                old.update(cx, |v, cx| v.release(window, cx));
+            } else {
+                self.retired_pdfs.push(old);
+            }
         }
-        self.pdf = None;
         self.pdf_digest = None;
         self.pdf_path = Some(path.clone());
         self.pdf_request += 1;
         let request = self.pdf_request;
-        let fit_width = self.paper_pdf_visible();
+        let fit_width = self.paper_pdf_visible() || self.material_pdf_loaded(&path);
         self.pdf_status = Some(tr!("workbench-fetching", path = path.to_string()).into());
         cx.notify();
         let epoch = self.connection_epoch;
@@ -2794,7 +2863,7 @@ impl Workbench {
                         if fit_width {
                             view.update(cx, |v, cx| {
                                 v.fit_width(cx);
-                                v.set_outline_enabled(false, cx);
+                                v.set_outline_enabled(!this.paper_pdf_visible(), cx);
                             });
                         }
                         let pdf_path = path.clone();
@@ -2804,8 +2873,10 @@ impl Workbench {
                             }
                         })
                         .detach();
-                        if let Some(page) = this.pdf_goto.take() {
+                        if let Some((_, page)) = this.pdf_goto.take().filter(|(target, _)| target == &path) {
                             view.update(cx, |v, cx| v.reveal_highlight(page, cx));
+                        } else if let Some(position) = this.material_pdf_position(&path) {
+                            view.update(cx, |v, cx| v.restore_reading_position(position, cx));
                         }
                         this.pdf = Some((path, view));
                         this.pdf_status = None;
@@ -2842,21 +2913,24 @@ impl Workbench {
     }
 
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let empty = self.tex_screen() && self.tex_pdf_path().is_none();
         let theme = cx.theme().clone();
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted);
         match (&self.pdf, &self.pdf_status) {
-            (Some((_, view)), _) => pane
+            (Some((_, view)), _) if !empty => pane
                 .child(self.pane_heading(
-                    div().text_xs().text_color(theme.muted_foreground)
-                        .child(tr!("workbench-ctrl-click-click-on-mac-or-double-click-to")), cx,
+                    h_flex().min_w_0().gap_2().flex_wrap()
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("material-pdf-hint")))
+                        .child(self.render_material_pdf_actions(cx)), cx,
                 ).px(PANE_INSET).py_1())
                 .children(self.notice.clone().map(|n| {
                     div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(n)
                 }))
                 .child(div().flex_1().min_h_0().child(view.clone())),
-            (None, status) => pane.child(self.pane_heading(
-                div().text_sm().text_color(theme.muted_foreground).child(status.clone()
-                    .unwrap_or_else(|| tr!("workbench-choose-a-pdf-under-output-to-show-it-here").into())), cx,
+            (_, status) => pane.child(self.pane_heading(
+                div().text_sm().text_color(theme.muted_foreground).child(status.clone().filter(|_| !empty)
+                    .unwrap_or_else(|| if empty { tr!("material-no-pdf").into() }
+                        else { tr!("workbench-choose-a-pdf-under-output-to-show-it-here").into() })), cx,
             ).px(PANE_INSET).py_1()),
         }
     }
@@ -3241,17 +3315,12 @@ impl Workbench {
     /// 出典の PDF を開いて、そのページへ移動する（ページが光る）。
     fn open_source(&mut self, pdf: String, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         let index = page.saturating_sub(1);
-        if let Some((cur, view)) = &self.pdf {
-            if *cur == pdf {
-                view.update(cx, |v, cx| v.reveal_highlight(index, cx));
-                self.right = RightPane::Pdf;
-                self.ensure_standalone_pdf_map(&pdf, cx);
-                cx.notify();
-                return;
-            }
+        self.open_pdf(pdf.clone(), Some(window), cx);
+        if let Some((_, view)) = self.pdf.as_ref().filter(|(path, _)| path == &pdf) {
+            view.update(cx, |v, cx| v.reveal_highlight(index, cx));
+        } else {
+            self.pdf_goto = Some((pdf, index));
         }
-        self.pdf_goto = Some(index);
-        self.open_pdf(pdf, Some(window), cx);
     }
 
     fn render_card_detail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

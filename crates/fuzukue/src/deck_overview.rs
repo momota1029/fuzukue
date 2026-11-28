@@ -259,7 +259,13 @@ impl Workbench {
                     .children(self.card_findings_badge(card, cx))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            if this.paper_deck(&this.deck) {
+                                this.open_card_material(this.deck.clone(), id.clone(), false, None, cx);
+                            } else {
+                                this.select(id.clone(), cx);
+                            }
+                        }),
                     )
                     .into_any_element(),
             );

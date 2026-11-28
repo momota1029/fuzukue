@@ -179,6 +179,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let available = f32::from(window.viewport_size().width);
+        if crate::materials::sidebar_hidden(window) {
+            if self.pane_resize.drag.get().is_some_and(|drag| drag.kind == SplitKind::Sidebar) {
+                self.pane_resize.drag.set(None);
+            }
+            return self.render_workbench_columns(chat, available, window, cx);
+        }
         let layout = PaneLayout {
             kind: SplitKind::Sidebar,
             available,
@@ -230,6 +236,38 @@ impl Workbench {
             .bg(theme.background)
             .text_color(theme.foreground);
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
+        if self.tex_screen() {
+            let source = if self.has_tex_material() {
+                self.render_source_pane(cx).into_any_element()
+            } else {
+                div().pt_4().px_4().text_sm().text_color(theme.muted_foreground)
+                    .child(tr!("material-open-tex")).into_any_element()
+            };
+            let pdf = self.render_pdf_pane(cx);
+            if crate::materials::split_hidden(window) {
+                self.cancel_hidden_pane_drag(None);
+                return row.child(div().size_full().min_w_0().when(self.materials.narrow_tex,
+                    |pane| pane.child(pdf)).when(!self.materials.narrow_tex, |pane| pane.child(source)));
+            }
+            return self.split_columns(row, source, pdf, PaneLayout {
+                kind: SplitKind::RightPane, available, default_width: pane_width(0.50),
+            }, cx);
+        }
+        if crate::materials::split_hidden(window) && !self.settings_open
+            && matches!(self.right, RightPane::Read | RightPane::Pdf | RightPane::Card)
+        {
+            self.cancel_hidden_pane_drag(None);
+            if !self.single_material_pane(window) {
+                return row.child(chat);
+            }
+            let pane = match self.right {
+                RightPane::Read => self.render_read_pane(window, cx).into_any_element(),
+                RightPane::Card => self.render_card_detail(window, cx).into_any_element(),
+                _ => self.render_pdf_pane(cx).into_any_element(),
+            };
+            return row.child(div().size_full().child(pane).text_selection_region(self.reader_selection_scope));
+        }
+        let chat = chat.id("paper-chat-column");
         let (pane, default_width) = if self.settings_open {
             (
                 self.render_settings_pane(cx).into_any_element(),
@@ -237,26 +275,11 @@ impl Workbench {
             )
         } else {
             match self.right {
-                RightPane::Read => {
-                    let pane = self.render_read_pane(window, cx).into_any_element();
-                    let center = div()
-                        .id("paper-centre-column")
-                        .size_full()
-                        .min_w_0()
-                        .child(self.render_right_pane_notice(pane, cx));
-                    let width = self.appearance.paper_chat_width().min(pane_width(0.48));
-                    return self.split_columns(
-                        row,
-                        center,
-                        chat.id("paper-chat-column").w_full(),
-                        PaneLayout {
-                            kind: SplitKind::SideChat,
-                            available,
-                            default_width: width,
-                        },
-                        cx,
-                    );
-                }
+                RightPane::Read => (
+                    div().id("paper-centre-column").size_full().min_w_0()
+                        .child(self.render_read_pane(window, cx)).into_any_element(),
+                    pane_width(0.50),
+                ),
                 RightPane::Source if self.source.centered => {
                     let pane = self.render_source_pane(cx).into_any_element();
                     let center = self.render_right_pane_notice(pane, cx);
@@ -316,7 +339,7 @@ impl Workbench {
                 RightPane::DeckCards => (self.render_deck_cards(cx).into_any_element(), 380.),
                 RightPane::Findings => (self.render_findings(cx).into_any_element(), 520.),
                 RightPane::Inbox => (self.render_inbox(cx).into_any_element(), 360.),
-                RightPane::Card => (self.render_card_detail(window, cx).into_any_element(), 520.),
+                RightPane::Card => (self.render_card_detail(window, cx).into_any_element(), pane_width(0.50).min(520.)),
                 RightPane::Pdf => (
                     self.render_pdf_pane(cx).into_any_element(),
                     pane_width(0.45),

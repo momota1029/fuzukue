@@ -1076,10 +1076,6 @@ impl Appearance {
         }
     }
 
-    pub(super) fn paper_chat_width(&self) -> f32 {
-        self.settings.paper_chat_width
-    }
-
     pub(super) fn send_comments_here(&self) -> bool {
         !self.settings.comments_to_side_thread
     }

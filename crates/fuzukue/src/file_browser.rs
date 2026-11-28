@@ -40,6 +40,7 @@ pub(super) struct Files {
     hidden: bool,
     recent: VecDeque<String>,
     browser: Option<Browser>,
+    artifact: Option<(u64, u64, String)>,
     pub(super) paper_file: Option<(String, String)>,
     downloads: Vec<DownloadedFile>,
 }
@@ -652,6 +653,20 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn resolve_material_artifact(&mut self, path: &str) -> bool {
+        if !self.file_browser_supported() || crate::materials::relative_path(path).is_none() {
+            return false;
+        }
+        let request = self.files.request();
+        if self.out.send(ClientMsg::ResolveFile {
+            request, path: path.into(), lookup_deck: true,
+        }).is_err() {
+            return false;
+        }
+        self.files.artifact = Some((request, self.material_generation(), path.into()));
+        true
+    }
+
     pub(super) fn on_file_resolved(
         &mut self,
         request: u64,
@@ -659,6 +674,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.files.artifact.as_ref().is_some_and(|(pending, _, _)| *pending == request) {
+            let (_, generation, path) = self.files.artifact.take().unwrap();
+            if generation == self.material_generation() {
+                match result {
+                    Ok(resolved) => {
+                        if let Some(deck) = resolved.deck.filter(|deck| deck.card.is_some()) {
+                            self.open_paper_from_chat(deck.path, deck.card, cx);
+                        } else {
+                            self.open_non_card_artifact(path, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        self.notice = Some(tr!("workbench-cannot-open", path = path, e = error).into());
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
         let Some(browser) = self
             .files
             .browser
@@ -699,7 +733,7 @@ impl Workbench {
                     (InApp::Pdf, _) => self.open_pdf(path, Some(window), cx),
                     (InApp::DeckOrSource, Some(deck)) => {
                         let key = deck.path;
-                        self.open_paper_target(key.clone(), deck.card, false, cx);
+                        self.open_paper_from_chat(key.clone(), deck.card, cx);
                         self.files.paper_file = Some((key, path));
                     }
                     _ => {

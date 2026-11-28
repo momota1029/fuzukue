@@ -216,7 +216,7 @@ impl MenuBar {
 }
 
 impl Workbench {
-    pub(super) fn render_menu_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_menu_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let expanded = self.app_menu.is_expanded();
         let state = self.app_menu.state;
@@ -317,6 +317,7 @@ impl Workbench {
                                 }))
                             }),
                     )
+                    .child(self.render_material_modes(window, cx))
                     .when(
                         self.self_update
                             .status

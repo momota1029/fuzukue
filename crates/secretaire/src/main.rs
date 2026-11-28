@@ -2690,6 +2690,22 @@ async fn serve_workspace(
                         Err(e) => { let _ = reply.send(ServerEvent::Error { message: format!("{e:#}") }); }
                     }
                 }
+                Ok(ClientMsg::LocatePdf { pdf, page, x, y }) => {
+                    let app = app.clone();
+                    let reply = reply.clone();
+                    tokio::spawn(async move {
+                        let located = if safe_join(&app.project_dir, &pdf).is_ok() {
+                            synctex::locate(&app.project_dir, &pdf, page, x, y).await.ok()
+                        } else {
+                            None
+                        };
+                        let (file, line, card) = located.map_or_else(
+                            || (String::new(), 0, None),
+                            |located| (located.file, located.line, located.card),
+                        );
+                        let _ = reply.send(ServerEvent::Located { pdf, file, line, card });
+                    });
+                }
                 Ok(ClientMsg::GetPaperPdfMap { deck, pdf }) if protocol >= 10 => {
                     let app = app.clone();
                     let reply = reply.clone();

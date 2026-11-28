@@ -35,6 +35,15 @@ fn paper_project(deck: &Path) -> &Path {
     }
 }
 
+fn pdf_build_deck(path: &str) -> Option<&str> {
+    let (parent, _) = path.rsplit_once('/')?;
+    if parent == "build" {
+        Some("")
+    } else {
+        parent.strip_suffix("/build")
+    }
+}
+
 fn manuscript_pdf(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         && !path.parent().into_iter().flat_map(Path::iter).any(|part| {
@@ -173,12 +182,21 @@ impl PaperPdfChoices {
 pub(super) struct PaperPdf {
     pub(super) modified: BTreeMap<String, u64>,
     decks: HashMap<String, bool>,
-    maps: HashMap<String, (String, Vec<PdfCardRegion>)>,
+    maps: HashMap<String, (String, String, Vec<PdfCardRegion>)>,
     selected_paths: HashMap<String, String>,
     requested: HashSet<String>,
-    source_lookup: Option<(String, String)>,
+    source_lookup: Option<SourceLookup>,
+    point: Option<(usize, f32, f32)>,
+    quote: Option<(usize, String)>,
     pub(super) popup: Option<PdfPopup>,
     pub(super) selection_comment: Option<(CommentTarget, Point<Pixels>)>,
+}
+
+struct SourceLookup {
+    pdf: String,
+    page: usize,
+    digest: Option<String>,
+    generation: u64,
 }
 
 pub(super) struct PdfPopup {
@@ -222,9 +240,8 @@ impl Workbench {
         path: String,
         cx: &mut Context<Self>,
     ) {
-        self.paper_pdf.selected_paths.insert(deck.clone(), path);
-        self.paper_pdf.decks.insert(deck.clone(), true);
-        self.open_paper_deck(deck, cx);
+        self.paper_pdf.selected_paths.insert(deck, path.clone());
+        self.open_pdf(path, None, cx);
     }
 
     pub(super) fn invalidate_paper_pdf_maps(&mut self) {
@@ -255,27 +272,26 @@ impl Workbench {
     }
 
     pub(super) fn ensure_standalone_pdf_map(&mut self, path: &str, cx: &mut Context<Self>) {
-        let build = if self.deck.is_empty() {
-            "build".into()
-        } else {
-            format!("{}/build", self.deck)
-        };
-        if self.protocol >= 10
-            && self.right == RightPane::Pdf
-            && path.rsplit_once('/').is_some_and(|(parent, _)| parent == build)
-            && self.pdf_digest.is_some()
-            && self.pdf_regions().is_none()
+        if self.protocol >= 10 && self.material_pdf_visible()
+            && self.pdf_digest.is_some() && self.pdf_regions().is_none()
         {
-            self.request_pdf_map(path, cx);
+            if let Some(deck) = pdf_build_deck(path) {
+                self.request_pdf_map_for(deck, path, cx);
+            }
         }
     }
 
     fn request_pdf_map(&mut self, path: &str, cx: &mut Context<Self>) {
+        let deck = self.deck.clone();
+        self.request_pdf_map_for(&deck, path, cx);
+    }
+
+    fn request_pdf_map_for(&mut self, deck: &str, path: &str, cx: &mut Context<Self>) {
         if self.paper_pdf.requested.insert(path.to_owned())
             && self
                 .out
                 .send(ClientMsg::GetPaperPdfMap {
-                    deck: self.deck.clone(),
+                    deck: deck.into(),
                     pdf: path.into(),
                 })
                 .is_err()
@@ -330,6 +346,7 @@ impl Workbench {
         let Some(path) = self.paper_pdf_path() else {
             return;
         };
+        self.remember_paper_pdf_material(&path, cx);
         if self.pdf_path.as_ref() != Some(&path) {
             self.load_pdf(path.clone(), Some(window), cx);
         }
@@ -352,23 +369,23 @@ impl Workbench {
     ) {
         let requested = self.paper_pdf.requested.remove(&pdf);
         if rebuilt {
-            self.built_pdfs.insert(deck, pdf.clone());
+            self.built_pdfs.insert(deck.clone(), pdf.clone());
         } else if !requested {
             return;
         }
-        if self.pdf_path.as_ref() == Some(&pdf) && self.pdf_digest.as_ref() != Some(&digest) {
+        if rebuilt && self.pdf_path.as_ref() == Some(&pdf) && self.pdf_digest.as_ref() != Some(&digest) {
             if self.pdf.is_some() {
                 self.reload_pdf(pdf.clone(), cx);
             } else if rebuilt {
                 self.pdf_path = None;
             }
         }
-        self.paper_pdf.maps.insert(pdf, (digest, regions));
+        self.paper_pdf.maps.insert(pdf, (deck, digest, regions));
         self.highlight_pdf_popup(cx);
     }
 
     pub(super) fn pdf_regions(&self) -> Option<&[PdfCardRegion]> {
-        let (digest, regions) = self.paper_pdf.maps.get(self.pdf_path.as_ref()?)?;
+        let (_, digest, regions) = self.paper_pdf.maps.get(self.pdf_path.as_ref()?)?;
         (self.pdf_digest.as_ref()? == digest).then_some(regions.as_slice())
     }
 
@@ -386,8 +403,18 @@ impl Workbench {
                     .loaded_bytes()
                     .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
                 self.paper_pdf.selection_comment = None;
+                self.paper_pdf.point = None;
+                self.paper_pdf.quote = None;
                 self.highlight_pdf_popup(cx);
                 self.ensure_standalone_pdf_map(path, cx);
+            }
+            PdfEvent::ReadingPositionChanged => self.capture_material_positions(cx),
+            PdfEvent::PageClicked { page, x, y, secondary: false, click_count: 1, .. }
+                if self.material_pdf_visible() =>
+            {
+                self.material_navigation_changed();
+                self.paper_pdf.point = Some((*page, *x, *y));
+                cx.notify();
             }
             PdfEvent::PageClicked {
                 page,
@@ -406,9 +433,19 @@ impl Workbench {
             }
             PdfEvent::ViewportClicked if self.paper_pdf_visible() => self.dismiss_pdf_popup(cx),
             PdfEvent::SelectionCleared => {
-                if self.paper_pdf.selection_comment.take().is_some() {
+                let comment = self.paper_pdf.selection_comment.take();
+                let quote = self.paper_pdf.quote.take();
+                if comment.is_some() || quote.is_some() {
                     cx.notify();
                 }
+            }
+            PdfEvent::PageTextSelected { page, x, y, text, .. }
+                if self.material_pdf_visible() && self.pdf_path.as_deref() == Some(path) =>
+            {
+                self.material_navigation_changed();
+                self.paper_pdf.point = Some((*page, *x, *y));
+                self.paper_pdf.quote = Some((*page, text.clone()));
+                cx.notify();
             }
             PdfEvent::PageTextSelected {
                 page,
@@ -440,25 +477,85 @@ impl Workbench {
                 click_count: 1,
                 ..
             } if self.pdf_lookup_visible(path) => {
-                self.paper_pdf.source_lookup = None;
-                if let Some((card, proof)) = self.pdf_card_at(*page, *x, *y) {
-                    self.jump_to_pdf_card(card, proof, cx);
-                } else if self.out.send(ClientMsg::LocatePdf {
-                    pdf: path.into(),
-                    page: *page,
-                    x: *x,
-                    y: *y,
-                }).is_ok() {
-                    self.paper_pdf.source_lookup = Some((path.into(), self.deck.clone()));
-                }
+                self.material_navigation_changed();
+                self.locate_pdf_point(path, *page, *x, *y, cx);
             }
             _ => {}
         }
     }
 
+    pub(super) fn invalidate_material_pdf_map(&mut self, path: &str) {
+        self.paper_pdf.maps.remove(path);
+        self.paper_pdf.requested.remove(path);
+        self.material_navigation_changed();
+    }
+
+    pub(super) fn legacy_pdf_lookup_error(&mut self, message: &str) {
+        if message.starts_with("synctex") || message.starts_with("pdfinfo") {
+            self.paper_pdf.source_lookup = None;
+        }
+    }
+
+    fn locate_pdf_point(&mut self, path: &str, page: usize, x: f32, y: f32, cx: &mut Context<Self>) {
+        if !self.tex_screen() {
+            if let Some((deck, card, proof)) = self.mapped_material_card(page, x, y) {
+                if deck == self.deck && self.paper_pdf_visible() {
+                    self.jump_to_pdf_card(card, proof, cx);
+                } else {
+                    let standalone = self.right == RightPane::Pdf;
+                    self.open_card_material(deck, card, proof, Some((path.into(), page)), cx);
+                    self.from_pdf = standalone;
+                }
+                return;
+            }
+        }
+        // The legacy response identifies only the PDF. Retain the pending
+        // request until its reply arrives, even when leaving the originating tab.
+        if self.paper_pdf.source_lookup.is_none()
+            && self.out.send(ClientMsg::LocatePdf { pdf: path.into(), page, x, y }).is_ok()
+        {
+            self.paper_pdf.source_lookup = Some(SourceLookup {
+                pdf: path.into(), page, digest: self.pdf_digest.clone(), generation: self.material_generation(),
+            });
+        }
+    }
+
+    fn mapped_material_card(&self, page: usize, x: f32, y: f32) -> Option<(String, String, bool)> {
+        let path = self.pdf_path.as_ref()?;
+        let (deck, digest, regions) = self.paper_pdf.maps.get(path)?;
+        if self.pdf_digest.as_ref() != Some(digest) {
+            return None;
+        }
+        let region = regions.iter().filter(|region| {
+            let [left, top, w, h] = region.rect;
+            region.page == page && (left..=left + w).contains(&x) && (top..=top + h).contains(&y)
+        }).min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))?;
+        Some((deck.clone(), region.card.clone(), region.proof))
+    }
+
+    pub(super) fn render_material_pdf_actions(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex().flex_wrap().gap_1()
+            .child(Button::new("material-pdf-locate").ghost().xsmall().label(tr!("material-locate"))
+                .disabled(self.paper_pdf.point.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let (Some(path), Some((page, x, y))) = (this.pdf_path.clone(), this.paper_pdf.point) {
+                        this.locate_pdf_point(&path, page, x, y, cx);
+                    }
+                })))
+            .when(self.paper_pdf.point.is_some(), |row| row.child(
+                Button::new("material-pdf-draft").ghost().xsmall().label(tr!("material-draft"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let (Some(path), Some((page, _, _))) = (this.pdf_path.clone(), this.paper_pdf.point) {
+                            let quote = this.paper_pdf.quote.as_ref().and_then(|(from, quote)| (*from == page).then(|| quote.clone()));
+                            let location = crate::materials::pdf_quote_location(&path, page);
+                            this.draft_material_quote(&location, quote.as_deref().unwrap_or(""), window, cx);
+                        }
+                    }))))
+    }
+
     fn pdf_lookup_visible(&self, path: &str) -> bool {
         self.pdf_path.as_deref() == Some(path)
-            && (self.paper_pdf_visible() || self.right == RightPane::Pdf)
+            && (self.paper_pdf_visible() || self.material_pdf_visible())
     }
 
     pub(super) fn on_pdf_source_location(
@@ -470,26 +567,40 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .paper_pdf
-            .source_lookup
-            .as_ref()
-            .is_some_and(|(path, deck)| *path == pdf && *deck == self.deck)
-        {
-            return;
-        }
+        let Some(lookup) = self.paper_pdf.source_lookup.as_ref().filter(|lookup| lookup.pdf == pdf) else { return };
+        let current = lookup.generation == self.material_generation()
+            && lookup.digest == self.pdf_digest && self.pdf_lookup_visible(&pdf);
+        let page = lookup.page;
         self.paper_pdf.source_lookup = None;
-        if !self.pdf_lookup_visible(&pdf) {
+        if !current {
             return;
         }
-        if let Some(id) = card
-            .as_ref()
-            .filter(|id| self.cards.iter().any(|entry| &entry.id == *id))
-        {
-            self.jump_to_pdf_card(id.clone(), true, cx);
-        } else if std::path::Path::new(&file).is_relative() && !file.is_empty() {
-            let lines = usize::try_from(line).ok().map(|line| line..=line);
-            self.open_source_file(file, lines, window, cx);
+        let deck = pdf_build_deck(&pdf).filter(|deck| {
+            self.paper_deck(deck) || *deck == self.deck
+                || self.paper_pdf.maps.get(&pdf).is_some_and(|(mapped, _, _)| mapped == deck)
+        });
+        let tex = crate::materials::relative_path(&file).filter(|file| crate::materials::is_tex(file));
+        let generated = tex.as_deref().is_some_and(|file| {
+            pdf_build_deck(&pdf).is_some_and(|deck| {
+                let prefix = if deck.is_empty() { "build/".into() } else { format!("{deck}/build/") };
+                file.starts_with(&prefix)
+            })
+        });
+        if self.tex_screen() && tex.is_some() && !generated {
+            let line = line as usize;
+            self.open_source_file(tex.unwrap(), Some(line..=line), window, cx);
+        } else if let (Some(deck), Some(card)) = (deck, card.as_ref()) {
+            if self.paper_pdf_visible() && deck == self.deck {
+                self.jump_to_pdf_card(card.clone(), file.ends_with("proof.tex"), cx);
+            } else {
+                self.open_card_material(deck.into(), card.clone(), file.ends_with("proof.tex"), Some((pdf, page)), cx);
+            }
+        } else if let Some(file) = tex.filter(|_| !generated) {
+            let line = line as usize;
+            self.open_source_file(file, Some(line..=line), window, cx);
+        } else if file.is_empty() {
+            self.notice = Some(tr!("material-no-source").into());
+            cx.notify();
         } else {
             let line = line.to_string();
             self.notice = Some(
@@ -503,7 +614,6 @@ impl Workbench {
     }
 
     fn jump_to_pdf_card(&mut self, card: String, proof: bool, cx: &mut Context<Self>) {
-        let from_standalone = self.right == RightPane::Pdf;
         if let Some(popup) = self.paper_pdf.popup.take() {
             // Keep the popup editor in the paper card view, including proof drafts.
             if self.card_editor(&popup.card, true).is_some() {
@@ -520,7 +630,7 @@ impl Workbench {
         if self.right == RightPane::Read {
             self.highlight_paper_card(card, cx);
         }
-        self.from_pdf = from_standalone;
+        self.from_pdf = false;
         self.notice = None;
     }
 
@@ -556,6 +666,8 @@ impl Workbench {
     }
 
     pub(super) fn dismiss_pdf_popup(&mut self, cx: &mut Context<Self>) {
+        self.paper_pdf.point = None;
+        self.paper_pdf.quote = None;
         if self.paper_pdf.selection_comment.take().is_some() {
             cx.notify();
         }

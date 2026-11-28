@@ -19,7 +19,6 @@ workbench-connected = Connected
 workbench-connecting = Connecting…
 workbench-connections = Connections
 workbench-contains-sorry = Contains sorry
-workbench-ctrl-click-click-on-mac-or-double-click-to = Ctrl-click (⌘-click on Mac) or double-click to open the source card
 workbench-deck = Deck
 workbench-deck-overview = Deck overview
 workbench-back-to-overview = Back to overview

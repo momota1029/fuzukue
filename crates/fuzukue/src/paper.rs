@@ -506,7 +506,7 @@ impl Workbench {
         }
     }
 
-    fn proof_is_open(&self, card: &str) -> bool {
+    pub(super) fn proof_is_open(&self, card: &str) -> bool {
         self.open_proofs
             .get(&self.deck)
             .is_some_and(|open| open.contains(card))
@@ -723,21 +723,36 @@ impl Workbench {
     ) -> impl IntoElement {
         let link = entity.clone();
         let dismiss = entity.clone();
-        pill(id, tr!("paper-comment"), true, cx)
-            .absolute()
-            .left(offset.x)
-            .top(offset.y)
-            .shadow_md()
+        let draft = entity.read(cx).material_card_active(&target.card) && target.quote.is_some();
+        let comment = draft.then(|| {
+            let entity = entity.clone();
+            let target = target.clone();
+            pill(format!("{id}-comment"), tr!("paper-comment"), false, cx)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    entity.update(cx, |this, cx| this.start_comment(target.clone(), window, cx));
+                    cx.stop_propagation();
+                })
+        });
+        h_flex().id(format!("{id}-actions")).gap_1()
+            .absolute().left(offset.x).top(offset.y).shadow_md()
             .on_mouse_down_out(move |_, _, cx| {
                 dismiss.update(cx, |this, cx| {
                     this.comment_popup = None;
                     cx.notify();
                 });
             })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                link.update(cx, |this, cx| this.start_comment(target.clone(), window, cx));
-                cx.stop_propagation();
-            })
+            .child(pill(id, if draft { tr!("material-draft") } else { tr!("paper-comment") }, true, cx)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    link.update(cx, |this, cx| {
+                        if draft {
+                            this.draft_card_material(&target, window, cx);
+                        } else {
+                            this.start_comment(target.clone(), window, cx);
+                        }
+                    });
+                    cx.stop_propagation();
+                }))
+            .children(comment)
     }
 
     pub(super) fn render_read_text(
@@ -818,6 +833,12 @@ impl Workbench {
     ) -> gpui_kit::Div {
         use crate::pane_resize::PANE_INSET;
         let theme = cx.theme().clone();
+        if self.pending_paper_open.as_ref().is_some_and(|(deck, _, _)| {
+            deck != &self.deck || self.deck_summaries_pending(deck)
+        }) {
+            return v_flex().size_full().min_w_0().p_4().text_sm()
+                .text_color(theme.muted_foreground).child(tr!("workbench-loading"));
+        }
         let entity = cx.entity();
         // A jump to the last screen needs enough space below its target on
         // the first layout. Once rows are measured, keep only the shortfall.
@@ -935,7 +956,8 @@ impl Workbench {
                                         .child(heading)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             link.update(cx, |this, cx| {
-                                                this.select(target.clone(), cx)
+                                                this.open_card_material(this.deck.clone(), target.clone(), false, None, cx);
+                                                this.select(target.clone(), cx);
                                             });
                                         }),
                                 )
@@ -1177,10 +1199,13 @@ impl Workbench {
             })),
         ));
         let toolbar = toolbar.children(self.deck_findings_control("paper-review-findings", cx));
-        let return_to_pdf = self.pdf.as_ref().filter(|_| self.from_pdf && !pdf && !reviews).map(|(path, _)| {
-            let path = path.clone();
+        let origin = self.material_return_pdf().or_else(|| {
+            self.pdf.as_ref().filter(|_| self.from_pdf).map(|(path, _)| path.as_str())
+        });
+        let return_to_pdf = origin.filter(|_| !pdf && !reviews).map(|path| {
+            let path = path.to_owned();
             icon_pill("return-source-pdf", Symbol::ArrowLeft, tr!("paper-back-to-pdf"), cx)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_pdf(path.clone(), Some(window), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.return_to_material_pdf(path.clone(), window, cx)))
         });
         let toolbar = toolbar.children(return_to_pdf).when(!proofs.is_empty() && !reviews, |toolbar| {
             toolbar.child(
@@ -1245,6 +1270,7 @@ impl Workbench {
                                         let end = this.read_rows.len();
                                         this.read_list.remeasure_items(end..end + 1);
                                     }
+                                    this.capture_material_positions(cx);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }
@@ -1611,7 +1637,11 @@ impl Workbench {
     pub(super) fn open_paper_from_chat(
         &mut self, deck: String, card: Option<String>, cx: &mut Context<Self>,
     ) {
-        self.open_paper_target(deck, card, false, cx);
+        if let Some(card) = card {
+            self.open_card_material(deck, card, false, None, cx);
+        } else {
+            self.open_paper_target(deck, None, false, cx);
+        }
     }
 
     pub(super) fn open_paper_target(&mut self, deck: String, card: Option<String>, comments: bool, cx: &mut Context<Self>) {
@@ -1622,8 +1652,9 @@ impl Workbench {
         self.active_tab = self.tabs.iter()
             .find(|tab| tab.deck.as_deref() == Some(&deck)).map(|tab| tab.id.clone());
         self.right = RightPane::Read;
-        self.pending_paper_open = Some((deck.clone(), card, comments));
-        if self.deck == deck {
+        let previous = self.pending_paper_open.replace((deck.clone(), card, comments));
+        let changing_deck = previous.is_some_and(|(pending, _, _)| pending != deck);
+        if self.deck == deck && !changing_deck {
             self.finish_paper_open(cx);
         } else {
             let _ = self.out.send(ClientMsg::SelectPaper { deck });
@@ -1658,7 +1689,9 @@ impl Workbench {
                     self.read_list.remeasure_items(i..i + 1);
                 }
             }
-            self.scroll_paper_to_card(card.clone(), false, cx);
+            let proof = self.material_card_proof(&card);
+            self.scroll_paper_to_card(card.clone(), proof, cx);
+            self.restore_card_material(&card);
             self.highlight_paper_card(card, cx);
         }
     }
@@ -1672,10 +1705,6 @@ impl Workbench {
             });
         });
         self.paper_highlight = Some((card, timer));
-    }
-
-    pub(super) fn jump_to_card(&mut self, id: String, cx: &mut Context<Self>) {
-        self.scroll_paper_to_card(id, true, cx);
     }
 
     pub(super) fn scroll_paper_to_card(&mut self, id: String, show_proof: bool, cx: &mut Context<Self>) {

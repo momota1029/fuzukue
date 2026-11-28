@@ -1,0 +1,230 @@
+use std::{io::{BufRead as _, BufReader}, net::{SocketAddr, TcpListener}, sync::mpsc};
+
+use fuzukue_proto::{DocItem, DocSection, PdfCardRegion};
+use sha2::{Digest, Sha256};
+
+use super::*;
+
+const BOOK: &str = "book";
+const SUPPLEMENT: &str = "supplement";
+const MAIN_PDF: &str = "book/build/review.pdf";
+const OTHER_PDF: &str = "supplement/build/review.pdf";
+const TEX: &str = "book/chapter.tex";
+const CARD: &str = "shared";
+const QUOTE: &str = "Keep the observation point fixed.";
+const DRAFT: &str = "Ask about the examples.";
+
+fn documents() -> [(String, Vec<u8>); 3] {
+    [
+        (format!("/file/{MAIN_PDF}"), super::tests::test_pdf_pages(&[
+            ("Book page one", 1100, 1000), ("Book page two", 1100, 1000), ("Book page three", 1100, 1000),
+        ])),
+        (format!("/file/{OTHER_PDF}"), super::tests::test_pdf_pages(&[
+            ("Supplement page one", 1100, 1000), ("Supplement page two", 1100, 1000),
+        ])),
+        (format!("/editor/{TEX}"), b"\\section{Observations}\nFixed point.\nTemperature record.\n".to_vec()),
+    ]
+}
+
+fn serve_documents() -> (SocketAddr, mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopping) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let documents = documents();
+        while matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let request = BufReader::new(&mut stream).lines().next().unwrap().unwrap();
+            let path = request.split_whitespace().nth(1).unwrap().split('?').next().unwrap();
+            let body = documents.iter().find(|(name, _)| name == path).map(|(_, body)| body);
+            let (status, body) = body.map_or(("404 Not Found", b"".as_slice()), |body| ("200 OK", body.as_slice()));
+            if write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).is_ok() {
+                let _ = stream.write_all(body);
+            }
+        }
+    });
+    (address, stop, server)
+}
+
+fn install_deck(view: &mut Workbench, deck: &str, cx: &mut Context<Workbench>) {
+    let title = if deck == BOOK { "Main chapter" } else { "Appendix chapter" };
+    let body = if deck == BOOK { QUOTE.to_owned() + "\n\nThe next observation is at dawn." }
+        else { "The appendix has a separate body.".into() };
+    let card = serde_json::from_value(serde_json::json!({
+        "id": CARD, "kind": "expl", "title": title, "status": "",
+        "path": "cards/shared/card.md", "body": body,
+        "links": [], "backlinks": [], "files": [], "external": false,
+    })).unwrap();
+    view.on_event(ServerEvent::Workspace { tabs: vec![], deck: deck.into() }, cx);
+    view.on_event(ServerEvent::Cards { deck: deck.into(), cards: vec![card], diagnostics: vec![] }, cx);
+    view.on_event(ServerEvent::Document {
+        title: title.into(), sections: vec![DocSection {
+            title: title.into(), items: vec![DocItem::Card { id: CARD.into() }], prose: vec![], unmatched: false,
+        }], macros: vec![], math_macros: vec![], references: None,
+    }, cx);
+}
+
+fn seed(runner: &Runner, address: SocketAddr, settings: &Path, cx: &mut AsyncApp) -> Result<()> {
+    runner.update(cx, |view, _, cx| {
+        let (out, _messages) = mpsc::channel();
+        view.out = out.into();
+        view.http = conn::HttpTarget::for_distribution_test(address);
+        view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+        view.appearance.isolate_shot_settings(settings.to_owned());
+        view.composer_markdown.drafts = None;
+        view.workspaces.active = Some("book-workspace".into());
+        view.on_event(ServerEvent::Threads {
+            threads: [("observations", 2), ("planning", 1)].into_iter().map(|(id, updated)| {
+                serde_json::from_value(serde_json::json!({"id": id, "title": id, "updated": updated})).unwrap()
+            }).collect(),
+        }, cx);
+        view.on_event(ServerEvent::Artifacts {
+            pdfs: vec![MAIN_PDF.into(), OTHER_PDF.into()], modified: Default::default(),
+        }, cx);
+        install_deck(view, SUPPLEMENT, cx);
+    })?;
+    runner.frame(cx)
+}
+
+async fn click(runner: &mut Runner, cx: &mut AsyncApp, id: &str) -> Result<()> {
+    runner.step(Step::Click { id: Some(id.into()), x: None, y: None }, cx).await?;
+    runner.frame(cx)
+}
+
+async fn read_card(runner: &mut Runner, cx: &mut AsyncApp, deck: &str) -> Result<()> {
+    runner.update(cx, |view, _, cx| {
+        if view.deck != deck { install_deck(view, deck, cx); }
+    })?;
+    runner.step(Step::WaitPaperCard { deck: deck.into(), card: CARD.into(), text: None }, cx).await
+}
+
+async fn wait_pdf(runner: &mut Runner, cx: &mut AsyncApp, path: &str, page: usize) -> Result<()> {
+    runner.wait_for_with_context(cx, path, TIMEOUT_MS, |view, _, cx| {
+        view.pdf.as_ref().is_some_and(|(loaded, pdf)| loaded == path
+            && pdf.read(cx).page_ready(page)
+            && pdf.read(cx).reading_position().is_some_and(|position| position.page == page))
+    }).await
+}
+
+#[test]
+fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
+    let (address, stop, server) = serve_documents();
+    let scratch = tempfile::tempdir().unwrap();
+    let (result, completed) = mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench(cx).unwrap();
+        cx.spawn(async move |cx| {
+            let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome: Result<()> = async {
+                let settings = scratch.path().join("settings.toml");
+                seed(&runner, address, &settings, cx)?;
+                click(&mut runner, cx, "chat-input").await?;
+                runner.step(Step::Type { text: DRAFT.into() }, cx).await?;
+
+                // Open a deck-qualified link and two same-named PDFs in one thread.
+                runner.update(cx, |view, _, cx| view.open_card_link(format!("{SUPPLEMENT}#{CARD}"), cx))?;
+                read_card(&mut runner, cx, SUPPLEMENT).await?;
+                runner.update(cx, |view, window, cx| view.open_material_file(MAIN_PDF.into(), None, window, cx))?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 0).await?;
+                runner.update(cx, |view, _, cx| {
+                    let pdf = &view.pdf.as_ref().unwrap().1;
+                    pdf.update(cx, |pdf, cx| {
+                        pdf.set_zoom(1.2, cx);
+                        pdf.go_to_page(1, cx);
+                    });
+                })?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+
+                runner.update(cx, |view, window, cx| view.open_thread_artifact(OTHER_PDF.into(), window, cx))?;
+                wait_pdf(&mut runner, cx, OTHER_PDF, 0).await?;
+                click(&mut runner, cx, "material-open-1").await?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+                assert_eq!(runner.update(cx, |view, _, cx| view.pdf.as_ref().unwrap().1.read(cx)
+                    .reading_position().unwrap().zoom)?, Some(1.2));
+
+                // The map identifies the originating deck even while another deck is loaded.
+                runner.update(cx, |view, _, cx| {
+                    let digest = format!("{:x}", Sha256::digest(&documents()[0].1));
+                    view.receive_paper_pdf_map(BOOK.into(), MAIN_PDF.into(), digest, vec![
+                        PdfCardRegion { page: 1, card: CARD.into(), proof: false, rect: [0.41, 0.24, 0.22, 0.04] },
+                    ], true, cx);
+                })?;
+                runner.step(Step::ClickPdfCard { card: CARD.into(), ctrl: true }, cx).await?;
+                read_card(&mut runner, cx, BOOK).await?;
+                runner.step(Step::SelectCardText { card: CARD.into(), text: QUOTE.into() }, cx).await?;
+                runner.step(Step::WaitElement { id: format!("quote-{CARD}") }, cx).await?;
+                click(&mut runner, cx, &format!("quote-{CARD}")).await?;
+                let draft = runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?;
+                assert_eq!(draft.trim_end(), format!(
+                    "{DRAFT}\n\nMain chapter\n{}\n> {QUOTE}",
+                    crate::materials::pdf_quote_location(MAIN_PDF, 1),
+                ));
+
+                click(&mut runner, cx, "return-source-pdf").await?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+                click(&mut runner, cx, "material-close-1").await?;
+                assert!(!runner.update(cx, |view, _, _| view.material_pdf_loaded(MAIN_PDF))?);
+                runner.update(cx, |view, window, cx| view.activate_material(crate::materials::Material::pdf(MAIN_PDF), window, cx))?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+                runner.update(cx, |view, window, cx| view.open_source_file(TEX.into(), Some(2..=2), window, cx))?;
+                runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
+                assert!(runner.update(cx, |view, window, _| view.tex_screen()
+                    && window.shot_element_bounds("chat-input").is_none())?);
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+                click(&mut runner, cx, "material-chat-screen").await?;
+                assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, draft);
+
+                runner.update(cx, |view, _, cx| view.select_thread("planning".into(), cx))?;
+                runner.frame(cx)?;
+                assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, "");
+                runner.update(cx, |view, _, cx| view.select_thread("observations".into(), cx))?;
+                runner.frame(cx)?;
+                assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, draft);
+                let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, 650., 850.))?;
+                runner.update(cx, |view, window, cx| {
+                    view.flush_materials(cx);
+                    view.flush_composer_drafts();
+                    window.remove_window();
+                })?;
+                let saved: toml::Table = toml::from_str(&std::fs::read_to_string(settings.with_extension("state.toml"))?)?;
+                let draft_state = &saved["composer_drafts"]["book-workspace"]["observations"];
+                let anchor = &draft_state["card_quotes"][0]["anchor"];
+                assert_eq!(anchor["deck"].as_str(), Some(BOOK));
+                assert_eq!(anchor["card"].as_str(), Some(CARD));
+                assert_eq!(anchor["source"]["text"].as_str(), Some(QUOTE));
+                assert_eq!(anchor["pdf"]["path"].as_str(), Some(MAIN_PDF));
+                assert_eq!(anchor["pdf"]["page"].as_integer(), Some(1));
+                runner.handle = handle;
+                runner.view = view;
+                seed(&runner, address, &settings, cx)?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
+                assert_eq!(runner.update(cx, |view, _, cx|
+                    view.pdf.as_ref().unwrap().1.read(cx).reading_position().unwrap().zoom)?, Some(1.2));
+                assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, draft);
+                assert!(runner.update(cx, |view, window, _| view.material_pdf_loaded(OTHER_PDF)
+                    && window.shot_element_bounds("workbench-sidebar").is_none()
+                    && window.shot_element_bounds("thread-header-title").is_some())?);
+                click(&mut runner, cx, "material-tex-screen").await?;
+                runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
+                assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).map(|(line, _)| line))?, Some(1));
+                Ok(())
+            }.await;
+            let _ = result.send(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    let _ = stop.send(());
+    server.join().unwrap();
+    completed.recv().unwrap().unwrap();
+}

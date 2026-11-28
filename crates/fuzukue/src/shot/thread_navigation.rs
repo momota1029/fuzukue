@@ -55,6 +55,10 @@ impl Runner {
             self.click(cx, ClickTarget::Element { id: id.into() })?;
             self.frame(cx)
         };
+        let focus_chat = |cx: &mut AsyncApp| -> Result<()> {
+            self.update(cx, |view, window, cx| view.chat_focus.focus(window, cx))?;
+            self.frame(cx)
+        };
         let endpoints = |cx: &mut AsyncApp, context: &str| -> Result<()> {
             let list = list(cx)?;
             ensure!(list.logical_scroll_top().item_ix > 0, "{context}: fixture must start below the first row");
@@ -77,13 +81,13 @@ impl Runner {
 
         ensure!(self.update(cx, |_, window, cx| window.focused(cx).is_none())?, "window must start without focus");
         endpoints(cx, "no focus")?;
-        click(cx, &format!("chat-{THREAD}"))?;
+        focus_chat(cx)?;
         ensure!(self.update(cx, |view, window, _| view.chat_focus.is_focused(window))?, "transcript must have focus");
         endpoints(cx, "transcript focus")?;
 
         click(cx, crate::menu_bar::SETTINGS_BUTTON)?;
         click(cx, "close-settings")?;
-        click(cx, &format!("chat-{THREAD}"))?;
+        focus_chat(cx)?;
         endpoints(cx, "conversation after closing settings")?;
 
         for session in [OTHER, THREAD] {

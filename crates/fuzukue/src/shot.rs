@@ -23,6 +23,8 @@ use super::{
 #[cfg(test)]
 mod deck_overview_test;
 #[cfg(test)]
+mod materials_test;
+#[cfg(test)]
 mod agent_models_test;
 #[cfg(test)]
 mod approval_dock_test;
@@ -137,6 +139,8 @@ enum Step {
         text: String,
         #[serde(default)]
         streaming: bool,
+        #[serde(default)]
+        current_thread: bool,
     },
     AssertThreadSwitch {
         session: String,
@@ -224,6 +228,7 @@ enum Step {
         y: Option<f32>,
     },
     CtrlClickText { card: String, text: String },
+    SelectCardText { card: String, text: String },
     Hover { id: String },
     Drag {
         from_x: f32,
@@ -850,10 +855,10 @@ impl Runner {
                 })??;
             }
             Step::SeedThreadSwitch => self.update(cx, |view, _, cx| seed_thread_switch(view, cx))?,
-            Step::SeedChatReply { text, streaming } => {
+            Step::SeedChatReply { text, streaming, current_thread } => {
                 ensure!(!self.read_only, "seed_chat_reply needs an isolated fixture");
                 self.update(cx, |view, _, cx| {
-                    let session = String::from("chat-reply-fixture");
+                    let session = if current_thread { view.active.clone() } else { "chat-reply-fixture".into() };
                     let actor = fuzukue_proto::Actor::Claude;
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                     view.threads_loaded = true;
@@ -1004,9 +1009,9 @@ impl Runner {
                 self.update(cx, |_, window, _| -> Result<()> {
                     let bounds = |id: &str| window.shot_element_bounds(id)
                         .with_context(|| format!("element is not visible: {id}"));
-                    let content_top = bounds("workbench-sidebar")?.top();
-                    ensure!((bounds("thread-header")?.top() - content_top).abs() <= px(1.),
-                        "a row above the chat header takes up workbench space");
+                    let content_top = bounds("workbench-content")?.top();
+                    ensure!((bounds("paper-chat-column")?.top() - content_top).abs() <= px(1.),
+                        "a row above the chat column takes up workbench space");
                     bounds("chat-input")?;
                     if open {
                         let pane = bounds("workbench-right-pane")?;
@@ -1155,13 +1160,14 @@ impl Runner {
             }
             Step::WaitPdf => {
                 self.wait_for_with_context(cx, "first PDF page", TIMEOUT_MS, |view, _, cx| {
-                    (view.paper_pdf_visible() || view.right == RightPane::Pdf)
-                        && view.pdf.as_ref().is_some_and(|(_, pdf)| pdf.read(cx).page_ready(0))
+                    (view.paper_pdf_visible() || view.material_pdf_visible())
+                        && view.pdf.as_ref().is_some_and(|(_, pdf)| pdf.read(cx).reading_position()
+                            .is_some_and(|position| pdf.read(cx).page_ready(position.page)))
                 }).await?;
             }
             Step::ClickPdfCard { card, ctrl } => {
                 self.wait_for(cx, "PDF card map", TIMEOUT_MS, |view, _| view.pdf_regions().is_some()).await?;
-                let (page, x, y) = self.update(cx, |view, _, cx| {
+                let (page, x, y) = self.update(cx, |view, window, cx| {
                     ensure!(view.paper_pdf_visible() || (ctrl && view.right == RightPane::Pdf), "paper PDF is closed");
                     let region = view.pdf_regions().unwrap().iter()
                         .filter(|region| region.card == card)
@@ -1170,25 +1176,34 @@ impl Runner {
                     let [left, top, width, height] = region.rect;
                     let point = (region.page, left + width * 0.33, top + height * 0.22);
                     let (_, pdf) = view.pdf.as_ref().context("PDF is unavailable")?;
-                    pdf.update(cx, |pdf, cx| pdf.reveal_position(point.0, point.2, cx));
+                    let visible = pdf.read(cx).page_screen_bounds(point.0, (point.1, point.2, 0., 0.))
+                        .zip(window.shot_element_bounds("pdf-scroll"))
+                        .is_some_and(|(point, viewport)| viewport.contains(&point.origin));
+                    if !visible {
+                        pdf.update(cx, |pdf, cx| pdf.reveal_position(point.0, point.2, cx));
+                    }
                     Ok::<_, anyhow::Error>(point)
                 })??;
                 self.wait_for_with_context(cx, "PDF target page", TIMEOUT_MS, |view, _, cx| {
                     view.pdf.as_ref().is_some_and(|(_, pdf)| pdf.read(cx).page_ready(page))
                 }).await?;
+                self.frame(cx)?;
                 let position = self.update(cx, |view, window, cx| {
                     let (_, pdf) = view.pdf.as_ref().context("PDF is unavailable")?;
                     let point = pdf.read(cx).page_screen_bounds(page, (x, y, 0., 0.))
                         .context("PDF page is not laid out")?.origin;
                     ensure!(window.shot_element_bounds("pdf-scroll").is_some_and(|bounds| bounds.contains(&point)),
-                        "PDF point is outside the visible page");
+                        "PDF point {point:?} is outside the visible page {:?}", window.shot_element_bounds("pdf-scroll"));
                     Ok::<_, anyhow::Error>(point)
                 })??;
                 if ctrl {
                     self.ctrl_click_pdf(cx, position)?;
                     self.wait_for(cx, "PDF card jump", TIMEOUT_MS, |view, _| {
                         !view.paper_pdf_visible() && view.right == RightPane::Read
-                            && view.paper_jump.as_ref().is_some_and(|jump| jump.card == card && !jump.pending)
+                            && (view.material_card_active(&card) || view.paper_jump.as_ref()
+                                .is_some_and(|jump| jump.card == card && !jump.pending)
+                                || view.pending_paper_open.as_ref()
+                                    .is_some_and(|(_, pending, _)| pending.as_ref() == Some(&card)))
                     }).await?;
                 } else {
                     self.click(cx, ClickTarget::Coordinates { x: position.x.into(), y: position.y.into() })?;
@@ -1292,6 +1307,10 @@ impl Runner {
                     _ => bail!("click expects either id or both x and y"),
                 };
                 self.click(cx, target)?;
+            }
+            Step::SelectCardText { card, text } => {
+                let (from, to) = self.card_text_points(cx, &card, &text)?;
+                self.drag(cx, from, to)?;
             }
             Step::CtrlClickText { card, text } => {
                 let position = self.update(cx, |this, window, cx| {
@@ -1569,6 +1588,43 @@ impl Runner {
         self.click(cx, ClickTarget::Element { id: menu.into() })?;
         self.frame(cx)?;
         self.click(cx, ClickTarget::Element { id: item.into() })
+    }
+
+    fn card_text_points(
+        &self, cx: &mut AsyncApp, card: &str, text: &str,
+    ) -> Result<(gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Point<gpui_kit::Pixels>)> {
+        self.update(cx, |this, window, cx| {
+            let part = super::ReadPart { card: card.into(), proof: false };
+            let read = this.read_md.get(&part).context("missing rendered card")?;
+            let offset = read.display.markdown.find(text).context("missing selected text")?;
+            let first = offset;
+            let last = offset + text.len() - 1;
+            let state = read.view.read(cx);
+            let bounds = state.bounds().intersect(&window.visual_viewport_bounds());
+            let point_for = |byte: usize, trailing| {
+                let left = f32::from(bounds.left()).ceil() as i32;
+                let right = f32::from(bounds.right()) as i32;
+                let top = f32::from(bounds.top()).ceil() as i32;
+                let bottom = f32::from(bounds.bottom()) as i32;
+                for y in (top..bottom).step_by(2) {
+                    let xs: Box<dyn Iterator<Item = i32>> = if trailing {
+                        Box::new((left..right).rev())
+                    } else {
+                        Box::new(left..right)
+                    };
+                    for x in xs {
+                        let position = point(px(x as f32), px(y as f32));
+                        if state.source_range_at(position).is_some_and(|hit| hit.contains(&byte)) {
+                            return Some(position);
+                        }
+                    }
+                }
+                None
+            };
+            let from = point_for(first, false).context("start of quote is not visible")?;
+            let to = point_for(last, true).context("end of quote is not visible")?;
+            Ok((from, to))
+        })?
     }
 
     fn ctrl_click_pdf(&self, cx: &mut AsyncApp, position: gpui_kit::Point<gpui_kit::Pixels>) -> Result<()> {
@@ -1891,7 +1947,7 @@ mod tests {
                     assert!(runner.update(cx, |view, window, cx| {
                         view.active == B && window.shot_element_bounds("chat-message-bubble-299").is_some()
                             && window.shot_element_bounds("chat-message-bubble-0").is_none()
-                            && window.shot_element_bounds("thread-header-title").is_some()
+                            && window.shot_element_bounds("thread-header-title").is_none()
                             && view.input.read(cx).value().is_empty()
                     })?);
                     assert!(first.0.first_painted.unwrap() > 280, "{:?}", first.0);
@@ -2454,7 +2510,7 @@ mod tests {
                             let line_height = |scale: f32| window.pixel_snap(
                                 UI_LINE_HEIGHT.to_pixels((rem * scale).into(), rem),
                             );
-                            for id in ["thread-row-title-descenders", "thread-header-title", "workspace-account"] {
+                            for id in ["thread-row-title-descenders", "workspace-account"] {
                                 let bounds = window.shot_element_bounds(id)
                                     .with_context(|| format!("element is not visible: {id}"))?;
                                 let required = line_height(0.875) + if id == "workspace-account" {
@@ -4638,7 +4694,7 @@ mod tests {
                         })?;
                         runner.step(Step::DragFromElement { id: inline_id, dx: 110., dy: 0. }, cx).await?;
                         runner.frame(cx)?;
-                        runner.click(cx, ClickTarget::Element { id: quote_id })?;
+                        runner.click(cx, ClickTarget::Element { id: format!("{quote_id}-comment") })?;
                         runner.frame(cx)?;
                         runner.update(cx, |view, _, _| {
                             assert_eq!(view.comment_target.as_ref().unwrap().quote.as_deref(), Some(quote.as_str()));
@@ -6735,7 +6791,7 @@ mod tests {
         test_pdf_pages(&[(label, 2100, 1840)])
     }
 
-    fn test_pdf_pages(pages: &[(&str, u32, u32)]) -> Vec<u8> {
+    pub(super) fn test_pdf_pages(pages: &[(&str, u32, u32)]) -> Vec<u8> {
         let kids = (0..pages.len()).map(|i| format!("{} 0 R", 4 + 2 * i)).collect::<Vec<_>>().join(" ");
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".into(),

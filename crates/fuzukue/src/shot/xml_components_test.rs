@@ -268,7 +268,9 @@ fn ui_kit_lays_out_nested_components_and_toggles_details() {
                         })
                         .await?;
                     let (handle, view) = cx.update(|cx| {
-                        let (handle, view) = open_workbench_at_size(cx, 480., 1000.)?;
+                        // At this width the sidebar is hidden, so the transcript
+                        // itself must be narrower than two stat tiles.
+                        let (handle, view) = open_workbench_at_size(cx, 320., 1000.)?;
                         seed_reply(&view, UI_KIT, cx);
                         Ok::<_, anyhow::Error>((handle, view))
                     })?;
@@ -339,9 +341,10 @@ fn flowchart_streams_and_lays_out_branches_at_narrow_width() {
                 runner.step(Step::SeedChatReply {
                     text: "\n\n<fuzukue:card title=\"Broken\">Missing closing tag".into(),
                     streaming: true,
+                    current_thread: false,
                 }, cx).await?;
                 runner.step(Step::WaitElement { id: "xml-component-pending".into() }, cx).await?;
-                runner.step(Step::SeedChatReply { text: String::new(), streaming: false }, cx).await?;
+                runner.step(Step::SeedChatReply { text: String::new(), streaming: false, current_thread: false }, cx).await?;
                 runner.step(Step::WaitElement { id: "xml-component-literal".into() }, cx).await?;
                 Ok(())
             }.await;

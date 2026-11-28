@@ -335,6 +335,16 @@ pub enum FitMode {
     Page,
 }
 
+/// The top of the viewport in page coordinates, with the viewer's zoom mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReadingPosition {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub zoom: Option<f32>,
+    pub fit_page: bool,
+}
+
 /// Smallest / largest zoom the viewer allows.
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.0;
@@ -567,6 +577,7 @@ struct SearchMatch {
 /// re-render. (Fired only on these transitions, not on every redraw.)
 pub enum PdfEvent {
     LockChanged,
+    ReadingPositionChanged,
     /// labo-gui の追加: ページの上でのクリック（ドラッグでないもの）。`x` / `y` はページの
     /// 左上を原点とした正規化座標（0.0〜1.0）。`secondary` は Ctrl（macOS は ⌘）が押されていたか、
     /// `click_count` は連続クリックの回数。(`markup` feature.)
@@ -644,6 +655,8 @@ pub struct PdfView {
     /// Per-page render state; only pages near the viewport hold a bitmap.
     pages: Vec<Slot>,
     scroll: ScrollHandle,
+    reading_restore: Option<ReadingPosition>,
+    last_reading_position: Option<ReadingPosition>,
     /// Active zoom-to-fit mode: re-fits on every viewport resize until a
     /// manual zoom clears it.
     fit: Option<FitMode>,
@@ -846,6 +859,8 @@ impl PdfView {
             scroll: ScrollHandle::new(),
             fit: None,
             fit_viewport: (0.0, 0.0),
+            reading_restore: None,
+            last_reading_position: None,
             zoom: 1.0,
             last_quality,
             last_scale_factor: 0.0,
@@ -1063,6 +1078,57 @@ impl PdfView {
         self.pages
             .get(page)
             .is_some_and(|slot| slot.image.is_some() && slot.image_gen == self.generation)
+    }
+
+    /// Capture the viewport anchor independently of the display width.
+    pub fn reading_position(&self) -> Option<ReadingPosition> {
+        if let Some(position) = self.reading_restore {
+            return Some(position);
+        }
+        let page = self.current_page_index();
+        let dim = *self.dims.get(page)?;
+        let width = self.page_width();
+        let offset = self.scroll.offset();
+        Some(ReadingPosition {
+            page,
+            x: f32::from(-offset.x) / width,
+            y: (f32::from(-offset.y) - page_top_y(&self.dims, width, page))
+                / display_height(dim, width),
+            zoom: self.fit.is_none().then_some(self.zoom),
+            fit_page: self.fit == Some(FitMode::Page),
+        })
+    }
+
+    /// Restore an anchor after the document and the receiving viewport are ready.
+    pub fn restore_reading_position(&mut self, position: ReadingPosition, cx: &mut Context<Self>) {
+        if !position.x.is_finite() || !position.y.is_finite()
+            || position.zoom.is_some_and(|zoom| !zoom.is_finite())
+        {
+            return;
+        }
+        self.fit = if let Some(zoom) = position.zoom {
+            self.apply_zoom(zoom, cx);
+            None
+        } else if position.fit_page {
+            Some(FitMode::Page)
+        } else {
+            Some(FitMode::Width)
+        };
+        self.fit_viewport = (0., 0.);
+        self.reading_restore = Some(position);
+        cx.notify();
+    }
+
+    fn apply_reading_offset(&self, position: ReadingPosition) {
+        let page = position.page.min(self.dims.len().saturating_sub(1));
+        let Some(&dim) = self.dims.get(page) else { return };
+        let width = self.page_width();
+        let offset = if page == 0 && position.y <= 0. {
+            0.
+        } else {
+            page_top_y(&self.dims, width, page) + position.y * display_height(dim, width)
+        };
+        self.scroll.set_offset(point(px(-(position.x * width).max(0.)), px(-offset.max(0.))));
     }
 
     /// Bring a normalized vertical position into the viewport.
@@ -1805,10 +1871,12 @@ impl PdfView {
         if (z - self.zoom).abs() < 0.001 {
             return;
         }
-        let anchor = self.current_page_index();
+        let anchor = self.reading_position();
         self.zoom = z;
         self.generation = self.generation.wrapping_add(1);
-        self.go_to_page(anchor, cx);
+        if let Some(anchor) = anchor {
+            self.apply_reading_offset(anchor);
+        }
         cx.notify();
     }
 
@@ -1858,7 +1926,7 @@ impl PdfView {
             FitMode::Page => {
                 let (pw, ph) = self
                     .dims
-                    .get(self.current_page_index())
+                    .get(self.reading_restore.map_or_else(|| self.current_page_index(), |position| position.page))
                     .copied()
                     .filter(|(w, h)| *w > 0.0 && *h > 0.0)
                     .unwrap_or((612.0, 792.0));
@@ -2173,6 +2241,16 @@ impl Render for PdfView {
             if (vw - self.fit_viewport.0).abs() > 1.0 || (vh - self.fit_viewport.1).abs() > 1.0 {
                 self.apply_fit(cx);
             }
+        }
+        if !self.dims.is_empty() && self.scroll.bounds().size.width > px(1.) {
+            if let Some(position) = self.reading_restore.take() {
+                self.apply_reading_offset(position);
+            }
+        }
+        let position = self.reading_position();
+        if position != self.last_reading_position {
+            self.last_reading_position = position;
+            cx.emit(PdfEvent::ReadingPositionChanged);
         }
         // Keep only the on-screen pages rasterized for the current scroll position.
         self.ensure_window(window, cx);

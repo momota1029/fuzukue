@@ -316,6 +316,8 @@ impl Workbench {
                 _ => {}
             }
         }
+        self.flush_materials(cx);
+        self.flush_composer_drafts();
         self.appearance.save_window(window);
         if last {
             super::conn::Connection::close_parked_servers(cx);

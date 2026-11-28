@@ -326,19 +326,27 @@ impl Workbench {
         .collect()
     }
 
-    fn open_thread_artifact(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_thread_artifact(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(card) = self
             .cards
             .iter()
             .find(|card| card.path == path || card.tex.contains(&path))
         {
-            self.select(card.id.clone(), cx);
+            self.open_card_material(self.deck.clone(), card.id.clone(), false, None, cx);
         } else if std::path::Path::new(&path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         {
             self.open_pdf(path, Some(window), cx);
-        } else if path.ends_with(".md") {
+        } else if path.split('/').any(|component| component == "cards") && self.resolve_material_artifact(&path) {
+            return;
+        } else {
+            self.open_non_card_artifact(path, window, cx);
+        }
+    }
+
+    pub(super) fn open_non_card_artifact(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if path.ends_with(".md") {
             self.open_note(path, cx);
         } else {
             self.open_source_file(path, None, window, cx);

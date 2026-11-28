@@ -159,6 +159,13 @@ if [[ $mode == fixture ]]; then
             ln -s "$executable" "$run/bin/$program"
         done
     fi
+    if shot_scenario_uses "$scenario" click_pdf_card; then
+        executable=$(command -v pdfinfo) || { echo "Missing PDF navigation dependency: pdfinfo" >&2; exit 2; }
+        [[ -e $run/bin/pdfinfo ]] || ln -s "$executable" "$run/bin/pdfinfo"
+        if executable=$(command -v synctex); then
+            ln -s "$executable" "$run/bin/synctex"
+        fi
+    fi
 fi
 
 # Minimal Linux installs may ship the runtime sonames without the development

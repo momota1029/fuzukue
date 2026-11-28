@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -286,38 +285,32 @@ impl Workbench {
             }
         }
 
+        let plan = self.thread_plan_button(cx);
+        let github = self.github_chips(thread, cx);
+        let watch = self.github_watch_status(cx);
+        let attachments = !thread.attached.is_empty()
+            || (self.protocol >= 13 && !thread.suggestions.is_empty());
+        if plan.is_none() && github.is_none() && watch.is_none() && !attachments {
+            return None;
+        }
+
         Some(
             v_flex()
                 .id("thread-header")
                 .flex_none()
-                .px_5()
-                .py_2()
+                .px_3()
+                .py_1()
                 .gap_1()
                 .bg(theme.title_bar)
                 .border_b_1()
                 .border_color(theme.title_bar_border)
                 .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("thread-header-title")
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_bold()
-                                .truncate()
-                                .child(crate::thread_title(thread).to_owned()),
-                        )
-                        .children(self.thread_plan_button(cx)),
+                    h_flex().min_w_0().gap_2().flex_wrap()
+                        .children(plan)
+                        .children(attachments.then_some(chips))
+                        .children(github)
+                        .children(watch),
                 )
-                .children((!thread.attached.is_empty()
-                    || (self.protocol >= 13 && !thread.suggestions.is_empty())).then_some(chips))
-                .children(self.github_chips(thread, cx))
-                .children(self.github_watch_status(cx))
                 .into_any_element(),
         )
     }
@@ -814,7 +807,7 @@ impl Workbench {
                 .children(indicators)
                 .child(menu)
                 .children(drop_targets),
-        )
+        ).child(self.render_material_tabs(&id, cx))
     }
 }
 
