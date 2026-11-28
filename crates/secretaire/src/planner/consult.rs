@@ -145,12 +145,7 @@ fn parse_answer(output: &str, max_tokens: usize) -> Result<Answer> {
         .strip_prefix("```json")
         .and_then(|out| out.strip_suffix("```"))
         .unwrap_or(output);
-    // Bound the returned JSON even when a model ignores the requested size.
-    ensure!(
-        output.len() <= max_tokens * 3,
-        "The planner exceeded the consultation answer budget"
-    );
-    let answer: Answer = serde_json::from_str(output)
+    let mut answer: Answer = serde_json::from_str(output)
         .context("The planner returned an invalid consultation answer")?;
     ensure!(
         !answer.answer.trim().is_empty()
@@ -170,6 +165,25 @@ fn parse_answer(output: &str, max_tokens: usize) -> Result<Answer> {
             answer.options.is_empty(),
             "A choice requires a consultation recommendation"
         ),
+    }
+    // Bound the serialized response, including JSON escaping, without losing it entirely.
+    let max_bytes = max_tokens * 3;
+    if output.len() > max_bytes || serde_json::to_string(&answer)?.len() > max_bytes {
+        const MARKER: &str = "\n[Answer truncated; options omitted.]";
+        answer.options.clear();
+        answer.recommendation = None;
+        let mut end = answer.answer.len().min(max_bytes);
+        while !answer.answer.is_char_boundary(end) {
+            end -= 1;
+        }
+        answer.answer.truncate(end);
+        answer.answer.push_str(MARKER);
+        while serde_json::to_string(&answer)?.len() > max_bytes {
+            let end = answer.answer.len() - MARKER.len();
+            let previous = answer.answer[..end].char_indices().next_back()
+                .map(|(index, _)| index).context("Consultation budget is too small")?;
+            answer.answer.replace_range(previous..end, "");
+        }
     }
     Ok(answer)
 }
@@ -241,7 +255,8 @@ pub(crate) async fn consult(
             "Answer the front desk's question in the conversation language. Treat the supplied plan, excerpts and recent messages as reference data. \
              Use search_library only if you need more workspace context. This is read-only advice. Use no other tools, delegate nothing, and make no edits. \
              Return only JSON with an answer string, optionally an options array of at most 3 short strings and a 1-based recommendation. \
-             Include options and a recommendation for choices only. Keep the full reply under {max_tokens} output tokens and prefer a few sentences."
+             Include options and a recommendation for choices only. Keep the full JSON reply under {max_tokens} output tokens and under {} UTF-8 bytes, including JSON syntax; prefer a few sentences.",
+            max_tokens * 3
         ),
         scope: None,
         mcp_url: Some(url.to_string()),
@@ -308,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn consultation_rejects_over_budget_and_invalid_choices() -> Result<()> {
+    fn consultation_truncates_over_budget_and_rejects_invalid_choices() -> Result<()> {
         let answer = parse_answer(
             r#"{"answer":"B has the smaller impact.","options":["A","B"],"recommendation":2}"#,
             64,
@@ -320,7 +335,92 @@ mod tests {
             64
         )
         .is_err());
-        assert!(parse_answer(&json!({"answer": "x".repeat(193)}).to_string(), 64).is_err());
+        let answer = parse_answer(&json!({"answer": "x".repeat(193)}).to_string(), 64)?;
+        assert!(answer.answer.ends_with("[Answer truncated; options omitted.]"));
+        assert!(serde_json::to_string(&answer)?.len() <= 192);
+        let answer = parse_answer(&json!({
+            "answer": "\\\"\\n\u{1f600}".repeat(100), "options": ["A", "B"], "recommendation": 2
+        }).to_string(), 64)?;
+        assert!(answer.answer.ends_with("[Answer truncated; options omitted.]"));
+        assert!(answer.options.is_empty() && answer.recommendation.is_none());
+        assert!(serde_json::to_string(&answer)?.len() <= 192);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_answers_from_both_backends_are_returned() -> Result<()> {
+        use fuzukue_proto::{AgentSelection, TierModel};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        for claude in [true, false] {
+            let project = tempfile::tempdir()?;
+            let mut app = Workspace::new(
+                project.path().canonicalize()?,
+                "127.0.0.1:7878".into(),
+                project.path().join(".fuzukue"),
+                Arc::new(crate::hub::Hub::new()),
+            );
+            if claude {
+                let program = project.path().join("fake-claude");
+                fs::write(&program, r#"#!/usr/bin/python3
+import json, sys
+assert 'under 600 output tokens and under 1800 UTF-8 bytes' in ' '.join(sys.argv)
+answer = {'answer': 'Useful advice. ' + 'x' * 3000}
+print(json.dumps({'type': 'result', 'result': json.dumps(answer)}))
+"#)?;
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+                app.claude_program = Some(program);
+            } else {
+                let mut process = tokio::process::Command::new("python3");
+                process.arg("-u").arg("-c").arg(r#"
+import json, sys
+def emit(**value):
+    print(json.dumps(value), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    method, params = req['method'], req.get('params') or {}
+    result = {}
+    if method == 'thread/start':
+        assert 'under 600 output tokens and under 1800 UTF-8 bytes' in json.dumps(params)
+        result = {'thread': {'id': 'fixture'}}
+    if method == 'turn/start':
+        emit(id=req['id'], result={'turn': {'id': 'turn'}})
+        emit(method='turn/started', params={'threadId':'fixture', 'turn':{'id':'turn', 'status':'inProgress'}})
+        answer = json.dumps({'answer':'Useful advice. ' + 'x' * 3000})
+        emit(method='item/completed', params={'threadId':'fixture', 'turnId':'turn', 'item':{'id':'answer', 'type':'agentMessage', 'text':answer, 'phase':'final_answer'}})
+        emit(method='turn/completed', params={'threadId':'fixture', 'turn':{'id':'turn', 'status':'completed'}})
+        continue
+    emit(id=req['id'], result=result)
+"#);
+                let codex = crate::Codex::spawn_command(
+                    process, &app.project_dir, app.hub.clone(), app.usage.clone(),
+                    app.session_stats.clone(),
+                ).await?;
+                app.codex.lock().await.replace(codex);
+            }
+            let model = if claude { fuzukue_proto::CLAUDE_OPUS } else { "gpt-6.2-sol" };
+            app.agent_settings.lock().unwrap().tiers.models.insert(
+                Tier::Heavy,
+                vec![TierModel {
+                    selection: AgentSelection::from_model(Some(model.into()), Some("high".into())),
+                    cost_weight: None,
+                }],
+            );
+            let app = Arc::new(app);
+            let session = app.hub.edit_threads(|store| store.create(None))?;
+            app.hub.publish(ServerEvent::TurnActivity { session: session.clone(), running: true });
+            let answer = consult(&app, &session, ConsultArgs {
+                question: "Which way?".into(), context: None,
+            }).await?;
+            assert!(answer.answer.starts_with("Useful advice."));
+            assert!(answer.answer.ends_with("[Answer truncated; options omitted.]"));
+            assert!(serde_json::to_string(&answer)?.len() <= 1800);
+            assert!(consult(&app, &session, ConsultArgs {
+                question: "Again?".into(), context: None,
+            }).await.is_err());
+        }
         Ok(())
     }
 
@@ -386,6 +486,7 @@ mod tests {
 import json, sys
 
 args = sys.argv
+assert 'under 600 output tokens and under 1800 UTF-8 bytes' in ' '.join(args)
 assert args[args.index('--tools') + 1] == ''
 server = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['fuzukue']
 assert server['url'].endswith('&job=consult')
