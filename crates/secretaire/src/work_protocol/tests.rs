@@ -44,8 +44,10 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let bare = temp.path().join("mailbox.git");
         git(temp.path(), &["init", "--bare", bare.to_str().unwrap()], "");
+        // The protocol uses dedicated object stores with no configured remote.
+        // A clone would make Git 2.56+ update origin's tracking refs on URL pushes.
         for name in ["desk", "worker"] {
-            git(temp.path(), &["clone", "--no-local", bare.to_str().unwrap(), name], "");
+            git(temp.path(), &["init", name], "");
         }
         Self {
             route: Route::new("mailbox", bare.to_str().unwrap(), "sandbox", "run-1", true).unwrap(),

@@ -20,7 +20,23 @@ for binary in secretaire fuzukue; do
     done
 done
 python3 "$root/scripts/release/make-manifest.py" "$FUZUKUE_VERSION" example/fuzukue "$assets" --macos --include-intel
-python3 -c 'import json, pathlib, sys; manifest = json.loads(pathlib.Path(sys.argv[1]).read_text()); assert manifest["protocol"] == 76, manifest["protocol"]' "$assets/macos-release-manifest.json"
+# Check the manifest against the protocol declared by this checkout.
+python3 - "$root/crates/fuzukue-proto/src" "$assets/macos-release-manifest.json" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+constants = {}
+for source in Path(sys.argv[1]).glob("*.rs"):
+    constants.update(re.findall(r"^pub const (\w+): u32 = (\w+);$", source.read_text(encoding="utf-8"), re.M))
+
+expected = constants.pop("PROTOCOL_VERSION")
+while not expected.isdecimal():
+    expected = constants.pop(expected)
+actual = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["protocol"]
+assert actual == int(expected), (actual, expected)
+PY
 (cd "$assets" && sha256sum --strict --check SHA256SUMS-macos)
 for platform in macos-aarch64 macos-x86_64; do
     output=$(sh "$server" --fixture "$assets" --fixture-platform "$platform" --dry-run --launchd "$project")

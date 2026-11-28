@@ -70,6 +70,7 @@ async fn commits_only_named_files_preserves_message_and_existing_staging_and_ski
     git(&clone, &["add", "unrelated.txt"])?;
 
     let hooks = clone.join(".git/hooks");
+    fs::create_dir_all(&hooks)?;
     for name in ["pre-commit", "commit-msg", "reference-transaction"] {
         let hook = hooks.join(name);
         fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n")?;
