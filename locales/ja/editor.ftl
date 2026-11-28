@@ -38,6 +38,7 @@ editor-plain-text = プレーンテキスト
 editor-unsaved = 未保存
 editor-stop-editing = やめる
 editor-save-shortcut = 保存（Ctrl+S）
+editor-save-mac-shortcut = 保存（⌘S）
 editor-stop-editing-shortcut = やめる（Esc）
 editor-discard = 変更を破棄
 editor-keep-editing = 編集を続ける

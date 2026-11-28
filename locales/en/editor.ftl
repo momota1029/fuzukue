@@ -41,6 +41,7 @@ editor-plain-text = Plain text
 editor-unsaved = Unsaved
 editor-stop-editing = Cancel
 editor-save-shortcut = Save (Ctrl+S)
+editor-save-mac-shortcut = Save (⌘S)
 editor-stop-editing-shortcut = Cancel (Esc)
 editor-discard = Discard changes
 editor-keep-editing = Keep editing

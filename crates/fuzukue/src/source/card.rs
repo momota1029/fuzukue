@@ -365,7 +365,7 @@ impl Workbench {
                     } else {
                         tr!("editor-save")
                     })
-                    .tooltip(tr!("editor-save-shortcut"))
+                    .tooltip(editing::save_shortcut(cx))
                     .disabled(!dirty || pending || editor.conflict.is_some())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.save_card_file(false, window, cx)),

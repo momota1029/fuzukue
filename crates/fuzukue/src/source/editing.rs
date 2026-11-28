@@ -166,11 +166,25 @@ impl RenderOnce for EditorSurface {
     }
 }
 
+pub(crate) fn save_shortcut(cx: &App) -> &'static str {
+    if cx.platform_info().is_mac() {
+        tr!("editor-save-mac-shortcut")
+    } else {
+        tr!("editor-save-shortcut")
+    }
+}
+
 pub(crate) fn is_save_key(event: &KeyDownEvent) -> bool {
     let mods = event.keystroke.modifiers;
     event.keystroke.key.eq_ignore_ascii_case("s")
         && (mods.control || mods.platform)
         && mods.number_of_modifiers() == 1
+}
+
+fn is_editor_command(key: &gpui_kit::Keystroke, mac: bool) -> bool {
+    let mods = key.modifiers;
+    let shortcut_modifier = if mac { mods.platform } else { mods.control };
+    shortcut_modifier && mods.number_of_modifiers() == 1 && matches!(key.key.as_str(), "/" | "d")
 }
 
 fn handle_edit_key(
@@ -180,9 +194,8 @@ fn handle_edit_key(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mods = event.keystroke.modifiers;
     let key = event.keystroke.key.as_str();
-    if !mods.control || mods.number_of_modifiers() != 1 || !matches!(key, "/" | "d") {
+    if !is_editor_command(&event.keystroke, cfg!(target_os = "macos")) {
         return;
     }
     if !input.read(cx).focus_handle(cx).is_focused(window)
@@ -544,6 +557,67 @@ pub(crate) fn diff_view(id: &'static str, diff: String, cx: &App) -> impl IntoEl
 mod tests {
     use super::*;
     use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
+
+    #[test]
+    fn shared_input_bindings_follow_the_desktop_platform() {
+        use gpui_kit::base::input::{
+            input_bindings, Copy, Cut, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine,
+            DeleteToPreviousWordStart, Enter, MoveEnd, MoveHome, MoveToPreviousWord,
+            ParagraphBoundary, Paste, Redo, Search, SelectAll, SelectToNextWordEnd, SelectToStart,
+            Undo,
+        };
+        use gpui_kit::{Action, KeyBinding, Keystroke, OperatingSystem::*};
+
+        fn check(bindings: &[KeyBinding], key: &'static str, action: impl Action) {
+            let key = Keystroke::parse(key).unwrap();
+            assert!(bindings.iter().any(|binding| {
+                binding.match_keystrokes(std::slice::from_ref(&key)) == Some(false)
+                    && binding.action().partial_eq(&action)
+            }), "missing binding for {key:?}");
+        }
+
+        let mac = input_bindings(Mac);
+        check(&mac, "cmd-c", Copy);
+        check(&mac, "cmd-x", Cut);
+        check(&mac, "cmd-v", Paste);
+        check(&mac, "cmd-a", SelectAll);
+        check(&mac, "cmd-z", Undo);
+        check(&mac, "cmd-shift-z", Redo);
+        check(&mac, "cmd-f", Search);
+        check(&mac, "cmd-enter", Enter { secondary: true, shift: false });
+        check(&mac, "alt-left", MoveToPreviousWord);
+        check(&mac, "alt-shift-right", SelectToNextWordEnd);
+        check(&mac, "alt-up", ParagraphBoundary { forward: false, select: false });
+        check(&mac, "alt-shift-down", ParagraphBoundary { forward: true, select: true });
+        check(&mac, "cmd-left", MoveHome);
+        check(&mac, "cmd-shift-up", SelectToStart);
+        check(&mac, "cmd-backspace", DeleteToBeginningOfLine);
+        check(&mac, "alt-backspace", DeleteToPreviousWordStart);
+        check(&mac, "ctrl-a", MoveHome);
+        check(&mac, "ctrl-e", MoveEnd);
+        check(&mac, "ctrl-d", Delete);
+        check(&mac, "ctrl-k", DeleteToEndOfLine);
+
+        for platform in [Linux, Windows] {
+            let bindings = input_bindings(platform);
+            check(&bindings, "ctrl-a", SelectAll);
+            check(&bindings, "ctrl-c", Copy);
+            check(&bindings, "ctrl-f", Search);
+            check(&bindings, "ctrl-y", Redo);
+            check(&bindings, "ctrl-backspace", DeleteToPreviousWordStart);
+        }
+    }
+
+    #[test]
+    fn editor_commands_leave_mac_control_d_for_forward_delete() {
+        let key = |s| gpui_kit::Keystroke::parse(s).unwrap();
+        assert!(!is_editor_command(&key("ctrl-d"), true));
+        assert!(is_editor_command(&key("cmd-d"), true));
+        assert!(is_editor_command(&key("cmd-/"), true));
+        assert!(is_editor_command(&key("ctrl-d"), false));
+        assert!(!is_editor_command(&key("cmd-d"), false));
+        assert!(!is_editor_command(&key("cmd-shift-d"), true));
+    }
 
     #[test]
     fn markdown_continues_indented_and_ordered_lists_and_terminates_empty_items() {

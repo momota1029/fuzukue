@@ -1061,14 +1061,9 @@ impl<M: InputModeKind> TextElement<M> {
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
 
+            // The IME supplies the active selection within marked text.
             let mut selected_range = *selection;
             let mut cursor = selection.cursor_offset();
-            if is_active {
-                if let Some(ime_marked_range) = &state.ime_marked_range {
-                    selected_range = (ime_marked_range.end..ime_marked_range.end).into();
-                    cursor = ime_marked_range.end;
-                }
-            }
             let is_selected_all = selected_range.len() == state.text.len();
 
             // Buffer rows from the raw (pre-mask) offsets, used to locate the cursor line.
@@ -1483,22 +1478,11 @@ impl<M: InputModeKind> TextElement<M> {
             return vec![];
         }
 
-        let active_id = state.active_selection().id;
         let mut paths = Vec::new();
 
         for selection in state.selections.iter() {
-            let is_active = selection.id == active_id;
             let mut selected_range = *selection;
 
-            // IME composition replaces the active selection with a collapsed
-            // caret, so it never paints a selection highlight.
-            if is_active {
-                if let Some(ime_marked_range) = &state.ime_marked_range {
-                    if !ime_marked_range.is_empty() {
-                        selected_range = (ime_marked_range.end..ime_marked_range.end).into();
-                    }
-                }
-            }
             if selected_range.is_empty() {
                 continue;
             }

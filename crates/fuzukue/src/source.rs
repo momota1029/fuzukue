@@ -782,6 +782,8 @@ impl Workbench {
         };
         doc.lsp.project(&doc.base, Some(range.start..range.end));
         let (editor, subscription, observe) = Self::make_source_editor(id, doc.language, text, &doc.lsp, window, cx);
+        // Keep the enclosing workbench from taking focus on the same mouse press.
+        window.prevent_default();
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         doc.editor = editor;
         doc._subscription = subscription;
@@ -808,6 +810,8 @@ impl Workbench {
         let (editor, subscription, observe) =
             Self::make_source_editor(id, doc.language, &doc.base, &doc.lsp, window, cx);
         jump_offset(&editor, range.start, window, cx);
+        window.prevent_default();
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
         doc.editor = editor;
         doc._subscription = subscription;
         doc._observe = observe;
@@ -1028,7 +1032,7 @@ impl Workbench {
             .child(
                 Button::new("source-save").ghost().xsmall()
                     .label(if saving { tr!("editor-saving") } else { tr!("editor-save") })
-                    .tooltip(tr!("editor-save-shortcut"))
+                    .tooltip(editing::save_shortcut(cx))
                     .disabled(!editable || !doc.is_some_and(|d| d.dirty && !saving && d.conflict.is_none()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if !this.source.active_tab().and_then(|tab| tab.document.as_ref())

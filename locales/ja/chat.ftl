@@ -128,6 +128,7 @@ chat-type-a-message = 入力してください
 chat-send-held-for-update = 更新が終わるまで保留されます
 chat-send = 送信
 chat-send-ctrl-enter = 送信（Ctrl+Enter）
+chat-send-cmd-enter = 送信（Command+Enter）
 chat-send-to-this-worker = この作業へ送る
 chat-stop = 停止
 chat-stop-reply = 返答を止める

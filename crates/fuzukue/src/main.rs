@@ -451,6 +451,13 @@ fn composing<I: EntityInputHandler>(input: &Entity<I>, window: &mut Window, cx: 
     input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
 }
 
+// AppKit tries these keys first. If it hands one back while marked text
+// remains, keep it from moving the editor, closing a panel or submitting.
+fn hold_ime_key(key: &gpui_kit::Keystroke, window: &mut Window, cx: &mut App) -> bool {
+    matches!(key.key.as_str(), "enter" | "escape" | "left" | "right" | "up" | "down")
+        && window.has_marked_text(cx)
+}
+
 fn focused_composition<I: Focusable + EntityInputHandler>(
     input: &Entity<I>,
     window: &mut Window,
@@ -518,6 +525,10 @@ impl Workbench {
         // work when there is no focused descendant to carry a key to Workbench.
         let workbench_keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle().window_id() != window_id {
+                return;
+            }
+            if cx.platform_info().is_mac() && hold_ime_key(&event.keystroke, window, cx) {
+                cx.stop_propagation();
                 return;
             }
             let mods = event.keystroke.modifiers;
@@ -1016,7 +1027,11 @@ impl Workbench {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr!("workbench-press-ctrl-enter-to-send")),
+                            .child(if cx.platform_info().is_mac() {
+                                tr!("workbench-press-cmd-enter-to-send")
+                            } else {
+                                tr!("workbench-press-ctrl-enter-to-send")
+                            }),
                     )
                     .child(pill(id, label, true, cx).on_click(cx.listener(
                         move |this, _, window, cx| {
@@ -3492,8 +3507,26 @@ fn main() {
                 });
             });
             cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", QuitPackaged, None)]);
+            #[cfg(not(target_os = "macos"))]
             cx.set_menus([gpui_kit::Menu::new("fuzukue")
                 .items([gpui_kit::MenuItem::action(tr!("menu-quit-app"), QuitPackaged)])]);
+            #[cfg(target_os = "macos")]
+            {
+                use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+                use gpui_kit::{Menu, MenuItem};
+                cx.set_menus([
+                    Menu::new("fuzukue").items([MenuItem::action(tr!("menu-quit-app"), QuitPackaged)]),
+                    Menu::new(tr!("menu-edit")).items([
+                        MenuItem::action(tr!("menu-undo"), Undo),
+                        MenuItem::action(tr!("menu-redo"), Redo),
+                        MenuItem::separator(),
+                        MenuItem::action(tr!("menu-cut"), Cut),
+                        MenuItem::action(tr!("menu-copy"), Copy),
+                        MenuItem::action(tr!("menu-paste"), Paste),
+                        MenuItem::action(tr!("menu-select-all"), SelectAll),
+                    ]),
+                ]);
+            }
         }
         cx.activate(true);
         #[cfg(target_os = "macos")]

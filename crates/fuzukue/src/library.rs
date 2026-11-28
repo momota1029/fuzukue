@@ -580,9 +580,11 @@ impl Workbench {
                                                             .small()
                                                             .outline()
                                                             .label(tr!("library-save-memo"))
-                                                            .tooltip(tr!(
-                                                                "library-save-memo-shortcut"
-                                                            ))
+                                                            .tooltip(if cx.platform_info().is_mac() {
+                                                                tr!("library-save-memo-mac-shortcut")
+                                                            } else {
+                                                                tr!("library-save-memo-shortcut")
+                                                            })
                                                             .disabled(
                                                                 pane.memo_pending.is_some()
                                                                     || input

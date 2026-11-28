@@ -18,6 +18,7 @@ library-memo = Memo
 library-write-memo = Write a memo
 library-save-memo = Save memo
 library-save-memo-shortcut = Press Ctrl+Enter to save the memo
+library-save-memo-mac-shortcut = Press ⌘Enter to save the memo
 library-move-memo = Move
 library-memo-search-destination = Search destination decks
 library-memo-move-shortcut = Enter to move · Esc to close

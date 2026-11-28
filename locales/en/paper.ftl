@@ -74,6 +74,7 @@ paper-tex-manuscript-build = This deck builds from a manuscript. Edit the config
 paper-tex-unavailable = TeX editing requires an existing statement or proof in a card-based PDF deck.
 paper-tex-preview = Review changes
 paper-tex-preview-shortcut = Review TeX changes (Ctrl+Enter)
+paper-tex-preview-mac-shortcut = Review TeX changes (⌘Enter)
 paper-tex-validation-passed = Fragment validation passed.
 paper-tex-confirm = Save and build
 paper-tex-conflict = The file changed on disk. Your draft is still here. Review the diff against the latest version before saving.

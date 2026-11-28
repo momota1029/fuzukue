@@ -1,6 +1,12 @@
 menu-button = Menu
 menu-file = File
 menu-edit = Edit
+menu-undo = Undo
+menu-redo = Redo
+menu-cut = Cut
+menu-copy = Copy
+menu-paste = Paste
+menu-select-all = Select All
 menu-quote-reply = Quote reply
 menu-view = View
 menu-thread = Thread

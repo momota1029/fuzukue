@@ -131,6 +131,7 @@ chat-type-a-message = Type a message
 chat-send-held-for-update = Your message will be held until the update finishes
 chat-send = Send
 chat-send-ctrl-enter = Send (Ctrl+Enter)
+chat-send-cmd-enter = Send (Command+Enter)
 chat-send-to-this-worker = Send to this task
 chat-stop = Stop
 chat-stop-reply = Stop reply

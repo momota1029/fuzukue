@@ -18,6 +18,7 @@ library-memo = メモ
 library-write-memo = メモを書く
 library-save-memo = 残す
 library-save-memo-shortcut = Ctrl+Enter でメモを残す
+library-save-memo-mac-shortcut = ⌘Enter でメモを残す
 library-move-memo = 移す
 library-memo-search-destination = 移し先のデッキを検索
 library-memo-move-shortcut = Enter で移す · Esc で閉じる

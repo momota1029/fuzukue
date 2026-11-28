@@ -487,9 +487,6 @@ impl Workbench {
             .icon(Symbol::FilePenLine.icon())
             .accessibility_label(label)
             .tooltip(label)
-            .opacity(0.)
-            .group_hover(group, |style| style.opacity(1.))
-            .focus_visible(|style| style.opacity(1.))
             .on_click(move |_, window, cx| {
                 view.update(cx, |this, cx| {
                     this.start_card_edit(part.clone(), source.clone(), window, cx)
@@ -580,7 +577,13 @@ impl Workbench {
                             } else {
                                 tr!("editor-save")
                             })
-                            .tooltip(if editor.tex { tr!("paper-tex-preview-shortcut") } else { tr!("editor-save-shortcut") })
+                            .tooltip(if !editor.tex {
+                                editing::save_shortcut(cx)
+                            } else if cx.platform_info().is_mac() {
+                                tr!("paper-tex-preview-mac-shortcut")
+                            } else {
+                                tr!("paper-tex-preview-shortcut")
+                            })
                             .disabled(pending || (conflict && !editor.tex))
                             .on_click(move |_, window, cx| {
                                 save.update(cx, |this, cx| this.request_save_card_edit(window, cx));

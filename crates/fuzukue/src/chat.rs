@@ -5041,7 +5041,11 @@ impl Workbench {
                 } else if held {
                     tr!("chat-send-held-for-update")
                 } else {
-                    tr!("chat-send-ctrl-enter")
+                    if cx.platform_info().is_mac() {
+                        tr!("chat-send-cmd-enter")
+                    } else {
+                        tr!("chat-send-ctrl-enter")
+                    }
                 };
                 let button = Button::new("send-prompt")
                     .icon(IconName::ArrowUp)

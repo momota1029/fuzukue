@@ -3729,23 +3729,36 @@ mod tests {
                         assert!(wrapped.clone().all(|row| map.display_row_to_buffer_line(row) == 5));
                         assert_eq!(map.display_row_to_buffer_line(wrapped.end), 6);
                         editor.update(cx, |input, cx| {
-                            input.replace_and_mark_text_in_range(None, "(", Some(1..1), window, cx);
+                            input.replace_and_mark_text_in_range(None, "😀あ", Some(2..2), window, cx);
                         });
                     })?;
                     runner.frame(cx)?;
+                    let check_ime_keys = |cx: &mut AsyncApp, held: bool| {
+                        runner.update(cx, |_, window, cx| {
+                            for key in ["enter", "cmd-enter", "up", "down", "shift-left", "escape"] {
+                                let key = Keystroke::parse(key).unwrap();
+                                assert_eq!(crate::hold_ime_key(&key, window, cx), held);
+                            }
+                            let key = Keystroke::parse("a").unwrap();
+                            assert!(!crate::hold_ime_key(&key, window, cx));
+                        })
+                    };
+                    check_ime_keys(cx, true)?;
                     runner.key(cx, "Enter")?;
                     runner.key(cx, "Shift+Tab")?;
                     runner.key(cx, "Ctrl+S")?;
                     assert!(messages.try_recv().is_err());
                     runner.update(cx, |view, window, cx| {
                         view.editing.as_ref().unwrap().input.update(cx, |input, cx| {
-                            assert!(input.marked_text_range(window, cx).is_some());
-                            assert_eq!(input.text().to_string(), format!("({base}"));
+                            assert_eq!(input.marked_text_range(window, cx), Some(0..3));
+                            assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 2..2);
+                            assert_eq!(input.text().to_string(), format!("😀あ{base}"));
                             input.unmark_text(window, cx);
                             input.set_value(&base, window, cx);
                         });
                     })?;
                     runner.frame(cx)?;
+                    check_ime_keys(cx, false)?;
                     runner.key(cx, "Ctrl+F")?;
                     runner.frame(cx)?;
                     runner.type_text(cx, "item")?;
@@ -3916,6 +3929,47 @@ mod tests {
                         "source editor is too short: {:?}",
                         editor.size.height
                     );
+                    use gpui_kit::Focusable as _;
+
+                    runner.click(cx, ClickTarget::Element { id: "source-focus-1".into() })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, cx| {
+                        assert!(window.shot_element_bounds("source-whole").is_some());
+                        let editor = view.source.active_editor().unwrap().read(cx);
+                        assert!(editor.focus_handle(cx).is_focused(window));
+                    })?;
+
+                    runner.click(cx, ClickTarget::Element { id: "source-whole".into() })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, cx| {
+                        assert!(window.shot_element_bounds("source-whole").is_none());
+                        let editor = view.source.active_editor().unwrap().read(cx);
+                        assert!(editor.focus_handle(cx).is_focused(window));
+                    })?;
+                    runner.type_text(cx, "入力")?;
+                    runner.update(cx, |view, _, cx| {
+                        use gpui_kit::{base::input::input_bindings, OperatingSystem};
+                        cx.bind_keys(input_bindings(OperatingSystem::Mac));
+                        view.source.active_editor().unwrap().update(cx, |editor, cx| {
+                            assert!(editor.text().to_string().contains("入力"));
+                            use gpui_kit::base::input::RopeExt as _;
+                            let offset = editor.text().line_start_offset(1) + 2;
+                            editor.move_caret_to(offset, false, cx);
+                        });
+                    })?;
+                    // Linux reserves Alt+Up for thread navigation in the workbench.
+                    runner.update(cx, |_, window, cx| {
+                        use gpui_kit::base::input::ParagraphBoundary;
+                        window.dispatch_action(Box::new(ParagraphBoundary {
+                            forward: false,
+                            select: false,
+                        }), cx);
+                    })?;
+                    runner.key(cx, "Alt+Shift+Down")?;
+                    runner.update(cx, |view, _, cx| {
+                        let editor = view.source.active_editor().unwrap().read(cx);
+                        assert_eq!(editor.text().slice(editor.selected_range()).to_string(), "#[derive(Debug)]");
+                    })?;
                     Ok(())
                 })();
                 let _ = result.send(outcome);

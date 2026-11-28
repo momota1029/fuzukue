@@ -1,6 +1,12 @@
 menu-button = メニュー
 menu-file = ファイル
 menu-edit = 編集
+menu-undo = 元に戻す
+menu-redo = やり直す
+menu-cut = カット
+menu-copy = コピー
+menu-paste = ペースト
+menu-select-all = すべて選択
 menu-quote-reply = 引用して返信
 menu-view = 表示
 menu-thread = スレッド

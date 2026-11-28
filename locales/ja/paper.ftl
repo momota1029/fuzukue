@@ -71,6 +71,7 @@ paper-tex-manuscript-build = このデッキは原稿から組版します。設
 paper-tex-unavailable = カードから組版するデッキに、主張または証明の TeX ファイルが必要です。
 paper-tex-preview = 変更を確認
 paper-tex-preview-shortcut = TeX の変更を確認（Ctrl+Enter）
+paper-tex-preview-mac-shortcut = TeX の変更を確認（⌘Enter）
 paper-tex-validation-passed = TeX 断片の検証に通りました。
 paper-tex-confirm = 保存して組版
 paper-tex-conflict = ファイルが更新されました。下書きを保持しています。最新版との差分を確認してから保存してください。
