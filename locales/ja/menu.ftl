@@ -5,7 +5,6 @@ sidebar-flyout-scroll-up = 上へスクロール
 sidebar-folder-contents = フォルダーの内容
 sidebar-refresh = 更新
 sidebar-close-thread = スレッドを閉じる
-sidebar-close-workspace = ワークスペースを閉じる
 thread-materials-empty = このスレッドに資料はない
 menu-button = メニュー
 menu-file = ファイル

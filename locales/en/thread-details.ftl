@@ -46,10 +46,6 @@ thread-details-goal-verification = Done (verification pending)
 thread-details-step-blocked = Needs confirmation: { $reason }
 thread-details-pause-goal = Pause goal
 thread-details-goal-marker = Has a goal: { $title }
-thread-details-goal-attention-blocked = { $count ->
-    [one] Step waiting on you ({ $count })
-   *[other] Steps waiting on you ({ $count })
-    }
 thread-details-goal-attention-question = Question pending
 thread-details-goal-attention-waiting = Awaiting input
 
