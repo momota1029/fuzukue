@@ -220,7 +220,7 @@ impl QuestionCard {
             .mt(px(2.))
             .border_1()
             .border_color(if checked {
-                theme.primary
+                theme.ring
             } else {
                 theme.muted_foreground
             })
@@ -232,7 +232,7 @@ impl QuestionCard {
             .children(checked.then(|| {
                 div()
                     .size(px(7.))
-                    .bg(theme.primary)
+                    .bg(theme.ring)
                     .when(multi, |mark| mark.rounded_sm())
                     .when(!multi, |mark| mark.rounded_full())
             }));

@@ -244,7 +244,7 @@ sidebar = '#112233'
         let saved_accent = settings.theme.accent.clone();
         for (preset, base, accent) in [
             (ThemePreset::Iris, ThemePreference::System, saved_accent),
-            (ThemePreset::Parchment, ThemePreference::Dark, AccentChoice::Preset(AccentPreset::Purple)),
+            (ThemePreset::Parchment, ThemePreference::Dark, AccentChoice::Preset(AccentPreset::Violet)),
         ] {
             settings.theme.preset = preset;
             settings.theme.base = base;
@@ -259,17 +259,17 @@ sidebar = '#112233'
     }
 
     #[test]
-    fn old_appearance_theme_keeps_its_base_and_defaults_to_classic() {
+    fn old_appearance_theme_keeps_its_base_and_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        for (text, base) in [
-            ("future_key = true", ThemePreference::System),
-            ("theme = 'dark'\nfuture_key = true", ThemePreference::Dark),
+        for (text, base, preset) in [
+            ("future_key = true", ThemePreference::System, ThemePreset::Ink),
+            ("theme = 'dark'\nfuture_key = true", ThemePreference::Dark, ThemePreset::Classic),
         ] {
             fs::write(&path, text).unwrap();
             let settings = AppearanceSettings::from_toml(text).unwrap();
             assert_eq!(settings.theme.base, base);
-            assert_eq!(settings.theme.preset, ThemePreset::Classic);
+            assert_eq!(settings.theme.preset, preset);
             assert_eq!(settings.theme.accent, AccentChoice::default());
             assert!(settings.theme.code_font.is_empty());
             assert!(settings.theme.overrides.is_empty());

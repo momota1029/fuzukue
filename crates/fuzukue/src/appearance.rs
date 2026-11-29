@@ -10,7 +10,7 @@ use std::{
 
 use gpui_kit::base::text::{CodeTypography, TableColors};
 use gpui_kit::component::{
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     highlighter::HighlightTheme,
     input::{Input, InputState},
@@ -84,6 +84,7 @@ pub(super) fn settings_switch(
                 .px(px(2.))
                 .flex_shrink_0()
                 .rounded_full()
+                .when(checked && !disabled, |track| track.border_1().border_color(theme.ring))
                 .bg(if disabled { background.opacity(0.5) } else { *background })
                 .child(thumb),
         )
@@ -166,65 +167,70 @@ impl ThemeSurfaces {
 struct AccentSwatch {
     preset: AccentPreset,
     label: &'static str,
-    light: u32,
-    dark: u32,
+    rgb: u32,
 }
 
 impl AccentSwatch {
     fn color(&self, dark: bool) -> Hsla {
-        rgb(if dark { self.dark } else { self.light }).into()
+        rgb(if self.preset == AccentPreset::White && !dark { 0 } else { self.rgb }).into()
     }
 }
 
-const ACCENT_SWATCHES: [AccentSwatch; 8] = [
-    // Light themes darken this to olive in `accessible_accent`.
+const ACCENT_SWATCHES: [AccentSwatch; 11] = [
     AccentSwatch {
-        preset: AccentPreset::Lemon,
-        label: "settings-accent-lemon",
-        light: 0xefff3a,
-        dark: 0xefff3a,
+        preset: AccentPreset::PinkRed,
+        label: "settings-accent-pink-red",
+        rgb: 0xff0045,
     },
     AccentSwatch {
-        preset: AccentPreset::Teal,
-        label: "settings-accent-teal",
-        light: 0x00735e,
-        dark: 0x02fac8,
-    },
-    AccentSwatch {
-        preset: AccentPreset::Blue,
-        label: "settings-accent-blue",
-        light: 0x2e63ac,
-        dark: 0x639dea,
-    },
-    AccentSwatch {
-        preset: AccentPreset::Green,
-        label: "settings-accent-green",
-        light: 0x326c43,
-        dark: 0x5ba974,
-    },
-    AccentSwatch {
-        preset: AccentPreset::Purple,
-        label: "settings-accent-purple",
-        light: 0x7046a2,
-        dark: 0xb78be6,
-    },
-    AccentSwatch {
-        preset: AccentPreset::Pink,
-        label: "settings-accent-pink",
-        light: 0x9b3c65,
-        dark: 0xe080ac,
+        preset: AccentPreset::Vermilion,
+        label: "settings-accent-vermilion",
+        rgb: 0xff2a00,
     },
     AccentSwatch {
         preset: AccentPreset::Orange,
         label: "settings-accent-orange",
-        light: 0x924e21,
-        dark: 0xdf935a,
+        rgb: 0xff9500,
     },
     AccentSwatch {
-        preset: AccentPreset::Gray,
-        label: "settings-accent-gray",
-        light: 0x4b4b4b,
-        dark: 0xbdbdbd,
+        preset: AccentPreset::GoldenYellow,
+        label: "settings-accent-golden-yellow",
+        rgb: 0xffdd00,
+    },
+    AccentSwatch {
+        preset: AccentPreset::Lemon,
+        label: "settings-accent-lemon",
+        rgb: 0xfbff00,
+    },
+    AccentSwatch {
+        preset: AccentPreset::Green,
+        label: "settings-accent-green",
+        rgb: 0x55b500,
+    },
+    AccentSwatch {
+        preset: AccentPreset::Cyan,
+        label: "settings-accent-cyan",
+        rgb: 0x00ffe8,
+    },
+    AccentSwatch {
+        preset: AccentPreset::Azure,
+        label: "settings-accent-azure",
+        rgb: 0x00a8ff,
+    },
+    AccentSwatch {
+        preset: AccentPreset::Violet,
+        label: "settings-accent-violet",
+        rgb: 0x5a00ff,
+    },
+    AccentSwatch {
+        preset: AccentPreset::MagentaPink,
+        label: "settings-accent-magenta-pink",
+        rgb: 0xff0080,
+    },
+    AccentSwatch {
+        preset: AccentPreset::White,
+        label: "settings-accent-white",
+        rgb: 0xffffff,
     },
 ];
 
@@ -255,6 +261,10 @@ fn luminance(color: Hsla) -> f32 {
     };
     0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
+
+// Leave room for rounding when the renderer converts colors to 8-bit sRGB.
+const ACCENT_TEXT_CONTRAST: f32 = 4.55;
+const ACCENT_LINE_CONTRAST: f32 = 3.05;
 
 fn contrast_ratio(first: Hsla, second: Hsla) -> f32 {
     let (first, second) = (luminance(first), luminance(second));
@@ -317,10 +327,15 @@ pub(super) fn editor_style_note_warning(theme: &Theme) -> Hsla {
     style_note_warning(theme.warning, closest)
 }
 
-pub(super) fn accessible_accent(color: Hsla, surface: Hsla, dark: bool, surface_ratio: f32) -> Hsla {
+pub(super) fn readable_accent_text(color: Hsla, surface: Hsla) -> Hsla {
+    let lighten = luminance(surface) < 0.179;
+    adjust_lightness(color, lighten, |color| contrast_ratio(color, surface) >= ACCENT_TEXT_CONTRAST)
+}
+
+fn accessible_status_color(color: Hsla, surface: Hsla, dark: bool) -> Hsla {
     let foreground = button_foreground(dark);
     let readable = |color| {
-        contrast_ratio(color, foreground) >= 4.5 && contrast_ratio(color, surface) >= surface_ratio
+        contrast_ratio(color, foreground) >= 4.5 && contrast_ratio(color, surface) >= 3.
     };
     adjust_lightness(color, dark, readable)
 }
@@ -347,7 +362,7 @@ fn accent_swatch(preset: AccentPreset, dark: bool) -> Hsla {
     ACCENT_SWATCHES
         .iter()
         .find(|swatch| swatch.preset == preset)
-        .unwrap_or(&ACCENT_SWATCHES[0])
+        .expect("concrete accent preset has a swatch")
         .color(dark)
 }
 
@@ -360,36 +375,14 @@ fn accent_color(choice: &AccentChoice, preset: ThemePreset, dark: bool) -> Hsla 
     }
 }
 
-fn accent_button_states(accent: Hsla, surface: Hsla, dark: bool) -> [Hsla; 3] {
-    let muted_lightness = if dark { accent.l - 0.03 } else { accent.l + 0.03 };
-    let muted = Hsla {
-        s: accent.s * 0.55,
-        ..with_lightness(accent, muted_lightness)
-    };
-    [
-        with_lightness(accent, accent.l + 0.04),
-        with_lightness(accent, accent.l - 0.04),
-        muted,
-    ]
-    .map(|color| accessible_accent(color, surface, dark, 3.))
+fn accent_fill_foreground(fill: Hsla) -> Hsla {
+    let black = rgb(0x000000).into();
+    let white = rgb(0xffffff).into();
+    if contrast_ratio(fill, black) >= contrast_ratio(fill, white) { black } else { white }
 }
 
 pub(super) fn accent_button(button: Button, enabled: bool, cx: &App) -> Button {
-    let theme = cx.theme();
-    let accent = theme.primary;
-    let foreground = theme.primary_foreground;
-    let [_, _, disabled] = accent_button_states(accent, theme.secondary, theme.is_dark());
-    button
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(accent)
-                .foreground(foreground)
-                .hover(theme.primary_hover)
-                .active(theme.primary_active),
-        )
-        .bg(if enabled { accent } else { disabled })
-        .text_color(foreground)
-        .disabled(!enabled)
+    button.primary().border_1().border_color(cx.theme().ring).disabled(!enabled)
 }
 
 fn desktop_palette(
@@ -400,24 +393,18 @@ fn desktop_palette(
 ) -> ThemeColor {
     let surfaces = ThemeSurfaces::for_preset(preset, dark);
     let accent_surface = surfaces.least_contrast(dark);
-    // Teal on Classic keeps its hand-picked hover, link, and selection colors.
-    let is_classic_teal =
-        preset == ThemePreset::Classic && *choice == AccentChoice::Preset(AccentPreset::Teal);
-    let primary = accessible_accent(accent_color(choice, preset, dark), accent_surface, dark, 4.5);
-    let [mut foreground, mut muted, selection, text_selection, success, warning, danger, info] =
-        if dark {
-            [0xf9ecee, 0xdec8cd, 0x24594f, 0x235349, 0xc9e477, 0xffc08a, 0xffa7b3, 0xb9d0ff]
-        } else {
-            [0x403034, 0x5d4a50, 0x02fac8, 0xbdf0e4, 0x435817, 0x824008, 0x952b49, 0x294c8a]
-        }.map(|color| Hsla::from(rgb(color)));
+    let primary = accent_color(choice, preset, dark);
+    let on_primary = accent_fill_foreground(primary);
+    let [mut foreground, mut muted, success, warning, danger, info] = if dark {
+        [0xf9ecee, 0xdec8cd, 0xc9e477, 0xffc08a, 0xffa7b3, 0xb9d0ff]
+    } else {
+        [0x403034, 0x5d4a50, 0x435817, 0x824008, 0x952b49, 0x294c8a]
+    }.map(|color| Hsla::from(rgb(color)));
 
-    let on_primary = if preset.is_monochrome() {
+    if preset.is_monochrome() {
         [foreground, muted] = if dark { [0xf3f3f3, 0xbcbcbc] } else { [0x191919, 0x545454] }
             .map(|color| Hsla::from(rgb(color)));
-        rgb(if dark { 0x303030 } else { 0xffffff }).into()
-    } else {
-        button_foreground(dark)
-    };
+    }
 
     colors.background = surfaces.background;
     colors.sidebar = surfaces.chrome;
@@ -445,57 +432,48 @@ fn desktop_palette(
     colors.button_secondary_hover = colors.secondary_hover;
     colors.button_secondary_active = colors.secondary_active;
 
-    let ([hover, active], links) = if is_classic_teal {
-        let (button, link) = if dark {
-            ([0x61fddc, 0x00ddb1], [0x7affe1, 0xaaffec, 0x02fac8])
-        } else {
-            ([0x005f50, 0x004b40], [0x00735e, 0x005f50, 0x004b40])
-        };
-        (button.map(|color| rgb(color).into()), link.map(|color| rgb(color).into()))
-    } else {
-        let shift = if dark { 0.04 } else { -0.04 };
-        ([with_lightness(primary, primary.l + shift), with_lightness(primary, primary.l + shift * 2.)], [primary; 3])
-    };
     colors.primary = primary;
-    colors.primary_hover = hover;
-    colors.primary_active = active;
+    colors.primary_hover = primary;
+    colors.primary_active = primary;
     colors.primary_foreground = on_primary;
     colors.button_primary = primary;
-    colors.button_primary_hover = hover;
-    colors.button_primary_active = active;
-    colors.button_primary_foreground = colors.primary_foreground;
+    colors.button_primary_hover = primary;
+    colors.button_primary_active = primary;
+    colors.button_primary_foreground = on_primary;
     colors.sidebar_primary = primary;
-    colors.sidebar_primary_foreground = colors.primary_foreground;
-    colors.ring = primary;
-    colors.drag_border = primary;
-    colors.caret = primary;
+    colors.sidebar_primary_foreground = on_primary;
     colors.progress_bar = primary;
 
-    colors.accent = if is_classic_teal { selection } else { surfaces.chat.blend(primary.opacity(0.13)) };
-    colors.selection = if is_classic_teal {
-        text_selection
-    } else if preset.is_monochrome() {
-        // Keep selection visible on both the prose and code surfaces without relying on hue.
-        accent_surface.blend(primary.opacity(0.28))
+    // Use a tint for highlighted surfaces so existing text stays readable.
+    let tint = adjust_lightness(primary, dark, |color| contrast_ratio(color, accent_surface) >= 4.5);
+    colors.accent = surfaces.chat.blend(tint.opacity(0.13));
+    colors.selection = if preset.is_monochrome() {
+        accent_surface.blend(tint.opacity(0.28))
     } else {
-        surfaces.chat.blend(primary.opacity(0.2))
+        surfaces.chat.blend(tint.opacity(0.2))
     };
     let text_surfaces = [accent_surface, colors.accent, colors.selection];
-    let readable_text = |color| adjust_lightness(color, dark, |color| {
-        text_surfaces.into_iter().all(|surface| contrast_ratio(color, surface) >= 4.5)
+    let readable_on_surfaces = |color, minimum| adjust_lightness(color, dark, |color| {
+        text_surfaces.into_iter().all(|surface| contrast_ratio(color, surface) >= minimum)
     });
+    // Target 4.5:1 for text and 3:1 for icons, control outlines and thin lines.
+    let readable_text = |color| readable_on_surfaces(color, ACCENT_TEXT_CONTRAST);
+    let link = readable_text(primary);
+    let line = readable_on_surfaces(primary, ACCENT_LINE_CONTRAST);
+    colors.ring = line;
+    colors.drag_border = line;
+    colors.caret = line;
     let muted = readable_text(muted);
     colors.muted_foreground = muted;
-    let [link, link_hover, link_active] = links.map(readable_text);
     colors.link = link;
-    colors.link_hover = link_hover;
-    colors.link_active = link_active;
+    colors.link_hover = link;
+    colors.link_active = link;
     colors.accent_foreground = foreground;
     colors.sidebar_accent = colors.accent;
     colors.sidebar_accent_foreground = foreground;
     colors.list_active = colors.accent;
-    colors.list_active_border = primary;
-    colors.list_highlight_foreground = link_hover;
+    colors.list_active_border = line;
+    colors.list_highlight_foreground = link;
 
     colors.list = surfaces.raised;
     colors.list_even = surfaces.chat;
@@ -514,7 +492,7 @@ fn desktop_palette(
     colors.table_head_foreground = foreground;
     colors.table_foot_foreground = foreground;
     colors.table_active = colors.accent;
-    colors.table_active_border = primary;
+    colors.table_active_border = line;
     colors.table_hover = if dark { surfaces.chrome } else { surfaces.raised };
     colors.table_row_border = adjust_lightness(surfaces.outline, dark, |border| {
         [accent_surface, colors.table_active].into_iter()
@@ -525,7 +503,7 @@ fn desktop_palette(
     colors.scrollbar_thumb = surfaces.outline;
     colors.scrollbar_thumb_hover = muted;
     colors.switch = surfaces.outline;
-    colors.switch_thumb = on_primary;
+    colors.switch_thumb = accent_fill_foreground(colors.switch);
     colors.drop_target = colors.selection;
 
     colors.success = readable_text(success);
@@ -536,7 +514,7 @@ fn desktop_palette(
     let on_status = button_foreground(dark);
     let status_button = |fill: Hsla| {
         [fill, fill.blend(on_status.opacity(0.08)), fill.blend(on_status.opacity(0.16))]
-            .map(|color| accessible_accent(color, accent_surface, dark, 3.))
+            .map(|color| accessible_status_color(color, accent_surface, dark))
     };
     [colors.success, colors.success_hover, colors.success_active] = status_button(colors.success);
     [colors.warning, colors.warning_hover, colors.warning_active] = status_button(colors.warning);
@@ -1200,9 +1178,7 @@ impl Workbench {
                 ThemePreset::Lagoon => ("theme-preset-lagoon", tr!("settings-theme-lagoon")),
             };
             let surfaces = ThemeSurfaces::for_preset(preset, dark);
-            let primary = accessible_accent(
-                accent_swatch(preset.accent(), dark), surfaces.least_contrast(dark), dark, 4.5,
-            );
+            let primary = accent_swatch(preset.accent(), dark);
             let preview = h_flex()
                 .w(px(58.))
                 .h(px(18.))
@@ -1239,27 +1215,29 @@ impl Workbench {
         let settings = &self.appearance.settings.theme;
         let theme = cx.theme();
         let dark = theme.is_dark();
-        let selected = &settings.accent;
-        let options = [(AccentPreset::Theme, "settings-accent-theme")]
-            .into_iter()
-            .chain(ACCENT_SWATCHES.iter().map(|swatch| (swatch.preset, swatch.label)));
-        let current_custom = matches!(selected, AccentChoice::Custom(_)).then(|| {
-            Button::new("settings-accent-custom")
-                .small()
-                .label(tr!("settings-accent-custom"))
-                .toggled(true)
-                .primary()
-                .child(div().size(px(10.)).rounded_full().bg(theme.link))
+        let selected = match &settings.accent {
+            AccentChoice::Preset(AccentPreset::Theme) => Some(settings.preset.accent()),
+            AccentChoice::Preset(preset) => Some(*preset),
+            AccentChoice::Custom(value) if parse_hex_color(value).is_some() => None,
+            AccentChoice::Custom(_) => Some(settings.preset.accent()),
+        };
+        let current_custom = selected.is_none().then(|| {
+            h_flex().gap_2().items_center().text_sm()
+                .child(div().size(px(12.)).rounded_full().bg(theme.primary))
+                .child(tr!("settings-accent-custom"))
         });
-        let swatches = options.map(|(preset, key)| {
-            let color = accent_color(&AccentChoice::Preset(preset), settings.preset, dark);
-            let active = *selected == AccentChoice::Preset(preset);
-            Button::new(key)
+        let swatches = ACCENT_SWATCHES.iter().map(|swatch| {
+            let preset = swatch.preset;
+            let active = selected == Some(preset);
+            Button::new(swatch.label)
                 .small()
-                .label(tr!(key))
+                .label(tr!(swatch.label))
                 .toggled(active)
-                .when(active, |button| button.primary())
-                .child(div().size(px(10.)).rounded_full().bg(color))
+                .when(active, |button| button.primary().border_1().border_color(theme.ring))
+                .child(
+                    div().size(px(12.)).rounded_full().bg(swatch.color(dark))
+                        .when(active, |dot| dot.border_1().border_color(theme.primary_foreground)),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.update_appearance(window, cx, |settings| {
                         settings.theme.accent = AccentChoice::Preset(preset);
@@ -1269,7 +1247,8 @@ impl Workbench {
         v_flex()
             .gap_1()
             .child(tr!("settings-accent"))
-            .child(h_flex().gap_2().flex_wrap().children(swatches).children(current_custom))
+            .child(h_flex().gap_2().flex_wrap().children(swatches))
+            .children(current_custom)
     }
 
     fn update_appearance(
@@ -1564,38 +1543,39 @@ impl Workbench {
             .child(self.render_accent_settings(cx))
             .child({
                 let view = cx.weak_entity();
-                gpui_kit::component::switch::Switch::new("save-server-on-close")
-                    .label(tr!("settings-save-server-on-close"))
-                    .checked(self.save_server_on_close(cx))
-                    .on_change(move |checked, _, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.set_save_server_on_close(*checked, cx);
-                        });
-                    })
+                settings_switch(
+                    "save-server-on-close", tr!("settings-save-server-on-close"),
+                    self.save_server_on_close(cx), false, cx,
+                    move |checked, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_save_server_on_close(*checked, cx));
+                    },
+                )
             })
             .child({
                 let view = cx.weak_entity();
-                gpui_kit::component::switch::Switch::new("show-worker-messages")
-                    .label(tr!("settings-show-worker-messages"))
-                    .checked(self.appearance.settings.show_worker_messages)
-                    .on_change(move |checked, window, cx| {
+                settings_switch(
+                    "show-worker-messages", tr!("settings-show-worker-messages"),
+                    self.appearance.settings.show_worker_messages, false, cx,
+                    move |checked, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.update_appearance(window, cx, |s| s.show_worker_messages = *checked);
                         });
-                    })
+                    },
+                )
             })
             .children((self.protocol >= fuzukue_proto::EXTENSIONS_PROTOCOL && !self.sidebar.server_settings)
                 .then(|| self.render_extension_settings(cx)))
             .child(v_flex().gap_1().child(tr!("screenshot-agent-settings")).child({
                 let view = cx.weak_entity();
-                gpui_kit::component::switch::Switch::new("screenshot-without-prompt")
-                    .label(tr!("screenshot-without-prompt"))
-                    .checked(self.screenshot_without_prompt())
-                    .on_change(move |checked, window, cx| {
+                settings_switch(
+                    "screenshot-without-prompt", tr!("screenshot-without-prompt"),
+                    self.screenshot_without_prompt(), false, cx,
+                    move |checked, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.update_appearance(window, cx, |s| s.screenshot_without_prompt = *checked);
                         });
-                    })
+                    },
+                )
             }))
             .child(self.role_defaults(cx))
             .children((self.protocol >= 14 && !managed).then(|| self.render_agent_settings(cx)));
@@ -1890,29 +1870,23 @@ mod accent_tests {
 
     #[test]
     fn custom_accent_adjusts_lightness_only_when_needed() {
-        for (mode, raw, expected) in [
-            (ThemeMode::Dark, 0x113344, 0x02fac8),
-            (ThemeMode::Light, 0xaaccdd, 0x246c72),
+        for (dark, raw, readable) in [
+            (true, 0x113344, 0x02fac8),
+            (false, 0xaaccdd, 0x205961),
         ] {
-            let dark = mode.is_dark();
-            let surfaces = ThemeSurfaces::for_preset(ThemePreset::Classic, dark);
-            let surface = surfaces.least_contrast(dark);
-            let raw: Hsla = rgb(raw).into();
-            let foreground = button_foreground(dark);
-            assert!(contrast_ratio(raw, foreground) < 4.5);
-            let adjusted = accessible_accent(raw, surface, dark, 4.5);
-            assert_eq!(adjusted.h, raw.h);
-            assert_eq!(adjusted.s, raw.s);
-            assert_eq!(adjusted.l > raw.l, dark);
-            assert!(contrast_ratio(adjusted, foreground) >= 4.5);
-            assert!(contrast_ratio(adjusted, surface) >= 4.5);
-            assert!(contrast_ratio(adjusted, surfaces.chat) >= 4.5);
-            for color in accent_button_states(adjusted, surface, dark) {
-                assert!(contrast_ratio(color, foreground) >= 4.5);
-                assert!(contrast_ratio(color, surface) >= 3.0);
-            }
-            let expected = rgb(expected).into();
-            assert_eq!(accessible_accent(expected, surface, dark, 4.5), expected);
+            let palette = |hex| {
+                let choice = AccentChoice::Custom(format!("#{hex:06x}"));
+                desktop_palette(ThemeColor::default(), ThemePreset::Classic, &choice, dark)
+            };
+            let colors = palette(raw);
+            let raw = Hsla::from(rgb(raw));
+            assert_eq!(colors.button_primary, raw);
+            assert_eq!(colors.link.h, raw.h);
+            assert_eq!(colors.link.s, raw.s);
+            assert_eq!(colors.link.l > raw.l, dark);
+
+            let colors = palette(readable);
+            assert_eq!(colors.link, rgb(readable).into());
         }
     }
 
@@ -1930,45 +1904,42 @@ mod accent_tests {
     }
 
     #[test]
-    fn default_accent_is_lemon_in_dark_and_darkened_to_olive_in_light() {
-        let default = desktop_palette(ThemeColor::default(), ThemePreset::Classic, &AccentChoice::default(), true);
-        assert_eq!(default.primary, rgb(0xefff3a).into());
-        let light = desktop_palette(ThemeColor::default(), ThemePreset::Classic, &AccentChoice::default(), false);
-        let primary = Rgba::from(light.primary);
-        for (channel, expected) in [(primary.r, 0x64), (primary.g, 0x6c), (primary.b, 0x00)] {
-            assert!((channel * 255. - expected as f32).abs() <= 3., "{primary:?}");
-        }
-        for dark in [false, true] {
-            for choice in [AccentChoice::Preset(AccentPreset::Lemon), AccentChoice::Custom("invalid".into())] {
-                let colors = desktop_palette(ThemeColor::default(), ThemePreset::Classic, &choice, dark);
-                let default = desktop_palette(
-                    ThemeColor::default(), ThemePreset::Classic, &AccentChoice::default(), dark,
-                );
-                assert_eq!(colors.primary, default.primary);
-                assert_eq!(colors.link, default.link);
-                assert_eq!(colors.selection, default.selection);
+    fn ink_defaults_to_white_and_inverts_it_in_light_mode() {
+        for (dark, hex) in [(true, 0xffffff), (false, 0x000000)] {
+            for choice in [
+                AccentChoice::default(),
+                AccentChoice::Preset(AccentPreset::White),
+                AccentChoice::Custom("invalid".into()),
+            ] {
+                let colors = desktop_palette(ThemeColor::default(), ThemePreset::Ink, &choice, dark);
+                assert_eq!(colors.button_primary, rgb(hex).into());
+                assert_eq!(colors.link, rgb(hex).into());
+                assert_eq!(colors.ring, rgb(hex).into());
             }
         }
     }
 
     #[test]
-    fn classic_teal_separates_buttons_links_and_text_selection() {
-        for (dark, primary, link, selection) in [
-            (false, 0x00735e, 0x00735e, 0xbdf0e4),
-            (true, 0x02fac8, 0x7affe1, 0x235349),
-        ] {
-            let teal = AccentChoice::Preset(AccentPreset::Teal);
-            let colors = desktop_palette(ThemeColor::default(), ThemePreset::Classic, &teal, dark);
-            assert_eq!(colors.primary, rgb(primary).into());
-            let original_link = Hsla::from(rgb(link));
-            assert_eq!(colors.link.h, original_link.h);
-            assert!((colors.link.l - original_link.l).abs() <= 0.02);
-            assert_eq!(colors.selection, rgb(selection).into());
-            assert_ne!(colors.accent, colors.selection);
-            assert!(contrast_ratio(colors.accent_foreground, colors.accent) >= 4.5);
-            assert!(contrast_ratio(colors.list_highlight_foreground, colors.list_active) >= 4.5);
-            for color in [colors.foreground, colors.muted_foreground, colors.link] {
-                assert!(contrast_ratio(color, colors.selection) >= 4.5);
+    fn picker_shows_the_vivid_palette_in_order() {
+        use AccentPreset::*;
+        let expected = [
+            (PinkRed, 0xff0045),
+            (Vermilion, 0xff2a00),
+            (Orange, 0xff9500),
+            (GoldenYellow, 0xffdd00),
+            (Lemon, 0xfbff00),
+            (Green, 0x55b500),
+            (Cyan, 0x00ffe8),
+            (Azure, 0x00a8ff),
+            (Violet, 0x5a00ff),
+            (MagentaPink, 0xff0080),
+            (White, 0xffffff),
+        ];
+        assert_eq!(ACCENT_SWATCHES.map(|swatch| (swatch.preset, swatch.rgb)), expected);
+        for (preset, hex) in expected {
+            for dark in [false, true] {
+                let expected = if preset == White && !dark { 0 } else { hex };
+                assert_eq!(accent_swatch(preset, dark), rgb(expected).into());
             }
         }
     }
@@ -1998,7 +1969,7 @@ mod accent_tests {
         for preset in [ThemePreset::Monochrome, ThemePreset::Ink] {
             for dark in [false, true] {
                 let default = accent_color(&AccentChoice::default(), preset, dark);
-                let blue = accent_color(&AccentChoice::Preset(AccentPreset::Blue), preset, dark);
+                let blue = accent_color(&AccentChoice::Preset(AccentPreset::Azure), preset, dark);
                 let custom = accent_color(&AccentChoice::Custom("#7c2242".into()), preset, dark);
                 let invalid = accent_color(&AccentChoice::Custom("invalid".into()), preset, dark);
                 assert_eq!(default.s, 0.);
@@ -2120,20 +2091,35 @@ mod accent_tests {
                     check("PDF header secondary", pdf.header_muted, pdf.bg, 4.5);
                     check("PDF placeholder", pdf.placeholder_fg, pdf.placeholder_bg, 4.5);
 
-                    assert_eq!(colors.primary, colors.button_primary);
-                    // The hover and active shifts clip at black and white.
-                    if colors.primary.l > 0. && colors.primary.l < 1. {
-                        assert_ne!(colors.primary, colors.primary_hover);
-                        assert_ne!(colors.primary, colors.primary_active);
+                    let raw_accent = accent_color(&accent, preset, dark);
+                    for color in [colors.link, colors.ring] {
+                        assert_eq!((color.h, color.s), (raw_accent.h, raw_accent.s));
                     }
-                    for fill in [colors.primary, colors.primary_hover, colors.primary_active] {
-                        check("button label", colors.primary_foreground, fill, 4.5);
-                        for surface in surfaces.text_surfaces() {
-                            check("button outline", fill, surface, 3.);
+                    let black = rgb(0x000000).into();
+                    let white = rgb(0xffffff).into();
+                    for fill in [
+                        colors.primary, colors.button_primary, colors.button_primary_hover,
+                        colors.button_primary_active, colors.sidebar_primary, colors.progress_bar,
+                    ] {
+                        assert_eq!(fill, raw_accent);
+                        let label = colors.button_primary_foreground;
+                        check("accent fill label", label, fill, 4.5);
+                        assert!(label == black || label == white);
+                        assert_eq!(
+                            contrast_ratio(label, fill),
+                            contrast_ratio(black, fill).max(contrast_ratio(white, fill)),
+                        );
+                    }
+                    for surface in surfaces.text_surfaces().into_iter().chain([colors.accent, colors.selection]) {
+                        for (name, line) in [
+                            ("focus ring", colors.ring), ("drag outline", colors.drag_border),
+                            ("caret", colors.caret), ("active list outline", colors.list_active_border),
+                            ("active table outline", colors.table_active_border),
+                        ] {
+                            check(name, line, surface, 3.);
                         }
                     }
                     for surface in surfaces.text_surfaces() {
-                        check("focus ring", colors.ring, surface, 3.);
                         check("control outline", colors.border, surface, 3.);
                     }
                     let (fill, arrow) = surfaces.composer_disabled(dark);

@@ -26,7 +26,7 @@ pub struct DesktopColors {
     pub outline: u32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreset {
     Parchment,
@@ -38,9 +38,14 @@ pub enum ThemePreset {
     Terracotta,
     Rose,
     Lagoon,
-    #[default]
     #[serde(other)]
     Classic,
+}
+
+impl Default for ThemePreset {
+    fn default() -> Self {
+        Self::Ink
+    }
 }
 
 impl ThemePreset {
@@ -64,13 +69,13 @@ impl ThemePreset {
     pub const fn accent(self) -> AccentPreset {
         match self {
             Self::Classic => AccentPreset::Lemon,
-            Self::Lagoon => AccentPreset::Teal,
+            Self::Lagoon => AccentPreset::Cyan,
             Self::Parchment | Self::Terracotta => AccentPreset::Orange,
-            Self::Iris => AccentPreset::Purple,
-            Self::Monochrome | Self::Ink => AccentPreset::Gray,
+            Self::Iris => AccentPreset::Violet,
+            Self::Monochrome | Self::Ink => AccentPreset::White,
             Self::Fern => AccentPreset::Green,
-            Self::Fjord => AccentPreset::Blue,
-            Self::Rose => AccentPreset::Pink,
+            Self::Fjord => AccentPreset::Azure,
+            Self::Rose => AccentPreset::MagentaPink,
         }
     }
 }
@@ -296,18 +301,27 @@ pub enum FontWeightChoice {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum AccentPreset {
+    /// Follow the background preset, including in legacy settings.
     #[default]
     Theme,
-    Lemon,
-    Teal,
-    Blue,
-    Green,
-    Purple,
-    Pink,
+    PinkRed,
+    Vermilion,
     Orange,
-    Gray,
+    GoldenYellow,
+    Lemon,
+    Green,
+    #[serde(alias = "teal")]
+    Cyan,
+    #[serde(alias = "blue")]
+    Azure,
+    #[serde(alias = "purple")]
+    Violet,
+    #[serde(alias = "pink")]
+    MagentaPink,
+    #[serde(alias = "gray")]
+    White,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,11 +341,16 @@ impl Default for AccentChoice {
 #[serde(default)]
 pub struct Theme {
     pub base: ThemePreference,
+    #[serde(default = "legacy_theme_preset")]
     pub preset: ThemePreset,
     pub accent: AccentChoice,
     /// Font family for Markdown code. Older settings may contain a comma-separated list.
     pub code_font: String,
     pub overrides: BTreeMap<String, String>,
+}
+
+fn legacy_theme_preset() -> ThemePreset {
+    ThemePreset::Classic
 }
 
 fn deserialize_theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Theme, D::Error> {
@@ -345,6 +364,7 @@ fn deserialize_theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Theme
     Ok(match StoredTheme::deserialize(deserializer)? {
         StoredTheme::Legacy(base) => Theme {
             base,
+            preset: ThemePreset::Classic,
             ..Theme::default()
         },
         StoredTheme::Current(theme) => theme,
@@ -547,6 +567,15 @@ mod tests {
     }
 
     #[test]
+    fn default_theme_is_ink_but_saved_classic_is_preserved() {
+        assert_eq!(AppearanceSettings::default().theme.preset, ThemePreset::Ink);
+        let saved = AppearanceSettings::from_toml("[theme]\npreset = 'classic'").unwrap();
+        assert_eq!(saved.theme.preset, ThemePreset::Classic);
+        let round_trip = AppearanceSettings::from_toml(&saved.to_toml().unwrap()).unwrap();
+        assert_eq!(round_trip.theme.preset, ThemePreset::Classic);
+    }
+
+    #[test]
     fn every_theme_preset_round_trips_with_its_saved_id() {
         for (preset, id) in [
             (ThemePreset::Classic, "classic"),
@@ -580,16 +609,33 @@ mod tests {
     }
 
     #[test]
-    fn default_accent_is_lemon_and_saved_accents_are_kept() {
-        assert_eq!(ThemePreset::default().accent(), AccentPreset::Lemon);
-        for (id, accent) in [
-            ("theme", AccentPreset::Theme),
-            ("lemon", AccentPreset::Lemon),
-            ("teal", AccentPreset::Teal),
+    fn default_accent_is_white_and_saved_accents_are_kept() {
+        assert_eq!(ThemePreset::default().accent(), AccentPreset::White);
+        assert_eq!(ThemePreset::Classic.accent(), AccentPreset::Lemon);
+        for (saved, current, accent) in [
+            ("theme", "theme", AccentPreset::Theme),
+            ("pink-red", "pink-red", AccentPreset::PinkRed),
+            ("vermilion", "vermilion", AccentPreset::Vermilion),
+            ("orange", "orange", AccentPreset::Orange),
+            ("golden-yellow", "golden-yellow", AccentPreset::GoldenYellow),
+            ("lemon", "lemon", AccentPreset::Lemon),
+            ("green", "green", AccentPreset::Green),
+            ("cyan", "cyan", AccentPreset::Cyan),
+            ("teal", "cyan", AccentPreset::Cyan),
+            ("azure", "azure", AccentPreset::Azure),
+            ("blue", "azure", AccentPreset::Azure),
+            ("violet", "violet", AccentPreset::Violet),
+            ("purple", "violet", AccentPreset::Violet),
+            ("magenta-pink", "magenta-pink", AccentPreset::MagentaPink),
+            ("pink", "magenta-pink", AccentPreset::MagentaPink),
+            ("white", "white", AccentPreset::White),
+            ("gray", "white", AccentPreset::White),
         ] {
-            let settings = AppearanceSettings::from_toml(&format!("[theme]\naccent = '{id}'")).unwrap();
+            let settings = AppearanceSettings::from_toml(&format!("[theme]\naccent = '{saved}'")).unwrap();
             assert_eq!(settings.theme.accent, AccentChoice::Preset(accent));
-            assert!(settings.to_toml().unwrap().contains(&format!("accent = \"{id}\"")));
+            let written = settings.to_toml().unwrap();
+            assert!(written.contains(&format!("accent = \"{current}\"")));
+            assert_eq!(AppearanceSettings::from_toml(&written).unwrap(), settings);
         }
         // A client without a preset name keeps it as written, so a newer choice survives its save.
         let settings = AppearanceSettings::from_toml("[theme]\naccent = 'future-accent'").unwrap();
@@ -605,6 +651,7 @@ mod tests {
             AppearanceSettings {
                 theme: Theme {
                     base: ThemePreference::Dark,
+                    preset: ThemePreset::Classic,
                     ..Theme::default()
                 },
                 ..AppearanceSettings::default()

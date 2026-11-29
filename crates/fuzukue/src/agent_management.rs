@@ -8,7 +8,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    switch::Switch,
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{div, prelude::*, AnyElement, Context, Entity, SharedString, Window};
@@ -17,7 +16,7 @@ use fuzukue_proto::{
     ClientMsg,
 };
 
-use crate::{chat::chat_activity::status_row, Workbench};
+use crate::{appearance::settings_switch, chat::chat_activity::status_row, Workbench};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -213,10 +212,10 @@ impl Workbench {
         let policy = agent.policy.with_override(overrides);
         let settings = self.out.clone();
         let target = name.clone();
-        let enabled = Switch::new(SharedString::from(format!("agent-enabled-{name}")))
-            .checked(policy.enabled)
-            .label(tr!("agents-enabled"))
-            .on_change(move |enabled, _, _| {
+        let enabled = settings_switch(
+            SharedString::from(format!("agent-enabled-{name}")),
+            tr!("agents-enabled"), policy.enabled, false, cx,
+            move |enabled, _, _| {
                 let policy = AgentPolicyOverride {
                     enabled: Some(*enabled),
                     ..Default::default()
@@ -225,7 +224,8 @@ impl Workbench {
                     name: target.clone(),
                     policy: Some(policy),
                 });
-            });
+            },
+        );
         let callers = h_flex()
             .gap_3()
             .flex_wrap()

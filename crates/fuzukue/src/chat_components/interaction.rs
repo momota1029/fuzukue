@@ -253,7 +253,7 @@ fn panel_content(text: &str) -> Stateful<Div> {
 fn control_button(
     id: String, name: String, enabled: bool, selected: bool, theme: &Theme,
 ) -> Stateful<Div> {
-    let focus = theme.primary;
+    let focus = theme.ring;
     let hover = theme.muted;
     div().id(id).role(Role::Button).aria_label(name).min_w_0()
         .px_2().py_1().border_1().rounded_md().border_color(theme.border)

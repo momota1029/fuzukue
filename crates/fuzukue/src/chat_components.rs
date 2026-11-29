@@ -609,7 +609,14 @@ fn tone_color(theme: &Theme, tone: Tone) -> Hsla {
 }
 
 fn tone_foreground(theme: &Theme, tone: Tone, surface: Hsla) -> Hsla {
-    appearance::accessible_accent(tone_color(theme, tone), surface, theme.is_dark(), 4.5)
+    appearance::readable_accent_text(tone_color(theme, tone), surface)
+}
+
+fn progress_fill(theme: &Theme, tone: Tone) -> Hsla {
+    match tone {
+        Tone::Accent => theme.progress_bar,
+        _ => tone_color(theme, tone),
+    }
 }
 
 fn progress(
@@ -643,7 +650,7 @@ fn progress(
                 .flex_none()
                 .h_full()
                 .w(relative(portion as f32))
-                .bg(tone_color(theme, segment.tone)),
+                .bg(progress_fill(theme, segment.tone)),
         );
     }
     track = track.child(
@@ -652,7 +659,7 @@ fn progress(
             .flex_none()
             .h_full()
             .w(relative(remaining as f32))
-            .bg(tone_color(theme, tone)),
+            .bg(progress_fill(theme, tone)),
     );
     v_flex()
         .id(id)
