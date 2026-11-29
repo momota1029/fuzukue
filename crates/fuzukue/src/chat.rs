@@ -6559,7 +6559,7 @@ mod one_voice_tests {
                 view.right = crate::RightPane::ThreadTool(crate::thread_info::ThreadTool::Plan);
                 view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                     id: session.clone(), title: "Citations".into(), created: 0, updated: 0,
-                    github: Default::default(), untitled: false, archived: false, pinned: false,
+                    github: Default::default(), untitled: false, archived: false, private: false, pinned: false,
                     attached: vec![], auto_attached: vec![], suggestions: vec![], math_macros: vec![],
                     claude_session: None, artifacts: vec![], partner_settings: None,
                     worker_settings: None, agent_overrides: Default::default(),

@@ -445,7 +445,7 @@ impl Hub {
         let thread_title = |session: &str| inner.threads.as_ref().and_then(|store| store.title(session));
         let blocker = |kind, session: Option<&str>, id: &str, title, started_at| SelfUpdateBlocker {
             workspace: workspace.into(), session: session.map(str::to_owned), id: id.into(),
-            title, kind, started_at,
+            title: if workspace == fuzukue_proto::DIARY_WORKSPACE { None } else { title }, kind, started_at,
         };
         let mut blockers = Vec::new();
         for (session, started) in &inner.partner_started {
@@ -603,7 +603,8 @@ impl Hub {
             (running || worker || queued || paused || checking).then(|| fuzukue_proto::SelfUpdateBlockingThread {
                 workspace: workspace.into(),
                 id: id.clone(),
-                title: inner.threads.as_ref().and_then(|store| store.title(id)),
+                title: (workspace != fuzukue_proto::DIARY_WORKSPACE)
+                    .then(|| inner.threads.as_ref().and_then(|store| store.title(id))).flatten(),
                 running,
                 worker,
                 queued,

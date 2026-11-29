@@ -243,6 +243,10 @@ impl Workbench {
             self.cancel_hidden_pane_drag(None);
             return row.child(div().id("workbench-main-pane").size_full().child(self.render_settings_pane(cx)));
         }
+        if self.right == RightPane::DiarySettings {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(self.render_diary_settings(cx));
+        }
         if self.right == RightPane::WorkspaceGit {
             self.cancel_hidden_pane_drag(None);
             return row.child(div().id("workbench-main-pane").size_full()
@@ -391,7 +395,7 @@ impl Workbench {
                 self.render_source_pane(cx).into_any_element(),
                 pane_width(0.45),
             ),
-            RightPane::WorkspaceGit => unreachable!("workspace Git is a main view"),
+            RightPane::WorkspaceGit | RightPane::DiarySettings => unreachable!("main view"),
             RightPane::WorkspaceFolder => unreachable!("the folder screen fills the work area"),
             RightPane::ThreadTool(tool) => (self.render_thread_tool(tool, cx), pane_width(0.45)),
             RightPane::Tests => (

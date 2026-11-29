@@ -72,6 +72,8 @@ struct Front {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archived: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    private: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
     session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1712,6 +1714,7 @@ impl Thread {
             created: self.front.created,
             updated: self.front.updated,
             archived: self.front.archived,
+            private: self.front.private,
             pinned: self.front.pinned,
             attached: self.front.attached.clone(),
             auto_attached: self.front.auto_attached.clone(),
@@ -3431,6 +3434,7 @@ impl Store {
                 created,
                 updated,
                 archived: false,
+                private: false,
                 pinned: false,
                 session_id: None,
                 session_start: None,
@@ -3925,6 +3929,34 @@ impl Store {
         thread.library_revision = thread.library_revision.wrapping_add(1);
         thread.page_revision = thread.page_revision.wrapping_add(1);
         Ok((prompt, items))
+    }
+
+    pub(crate) fn is_private(&self, id: &str) -> bool {
+        self.threads.get(id).is_some_and(|thread| thread.front.private)
+    }
+
+    pub(crate) fn set_private(&mut self, id: &str, private: bool) -> Result<bool> {
+        let thread = self.threads.get_mut(id).context("Diary thread not found")?;
+        let previous = thread.front.private;
+        if previous == private {
+            return Ok(false);
+        }
+        thread.front.private = private;
+        if let Err(error) = thread.save("diary privacy") {
+            thread.front.private = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn inactive_diary_threads(&self, cutoff: i64) -> Vec<String> {
+        self.threads.keys().filter(|id| self.inactive_diary_thread(id, cutoff)).cloned().collect()
+    }
+
+    pub(crate) fn inactive_diary_thread(&self, id: &str, cutoff: i64) -> bool {
+        self.threads.get(id).is_some_and(|thread| {
+            !thread.front.archived && thread.front.updated < cutoff
+        })
     }
 
     pub fn set_archived(&mut self, id: &str, archived: bool) -> Result<()> {

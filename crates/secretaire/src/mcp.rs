@@ -1112,7 +1112,7 @@ pub(crate) fn codex_desk_tool_policy(allow_all: bool) -> Value {
 // These built-in tools decide authorization themselves. A backend prompt
 // before dispatch would duplicate that decision and could block a deferred tool.
 pub(crate) fn desk_tool_server_authorized(name: &str) -> bool {
-    name.contains('.') || crate::memory::Tool::named(name).is_some()
+    name.contains('.') || name == crate::diary::PRIVACY_TOOL || crate::memory::Tool::named(name).is_some()
         || workspace_write::Tool::named(name).is_some()
         || Tool::available(true).any(|tool| tool.name() == name)
 }
@@ -1312,6 +1312,19 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         return crate::capture::respond(id, &headers, &params["_meta"]["progressToken"], prepare()).await;
     }
     let result = match method {
+        "tools/call" if params["name"] == crate::diary::PRIVACY_TOOL => {
+            let result = async {
+                ensure!(app.is_diary() && authenticated_desk, "Diary privacy requires its authenticated front desk");
+                ensure!(memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await == Some(true),
+                    "Diary privacy requires a trusted user turn");
+                ensure!(params["arguments"].is_null()
+                    || params["arguments"].as_object().is_some_and(|args| args.is_empty()),
+                    "Diary privacy takes no arguments");
+                crate::diary::set_private(&app, &q.session, true)?;
+                Ok::<_, anyhow::Error>(text_result("The current diary thread is private".into(), false))
+            }.await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
+            return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
+        }
         "tools/call" if params["name"].as_str().and_then(crate::memory::Tool::named).is_some() => {
             let result = Box::pin(async {
                 let tool = params["name"].as_str().and_then(crate::memory::Tool::named).unwrap();
@@ -1410,6 +1423,9 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 && memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await != Some(false)
             {
                 list.extend(crate::memory::Tool::ALL.into_iter().map(crate::memory::Tool::definition));
+                if app.is_diary() {
+                    list.push(crate::diary::privacy_tool());
+                }
             }
             list.extend(crate::extensions::tools(app.clone()).await.into_iter().filter(|tool| {
                 worker.as_ref().is_none_or(|(_, allow)| allow.iter().any(|name| tool["name"] == *name))

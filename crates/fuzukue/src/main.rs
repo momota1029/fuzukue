@@ -69,6 +69,7 @@ mod source_outline;
 mod style_notes;
 mod symbols;
 mod threads;
+mod diary;
 mod trash;
 mod thread_info;
 mod thread_materials;
@@ -379,6 +380,7 @@ enum RightPane {
     Source,
     Tests,
     WorkspaceGit,
+    DiarySettings,
     WorkspaceFolder,
     ThreadTool(thread_info::ThreadTool),
     Library,
@@ -2616,11 +2618,14 @@ impl Render for Workbench {
             .h_full()
             .min_w_0()
             .children(self.handoff_thread_button(cx))
+            .children((self.diary_active() && self.threads_loaded && self.threads.is_empty()).then(|| {
+                div().px_3().py_2().text_sm().text_color(theme.muted_foreground).child(tr!("diary-data"))
+            }))
             .children((!self.settings_open).then(|| self.render_model_setup(false, cx)).flatten())
             .children((!self.settings_open).then(|| self.render_update_notice(cx)).flatten());
         let symbols = self.render_symbol_panel(cx).filter(|_| !self.settings_open);
         let chat_visible = symbols.is_none() && !self.document_view_selected() && !self.settings_open
-            && !matches!(self.right, RightPane::WorkspaceGit | RightPane::WorkspaceFolder)
+            && !matches!(self.right, RightPane::WorkspaceGit | RightPane::WorkspaceFolder | RightPane::DiarySettings)
             && !self.source_editor_view() && !self.workspace_pdf_selected() && !self.memos_visible()
             && !self.single_material_pane(window);
         let chat_col = if let Some(panel) = symbols {

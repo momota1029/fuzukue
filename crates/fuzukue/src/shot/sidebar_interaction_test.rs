@@ -339,7 +339,7 @@ fn sidebar_hits_are_contiguous_through_nested_and_collapsed_rows() {
                 runner.frame(cx)?;
                 runner.update(cx, |_, window, _| -> Result<()> {
                     let mut rows = [
-                        "sidebar-diary", "sidebar-memo-0", "workspace-alpha-header",
+                        "sidebar-diary", "diary-memos", "workspace-alpha-header",
                         "workspace-git-item", "workspace-settings-item",
                         "thread-row-all-selected", "material-open-0", "material-open-1", "thread-row-all-idle",
                         "thread-row-all-active-running", "workspace-bravo-header",
@@ -648,7 +648,7 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     ("material-tab-1", "material-name-1"),
                     ("material-tab-2", "material-name-2"),
                 ];
-                let diary_children = [("memo-row-0", "sidebar-memo-0-name")];
+                let diary_children = [("diary-memos-row", "diary-memos-name")];
                 let click = |cx: &mut AsyncApp, id: &str| {
                     runner.click(cx, ClickTarget::Element { id: id.into() })?;
                     runner.frame(cx)
@@ -767,7 +767,7 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     // Every selectable row takes a turn with the selection. The
                     // archive divider and folder shortcuts are navigation controls.
                     for (target, selected) in [
-                        ("sidebar-memo-0", "memo-row-0"),
+                        ("diary-memos", "diary-memos-row"),
                         ("workspace-git-item", "workspace-git-item-row"),
                         ("workspace-settings-item", "workspace-settings-item-row"),
                         ("tool-library", "tool-library-row"),
@@ -784,8 +784,8 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                         runner.update(cx, |_, window, cx| -> Result<()> {
                             let theme = cx.theme();
                             // Memos are a filtered view of the same Library pane.
-                            let selected_rows = if matches!(selected, "memo-row-0" | "tool-library-row") {
-                                &["memo-row-0", "tool-library-row"][..]
+                            let selected_rows = if matches!(selected, "diary-memos-row" | "tool-library-row") {
+                                &["diary-memos-row", "tool-library-row"][..]
                             } else {
                                 std::slice::from_ref(&selected)
                             };
@@ -829,7 +829,7 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     runner.frame(cx)?;
                     let (row, name) = diary_children[0];
                     let memo = measure(cx, row, name)?;
-                    click(cx, "sidebar-memo-0")?;
+                    click(cx, "diary-memos")?;
                     memo.assert_matches(measure(cx, row, name)?, row);
                     runner.update(cx, |view, _, cx| {
                         view.sidebar.memo_hits.clear();

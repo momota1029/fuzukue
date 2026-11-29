@@ -248,6 +248,10 @@ impl Workers {
         }
     }
 
+    pub(crate) fn has_active_worker_in(&self, session: &str) -> bool {
+        self.running.lock().unwrap().values().any(|job| job.session == session)
+    }
+
     pub fn only_job(&self, session: &str) -> Option<String> {
         let jobs = self.running.lock().unwrap();
         let mut matches = jobs.iter().filter(|(_, job)| job.session == session);

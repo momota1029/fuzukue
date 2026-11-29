@@ -90,6 +90,7 @@ mod state;
 mod send_latency;
 mod synctex;
 mod threads;
+mod diary;
 mod tiers;
 mod todo;
 mod tool_guard;
@@ -193,6 +194,7 @@ pub struct Workspace {
     issue_threads: issue_threads::Watch,
     github_auth: github_auth::Auth,
     memory_confirmations: memory::Confirmations,
+    diary_privacy: std::sync::Mutex<()>,
     watches: watch::Watches,
     stopped_background_waits: std::sync::Mutex<std::collections::HashSet<String>>,
     handoff: handoff::State,
@@ -236,11 +238,10 @@ impl Workspace {
     #[cfg(test)]
     fn new(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>) -> Self {
         let root = state_dir.parent().unwrap_or(&state_dir).to_owned();
-        Self::new_with_root(project_dir, addr, state_dir, hub, &root)
+        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root)
     }
 
-    fn new_with_root(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path) -> Self {
-        let id = workspaces::id_for(&project_dir);
+    fn new_with_root(id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path) -> Self {
         if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
@@ -260,6 +261,7 @@ impl Workspace {
             issue_threads: Default::default(),
             github_auth: github_auth::Auth::new(&state_dir),
             memory_confirmations: Default::default(),
+            diary_privacy: Default::default(),
             watches: watch::Watches::load(&project_dir, &state_dir),
             stopped_background_waits: Default::default(),
             handoff: Default::default(),
@@ -387,7 +389,9 @@ impl Workspace {
 
     #[cfg_attr(test, allow(dead_code))]
     fn start_watchers(self: &Arc<Self>) {
-        let _ = issue_threads::watch(self);
+        if !self.is_diary() {
+            let _ = issue_threads::watch(self);
+        }
         if canary() {
             return;
         }
@@ -1181,7 +1185,8 @@ async fn client_loop(
             return;
         }
     }
-    let requested = requested.filter(|_| protocol >= 11);
+    let diary_client = supports_diary(protocol, github_report_client, platform.as_deref());
+    let requested = requested.filter(|id| protocol >= 11 && (id != fuzukue_proto::DIARY_WORKSPACE || diary_client));
     let mut resume = resume_from;
     let mut app = match select_workspace(&registry, requested.clone()).await {
         Ok(app) => app,
@@ -1229,6 +1234,11 @@ async fn client_loop(
             *transcripts = Default::default();
         }
     }
+}
+
+fn supports_diary(protocol: u32, native: bool, platform: Option<&str>) -> bool {
+    protocol >= fuzukue_proto::DIARY_PROTOCOL && native
+        && !platform.is_some_and(|platform| platform.starts_with("android"))
 }
 
 async fn select_workspace(registry: &Arc<App>, id: Option<String>) -> anyhow::Result<Arc<Workspace>> {
@@ -1980,6 +1990,7 @@ async fn serve_workspace(
     }
     let (select_paper, mut paper_selections) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
     let project = app.project_dir.clone();
+    let diary_client = supports_diary(protocol, github_report_client, client_version.0);
     let (sidebar_selection, mut sidebar_selections) = tokio::sync::watch::channel(Vec::new());
     let (sidebar_updates, mut sidebar_events) = tokio::sync::mpsc::channel(32);
     let (stop_writer, mut stop) = tokio::sync::oneshot::channel::<()>();
@@ -2565,8 +2576,14 @@ async fn serve_workspace(
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::WorkspaceCreated { request, result });
                 }
-                Ok(ClientMsg::WatchWorkspaceSidebars { ids }) if protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL => {
+                Ok(ClientMsg::WatchWorkspaceSidebars { mut ids }) if protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL => {
+                    ids.retain(|id| diary_client || id != fuzukue_proto::DIARY_WORKSPACE);
                     sidebar_selection.send_replace(ids);
+                }
+                Ok(ClientMsg::SetDiaryPrivate { id, private }) if diary_client && app.is_diary() => {
+                    if let Err(error) = diary::set_private(&app, &id, private) {
+                        let _ = reply.send(ServerEvent::Error { message: format!("{error:#}") });
+                    }
                 }
                 Ok(msg @ (ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. })) if protocol >= 11 => {
                     let registry = registry.clone();
@@ -2574,7 +2591,10 @@ async fn serve_workspace(
                     let next = tokio::task::spawn_blocking(move || {
                         let id = match msg {
                             ClientMsg::OpenWorkspace { path } => registry.register(&path)?,
-                            ClientMsg::SwitchWorkspace { id } => id,
+                            ClientMsg::SwitchWorkspace { id } => {
+                                anyhow::ensure!(id != fuzukue_proto::DIARY_WORKSPACE || diary_client, "Diary requires a supported desktop client");
+                                id
+                            }
                             _ => unreachable!(),
                         };
                         if id == current { return Ok(None); }
@@ -4165,7 +4185,7 @@ async fn handle_from_client(
         | ClientMsg::GetThreadToolDetails { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
-        | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
+        | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }
         ClientMsg::DetachThread { id, deck } => { app.hub.edit_threads(|store| store.detach(&id, &deck))?; }

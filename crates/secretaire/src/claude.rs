@@ -193,6 +193,7 @@ struct ClaudeLaunch {
     system: String,
     mcp_config: String,
     mail_enabled: bool,
+    diary: bool,
 }
 
 impl ClaudeLaunch {
@@ -207,6 +208,9 @@ impl ClaudeLaunch {
     fn command(&self, settings: &ChatSettings, resume: Option<&str>) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.process_group(0);
+        if self.diary {
+            cmd.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+        }
         if let Some(id) = resume {
             cmd.args(["--resume", id]);
         }
@@ -250,6 +254,9 @@ impl ClaudeLaunch {
         cmd.arg("--allowedTools");
         let confirm_writes = matches!(settings.permission_mode, PermissionMode::Default | PermissionMode::Plan);
         cmd.args(crate::mcp::claude_tool_names(self.mail_enabled, confirm_writes));
+        if self.diary {
+            cmd.arg(format!("mcp__{}__{}", crate::mcp::SERVER_NAME, crate::diary::PRIVACY_TOOL));
+        }
         if mode.host_access() {
             cmd.args(crate::mcp::workspace_write::Tool::ALL.map(|tool| format!("mcp__fuzukue__{}", tool.name())));
         }
@@ -428,7 +435,7 @@ impl ClaudeSession {
         let program = PathBuf::from("claude");
         #[cfg(test)]
         let program = app.claude_program.clone().unwrap_or(program);
-        let launch = ClaudeLaunch { program, system, mcp_config, mail_enabled };
+        let launch = ClaudeLaunch { program, system, mcp_config, mail_enabled, diary: app.is_diary() };
         let settings = launch.effective(settings);
         let cmd = launch.command(&settings, resume.as_deref());
         let (process, stdout) = ClaudeProcess::start(cmd, &project, settings)?;
@@ -3176,7 +3183,7 @@ finally:
     async fn permission_modes_reach_the_claude_backend() -> Result<()> {
         let launch = ClaudeLaunch {
             program: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/claude"),
-            system: String::new(), mcp_config: r#"{"mcpServers":{}}"#.into(), mail_enabled: false,
+            system: String::new(), mcp_config: r#"{"mcpServers":{}}"#.into(), mail_enabled: false, diary: false,
         };
         for (mode, native) in PermissionMode::LEVELS.into_iter().zip(["manual", "acceptEdits", "plan", "auto", "acceptEdits"]) {
             let settings = ChatSettings { permission_mode: mode, ..Default::default() };
@@ -3203,7 +3210,7 @@ finally:
             effort: None,
             permission_mode: PermissionMode::BypassPermissions,
         };
-        let launch = ClaudeLaunch { program: "claude".into(), system: String::new(), mcp_config: "{}".into(), mail_enabled: true };
+        let launch = ClaudeLaunch { program: "claude".into(), system: String::new(), mcp_config: "{}".into(), mail_enabled: true, diary: false };
         let args = |settings| {
             let settings = launch.effective(settings);
             let command = launch.command(&settings, Some("prior-session"));
@@ -3446,7 +3453,7 @@ printf '%s\n' '{"type":"result","is_error":false}'
             let id = app.hub.edit_threads(|store| store.create(None))?;
             let (_, mut events) = app.hub.subscribe(0);
             let settings = ChatSettings::default();
-            let launch = ClaudeLaunch { program, system: String::new(), mcp_config: "{}".into(), mail_enabled: false };
+            let launch = ClaudeLaunch { program, system: String::new(), mcp_config: "{}".into(), mail_enabled: false, diary: false };
             let cmd = launch.command(&settings, resume_id);
             let (process, stdout) = ClaudeProcess::start(cmd, root, settings)?;
             let session = ClaudeSession::spawn_inner(

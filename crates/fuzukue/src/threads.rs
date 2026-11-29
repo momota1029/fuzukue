@@ -376,6 +376,11 @@ impl Workbench {
         if !row_menu || SHOW_SIDEBAR_INTAKE {
             items.extend(self.intake_menu_items(thread));
         }
+        if let Some((label, request)) = self.diary_privacy_action(thread) {
+            items.push(menu_item("diary-thread-privacy", label, None, move |this, _, _| {
+                let _ = this.out.send(request.clone());
+            }));
+        }
         if row_menu {
             items.push(MenuEntry::Separator);
         }
@@ -676,11 +681,12 @@ impl Workbench {
         }
     }
 
-    fn render_thread(
+    pub(super) fn render_thread(
         &self, background: Option<&str>, thread: &ThreadView, is_dragged: bool,
         row_width: Pixels, window: &Window, cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let diary = background.or(self.workspaces.active.as_deref()) == Some(fuzukue_proto::DIARY_WORKSPACE);
         let selected = background.is_none() && thread.id == self.active && !self.settings_open
             && matches!(self.right, crate::RightPane::None | crate::RightPane::ThreadTool(_));
         let (running, waiting) = self.sidebar_thread_status(background, &thread.id, cx);
@@ -694,7 +700,7 @@ impl Workbench {
             Symbol::MessageSquare
         };
         let id = thread.id.clone();
-        let nested = self.workspace_tree_nested();
+        let nested = diary || self.workspace_tree_nested();
         if let Some((_, input)) = self
             .thread_title_edit
             .as_ref()
@@ -779,7 +785,7 @@ impl Workbench {
         let controls_width = TREE_ROW_HEIGHT * 3. + badge_width;
         let title_width = self.sidebar_name_width(title.clone(), window);
         let name_width = row_width - crate::sidebar::TREE_LEADING_WIDTH - TREE_NAME_GAP - window.rem_size() * 0.25;
-        let needs_wrap = selected && (title_width + controls_width > name_width || title.contains('\n'));
+        let needs_wrap = !diary && selected && (title_width + controls_width > name_width || title.contains('\n'));
         let wrap_width = if title.contains('\n') { name_width } else { name_width.min(title_width - px(1.)) };
         let trailing = needs_wrap.then(|| self.wrapped_thread_title(&title, wrap_width, window))
             .flatten().filter(|(_, last)| self.sidebar_name_width(last.clone().into(), window)
@@ -793,9 +799,9 @@ impl Workbench {
                 .child(h_flex().id("thread-title-last-line")
                     .pr(controls_width + TREE_NAME_GAP).whitespace_nowrap().child(last)).into_any_element(),
             None => div().id(name_id).text_sm()
-                .when(selected, |name| name.whitespace_normal())
-                .when(!selected, |name| name.truncate())
-                .when(!self.sidebar_popup_open() && !selected && title_width + badge_width
+                .when(selected && !diary, |name| name.whitespace_normal())
+                .when(!selected || diary, |name| name.truncate())
+                .when(!self.sidebar_popup_open() && (!selected || diary) && title_width + badge_width
                     + if busy { TREE_ROW_HEIGHT } else { px(0.) } > name_width, |name| {
                     let title = title.clone();
                     name.tooltip(move |window, cx| Tooltip::new(title.clone()).max_w(px(360.)).build(window, cx))
@@ -817,11 +823,11 @@ impl Workbench {
             .pr_1()
             .cursor_pointer()
             .aria_label(title.clone())
-            .aria_description(tr!("threads-reorder", shortcut = if cfg!(target_os = "macos") {
+            .when(!diary, |content| content.aria_description(tr!("threads-reorder", shortcut = if cfg!(target_os = "macos") {
                 "⌘⇧↑/↓"
             } else {
                 "Ctrl+Shift+↑/↓"
-            }))
+            })))
             .children((!has_documents).then(|| crate::sidebar::tree_first_line().child(
                 sidebar_icon(mark_icon).w(TREE_ROW_HEIGHT)
                     .mr(crate::sidebar::TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
@@ -839,7 +845,7 @@ impl Workbench {
                     this.select_sidebar_thread(id, window, cx);
                 }, window, cx);
             }))
-            .when(background.is_none(), |content| content.on_drag(drag, move |drag, cursor_offset, window, cx| {
+            .when(background.is_none() && !diary, |content| content.on_drag(drag, move |drag, cursor_offset, window, cx| {
                 drag_focus.focus(window, cx);
                 let preview = cx.new(|_| ThreadDragPreview {
                     drag: drag.clone(),
@@ -858,7 +864,7 @@ impl Workbench {
                 let key = &event.keystroke;
                 match key.key.as_str() {
                     "up" | "down" if key.modifiers.secondary(cx) && key.modifiers.shift
-                        && key.modifiers.number_of_modifiers() == 2 && keyboard_workspace.is_none() => {
+                        && key.modifiers.number_of_modifiers() == 2 && keyboard_workspace.is_none() && !diary => {
                         this.move_thread_with_key(&keyboard_id, key.key == "down", cx);
                     }
                     "enter" | "space" if key.modifiers.number_of_modifiers() == 0 => {
@@ -958,7 +964,9 @@ impl Workbench {
                 .child(self.thread_materials_button(thread, workspace, cx))
                 .child(menu))
             .children(activity)
-            .children((show_actions && !busy).then_some(close));
+            .children((diary && !show_actions && !busy).then(|| crate::diary::date_label(thread.updated)).flatten()
+                .map(|date| div().px_1().text_xs().text_color(theme.muted_foreground).child(date)))
+            .children((show_actions && !busy && !diary).then_some(close));
         let overlay = !selected && show_actions && !window.last_input_was_touch();
         let (inline, below) = if stacked || overlay || trailing_controls {
             // Keep the name the same width when the hover controls cover its end.

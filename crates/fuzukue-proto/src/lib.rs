@@ -82,7 +82,9 @@ pub const NEW_DOCUMENT_PROTOCOL: u32 = 78;
 pub const WORKSPACE_SIDEBAR_PROTOCOL: u32 = 79;
 pub const STOP_THREAD_PROTOCOL: u32 = 80;
 pub const TEX_EDITOR_PROTOCOL: u32 = 81;
-pub const PROTOCOL_VERSION: u32 = TEX_EDITOR_PROTOCOL;
+pub const DIARY_PROTOCOL: u32 = 82;
+pub const DIARY_WORKSPACE: &str = "diary";
+pub const PROTOCOL_VERSION: u32 = DIARY_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1165,6 +1167,7 @@ pub struct MarkdownComponentCapability {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
+    SetDiaryPrivate { id: String, private: bool },
     WorkspaceRequest { action: WorkspaceRequestAction },
     /// Draft review surfaces currently open on the desktop.
     WorkspaceRequestSurface { session: Option<String>, inbox_revision: Option<String> },
@@ -1643,6 +1646,8 @@ pub struct ThreadView {
     pub updated: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
     #[serde(default)]

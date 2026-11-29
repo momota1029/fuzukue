@@ -135,8 +135,18 @@ pub(crate) async fn search(app: Arc<Workspace>, search: Search) -> Result<Result
 }
 
 pub(crate) async fn search_scoped(
-    app: Arc<Workspace>, search: Search, home_memos: bool,
+    app: Arc<Workspace>, mut search: Search, home_memos: bool,
 ) -> Result<Results> {
+    if app.is_diary() {
+        if search.kinds.is_empty() {
+            search.kinds = vec![LibraryKind::Reference, LibraryKind::Card, LibraryKind::Comment,
+                LibraryKind::Memo, LibraryKind::ReviewReport, LibraryKind::Deck];
+        }
+        search.kinds.retain(|kind| *kind != LibraryKind::Thread);
+        if search.kinds.is_empty() {
+            return Ok(Results::default());
+        }
+    }
     if !search.query.trim().is_empty() {
         Query::new(&search.query)?;
     }

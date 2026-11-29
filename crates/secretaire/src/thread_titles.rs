@@ -60,7 +60,7 @@ impl Workspace {
             return true;
         }
         let Some((turn, input)) = title else { return false };
-        if crate::canary() {
+        if crate::canary() || self.is_diary() {
             return false;
         }
         let (app, session) = (self.clone(), session.to_owned());

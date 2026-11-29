@@ -96,6 +96,9 @@ impl Scope {
         #[cfg(test)]
         let global = Some(scratch.canonicalize()?.join(".fuzukue/memory"));
         let mut memory_roots = vec![project.join(".fuzukue/memory")];
+        if project.ends_with(".fuzukue/diary") {
+            memory_roots.push(project.join("memory"));
+        }
         memory_roots.extend(global);
         memory_roots.sort();
         memory_roots.dedup();
@@ -227,6 +230,9 @@ fn global_memory_root() -> Option<PathBuf> {
 
 pub(crate) fn memory_roots(workspace: &Path) -> Vec<PathBuf> {
     let mut roots = vec![workspace.join(".fuzukue/memory")];
+    if workspace.ends_with(".fuzukue/diary") {
+        roots.push(workspace.join("memory"));
+    }
     roots.extend(global_memory_root());
     let aliases: Vec<_> = roots.iter().filter_map(|path| resolve(path).ok()).collect();
     roots.extend(aliases);
@@ -247,7 +253,10 @@ pub(crate) fn protected_roots(state_dir: &Path) -> Vec<PathBuf> {
             ["fuzukue", fuzukue_proto::compat::LEGACY_APP_DIR].map(|name| base.join(name))
         }));
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            roots.extend([".config/fuzukue", ".local/state/fuzukue"].map(|path| home.join(path)));
+            roots.extend([".config/fuzukue", ".local/state/fuzukue", ".fuzukue/diary/memory"].map(|path| home.join(path)));
+            if !state_dir.ends_with("workspaces/diary") {
+                roots.push(crate::diary::path(&home));
+            }
         }
     }
     let aliases: Vec<_> = roots.iter().filter_map(|path| resolve(path).ok()).collect();

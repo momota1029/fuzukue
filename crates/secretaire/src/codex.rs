@@ -520,6 +520,11 @@ impl Codex {
         if options.mode().host_access() {
             params["config"]["mcp_servers"][crate::mcp::SERVER_NAME]["default_tools_approval_mode"] = json!("approve");
         }
+        if self.project_dir.ends_with(".fuzukue/diary") {
+            params["config"]["memories"] = json!({ "generate_memories": false, "use_memories": false });
+            params["config"]["mcp_servers"][crate::mcp::SERVER_NAME]["tools"][crate::diary::PRIVACY_TOOL]
+                = json!({"approval_mode": "approve"});
+        }
         let (response, fresh) = self.start_or_resume(params, saved).await?;
         let id = self.register_thread(&response, session, None, false, Some(options))?;
         Ok((id, fresh))

@@ -2769,7 +2769,7 @@ mod tests {
                     title: "dogfoodingやっていこう · gjpqy".into(),
                     created: 0, updated: 0,
                     untitled: false,
-                    archived: false,
+                    archived: false, private: false,
                     pinned: false,
                     attached: vec![],
                     auto_attached: vec![],
@@ -4639,7 +4639,7 @@ mod tests {
                         view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                             github: ThreadGitHub { links: vec![link.clone()], unread: 2, ..Default::default() },
                             untitled: false, id: session.clone(), title: "GitHub activity".into(), created: 0, updated: 0,
-                            archived: false, pinned: false, attached: vec![], auto_attached: vec![],
+                            archived: false, private: false, pinned: false, attached: vec![], auto_attached: vec![],
                             suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                             partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
                         }] }, cx);
@@ -4787,7 +4787,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             id: "planner-fixture".into(), title: "引用の確認".into(), created: 0, updated: 0,
-                            archived: false, pinned: false, attached: vec![], auto_attached: vec![],
+                            archived: false, private: false, pinned: false, attached: vec![], auto_attached: vec![],
                             suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                             partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
                         }] }, cx);
@@ -4880,6 +4880,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
+                            private: false,
                             id: "thread".into(), title: "スレッド".into(), created: 0, updated: 0, archived: false, pinned: false,
                             attached: vec![], math_macros: vec![], artifacts: vec![], claude_session: None, partner_settings: None, agent_overrides: Default::default(),
                     worker_settings: None,
@@ -6604,7 +6605,7 @@ mod tests {
                                 id: "thread-1".into(),
                                 title: "煙テスト".into(),
                                 created: 0, updated: 0,
-                                archived: false, pinned: false,
+                                archived: false, private: false, pinned: false,
                                 attached: vec![],
                                 math_macros: vec![],
                                 claude_session: None,
@@ -6676,7 +6677,7 @@ mod tests {
                                 github: Default::default(),
                                 untitled: false,
                                 id: id.into(), title: title.into(), created: 0, updated: 0,
-                                archived: false, pinned: false, attached: vec![], auto_attached: vec![],
+                                archived: false, private: false, pinned: false, attached: vec![], auto_attached: vec![],
                                 suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                                 partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
                             }).collect();
@@ -6925,6 +6926,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
+                    private: false,
                     id: session.into(), title: "役の動作確認".into(), created: 0, updated: 0, archived: false, pinned: false,
                     attached: vec![], math_macros: vec![], claude_session: None, artifacts: vec![],
                     partner_settings: Some(ChatSettings {
@@ -8050,7 +8052,7 @@ mod tests {
                     assert!(!visible(cx, "github-intake-badge-selected")?);
                     click(cx, "workspace-disclosure-bravo")?;
                     assert!(matches!(messages.try_recv()?, ClientMsg::WatchWorkspaceSidebars { ids }
-                        if ids == ["bravo", "charlie", "empty"]));
+                        if ids == ["bravo", "charlie", "empty", fuzukue_proto::DIARY_WORKSPACE]));
                     assert!(runner.update(cx, |view, _, _| view.workspaces.active.as_deref() == Some("alpha")
                         && view.active == "selected")?);
                     let rows = sidebar_fixture_threads(&[("running", "Running elsewhere")]);
@@ -8208,7 +8210,7 @@ mod tests {
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
                 id: (*id).to_owned(), title: (*id).to_owned(), created: (ids.len() - index) as i64, updated: index as i64,
-                archived: false, pinned: false, attached: vec![], math_macros: vec![], artifacts: vec![], claude_session: None, partner_settings: None, agent_overrides: Default::default(),
+                archived: false, private: false, pinned: false, attached: vec![], math_macros: vec![], artifacts: vec![], claude_session: None, partner_settings: None, agent_overrides: Default::default(),
                     worker_settings: None,
             }).collect() }
         }

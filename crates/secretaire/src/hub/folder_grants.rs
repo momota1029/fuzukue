@@ -391,11 +391,25 @@ impl Hub {
         Ok(())
     }
 
-    pub(crate) fn set_thread_archived(&self, session: &str, archived: bool) -> Result<()> {
+    pub(crate) fn archive_inactive_diary_thread(&self, session: &str, cutoff: i64) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        if inner.running.contains(session) || inner.compactions.contains_key(session)
+            || inner.payload_holds.contains_key(session) || inner.chat_pauses.contains_key(session)
+            || !inner.threads.as_ref().is_some_and(|store| store.inactive_diary_thread(session, cutoff))
+        {
+            return Ok(());
+        }
+        self.set_thread_archived_locked(&mut inner, session, true)
+    }
+
+    pub(crate) fn set_thread_archived(&self, session: &str, archived: bool) -> Result<()> {
+        self.set_thread_archived_locked(&mut self.inner.lock().unwrap(), session, archived)
+    }
+
+    fn set_thread_archived_locked(&self, inner: &mut Inner, session: &str, archived: bool) -> Result<()> {
         if archived {
             self.withdraw_approvals_for(session, None, "thread archived")?;
-            self.end_folder_grants(&mut inner, session, false)?;
+            self.end_folder_grants(inner, session, false)?;
         }
         let store = inner
             .threads

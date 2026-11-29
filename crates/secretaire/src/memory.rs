@@ -432,6 +432,9 @@ fn hash(data: &[u8]) -> String {
 
 /// Give sandbox mounts a stable target even before the first memory save.
 pub(crate) fn prepare_sandbox_mount(path: &Path) -> Result<()> {
+    if path.ends_with(".fuzukue/diary/memory") {
+        return crate::diary::private_directory(path);
+    }
     let base = path.ancestors().nth(2).context("invalid memory mount path")?;
     memory_dir(base, true)
         .with_context(|| format!("prepare memory mount at {}", path.display()))?

@@ -17,7 +17,8 @@ internal const val TODO_PROTOCOL = 76
 internal const val PERMISSION_MODE_PROTOCOL = 77
 // Document creation is optional; Android does not request it yet.
 internal const val NEW_DOCUMENT_PROTOCOL = 78
-const val PROTOCOL_VERSION = NEW_DOCUMENT_PROTOCOL
+// The server exposes diary data only to desktop clients.
+const val PROTOCOL_VERSION = 82
 internal const val MIN_PROTOCOL_VERSION = 18
 internal const val THREAD_HISTORY_PROTOCOL = 62
 internal const val FOLDER_ACCESS_REQUEST = "folder-access-"

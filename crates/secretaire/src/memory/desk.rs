@@ -40,6 +40,10 @@ impl Change {
 }
 
 impl Confirmations {
+    pub(crate) fn clear(&self, session: &str) {
+        self.0.lock().unwrap().remove(session);
+    }
+
     fn prepare(&self, session: &str, change: Change) -> String {
         let token = super::new_id();
         let confirmation = format!("confirm memory {} {token}", change.verb());
@@ -187,11 +191,21 @@ impl Tool {
         args: Value,
         write: Option<std::sync::Arc<Cancellation>>,
     ) -> Result<Value> {
-        let (home, workspace) = roots(app)?;
         let app = app.clone();
         let session = session.to_owned();
         tokio::task::spawn_blocking(move || {
+            let _privacy = app.is_diary().then(|| app.diary_privacy.lock().unwrap());
+            let (home, workspace, private) = conversation_roots(&app, &session)?;
+            ensure!(!private || !matches!(self, Self::ImportPreview | Self::ImportPrepare),
+                "Memory imports are unavailable in private diary threads");
             let store = Store { home: &home, workspace: &workspace };
+            let mut args = args;
+            if self == Self::Save && app.is_diary() && args.is_object() {
+                args["scope"] = json!("global");
+                if private {
+                    args["worker"] = json!(false);
+                }
+            }
             if self.requires_write_turn() {
                 write.as_ref().context("private memory requires a trusted writable user turn")?.check()?;
             }
@@ -230,7 +244,22 @@ pub(super) fn roots(app: &Workspace) -> Result<(PathBuf, PathBuf)> {
         std::fs::create_dir_all(&home)?;
         home
     };
-    Ok((home.canonicalize()?, app.project_dir.canonicalize()?))
+    let home = if app.is_diary() { &app.memo_home } else { &home }.canonicalize()?;
+    Ok((home, app.project_dir.canonicalize()?))
+}
+
+fn conversation_roots(app: &Workspace, session: &str) -> Result<(PathBuf, PathBuf, bool)> {
+    if app.is_diary() && app.hub.read_threads(|store| store.is_private(session)) {
+        ensure!(crate::threads::is_thread(session) && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "Invalid diary thread ID");
+        let memory = app.project_dir.join("memory");
+        crate::diary::private_directory(&memory)?;
+        let thread = memory.join(session);
+        crate::diary::private_directory(&thread)?;
+        return Ok((thread.clone(), thread, true));
+    }
+    let (home, workspace) = roots(app)?;
+    Ok((home, workspace, false))
 }
 
 impl Store<'_> {
@@ -277,7 +306,7 @@ impl Store<'_> {
     }
 }
 
-pub(crate) async fn user_confirmation(app: &Workspace, session: &str, text: &str) -> Result<bool> {
+pub(crate) async fn user_confirmation(app: &std::sync::Arc<Workspace>, session: &str, text: &str) -> Result<bool> {
     let Some((verb, token)) = text
         .trim()
         .strip_prefix("confirm memory ")
@@ -298,9 +327,13 @@ pub(crate) async fn user_confirmation(app: &Workspace, session: &str, text: &str
             "Memory changes require a writable conversation"
         );
         let _work = app.admit_work("Memory change")?;
-        let change = app.memory_confirmations.take(session, verb, token)?;
-        let (home, workspace) = roots(app)?;
+        let session = session.to_owned();
+        let (verb, token) = (verb.to_owned(), token.to_owned());
+        let app = app.clone();
         tokio::task::spawn_blocking(move || {
+            let _privacy = app.is_diary().then(|| app.diary_privacy.lock().unwrap());
+            let change = app.memory_confirmations.take(&session, &verb, &token)?;
+            let (home, workspace, _) = conversation_roots(&app, &session)?;
             let store = Store {
                 home: &home,
                 workspace: &workspace,
@@ -320,8 +353,7 @@ pub(crate) async fn user_confirmation(app: &Workspace, session: &str, text: &str
                     ))
                 }
             }
-        })
-        .await?
+        }).await?
     }
     .await;
     let message =
@@ -378,11 +410,55 @@ pub(crate) async fn for_turn(
         return Ok(None);
     }
     let (home, workspace) = roots(app)?;
+    let diary = app.is_diary();
+    let private = diary && app.hub.read_threads(|store| store.is_private(session));
+    // In private mode tools can open the thread's own memory. Leave its index out
+    // of automatically assembled input, including later workspace handoffs.
+    if private {
+        return Ok(Some(crate::diary::GUIDANCE.into()));
+    }
     tokio::task::spawn_blocking(move || {
         let index = Store { home: &home, workspace: &workspace }.snapshot()
             .context("Private memory could not be loaded. Repair the reported file or reduce the memory index before retrying.")?;
-        Ok(Some(attachment(&index)))
+        let mut input = attachment(&index);
+        if diary {
+            input.push_str(crate::diary::GUIDANCE);
+        }
+        Ok(Some(input))
     }).await?
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn diary_memory_is_per_thread_and_stays_there_when_privacy_changes() -> Result<()> {
+    use fuzukue_proto::DIARY_WORKSPACE;
+    let home = tempfile::tempdir()?;
+    let project = home.path().join("project");
+    std::fs::create_dir(&project)?;
+    let state = home.path().join("state");
+    let registry = || crate::App::new(home.path().into(), project.clone(), state.clone(), String::new(), None);
+    let app = registry()?.select(Some(DIARY_WORKSPACE))?;
+    let (private, other) = app.hub.edit_threads(|store| Ok((store.create(None)?, store.create(None)?)))?;
+    crate::diary::set_private(&app, &private, true)?;
+    let save = |label| json!({"scope":"workspace","summary":label,"body":label,"worker":true});
+    let cancel = || Some(std::sync::Arc::new(Cancellation::default()));
+    let secret = Tool::Save.call(&app, &private, save("Private sample"), cancel()).await?;
+    let shared = Tool::Save.call(&app, &other, save("Global sample"), cancel()).await?;
+    assert_eq!(shared["scope"], "global");
+    let find = |record: &Value| json!({"scope":"global","id":record["id"]});
+    assert!(Tool::Read.call(&app, &other, find(&secret), None).await.is_err());
+    assert!(Tool::Read.call(&app, &private, find(&shared), None).await.is_err());
+    let selected = WorkerItem { scope: Scope::Global, id: secret["id"].as_str().unwrap().into() };
+    assert!(worker_attachment(&app, &[selected]).await.is_err());
+
+    let app = registry()?.select(Some(DIARY_WORKSPACE))?;
+    assert_eq!(Tool::Read.call(&app, &private, find(&secret), None).await?["body"], "Private sample");
+    crate::diary::set_private(&app, &private, false)?;
+    assert!(Tool::Read.call(&app, &private, find(&secret), None).await.is_err());
+    assert_eq!(Tool::Read.call(&app, &private, find(&shared), None).await?["body"], "Global sample");
+    crate::diary::set_private(&app, &private, true)?;
+    assert_eq!(Tool::Read.call(&app, &private, find(&secret), None).await?["body"], "Private sample");
+    Ok(())
 }
 
 pub(super) fn attachment(index: &Index) -> String {

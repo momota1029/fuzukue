@@ -204,6 +204,7 @@ impl App {
             research: self.workshop.settings.clone(),
             workspaces: entries
                 .iter()
+                .filter(|(id, _)| id.as_str() != fuzukue_proto::DIARY_WORKSPACE)
                 .map(|(id, entry)| (id.clone(), entry.known.clone()))
                 .collect(),
         };
@@ -383,6 +384,7 @@ impl App {
 
     pub fn register(&self, path: &str) -> Result<String> {
         let path = checked_dir(&self.home, &resolve(&self.home, path)?)?;
+        crate::diary::check_workspace_path(&self.home, &path)?;
         let id = id_for(&path);
         let mut entries = self.entries.lock().unwrap();
         if !entries.contains_key(&id) {
@@ -419,6 +421,7 @@ impl App {
             None => self.home.join(name),
         };
         let (parent, destination, target, nested) = creation_paths(&self.home, &requested)?;
+        crate::diary::check_workspace_path(&self.home, &target)?;
         let id = id_for(&target);
 
         let staging = tempfile::Builder::new()
@@ -493,6 +496,9 @@ impl App {
     pub fn select(self: &Arc<Self>, id: Option<&str>) -> Result<Arc<Workspace>> {
         let id = id.unwrap_or(&self.default);
         let workspace = self.load(id)?;
+        if workspace.is_diary() {
+            return Ok(workspace);
+        }
         let mut entries = self.entries.lock().unwrap();
         let entry = entries.get_mut(id).unwrap();
         let previous = entry.known.last_opened.replace(crate::usage::now());
@@ -839,6 +845,11 @@ impl App {
     }
 
     pub(crate) fn restore_watches(self: &Arc<Self>) {
+        if crate::self_update::drain::Journal::exists(&self.workspace_state_dir(fuzukue_proto::DIARY_WORKSPACE)) {
+            if let Err(error) = self.load(fuzukue_proto::DIARY_WORKSPACE) {
+                tracing::warn!(%error, "could not restore diary");
+            }
+        }
         let intake_workspaces = crate::issue_threads::restored_workspaces(&self.state_dir);
         let projects: Vec<_> = self.entries.lock().unwrap().iter()
             .filter(|(_, entry)| entry.loaded.is_none())
@@ -871,6 +882,17 @@ impl App {
 
     pub(crate) fn load(self: &Arc<Self>, id: &str) -> Result<Arc<Workspace>> {
         let mut entries = self.entries.lock().unwrap();
+        let diary = id == fuzukue_proto::DIARY_WORKSPACE;
+        if diary && !entries.contains_key(id) {
+            for entry in entries.values() {
+                crate::diary::check_workspace_path(&self.home, &entry.known.path)
+                    .context("A registered workspace overlaps the diary directory")?;
+            }
+            let path = crate::diary::prepare(&self.home)?;
+            let mut workspace = known(path);
+            workspace.hidden = true;
+            entries.insert(id.into(), Entry { known: workspace, loaded: None });
+        }
         let entry = entries
             .get_mut(id)
             .context("ワークスペースが見つからない")?;
@@ -883,11 +905,13 @@ impl App {
         let state_dir = self.workspace_state_dir(id);
         let hub = Arc::new(Hub::with_timeline(&state_dir));
         hub.watch_activity(self.changed.clone());
-        hub.attach_notification_feed(id, self.notices.clone());
+        if !diary {
+            hub.attach_notification_feed(id, self.notices.clone());
+        }
         let hold_planner_during_update = crate::delegate::admission::Overrides::load_workspace(&path)?
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
-        let mut workspace = Workspace::new_with_root(path, self.addr.clone(), state_dir, hub, root);
+        let mut workspace = Workspace::new_with_root(id.into(), path, self.addr.clone(), state_dir, hub, root);
         workspace._layout_lease = Some(lease);
         workspace.memo_home = self.home.clone();
         workspace.hold_planner_during_update = hold_planner_during_update;
@@ -911,7 +935,12 @@ impl App {
         }
         drop(entries);
         #[cfg(not(test))]
-        workspace.start_watchers();
+        {
+            workspace.start_watchers();
+            if diary {
+                crate::diary::start_archive_task(&workspace);
+            }
+        }
         Ok(workspace)
     }
 }
@@ -925,7 +954,7 @@ fn update_thread_reason<'a>(
     }
     reason.threads.push(fuzukue_proto::SelfUpdateBlockingThread {
         workspace: workspace.id.clone(), id: session.into(),
-        title: workspace.hub.read_threads(|store| store.title(session)),
+        title: if workspace.is_diary() { None } else { workspace.hub.read_threads(|store| store.title(session)) },
         running: false, worker: false, queued: false, paused: false, checking: false,
     });
     reason.threads.last_mut().unwrap()

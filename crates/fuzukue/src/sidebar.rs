@@ -152,6 +152,7 @@ pub(super) struct Sidebar {
     pub server_settings: bool,
     pub(super) workspace_collapsed: bool,
     pub(super) diary_collapsed: bool,
+    pub(super) diary_show_more: bool,
     pub(super) closed_threads: HashSet<String>,
     pub(super) hidden_threads: HashSet<String>,
     pub(super) memo_hits: Vec<fuzukue_proto::LibraryHit>,
@@ -457,6 +458,9 @@ impl Workbench {
 
     pub(super) fn workspace_expanded(&self, id: Option<&str>) -> bool {
         let Some(id) = id else { return !self.sidebar.workspace_collapsed };
+        if id == fuzukue_proto::DIARY_WORKSPACE {
+            return self.protocol >= fuzukue_proto::DIARY_PROTOCOL && !self.sidebar.diary_collapsed;
+        }
         if self.workspaces.entries.len() == 1 && self.workspaces.entries[0].id == id {
             return true;
         }
@@ -481,14 +485,17 @@ impl Workbench {
             return;
         }
         self.load_sidebar_preferences();
-        let ids: Vec<_> = self.workspaces.entries.iter()
+        let mut ids: Vec<_> = self.workspaces.entries.iter()
             .filter(|entry| Some(&entry.id) != self.workspaces.active.as_ref()
                 && !self.workspaces.closed.contains(&entry.id)
                 && self.workspace_expanded(Some(&entry.id)))
             .map(|entry| entry.id.clone()).collect();
+        if !self.diary_active() && self.workspace_expanded(Some(fuzukue_proto::DIARY_WORKSPACE)) {
+            ids.push(fuzukue_proto::DIARY_WORKSPACE.into());
+        }
         self.workspaces.sidebar_listings.retain(|id, _| ids.contains(id));
         for id in &ids {
-            if !self.workspaces.saved.contains_key(id) {
+            if id != fuzukue_proto::DIARY_WORKSPACE && !self.workspaces.saved.contains_key(id) {
                 let materials = self.load_background_materials(id);
                 self.workspaces.saved.entry(id.clone()).or_default().materials = materials;
             }
@@ -695,26 +702,11 @@ impl Workbench {
             self.sidebar.thread_focus.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let theme = cx.theme().clone();
-        let diary_open = !self.sidebar.diary_collapsed;
-        let memos = self.protocol >= fuzukue_proto::MEMOS_PROTOCOL;
         let workspace_width = width - window.rem_size();
         let row_width = workspace_width - if self.workspace_tree_nested() { TREE_CHILD_INDENT } else { px(0.) };
         let mut tree = v_flex().min_w_0()
-            .child(h_flex().id("sidebar-diary-row")
-                .child(section_header("sidebar-diary", tr!("sidebar-diary"), diary_open, cx)
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar.diary_collapsed = !this.sidebar.diary_collapsed;
-                        cx.notify();
-                    })))
-                .child(tree_row_button("sidebar-new-memo", Symbol::Plus, tr!("sidebar-new-memo"), cx)
-                    .disabled(!memos)
-                    .on_click(cx.listener(|this, _, window, cx| this.compose_memo(window, cx))))
-                .child(tree_row_button("sidebar-memo-settings", Symbol::Settings, tr!("menu-memos"), cx)
-                    .disabled(!memos)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_memos(window, cx)))))
-            .children((diary_open && memos).then(|| self.render_sidebar_memos(workspace_width - TREE_CHILD_INDENT, window, cx)));
-        if self.workspaces.current().is_none() && !self.active_workspace_closed() {
+            .child(self.render_diary_sidebar(workspace_width, window, cx));
+        if !self.diary_active() && self.workspaces.current().is_none() && !self.active_workspace_closed() {
             tree = tree.child(self.workspace_tree_row(None, true, workspace_width, window, cx))
                 .children(self.workspace_expanded(self.workspaces.active.as_deref()).then(|| {
                     self.render_active_workspace(row_width, window, cx)
