@@ -13,6 +13,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Textarea, TextareaState},
+        scroll::ScrollableElement as _,
         v_flex, ActiveTheme as _, WindowExt as _,
     },
     div, img,
@@ -51,6 +52,7 @@ pub(super) struct Preview {
     previous_focus: Option<WeakFocusHandle>,
     pane: String,
     session: String,
+    scroll: gpui_kit::ScrollHandle,
     saving: Option<u64>,
     error: Option<String>,
 }
@@ -386,6 +388,7 @@ impl Workbench {
             previous_focus,
             session,
             pane,
+            scroll: gpui_kit::ScrollHandle::new(),
             saving: None,
             error: None,
         });
@@ -560,14 +563,14 @@ impl Workbench {
                         .p_4()
                         .occlude()
                         .bg(gpui_kit::black().opacity(0.35))
-                        .child(
-                            v_flex()
+                        .child(div().relative().w_full().max_w(px(580.)).max_h_full()
+                            .child(v_flex()
                                 .id("screenshot-preview")
                                 .key_context("ScreenshotPreview")
                                 .w_full()
-                                .max_w(px(580.))
                                 .max_h_full()
                                 .overflow_y_scroll()
+                                .track_scroll(&preview.scroll)
                                 .p_4()
                                 .gap_3()
                                 .rounded_lg()
@@ -645,8 +648,8 @@ impl Workbench {
                                                     this.report_screenshot(window, cx);
                                                 })),
                                         ),
-                                ),
-                        ),
+                                ))
+                            .vertical_scrollbar(&preview.scroll)),
                 )
                 .with_priority(12)
                 .into_any_element(),

@@ -9,7 +9,7 @@ use crate::{
     },
     sidebar_flyout::{child_column, column_height, flyout_row_height, root_column, FlyoutScroll},
 };
-use gpui_kit::{base::ElementExt as _, Bounds, Div};
+use gpui_kit::{base::ElementExt as _, component::scroll::ScrollableElement as _, Bounds, Div};
 
 #[derive(Default)]
 pub(super) struct WorkspaceTree {
@@ -552,25 +552,28 @@ impl Workbench {
                 .children(self.render_folder_controls(cx))
                 .child(self.pane_close_button("close-pane", cx)))
             .children(self.files.sidebar_error.as_ref().map(|error| div().px_3().text_xs().text_color(theme.danger).child(error.clone())))
-            .child(div().id("workspace-folder-list").flex_1().min_h_0().overflow_y_scroll().p_2()
-                .when_some(controls, |list, browser| list.track_scroll(&browser.scroll))
-                .child(if rows.is_empty() {
-                    folder_message(page, cx)
-                } else {
-                    v_flex().children(rows.into_iter().enumerate().map(|(index, entry)| {
-                        let icon = if entry.kind == FileKind::Directory { Symbol::Folder } else { Symbol::FileText };
-                        let target = entry.clone();
-                        let label = if controls.is_some_and(Browser::searching) { &entry.path } else { &entry.name };
-                        h_flex().id(format!("workspace-entry-{}", entry.path))
-                            .w_full().h_8().px_2().gap_2().rounded_sm().cursor_pointer()
-                            .when(controls.is_some_and(|browser| browser.selected == index),
-                                |row| row.bg(theme.secondary))
-                            .hover(|row| row.bg(theme.accent))
-                            .child(icon.tinted(theme.muted_foreground).size(px(16.)).flex_none())
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(label.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_overview_entry(target.clone(), cx)))
+            .child(div().relative().flex_1().min_h_0()
+                .child(div().id("workspace-folder-list").size_full().min_h_0()
+                    .overflow_y_scroll().p_2().pr_4()
+                    .when_some(controls, |list, browser| list.track_scroll(&browser.scroll))
+                    .child(if rows.is_empty() {
+                        folder_message(page, cx)
+                    } else {
+                        v_flex().children(rows.into_iter().enumerate().map(|(index, entry)| {
+                            let icon = if entry.kind == FileKind::Directory { Symbol::Folder } else { Symbol::FileText };
+                            let target = entry.clone();
+                            let label = if controls.is_some_and(Browser::searching) { &entry.path } else { &entry.name };
+                            h_flex().id(format!("workspace-entry-{}", entry.path))
+                                .w_full().h_8().px_2().gap_2().rounded_sm().cursor_pointer()
+                                .when(controls.is_some_and(|browser| browser.selected == index),
+                                    |row| row.bg(theme.secondary))
+                                .hover(|row| row.bg(theme.accent))
+                                .child(icon.tinted(theme.muted_foreground).size(px(16.)).flex_none())
+                                .child(div().flex_1().min_w_0().truncate().text_sm().child(label.clone()))
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_overview_entry(target.clone(), cx)))
+                        }))
                     }))
-                }))
+                .when_some(controls, |pane, browser| pane.vertical_scrollbar(&browser.scroll)))
     }
 
     pub(crate) fn render_workspace_file_flyout(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -640,9 +643,10 @@ impl Workbench {
                 else if depth == 0 { "workspace-files-panel".to_owned() } else { format!("workspace-files-panel-{depth}") })
                 .relative().occlude().w(bounds.size.width).max_h(height).rounded_sm()
                 .bg(theme.background).border_1().border_color(theme.border).shadow_lg()
-                .child(div().id(format!("workspace-files-clip-{depth}")).flex_1().min_h_0().overflow_hidden()
+                .child(div().id(format!("workspace-files-clip-{depth}")).relative().flex_1().min_h_0().overflow_hidden()
                 .child(v_flex().id(("workspace-files-list", depth)).h_full().min_h_0().w_full()
                     .overflow_y_scroll().track_scroll(&column.scroll.handle)
+                    .when(content_height > height, |list| list.pr_4())
                     .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .when(back, |list| list.child(row_button(("materials-back", depth), Symbol::ArrowLeft, tr!("file-browser-back"))
                         .w_full().h(row_height).on_click(cx.listener(move |this, _, _, cx| {
@@ -751,7 +755,8 @@ impl Workbench {
                             let workspace = this.files.tree.workspace.clone();
                             this.close_workspace_file_flyout(cx);
                             this.navigate_workspace(workspace, |this, window, cx| this.open_file_browser(window, cx), window, cx);
-                        }))))))
+                        })))))
+                    .vertical_scrollbar(&column.scroll.handle))
                 .children(self.files.sidebar_error.as_ref().filter(|_| depth + 1 == columns.len())
                     .map(|error| div().px_2().text_xs().text_color(theme.danger).child(error.clone())));
             let id = if depth == 0 { "workspace-files".to_owned() } else { format!("workspace-files-{depth}") };

@@ -20,6 +20,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputState, Textarea, TextareaState},
         popover::Popover,
+        scroll::ScrollableElement as _,
         text::TextView,
         v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     },
@@ -459,6 +460,10 @@ impl Workbench {
             };
             let close_view = view.clone();
             let cancel_view = view.clone();
+            let scroll = window
+                .use_keyed_state("github-report-scroll", cx, |_, _| gpui_kit::ScrollHandle::new())
+                .read(cx)
+                .clone();
             dialog
                 .w(px(640.))
                 .title(tr!("github-report-menu"))
@@ -481,12 +486,10 @@ impl Workbench {
                     });
                 })
                 .child(
-                    div()
-                        .id("github-report-dialog")
-                        .w_full()
-                        .max_h(height)
-                        .overflow_y_scroll()
-                        .child(content),
+                    div().relative().w_full().max_h(height)
+                        .child(div().id("github-report-dialog").w_full().max_h(height).pr_4()
+                            .overflow_y_scroll().track_scroll(&scroll).child(content))
+                        .vertical_scrollbar(&scroll),
                 )
         });
         if self.github_report.status.is_none() {

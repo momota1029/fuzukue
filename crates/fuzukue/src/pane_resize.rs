@@ -305,7 +305,7 @@ impl Workbench {
             let document = self.render_source_pane(cx).into_any_element();
             let editor = self.render_editor_column(document, false, window, cx);
             if self.workspace_markdown_selected() {
-                let preview = self.render_workspace_markdown(cx);
+                let preview = self.render_workspace_markdown(window, cx);
                 return self.split_columns(row, editor, preview, PaneLayout {
                     kind: SplitKind::RightPane, available, default_width: available * 0.46,
                 }, cx);

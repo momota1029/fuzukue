@@ -454,10 +454,11 @@ impl Workbench {
             } else if let Some((text, truncated)) = &detail.diff {
                 body = body.child(
                     div()
-                        .id("history-diff")
                         .w_full()
-                        .overflow_x_scroll()
-                        .child(crate::unified_diff::render(text, cx)),
+                        .pb_4()
+                        .child(crate::unified_diff::render(text, cx))
+                        .overflow_x_scrollbar()
+                        .id("history-diff"),
                 );
                 if *truncated {
                     body = body.child(tr!("history-truncated"));

@@ -1096,9 +1096,13 @@ impl Workbench {
             .is_some_and(|path| fuzukue_view::source_language(path) == "markdown")
     }
 
-    pub(super) fn render_workspace_markdown(&self, cx: &Context<Self>) -> impl IntoElement {
-        div().id("workspace-markdown-preview").size_full().min_w_0().min_h_0()
-            .overflow_y_scroll()
+    pub(super) fn render_workspace_markdown(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state("workspace-markdown-scroll", cx, |_, _| gpui_kit::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let content = div().id("workspace-markdown-preview").size_full().min_w_0().min_h_0()
+            .overflow_y_scroll().track_scroll(&scroll)
             .children(self.source.active_tab().and_then(|tab| {
                 let doc = tab.document.as_ref()?;
                 let text = doc.local_file(cx);
@@ -1108,7 +1112,9 @@ impl Workbench {
                         .selectable(true)
                         .on_link_click(self.markdown_link_handler()),
                 ))
-            }))
+            }));
+        div().relative().size_full().min_w_0().min_h_0().child(content)
+            .vertical_scrollbar(&scroll)
     }
 
     pub(super) fn file_peek_header(&self, path: &str, cx: &Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {

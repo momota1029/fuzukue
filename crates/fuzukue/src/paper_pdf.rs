@@ -10,6 +10,7 @@ use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    scroll::ScrollableElement as _,
     text::TextView,
     v_flex, ActiveTheme as _, Sizable as _,
 };
@@ -836,7 +837,7 @@ impl Workbench {
                 deck = (if self.deck.is_empty() { "." } else { &self.deck }).to_string())));
         }
         pane.child(body.child(tr!("paper-output-pdfs")).child(
-            v_flex().id("paper-output-pdfs").flex_1().min_h_0().overflow_y_scroll().gap_1()
+            v_flex().flex_1().min_h_0().gap_1().pr_4()
                 .children(candidates.into_iter().enumerate().map(|(index, path)| {
                     let path = path.clone();
                     Button::new(SharedString::from(format!("paper-output-pdf-{index}")))
@@ -844,6 +845,8 @@ impl Workbench {
                         .label(path.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.choose_paper_output(path.clone(), cx)))
                 }))
+                .overflow_y_scrollbar()
+                .id("paper-output-pdfs")
         ))
     }
 
@@ -1001,10 +1004,11 @@ impl Workbench {
             )
             .child(
                 div()
-                    .id("pdf-card-content")
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(preview),
+                    .pr_4()
+                    .child(preview)
+                    .overflow_y_scrollbar()
+                    .id("pdf-card-content"),
             );
         Some(deferred(anchored().position(point(x, y)).child(panel)).with_priority(1))
     }

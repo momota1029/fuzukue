@@ -27,16 +27,10 @@ struct ScrollbarSample {
     content_height: Pixels,
 }
 
-fn sample(
-    window: &Window,
-    cx: &App,
-    viewport: Bounds<Pixels>,
-    offset: Pixels,
-    max: Pixels,
-) -> Result<ScrollbarSample> {
+fn painted_thumb(window: &Window, cx: &App, viewport: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
     let tokens = &Theme::global(cx).tokens;
     let scale = window.scale_factor();
-    let thumb = window
+    window
         .painted_quads()
         .into_iter()
         .find_map(|quad| {
@@ -56,9 +50,18 @@ fn sample(
                 && bounds.intersect(&viewport).size.height > px(0.))
             .then_some(bounds)
         })
-        .with_context(|| {
-            format!("scrollbar thumb vanished (viewport={viewport:?}, offset={offset}, max={max})")
-        })?;
+}
+
+fn sample(
+    window: &Window,
+    cx: &App,
+    viewport: Bounds<Pixels>,
+    offset: Pixels,
+    max: Pixels,
+) -> Result<ScrollbarSample> {
+    let thumb = painted_thumb(window, cx, viewport).with_context(|| {
+        format!("scrollbar thumb vanished (viewport={viewport:?}, offset={offset}, max={max})")
+    })?;
     Ok(ScrollbarSample {
         thumb,
         offset,
@@ -1043,4 +1046,62 @@ mod tests {
         });
         completed.recv().unwrap().unwrap();
     }
+}
+
+#[test]
+fn markdown_preview_scrollbar_drag_and_wheel() {
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = async {
+                let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, 1480., 900.))?;
+                let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                runner.update(cx, |view, _, cx| seed_thread_switch(view, cx))?;
+                runner.update(cx, |view, _, _| {
+                    view.link_tx.unbounded_send(crate::MarkdownLink::File("guide.md".into())).unwrap();
+                })?;
+                runner.wait_for(cx, "file link creates a peek", 1500, |view, _| view.file_peek()).await?;
+                runner.update(cx, |view, window, cx| {
+                    let text = "# Preview\n\nA long paragraph for scrolling.\n\n".repeat(100);
+                    view.complete_source_load_for_shot(view.source.active_id().unwrap(), &text, window, cx);
+                })?;
+                runner.frame(cx)?;
+                runner.click(cx, ClickTarget::Element { id: "file-peek-open-editor".into() })?;
+                let thumb = |window: &Window, cx: &App| {
+                    painted_thumb(window, cx, window.shot_element_bounds("workspace-markdown-preview")?)
+                };
+                // TextView parses Markdown in the background and starts with a provisional height.
+                runner.wait_for_with_context(cx, "Markdown preview scrollbar", 5000, |_, window, cx| {
+                    thumb(window, cx).is_some()
+                }).await?;
+                let start = runner.update(cx, |_, window, cx| thumb(window, cx))?
+                    .context("Markdown preview scrollbar disappeared")?.center();
+                runner.hold_scrollbar(cx, start)?;
+                let end = start + point(px(0.), px(100.));
+                runner.move_scrollbar(cx, end)?;
+                runner.release_scrollbar(cx, end)?;
+                let dragged = runner.update(cx, |_, window, cx| thumb(window, cx))?
+                    .context("Markdown preview scrollbar disappeared after drag")?.center();
+                ensure!(dragged.y > start.y, "drag did not move the preview");
+                let position = runner.update(cx, |_, window, _| {
+                    window.shot_element_bounds("workspace-markdown-preview")
+                })?.context("Markdown preview disappeared")?.center();
+                runner.scrollbar_input(cx, PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                    position,
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..Default::default()
+                }))?;
+                let wheeled = runner.update(cx, |_, window, cx| thumb(window, cx))?
+                    .context("Markdown preview scrollbar disappeared after wheel scroll")?.center();
+                ensure!(wheeled.y > dragged.y, "wheel did not move the preview");
+                Ok::<(), anyhow::Error>(())
+            }.await;
+            let _ = result.send(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
 }

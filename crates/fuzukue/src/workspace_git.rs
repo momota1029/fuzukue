@@ -487,12 +487,12 @@ impl Workbench {
         let result = match &diff.result {
             Some(Ok(text)) if text.is_empty() => div().child(tr!("git-no-differences")).into_any_element(),
             Some(Ok(text)) => div()
-                .id("git-diff-scroll")
                 .max_h(px(220.))
                 .w_full()
-                .overflow_scroll()
                 .bg(theme.secondary)
                 .p_2()
+                .pr_4()
+                .pb_4()
                 .child(
                     v_flex()
                         .items_start()
@@ -512,6 +512,8 @@ impl Workbench {
                                 .child(line.to_owned())
                         })),
                 )
+                .overflow_scrollbar()
+                .id("git-diff-scroll")
                 .into_any_element(),
             Some(Err(error)) => div()
                 .text_color(theme.danger)

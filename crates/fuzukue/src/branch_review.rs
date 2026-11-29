@@ -460,14 +460,9 @@ impl Workbench {
                     |detail, lean| detail.child(self.render_lean_claims(diff, lean, busy, cx)))
                 .child(
                     div()
-                        .id(SharedString::from(format!(
-                            "branch-review-patch-{}-{}",
-                            diff.tip, view.file
-                        )))
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .overflow_scroll()
                         .children(
                             diff.files
                                 .get(view.file)
@@ -475,9 +470,16 @@ impl Workbench {
                                 .map(|file| {
                                     div()
                                         .id("branch-review-patch")
+                                        .pr_4()
+                                        .pb_4()
                                         .child(unified_diff::render(&file.patch, cx))
                                 }),
-                        ),
+                        )
+                        .overflow_scrollbar()
+                        .id(SharedString::from(format!(
+                            "branch-review-patch-{}-{}",
+                            diff.tip, view.file
+                        ))),
                 );
         } else {
             detail = detail.child(div().flex_1());

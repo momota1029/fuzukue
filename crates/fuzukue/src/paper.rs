@@ -1111,15 +1111,16 @@ impl Workbench {
                     )
                     .children(target.quote.as_ref().map(|quote| {
                         div()
-                            .id("draft-comment-quote-scroll")
                             .border_l_2()
                             .border_color(theme.link)
                             .pl_3()
                             .text_sm()
                             .max_h(rems(5.))
-                            .overflow_y_scroll()
+                            .pr_4()
                             .text_color(theme.muted_foreground)
                             .child(comment_quote("draft-comment-quote", quote))
+                            .overflow_y_scrollbar()
+                            .id("draft-comment-quote-scroll")
                     }))
                     .child(Self::composer(
                         &self.comment_input,

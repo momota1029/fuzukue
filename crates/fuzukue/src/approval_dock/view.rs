@@ -1,6 +1,9 @@
 use gpui_kit::{
     base::ElementExt as _,
-    component::{h_flex, scroll::Scrollbar, tooltip::Tooltip, v_flex, ActiveTheme as _, Theme},
+    component::{
+        h_flex, scroll::{ScrollableElement as _, Scrollbar}, tooltip::Tooltip, v_flex,
+        ActiveTheme as _, Theme,
+    },
     div, prelude::*, px, AnyElement, Context, Div, FontWeight, Pixels, Role, ScrollHandle, SharedString,
     Stateful, Window,
 };
@@ -395,11 +398,11 @@ impl Workbench {
                     cx.notify();
                 }))))
             .child(div()
-                .id(SharedString::from(format!("approval-preview-{id}")))
                 .w_full().min_w_0().text_sm().whitespace_normal()
                 .when(approval.shell, |details| details.font(code_font))
-                .max_h(px(if open { 240. } else { 66. })).overflow_y_scroll()
-                .child(if clipped && !open { format!("{preview}…") } else { details.into_owned() }))
+                .max_h(px(if open { 240. } else { 66. })).pr_4()
+                .child(if clipped && !open { format!("{preview}…") } else { details.into_owned() })
+                .overflow_y_scrollbar().id(SharedString::from(format!("approval-preview-{id}"))))
             .when(first, |row| {
                 let painted = self.approvals.shortcut.painted.clone();
                 row.on_prepaint(move |bounds, _, _| painted.set(Painted { card: Some(bounds), ..painted.get() }))

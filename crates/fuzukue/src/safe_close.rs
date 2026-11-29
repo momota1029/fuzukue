@@ -9,7 +9,7 @@ use fuzukue_proto::{
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _, WindowExt as _,
+    h_flex, scroll::ScrollableElement as _, v_flex, ActiveTheme as _, WindowExt as _,
 };
 use gpui_kit::{div, prelude::*, px, Context, Task, Window};
 
@@ -774,9 +774,10 @@ impl Workbench {
                         div()
                             .text_sm()
                             .max_h(px(96.))
-                            .id("safe-close-detail")
-                            .overflow_y_scroll()
-                            .child(message.clone()),
+                            .pr_4()
+                            .child(message.clone())
+                            .overflow_y_scrollbar()
+                            .id("safe-close-detail"),
                     );
                 }
                 if flow.confirm_force {
