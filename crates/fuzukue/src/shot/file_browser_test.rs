@@ -234,6 +234,19 @@ fn sidebar_files_and_conversation_peeks_keep_their_layout_at_both_widths() {
                         runner.update(cx, |view, _, _| {
                             view.link_tx.unbounded_send(crate::MarkdownLink::File(path.into())).unwrap();
                         })?;
+                        if path.ends_with(".tex") {
+                            runner.wait_for(cx, "TeX link opens the editor", 1500, |view, _| view.tex_screen()).await?;
+                            runner.update(cx, |view, window, cx| {
+                                let id = view.source.active_id().unwrap();
+                                view.complete_source_load_for_shot(id, "\\documentclass{article}\n", window, cx);
+                            })?;
+                            runner.frame(cx)?;
+                            assert!(bounds(cx, "tex-editor-column")?.is_some());
+                            assert!(bounds(cx, "file-peek-open-editor")?.is_none());
+                            assert_eq!(bounds(cx, "tex-editor-pdf")?.is_some(), width < 700.);
+                            runner.update(cx, |view, window, cx| view.close_material(item, window, cx))?;
+                            continue;
+                        }
                         runner.wait_for(cx, "file link creates a peek", 1500, |view, _| view.file_peek()).await?;
                         if path == "guide.md" {
                             runner.frame(cx)?;
@@ -273,8 +286,6 @@ fn sidebar_files_and_conversation_peeks_keep_their_layout_at_both_widths() {
 
                         if path.ends_with(".pdf") {
                             assert!(runner.update(cx, |view, _, _| view.workspace_pdf_selected())?);
-                        } else if path.ends_with(".tex") {
-                            assert!(bounds(cx, "tex-editor-column")?.is_some());
                         } else if path.ends_with(".png") {
                             assert!(bounds(cx, "source-image-viewer")?.is_some());
                         } else {

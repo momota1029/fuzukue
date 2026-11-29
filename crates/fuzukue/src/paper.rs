@@ -979,7 +979,8 @@ impl Workbench {
                                     .filter(|_| this.card_editor(id, false).is_none())
                                     .and_then(|source| Self::card_tex_button(id, false, source, &entity)))
                                 .children(card.filter(|card| !card.external && this.card_editor(id, false).is_none() && this.card_editor(id, true).is_none())
-                                    .and_then(|_| this.card_history_button(format!("paper-history-{id}"), id, entity.downgrade()))),
+                                    .and_then(|_| this.card_history_button(format!("paper-history-{id}"), id, entity.downgrade())))
+                                .children(card.into_iter().flat_map(|card| this.render_card_tex_locations(card, &entity))),
                         );
                     if let Some(origin) = card.and_then(|card| card.research_origin.as_ref()) {
                         statement = statement.child(this.research_origin_link(origin, format!("read-origin-{id}"), entity.clone(), cx));

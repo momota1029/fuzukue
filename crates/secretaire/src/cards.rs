@@ -84,8 +84,9 @@ fn legacy_snapshot_with(
         Ok(Some(g)) => {
             let tex = tex_access(project, deck, &g);
             let mut sources = translation::Sources::new(project, &g);
+            let manuscript = DeckConfig::read_in_workspace(deck, project).ok().and_then(|cfg| cfg.meta.manuscript_main);
             let cards = g.cards.values().map(|c| {
-                let mut card = card_summary(project, prefix, &g, c, &mut sources);
+                let mut card = card_summary(project, prefix, &g, c, &mut sources, manuscript.as_deref());
                 let content = card_content(deck, c, tex);
                 card.body = content.body;
                 card.edit_body = content.edit_body;
@@ -123,12 +124,22 @@ fn legacy_diagnostics(prefix: &Path, diagnostics: &[fuzukue_cards::Diagnostic]) 
     diagnostics
 }
 
+pub(super) fn tex_card_ranges(
+    project: &Path, deck: &Path, manuscript: Option<&Path>, card: &Card,
+) -> Vec<fuzukue_proto::TexCardRange> {
+    fuzukue_cards::reading_sync::verified_tex_sources(project, deck, manuscript, card)
+        .into_iter().map(|(path, first, last)| fuzukue_proto::TexCardRange {
+            path: path.to_string_lossy().replace('\\', "/"), first, last,
+        }).collect()
+}
+
 fn card_summary(
     project: &Path,
     prefix: &Path,
     g: &fuzukue_cards::Graph,
     c: &Card,
     sources: &mut translation::Sources<'_>,
+    manuscript: Option<&Path>,
 ) -> CardView {
     CardView {
         id: c.id.clone(),
@@ -159,6 +170,7 @@ fn card_summary(
             })
         }),
         tex: c.tex.iter().map(|t| prefix.join(t).to_string_lossy().replace('\\', "/")).collect(),
+        tex_ranges: tex_card_ranges(project, &g.root, manuscript, c),
         lean: c.lean.clone(),
     }
 }
@@ -918,7 +930,7 @@ pub fn watch(
                     build_changed.notify_one();
                 }
                 let changed_sources: Vec<_> = ev.paths.iter()
-                    .filter(|p| is_source_change(&root, p))
+                    .filter(|p| is_source_change(&root, p) && !graph_app.builds.tex.handles_source_save(p))
                     .cloned()
                     .collect();
                 if !changed_sources.is_empty() {

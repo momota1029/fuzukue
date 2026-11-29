@@ -261,7 +261,13 @@ fn write_revision(
     let changed = tmp.is_some();
     if let Some(tmp) = tmp {
         match human_history {
-            Some(app) => app.history.write("human".into(), path, || tmp.persist(path))?,
+            Some(app) => {
+                // The source-save queue owns this revision. The file watcher still refreshes card views.
+                if let Ok(metadata) = tmp.as_file().metadata() {
+                    app.builds.tex.record_saved_source(path, metadata);
+                }
+                app.history.write("human".into(), path, || tmp.persist(path))?
+            }
             None => tmp.persist(path)?,
         };
     }

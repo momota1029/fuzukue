@@ -236,6 +236,7 @@ enum Step {
     },
     ExpandProofs,
     BuildPaper,
+    WaitTexBuild { state: String },
     WaitPdf,
     ClickPdfCard {
         card: String,
@@ -1404,6 +1405,18 @@ impl Runner {
                     ensure!(view.built_pdfs.contains_key(&view.deck), "paper build failed");
                     Ok::<_, anyhow::Error>(())
                 })??;
+            }
+            Step::WaitTexBuild { state } => {
+                let expected = match state.as_str() {
+                    "building" | "built" | "failed" => state.as_str(),
+                    _ => anyhow::bail!("unknown TeX build state {state}"),
+                };
+                self.wait_for(cx, &format!("TeX build {state}"), 90_000, |view, _| {
+                    matches!((expected, view.tex_build_status()),
+                        ("building", Some(fuzukue_proto::TexBuildStatus::Building))
+                        | ("built", Some(fuzukue_proto::TexBuildStatus::Built { .. }))
+                        | ("failed", Some(fuzukue_proto::TexBuildStatus::Failed { .. })))
+                }).await?;
             }
             Step::WaitPdf => {
                 self.wait_for_with_context(cx, "first PDF page", TIMEOUT_MS, |view, _, cx| {
@@ -7224,6 +7237,164 @@ mod tests {
         let size = objects.len() + 1;
         pdf.push_str(&format!("xref\n0 {size}\n{xref}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"));
         pdf.into_bytes()
+    }
+
+    #[test]
+    fn tex_editor_keeps_the_pdf_and_routes_source_and_card_actions() {
+        use fuzukue_proto::{TexBuildStatus, TexCardLink, TexCardRange, TexDiagnostic, TexDocument};
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            let (out, messages) = std::sync::mpsc::channel();
+            view.update(cx, |view, cx| {
+                view.protocol = fuzukue_proto::TEX_EDITOR_PROTOCOL;
+                view.out = out.into();
+                view.switch_session("tex-thread".into(), cx);
+            });
+            cx.spawn(async move |cx| {
+                let mut runner = Runner { handle, view, target: None, output: PathBuf::new(),
+                    read_only: false, seen: HashMap::new() };
+                let outcome: Result<()> = async {
+                    let event = |event| conn::ConnEvent::Event(fuzukue_proto::Envelope { seq: 0, workspace: None, event });
+                    let path = "chapter.tex";
+                    let root = "main.tex";
+                    let output = "build/main.pdf";
+                    let source = "First paragraph.\nSecond paragraph.\n";
+                    runner.update(cx, |view, window, cx| {
+                        view.open_workspace_source(path.into(), None, window, cx);
+                        view.complete_source_load_for_shot(view.source.active_id().unwrap(), source, window, cx);
+                    })?;
+                    let sent: Vec<_> = messages.try_iter().collect();
+                    let request = sent.iter().find_map(|message| match message {
+                        ClientMsg::ResolveTex { request, path: target, root: None } if target == path => Some(*request),
+                        _ => None,
+                    }).context("opening a TeX file should resolve its root")?;
+                    assert!(!sent.iter().any(|message| matches!(message, ClientMsg::SaveSource { .. } | ClientMsg::BuildPaper { .. })));
+                    let initial = test_pdf_pages(&[("One", 1000, 900), ("Last good PDF", 1000, 900)]);
+                    let updated = test_pdf_pages(&[("One", 1000, 900), ("Updated PDF", 1000, 900)]);
+                    let link = TexCardLink { deck: ".".into(), card: "lemma".into(), title: "Lemma".into(), lines: Some((1, 2)) };
+                    runner.update(cx, |view, window, cx| {
+                        view.on_conn(event(ServerEvent::TexResolved { request, message: None, cards: vec![link.clone()],
+                            roots: vec![TexDocument { root: root.into(), pdf: output.into(),
+                                existing_pdf: Some(output.into()), deck: None }],
+                        }), window, cx);
+                        let style = view.appearance.pdf_style.clone();
+                        let pdf = cx.new(|cx| gpui_pdf::PdfView::from_bytes(output.into(), initial, std::rc::Rc::new(move || style.get()),
+                            std::rc::Rc::new(|| 1.0), cx));
+                        view.pdf_path = Some(output.into());
+                        view.pdf = Some((output.into(), pdf));
+                        assert_eq!(view.tex_card_destination(cx), Some(&link));
+                    })?;
+                    runner.step(Step::Size { width: 1440, height: 900 }, cx).await?;
+                    runner.step(Step::WaitPdf, cx).await?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |_, window, _| {
+                        let source = window.shot_element_bounds("source-pane").unwrap();
+                        let pdf = window.shot_element_bounds("pdf-scroll").unwrap();
+                        assert!(source.origin.x < pdf.origin.x);
+                        assert!(window.shot_element_bounds("right-pane-splitter").is_some());
+                    })?;
+                    runner.key(cx, "Ctrl+End")?;
+                    runner.type_text(cx, "Changed")?;
+                    runner.frame(cx)?;
+                    runner.key(cx, "Ctrl+S")?;
+                    let save = messages.try_iter().find_map(|message| match message {
+                        ClientMsg::SaveSource { request, edit } if edit.path == path => Some((request, edit.text)),
+                        _ => None,
+                    }).context("Ctrl+S should use the revision-aware source save")?;
+                    let saved = ServerEvent::SourceSaveResult { request: save.0,
+                        outcome: fuzukue_proto::SourceSaveOutcome::Saved { text: save.1, range: None } };
+                    runner.update(cx, |view, window, cx| {
+                        view.on_conn(event(saved), window, cx);
+                        view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Building }, cx);
+                        assert!(matches!(view.tex_build_status(), Some(TexBuildStatus::Building)));
+                        view.pdf.as_ref().unwrap().1.update(cx, |pdf, cx| {
+                            pdf.restore_reading_position(gpui_pdf::ReadingPosition {
+                                page: 1, x: 0., y: 0.21, zoom: Some(1.2), fit_page: false,
+                            }, cx);
+                        });
+                    })?;
+                    runner.frame(cx)?;
+                    let position = runner.update(cx, |view, _, cx| view.pdf.as_ref().unwrap().1.read(cx).reading_position())?
+                        .context("a laid-out PDF has a reading position")?;
+                    assert_eq!(position.page, 1);
+                    runner.update(cx, |view, _, cx| {
+                        let previous = view.pdf.as_ref().unwrap().1.clone();
+                        view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Failed {
+                            message: "Undefined control sequence".into(), diagnostics: vec![TexDiagnostic {
+                                path: path.into(), line: 2, message: "Undefined control sequence".into(),
+                            }], log: Some("build/main.latexmk-output.txt".into()),
+                        } }, cx);
+                        assert_eq!(view.pdf.as_ref().unwrap().1, previous);
+                    })?;
+                    runner.frame(cx)?;
+                    runner.step(Step::Click { id: Some("tex-error-0".into()), x: None, y: None }, cx).await?;
+                    assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).unwrap().0)?, 1);
+                    runner.update(cx, |view, _, cx| {
+                        let pdf = view.pdf.as_ref().unwrap().1.clone();
+                        view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Built { pdf: output.into() } }, cx);
+                        assert_eq!(view.pdf.as_ref().unwrap().1, pdf);
+                        pdf.update(cx, |pdf, cx| pdf.replace_bytes(updated, cx));
+                        let card: fuzukue_proto::CardView = serde_json::from_value(serde_json::json!({
+                            "id": "lemma", "title": "Lemma", "kind": "lemma", "status": "",
+                            "path": "cards/lemma.md", "links": [], "backlinks": [], "files": [],
+                            "body": "", "external": false
+                        })).unwrap();
+                        let mut card = card;
+                        card.tex_ranges = vec![TexCardRange { path: path.into(), first: 2, last: 2 }];
+                        assert_eq!(view.card_tex_locations(&card), vec![(path.into(), Some(2))]);
+                    })?;
+                    runner.step(Step::WaitPdf, cx).await?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, _, cx| {
+                        let actual = view.pdf.as_ref().unwrap().1.read(cx).reading_position().unwrap();
+                        assert_eq!(actual.page, position.page);
+                        assert!((actual.y - position.y).abs() < 0.03);
+                        assert_eq!(actual.zoom, position.zoom);
+                    })?;
+                    let request = messages.try_iter().filter_map(|message| match message {
+                        ClientMsg::ResolveTex { request, path: target, .. } if target == path => Some(request),
+                        _ => None,
+                    }).last().context("opening the diagnostic should resolve its source")?;
+                    runner.update(cx, |view, window, cx| {
+                        view.on_conn(event(ServerEvent::TexResolved { request, message: None, cards: vec![link.clone()],
+                            roots: vec![TexDocument { root: root.into(), pdf: output.into(),
+                                existing_pdf: Some(output.into()), deck: None }],
+                        }), window, cx);
+                        let card: fuzukue_proto::CardView = serde_json::from_value(serde_json::json!({
+                            "id": "lemma", "title": "Lemma", "kind": "lemma", "status": "",
+                            "path": "cards/lemma.md", "links": [], "backlinks": [], "files": [],
+                            "body": "", "external": false,
+                            "tex_ranges": [{"path": path, "first": 2, "last": 2}]
+                        })).unwrap();
+                        view.apply_deck_cards("", vec![card], vec![], cx);
+                    })?;
+                    runner.frame(cx)?;
+                    runner.step(Step::Click { id: Some("tex-card-at-cursor".into()), x: None, y: None }, cx).await?;
+                    assert_eq!(runner.update(cx, |view, _, _| view.selected.clone())?.as_deref(), Some("lemma"));
+                    runner.step(Step::Click { id: Some("card-tex-location-lemma-0".into()), x: None, y: None }, cx).await?;
+                    assert!(runner.update(cx, |view, _, cx| view.tex_screen() && view.source.caret_for_test(cx).unwrap().0 == 1)?);
+                    let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, 620., 850.))?;
+                    let mut narrow = Runner { handle, view, target: None, output: PathBuf::new(),
+                        read_only: false, seen: HashMap::new() };
+                    narrow.update(cx, |view, window, cx| {
+                        view.protocol = fuzukue_proto::TEX_EDITOR_PROTOCOL;
+                        view.open_workspace_source(path.into(), None, window, cx);
+                        view.complete_source_load_for_shot(view.source.active_id().unwrap(), source, window, cx);
+                    })?;
+                    narrow.step(Step::Click { id: Some("tex-editor-pdf".into()), x: None, y: None }, cx).await?;
+                    assert!(narrow.update(cx, |view, _, _| view.materials.narrow_tex)?);
+                    narrow.step(Step::Click { id: Some("tex-editor-source".into()), x: None, y: None }, cx).await?;
+                    assert!(!narrow.update(cx, |view, _, _| view.materials.narrow_tex)?);
+                    Ok(())
+                }.await;
+                result.send(outcome).unwrap();
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
     }
 
     async fn check_paper_pdf(

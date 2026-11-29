@@ -81,7 +81,8 @@ fn seed(runner: &Runner, address: SocketAddr, settings: &Path, cx: &mut AsyncApp
         let (out, _messages) = mpsc::channel();
         view.out = out.into();
         view.http = conn::HttpTarget::for_distribution_test(address);
-        view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+        // These fixtures also cover the material pairing used by older servers.
+        view.protocol = fuzukue_proto::STOP_THREAD_PROTOCOL;
         view.appearance.isolate_shot_settings(settings.to_owned());
         view.composer_markdown.drafts = None;
         view.workspaces.active = Some("book-workspace".into());

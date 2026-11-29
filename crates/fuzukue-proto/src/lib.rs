@@ -81,7 +81,8 @@ pub const PERMISSION_MODE_PROTOCOL: u32 = 77;
 pub const NEW_DOCUMENT_PROTOCOL: u32 = 78;
 pub const WORKSPACE_SIDEBAR_PROTOCOL: u32 = 79;
 pub const STOP_THREAD_PROTOCOL: u32 = 80;
-pub const PROTOCOL_VERSION: u32 = STOP_THREAD_PROTOCOL;
+pub const TEX_EDITOR_PROTOCOL: u32 = 81;
+pub const PROTOCOL_VERSION: u32 = TEX_EDITOR_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -284,6 +285,49 @@ pub enum SourceSaveOutcome {
     Saved { text: String, range: Option<SourceRange> },
     Conflict { latest: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TexCardRange {
+    pub path: String,
+    pub first: usize,
+    pub last: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TexCardLink {
+    pub deck: String,
+    pub card: String,
+    pub title: String,
+    pub lines: Option<(usize, usize)>,
+}
+
+/// A document and the PDF produced by its configured build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TexDocument {
+    pub root: String,
+    pub pdf: String,
+    pub existing_pdf: Option<String>,
+    pub deck: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TexDiagnostic {
+    pub path: String,
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TexBuildStatus {
+    Building,
+    Built { pdf: String },
+    Failed {
+        message: String,
+        diagnostics: Vec<TexDiagnostic>,
+        log: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1305,6 +1349,8 @@ pub enum ClientMsg {
     /// プロジェクト内のファイルを書き換える（カードの編集など）。既にあるファイルだけ。
     SaveFile { path: String, text: String },
     SaveSource { request: u64, edit: SourceEdit },
+    ResolveTex { request: u64, path: String, root: Option<String> },
+    TexForwardSync { request: u64, pdf: String, path: String, line: usize },
     LspBuffer { document: u64, update: LspBuffer },
     LspRequest { request: u64, document: u64, query: LspQuery },
     EditorClosed { path: String },
@@ -1527,6 +1573,8 @@ pub struct CardView {
     /// フォルダのカードの .tex（プロジェクトからの相対）
     #[serde(default)]
     pub tex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tex_ranges: Vec<TexCardRange>,
     /// 形式化した Lean の宣言
     #[serde(default)]
     pub lean: Vec<String>,
@@ -2747,6 +2795,9 @@ pub enum ServerEvent {
     ExtensionsChanged,
     ExtensionUpdated { id: String, changed_files: Option<Vec<ExtensionFileChange>> },
     SourceSaveResult { request: u64, outcome: SourceSaveOutcome },
+    TexResolved { request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<TexCardLink> },
+    TexBuild { root: String, status: TexBuildStatus },
+    TexForwardLocation { request: u64, pdf: String, location: Option<(usize, Option<f32>)> },
     LspDocument { document: u64, update: LspUpdate },
     LspResult { request: u64, outcome: LspOutcome },
     EditorClosed { path: String },

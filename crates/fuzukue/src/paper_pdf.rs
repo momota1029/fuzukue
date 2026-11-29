@@ -302,8 +302,13 @@ impl Workbench {
         if self.protocol >= 10 && self.material_pdf_visible()
             && self.pdf_digest.is_some() && self.pdf_regions().is_none()
         {
-            if let Some(deck) = pdf_build_deck(path) {
-                self.request_pdf_map_for(deck, path, cx);
+            let deck = if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
+                self.tex_document().and_then(|doc| doc.deck.as_deref()).map(crate::wire_deck)
+            } else {
+                pdf_build_deck(path)
+            };
+            if let Some(deck) = deck.map(str::to_owned) {
+                self.request_pdf_map_for(&deck, path, cx);
             }
         }
     }

@@ -16,6 +16,7 @@ mod auto_review;
 mod auto_paths;
 mod build;
 mod build_jobs;
+mod tex_editor;
 mod cancellation;
 mod cards;
 mod research_harness;
@@ -1728,6 +1729,7 @@ async fn serve_workspace(
             ServerEvent::AgentStats { .. } | ServerEvent::AgentHistory { .. } | ServerEvent::AgentUsageChanged =>
                 protocol >= fuzukue_proto::AGENT_MANAGEMENT_PROTOCOL,
             ServerEvent::AgentModelCapabilities { .. } => protocol >= fuzukue_proto::AGENT_MODELS_PROTOCOL,
+            ServerEvent::TexResolved { .. } | ServerEvent::TexBuild { .. } | ServerEvent::TexForwardLocation { .. } => fuzukue_proto::TEX_EDITOR_PROTOCOL <= protocol,
             ServerEvent::SourceSaveResult { .. } | ServerEvent::EditorClosed { .. } | ServerEvent::BuildStarted { .. } =>
                 protocol >= fuzukue_proto::EDITOR_PROTOCOL,
             ServerEvent::TrashItems { .. } | ServerEvent::TrashChanged | ServerEvent::TrashFailed { .. } | ServerEvent::ThreadRestored { .. } | ServerEvent::ReplySuperseded { .. } => protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL,
@@ -2832,16 +2834,42 @@ async fn serve_workspace(
                 Ok(ClientMsg::LspRequest { request, document, query }) if protocol >= fuzukue_proto::LSP_PROTOCOL => {
                     lsp.request(request, document, query);
                 }
+                Ok(ClientMsg::TexForwardSync { request, pdf, path, line }) if protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL => {
+                    let (app, reply) = (app.clone(), reply.clone());
+                    tokio::spawn(async move {
+                        let location = synctex::forward(&app.project_dir, &pdf, &path, line).await.ok();
+                        let _ = reply.send(ServerEvent::TexForwardLocation { request, pdf, location });
+                    });
+                }
+                Ok(ClientMsg::ResolveTex { request, path, root }) if protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL => {
+                    let choice = if root.is_some() { Some(app.file_save.clone().lock_owned().await) } else { None };
+                    let (app, reply) = (app.clone(), reply.clone());
+                    tokio::spawn(async move {
+                        let _choice = choice;
+                        let event = app.resolve_tex(request, path, root).await;
+                        let _ = reply.send(event);
+                    });
+                }
                 Ok(ClientMsg::SaveSource { request, edit }) if protocol >= fuzukue_proto::EDITOR_PROTOCOL => {
                     let guard = app.file_save.clone().lock_owned().await;
                     let (app, reply) = (app.clone(), reply.clone());
                     tokio::spawn(async move {
                         let _guard = guard;
+                        let path = edit.path.clone();
                         let outcome = source_editor::save(&app.project_dir, &app.state_dir, edit, Some(app.clone())).await
                             .unwrap_or_else(|error| fuzukue_proto::SourceSaveOutcome::Error {
                                 message: format!("{error:#}"),
                             });
+                        let build = matches!(outcome, fuzukue_proto::SourceSaveOutcome::Saved { .. })
+                            && tex_editor::is_source(std::path::Path::new(&path));
                         let _ = reply.send(ServerEvent::SourceSaveResult { request, outcome });
+                        if build {
+                            match app.tex_documents(path, None).await {
+                                Ok(mut roots) if roots.len() == 1 => app.queue_tex_build(roots.remove(0)),
+                                Ok(_) => {}
+                                Err(error) => tracing::warn!("TeX source save: {error:#}"),
+                            }
+                        }
                     });
                 }
                 Ok(ClientMsg::EditorClosed { path }) if protocol >= fuzukue_proto::EDITOR_PROTOCOL => {
@@ -4132,7 +4160,7 @@ async fn handle_from_client(
         | ClientMsg::RequestDrain { .. } | ClientMsg::CancelDrain { .. } | ClientMsg::ForceShutdown { .. } => {}
 
         ClientMsg::FileInbox { .. } | ClientMsg::SearchDecks { .. } | ClientMsg::Git { .. } | ClientMsg::History { .. } | ClientMsg::BranchReview { .. } | ClientMsg::ApplyComments { .. } | ClientMsg::CompactSession { .. } | ClientMsg::GetThreadArtifacts { .. } | ClientMsg::GetThreadJobs { .. } | ClientMsg::ArchiveThread { .. } | ClientMsg::PinThread { .. }
-        | ClientMsg::GetLeanReadingCards { .. } | ClientMsg::LookupSymbol { .. } | ClientMsg::ReviewReports { .. } | ClientMsg::SearchLibrary { .. } | ClientMsg::AddMemo { .. } | ClientMsg::MoveMemo { .. } | ClientMsg::Ledger { .. } | ClientMsg::SaveSource { .. } | ClientMsg::EditorClosed { .. } | ClientMsg::SaveCard { .. } | ClientMsg::SelectPaper { .. } | ClientMsg::GetPaperPdfMap { .. }
+        | ClientMsg::GetLeanReadingCards { .. } | ClientMsg::LookupSymbol { .. } | ClientMsg::ReviewReports { .. } | ClientMsg::SearchLibrary { .. } | ClientMsg::AddMemo { .. } | ClientMsg::MoveMemo { .. } | ClientMsg::Ledger { .. } | ClientMsg::SaveSource { .. } | ClientMsg::ResolveTex { .. } | ClientMsg::TexForwardSync { .. } | ClientMsg::EditorClosed { .. } | ClientMsg::SaveCard { .. } | ClientMsg::SelectPaper { .. } | ClientMsg::GetPaperPdfMap { .. }
         | ClientMsg::RecordSourceFingerprint { .. } | ClientMsg::GetThreadHistory { .. } | ClientMsg::GetThreadTail { .. } | ClientMsg::GetThreadHistoryFrom { .. } | ClientMsg::GetThreadJob { .. } | ClientMsg::GetThreadJobReport { .. }
         | ClientMsg::GetThreadToolDetails { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }

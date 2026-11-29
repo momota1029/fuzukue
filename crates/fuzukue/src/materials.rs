@@ -2,7 +2,8 @@ use std::{path::{Component, Path, PathBuf}, time::Duration};
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
     menu::DropdownMenu as _,
     tooltip::Tooltip,
 };
@@ -372,11 +373,24 @@ impl Workbench {
 
     pub(super) fn material_pdf_visible(&self) -> bool {
         !self.settings_open && (self.right == RightPane::Pdf
-            || (self.document_view_selected() && self.materials.tabs.pdf.is_some()))
+            || (self.document_view_selected() && self.tex_pdf_path().is_some()))
     }
 
     pub(super) fn material_pdf_loaded(&self, path: &str) -> bool {
         self.materials.tab(&Material::pdf(path)).is_some()
+    }
+
+    pub(super) fn retain_tex_pdf_position(&mut self, previous: &str, replacement: &str, cx: &Context<Self>) {
+        let position = self.pdf.as_ref().filter(|(path, _)| path == previous)
+            .and_then(|(_, view)| view.read(cx).reading_position());
+        let Some(position) = position else { return };
+        let item = Material::pdf(replacement);
+        let new_tab = self.materials.tab(&item).is_none();
+        let tab = self.materials.open(item.clone(), &self.active, item.name().into());
+        if new_tab {
+            tab.preview_only = true;
+        }
+        tab.pdf_position = Some(position.into());
     }
 
     pub(super) fn material_pdf_position(&self, path: &str) -> Option<gpui_pdf::ReadingPosition> {
@@ -472,7 +486,7 @@ impl Workbench {
         if self.threads_loaded && !self.materials.restore {
             self.materials.tabs.active_thread.clone_from(&self.active);
         }
-        if self.tex_screen() && !self.materials.tabs.tex_pdf_pinned {
+        if self.tex_screen() && !self.materials.tabs.tex_pdf_pinned && self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL {
             if let Some(Material::Tex { path }) = self.materials.tabs.tex.clone() {
                 self.use_unique_tex_output(&path);
             }
@@ -488,6 +502,13 @@ impl Workbench {
         }
         if self.document_view_selected() && self.pdf_path.as_deref() != self.tex_pdf_path() {
             if let Some(path) = self.tex_pdf_path().map(str::to_owned) {
+                if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
+                    let item = Material::pdf(&path);
+                    if self.materials.tab(&item).is_none() {
+                        self.materials.open(item.clone(), &self.active, item.name().into()).preview_only = true;
+                    }
+                    self.materials.tabs.pdf = Some(item);
+                }
                 self.load_pdf(path, Some(window), cx);
             }
         }
@@ -495,6 +516,9 @@ impl Workbench {
     }
 
     pub(super) fn tex_pdf_path(&self) -> Option<&str> {
+        if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
+            return self.resolved_tex_pdf();
+        }
         let Some(Material::Pdf { path }) = self.materials.tabs.pdf.as_ref() else { return None };
         Some(path)
     }
@@ -558,7 +582,9 @@ impl Workbench {
             self.settings_open = false;
             self.materials.tabs.tex = Some(item);
             self.materials.tabs.editing = true;
-            self.use_unique_tex_output(path);
+            if self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL {
+                self.use_unique_tex_output(path);
+            }
             self.materials.narrow_tex = false;
         }
         self.schedule_material_save(cx);
@@ -1142,11 +1168,31 @@ impl Workbench {
         } else {
             (Symbol::Copy, tr!("material-card-view"))
         };
+        let mapped = (!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL)
+            .then(|| self.tex_card_destination(cx)).flatten().cloned();
+        let use_legacy_toggle = cards || self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL;
         h_flex().id("source-pane-header").h_8().flex_none().min_w_0().px_3().gap_1()
             .border_b_1().border_color(cx.theme().sidebar_border)
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(name))
             .when(self.source.material_dirty(item.location()), |header| header.child(crate::source::editing::dirty_dot(cx)))
-            .children(toggle_path.map(|path| {
+            .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL).then(|| {
+                Button::new("tex-save").ghost().xsmall().label(tr!("editor-save"))
+                    .disabled(!self.source.material_dirty(item.location()) || self.source.save_in_progress())
+                    .on_click(cx.listener(|this, _, _, cx| this.save_source(false, cx)))
+            }))
+            .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL && self.resolved_tex_pdf().is_some()).then(|| {
+                crate::sidebar::row_button("tex-forward-search", Symbol::Search, tr!("tex-editor-show-in-pdf"))
+                    .on_click(cx.listener(|this, _, _, cx| this.sync_tex_forward(cx)))
+            }))
+            .children(mapped.map(|link| {
+                let title = if link.title.is_empty() { link.card.clone() } else { link.title.clone() };
+                Button::new("tex-card-at-cursor").ghost().xsmall().label(title.clone())
+                    .icon(Symbol::Copy.icon()).tooltip(tr!("tex-editor-card", title = title))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_card_material(link.deck.clone(), link.card.clone(), false, None, cx);
+                    }))
+            }))
+            .children(toggle_path.filter(|_| use_legacy_toggle).map(|path| {
                 crate::sidebar::row_button("tex-card-toggle", icon, label)
                     .disabled(!cards && self.tex_card_target(&path).is_none())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1172,6 +1218,7 @@ impl Workbench {
                             card.files.iter().any(|file| file == "statement.tex")
                                 .then(|| Path::new(&card.path).with_file_name("statement.tex").to_string_lossy().into_owned())
                         }).or_else(|| {
+                            if self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL { return None; }
                             self.manuscript_entries().filter(|entry| &entry.deck == deck)
                                 .find(|entry| Some(entry.pdf.as_str()) == self.tex_pdf_path())
                                 .map(|entry| entry.tex.clone())

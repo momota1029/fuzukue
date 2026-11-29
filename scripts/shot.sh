@@ -153,7 +153,7 @@ if [[ $mode == fixture ]]; then
         auto_review=1
         review_shot=1
     fi
-    if shot_scenario_uses "$scenario" build_paper; then
+    if shot_scenario_uses "$scenario" build_paper || shot_scenario_uses "$scenario" wait_tex_build; then
         for program in latexmk uplatex dvipdfmx pdflatex pdfinfo kpsewhich; do
             executable=$(command -v "$program") || { echo "Missing PDF build dependency: $program" >&2; exit 2; }
             ln -s "$executable" "$run/bin/$program"

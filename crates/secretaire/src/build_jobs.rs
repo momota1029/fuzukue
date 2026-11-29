@@ -18,6 +18,7 @@ const DEBOUNCE: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(crate) struct Builds {
     pub(crate) serial: tokio::sync::Mutex<()>,
+    pub(crate) tex: crate::tex_editor::Jobs,
     pending: Mutex<HashMap<String, Pending>>,
     active: Mutex<Option<(String, Arc<Cancellation>)>>,
     batch: Mutex<Option<Arc<Cancellation>>>,
@@ -409,7 +410,7 @@ impl Workspace {
         self.finish_build_entry(deck, None, cancel, automatic).await
     }
 
-    async fn finish_build_entry(
+    pub(crate) async fn finish_build_entry(
         &self,
         deck: String,
         entry: Option<&Path>,

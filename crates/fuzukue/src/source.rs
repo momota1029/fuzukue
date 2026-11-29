@@ -42,6 +42,7 @@ pub(super) struct SourcePane {
     outline_open: bool,
     pub(super) view: SourceView,
     lsp_requests: Rc<lsp::Requests>,
+    pub(super) tex: crate::tex_editor::TexEditor,
 }
 
 struct SourceTab {
@@ -131,7 +132,7 @@ struct Conflict {
 }
 
 impl SourcePane {
-    fn id(&mut self) -> u64 {
+    pub(super) fn id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
@@ -177,9 +178,13 @@ impl SourcePane {
 
     pub(super) fn material_lines<'a>(&'a self, cx: &'a gpui_kit::App) -> impl Iterator<Item = (&'a str, usize)> + 'a {
         self.tabs.iter().filter_map(move |tab| {
-            if !crate::materials::is_tex(&tab.path) { return None; }
-            let editor = tab.document.as_ref()?.editor.read(cx);
-            Some((tab.path.as_str(), editor.cursor_position().line as usize + 1))
+            if !crate::tex_editor::is_tex_input(&tab.path) { return None; }
+            let document = tab.document.as_ref()?;
+            let editor = document.editor.read(cx);
+            let first = document.focus.as_ref().map_or(0, |(range, _)| {
+                document.base.as_bytes()[..range.start].iter().filter(|byte| **byte == b'\n').count()
+            });
+            Some((tab.path.as_str(), first + editor.cursor_position().line as usize + 1))
         })
     }
 
@@ -211,6 +216,7 @@ impl SourcePane {
         }
         self.view = SourceView::Legacy;
         self.active = None;
+        self.tex = Default::default();
     }
 }
 
@@ -349,15 +355,21 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tex = crate::materials::is_tex(&path)
+            || (self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL && crate::tex_editor::is_tex_input(&path));
+        let mode = if tex && matches!(mode, SourceOpen::Peek | SourceOpen::Editor) { SourceOpen::Focus } else { mode };
         let reveal = !matches!(mode, SourceOpen::Background);
         let path = if matches!(mode, SourceOpen::Peek) {
             self.leave_tex_screen();
             self.material_navigation_changed();
             self.pending_paper_open = None;
             path
-        } else if crate::materials::is_tex(&path) {
+        } else if tex {
             let Some(path) = crate::materials::relative_path(&path) else { return };
             self.remember_tex_material(&path, reveal, cx);
+            if reveal {
+                self.resolve_tex_source(path.clone(), None);
+            }
             path
         } else {
             if reveal {
@@ -864,9 +876,12 @@ impl Workbench {
                 doc.lsp.sync(doc.base.clone(), true);
                 doc.message = None;
                 tab.closing = false;
+                let path = tab.path.clone();
                 if tab.return_to_library {
                     let id = tab.id;
                     self.close_source(id, false, window, cx);
+                } else if self.tex_screen() && self.source.active_path() == Some(&path) {
+                    self.refresh_tex_source(path);
                 }
             }
             SourceSaveOutcome::Conflict { latest } => {

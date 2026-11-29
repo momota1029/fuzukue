@@ -106,3 +106,15 @@ material-locate = Open corresponding passage
 material-no-source = A corresponding source location could not be found.
 material-no-pdf = Open a PDF from Materials or search.
 material-close = Close { $title }
+
+tex-editor-resolving = Finding the TeX root…
+tex-editor-no-root = No root document found. Set % !TEX root in this file to choose one.
+tex-editor-choose-root = Choose the root document
+tex-editor-no-preview = Save the source to build its PDF.
+tex-editor-building = Building PDF…
+tex-editor-built = PDF up to date
+tex-editor-failed = Build failed
+tex-editor-log = Build log
+tex-editor-latexmk-missing = latexmk could not start. Install a TeX distribution with latexmk and make it available on the server’s PATH.
+tex-editor-card = Open card: { $title }
+tex-editor-show-in-pdf = Show this line in the PDF

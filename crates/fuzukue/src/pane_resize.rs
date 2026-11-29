@@ -280,6 +280,29 @@ impl Workbench {
             return row.child(editor);
         }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
+        if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
+            let narrow = crate::materials::split_hidden(window);
+            if narrow {
+                self.cancel_hidden_pane_drag(None);
+                let document = if self.materials.narrow_tex {
+                    self.render_pdf_pane(cx).into_any_element()
+                } else {
+                    self.render_source_pane(cx).into_any_element()
+                };
+                let document = v_flex().size_full().min_h_0()
+                    .child(self.render_tex_switch(cx))
+                    .child(self.render_tex_build_status(cx))
+                    .child(div().flex_1().min_h_0().child(document));
+                return row.child(self.render_editor_column(document.into_any_element(), true, window, cx));
+            }
+            let editor = self.render_tex_column(window, cx);
+            let preview = v_flex().size_full().min_w_0()
+                .child(self.render_tex_build_status(cx))
+                .child(div().flex_1().min_h_0().child(self.render_pdf_pane(cx)));
+            return self.split_columns(row, editor, preview, PaneLayout {
+                kind: SplitKind::RightPane, available, default_width: available * 0.5,
+            }, cx);
+        }
         if self.document_view_selected() {
             let source = if self.document_cards_selected() || self.has_tex_material() {
                 self.render_tex_column(window, cx).into_any_element()

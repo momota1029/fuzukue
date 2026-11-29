@@ -53,6 +53,37 @@ pub async fn locate(project: &Path, pdf_rel: &str, page: usize, nx: f32, ny: f32
     resolve_source(project, &pdf, file, line).await
 }
 
+/// Map a workspace TeX line to a PDF page and its vertical position.
+pub(crate) async fn forward(project: &Path, pdf_rel: &str, source: &str, line: usize) -> Result<(usize, Option<f32>)> {
+    use anyhow::ensure;
+
+    ensure!(line > 0, "Expected a positive TeX line number");
+    let project = project.canonicalize()?;
+    let pdf = crate::safe_join(&project, pdf_rel)?.canonicalize()?;
+    let source = crate::safe_join(&project, source)?.canonicalize()?;
+    for path in [&pdf, &source] {
+        let relative = path.strip_prefix(&project)?;
+        ensure!(path.is_file() && !crate::workspace_layout::private_records(relative), "Expected a workspace file");
+    }
+    ensure!(pdf.extension().is_some_and(|ext| ext == "pdf")
+        && crate::tex_editor::is_source(&source), "Expected a PDF and TeX source");
+    let spec = format!("{line}:1:{}", source.display());
+    let output = Command::new("synctex").args(["view", "-i", &spec, "-o"]).arg(&pdf)
+        .current_dir(&project).kill_on_drop(true).output().await.context("Could not run synctex")?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let page = field(&text, "Page:").and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|page| *page > 0).context("No SyncTeX result")?;
+    let vertical = field(&text, "y:").and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite());
+    let offset = if let Some(vertical) = vertical {
+        page_size(&pdf, page).await.ok().filter(|(_, height)| *height > 0.)
+            .map(|(_, height)| (vertical / height).clamp(0., 1.) as f32)
+    } else {
+        None
+    };
+    Ok((page - 1, offset))
+}
+
 pub(crate) fn reverse_hit(text: &str) -> Result<(&str, u64)> {
     let file = field(text, "Input:").context("synctex: 対応する tex が見つからない（.synctex.gz があるか確かめて）")?;
     let line = field(text, "Line:").and_then(|l| l.trim().parse().ok()).context("synctex: 行がない")?;
@@ -73,6 +104,8 @@ pub(crate) async fn resolve_source(project: &Path, pdf: &Path, file: &str, line:
         .or_else(|_| root.join(input).canonicalize())
         .or_else(|_| build.join("..").join(input).canonicalize())
         .unwrap_or_else(|_| input.to_path_buf());
+    let relative = full.strip_prefix(&root).context("SyncTeX source is outside the workspace")?;
+    anyhow::ensure!(!crate::workspace_layout::private_records(relative), "SyncTeX source is private");
     if let Ok(input) = full.strip_prefix(build) {
         if let Some(hit) = harness_source(&root, pdf, input, line).await? {
             return Ok(hit);
@@ -98,14 +131,27 @@ pub(crate) async fn resolve_source(project: &Path, pdf: &Path, file: &str, line:
 }
 
 fn manuscript_directory(project: &Path, pdf: &Path) -> Option<PathBuf> {
-    let entries = pdf.ancestors().find(|path| path.ends_with("build/entries"))?;
-    let deck = entries.parent()?.parent()?;
+    let deck = if let Some(entries) = pdf.ancestors().find(|path| path.ends_with("build/entries")) {
+        entries.parent()?.parent()?
+    } else {
+        pdf.parent().filter(|dir| dir.ends_with("build"))?.parent()?
+    };
     if !deck.starts_with(project) {
         return None;
     }
     let cfg = fuzukue_cards::DeckConfig::read(deck).ok()?;
-    let entry = cfg.meta.build.as_ref()?.entry_for_pdf(pdf.strip_prefix(deck).ok()?)?;
-    let source = deck.join(&entry.tex_root).canonicalize().ok()?;
+    let settings = cfg.meta.build.as_ref()?;
+    let relative = pdf.strip_prefix(deck).ok()?;
+    let root = if let Some(entry) = settings.entry_for_pdf(relative) {
+        &entry.tex_root
+    } else {
+        let root = settings.tex_root.as_ref()?;
+        if relative != Path::new("build").join(root.file_name()?).with_extension("pdf") {
+            return None;
+        }
+        root
+    };
+    let source = deck.join(root).canonicalize().ok()?;
     source.parent().filter(|parent| parent.starts_with(deck)).map(Path::to_path_buf)
 }
 

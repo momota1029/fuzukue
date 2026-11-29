@@ -1100,7 +1100,8 @@ impl Graph {
         Self::load_cards_scoped(root, card_dirs, None)
     }
 
-    fn load_cards_scoped(root: &Path, card_dirs: &[PathBuf], workspace: Option<&Path>) -> Result<Self> {
+    /// Load only the local cards in a deck, with optional workspace path scoping.
+    pub fn load_cards_scoped(root: &Path, card_dirs: &[PathBuf], workspace: Option<&Path>) -> Result<Self> {
         Self::load_cards_with_bodies(root, card_dirs, workspace, true)
     }
 

@@ -27,6 +27,7 @@ struct Deck {
     revision: u64,
     graph: Graph,
     body_bytes: usize,
+    manuscript: Option<PathBuf>,
     rules: Vec<PathBuf>,
     diagnostics: Mutex<Option<Vec<Diagnostic>>>,
 }
@@ -53,7 +54,8 @@ impl Cache {
             card.body.capacity() + [&card.statement, &card.proof, &card.prose].into_iter()
                 .flatten().map(|part| part.text.capacity()).sum::<usize>()
         }).sum();
-        let deck = Arc::new(Deck { revision: state.revision, graph, body_bytes, rules, diagnostics: Mutex::default() });
+        let manuscript = fuzukue_cards::DeckConfig::read_in_workspace(root, project).ok().and_then(|cfg| cfg.meta.manuscript_main);
+        let deck = Arc::new(Deck { revision: state.revision, graph, body_bytes, rules, manuscript, diagnostics: Mutex::default() });
         if body_bytes <= BODY_BUDGET {
             while state.decks.len() >= 4
                 || state.decks.iter().map(|deck| deck.body_bytes).sum::<usize>() > BODY_BUDGET - body_bytes
@@ -82,7 +84,7 @@ pub(crate) async fn summaries(State(app): State<Arc<App>>, Query(query): Query<D
     read(app, query, |project, prefix, deck, query| {
         let mut sources = translation::Sources::new(project, &deck.graph);
         let rows = deck.graph.cards.values().skip(query.offset)
-            .map(|card| card_summary(project, prefix, &deck.graph, card, &mut sources));
+            .map(|card| card_summary(project, prefix, &deck.graph, card, &mut sources, deck.manuscript.as_deref()));
         let (cards, next) = page(rows, query.offset, 128)?;
         json(&DeckCardPage { cards, next, revision: deck.revision }, DECK_PAGE_BYTES)
     }).await

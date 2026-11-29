@@ -81,6 +81,10 @@ fn input(path: &Path) -> String {
     tex
 }
 
+pub(crate) fn generated_input_matches(tex: &str, path: &Path) -> bool {
+    tex.contains(&input(path))
+}
+
 fn card_input(card: &Card, stem: &str) -> Option<String> {
     let file = card
         .tex
@@ -413,6 +417,7 @@ pub struct Built {
     pub engine: Option<&'static str>,
     pub additional_pdfs: Vec<String>,
     pub pdf_audit: Vec<fuzukue_proto::PdfAudit>,
+    pub tex_diagnostics: Vec<fuzukue_proto::TexDiagnostic>,
 }
 
 struct BuildOutputs {
@@ -573,6 +578,7 @@ struct BuildLog {
     diagnostics: Option<batch::Diagnostics>,
     recorded: Option<Vec<RecordedRun>>,
     output_log: Option<PathBuf>,
+    tex_diagnostics: Vec<fuzukue_proto::TexDiagnostic>,
 }
 
 pub(crate) struct RecordedRun {
@@ -708,6 +714,7 @@ impl BuildLog {
             engine: self.engine,
             additional_pdfs,
             pdf_audit: Vec::new(),
+            tex_diagnostics: self.tex_diagnostics,
         })
     }
 
@@ -755,6 +762,119 @@ pub(crate) async fn build_recorded(project: &Path, deck_rel: &str, cancel: &Canc
     Ok(RecordedBuild { built, runs, diagnostics })
 }
 
+pub(crate) async fn build_tex_document(
+    project: &Path,
+    root: &Path,
+    pdf: &Path,
+    cancel: &Cancellation,
+) -> Result<Built> {
+    let project = project.canonicalize()?;
+    let source = resolve_tex_root(&project, root)?;
+    let engine = Engine::detect(&tokio::fs::read_to_string(&source).await?, None)?;
+    let mut log = BuildLog::default();
+    log.start(root, engine);
+    log.output_log = Some(pdf.with_extension("latexmk-output.txt"));
+    let extra = ["-norc".to_owned(), "-no-shell-escape".to_owned()];
+    let result = build_tex_source(&project, &project, &source, pdf.to_owned(), engine, &extra, cancel, &mut log).await;
+    log.finish(&project, Path::new(""), result)
+}
+
+async fn build_tex_source(
+    project: &Path,
+    base: &Path,
+    source: &Path,
+    pdf: PathBuf,
+    engine: Engine,
+    extra: &[String],
+    cancel: &Cancellation,
+    log: &mut BuildLog,
+) -> Result<BuildOutputs> {
+    let named_log = log.output_log.take();
+    ensure!(pdf.file_stem() == source.file_stem(), "TeX root resolves to a different filename: {:?}", source);
+    let mut out = base.to_path_buf();
+    for component in pdf.parent().context("Missing PDF output directory")?.components() {
+        ensure!(matches!(component, Component::Normal(_)), "Invalid build directory: {:?}", pdf);
+        out.push(component.as_os_str());
+        ensure!(!out.is_symlink(), "Build directory is a symlink: {:?}", out);
+    }
+    tokio::fs::create_dir_all(&out).await?;
+    log.output_log = named_log;
+    let name = source.file_name().context("Missing TeX root filename")?;
+    let mut command = source_command(source, &out, engine, extra)?;
+    let log_path = out.join(name).with_extension("log");
+    let pdf_path = out.join(name).with_extension("pdf");
+    let artifacts = [pdf_path.clone(), out.join(name).with_extension("synctex.gz")];
+    let previous = tempfile::tempdir_in(&out)?;
+    for (index, artifact) in artifacts.iter().enumerate() {
+        match tokio::fs::symlink_metadata(artifact).await {
+            Ok(info) => {
+                ensure!(info.is_file(), "Build artifact is not a regular file: {:?}", artifact);
+                let backup = previous.path().join(index.to_string());
+                tokio::fs::copy(artifact, &backup).await?;
+                std::fs::File::open(backup)?.set_modified(info.modified()?)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let run = log.run(&mut command, &log_path, cancel).await;
+    let ok = run.as_ref().is_ok_and(|run| run.status.success()) && pdf_path.is_file();
+    if !ok {
+        for (index, artifact) in artifacts.iter().enumerate() {
+            let backup = previous.path().join(index.to_string());
+            if backup.is_file() {
+                tokio::fs::rename(backup, artifact).await?;
+            } else if let Err(error) = tokio::fs::remove_file(artifact).await {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    let run = run.map_err(|error| {
+        if error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound))
+        {
+            error.context(crate::l10n::cli_text("tex-editor-latexmk-missing"))
+        } else {
+            error
+        }
+    })?;
+    log.diagnose(&run, &log_path);
+    if !ok {
+        if run.status.success() {
+            log.line(format_args!("latexmk did not produce a PDF"));
+        }
+        let cwd = source.parent().unwrap();
+        log.tex_diagnostics = tex_diagnostics(project, cwd, &log.full);
+    }
+    Ok(BuildOutputs { ok, pdf, additional_pdfs: Vec::new() })
+}
+
+fn tex_diagnostics(project: &Path, cwd: &Path, log: &str) -> Vec<fuzukue_proto::TexDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for output in log.lines() {
+        let Some((filename, tail)) = output.trim().split_once(':') else { continue };
+        let Some((line, message)) = tail.split_once(':') else { continue };
+        let Ok(line) = line.parse::<usize>() else { continue };
+        let Ok(file) = cwd.join(filename).canonicalize() else { continue };
+        let Ok(path) = file.strip_prefix(project) else { continue };
+        if line == 0 || !crate::tex_editor::is_source(path) || path.starts_with("threads") {
+            continue;
+        }
+        let diagnostic = fuzukue_proto::TexDiagnostic {
+            path: path.to_string_lossy().into_owned(), line, message: message.trim().to_owned(),
+        };
+        if !diagnostics.contains(&diagnostic) {
+            diagnostics.push(diagnostic);
+        }
+        if diagnostics.len() == 3 {
+            break;
+        }
+    }
+    diagnostics
+}
+
 async fn build_deck(
     project: &Path,
     deck_rel: &str,
@@ -792,25 +912,10 @@ async fn build_deck(
         let name = source.file_name().context("Missing TeX root filename")?;
         let pdf = selected.map(|entry| entry.pdf())
             .unwrap_or_else(|| Path::new("build").join(name).with_extension("pdf"));
-        ensure!(pdf.file_stem() == source.file_stem(), "TeX root resolves to a different filename: {:?}", source);
-        let mut out = deck.clone();
-        for component in pdf.parent().unwrap().components() {
-            out.push(component.as_os_str());
-            ensure!(!out.is_symlink(), "Build directory is a symlink: {:?}", out);
-        }
-        tokio::fs::create_dir_all(&out).await?;
         if selected.is_some() {
             log.output_log = Some(pdf.with_extension("latexmk-output.txt"));
         }
-        let mut command = source_command(&source, &out, engine, extra)?;
-        let log_path = out.join(name).with_extension("log");
-        let run = log.run(&mut command, &log_path, cancel).await?;
-        log.diagnose(&run, &log_path);
-        return Ok(BuildOutputs {
-            ok: run.status.success(),
-            pdf,
-            additional_pdfs: Vec::new(),
-        });
+        return build_tex_source(&project.canonicalize()?, &deck, &source, pdf, engine, extra, cancel, log).await;
     }
     if cfg.meta.imported_latex {
         let engine = fuzukue_cards::latex_book::prepare_build(deck, &cfg)?;

@@ -49,6 +49,43 @@ use scan::{argument, optional, starred, tokens, whitespace};
 
 pub use verify::Engine;
 
+/// Find literal dependencies used by a LaTeX document or package.
+pub fn document_dependencies(tex: &str) -> (bool, Vec<(String, &'static str)>) {
+    let mut document = false;
+    let mut dependencies = Vec::new();
+    for token in scan::tokens(tex) {
+        let command = &tex[token.clone()];
+        let (extension, multiple) = match command {
+            "\\documentclass" => {
+                document = true;
+                ("cls", false)
+            }
+            "\\LoadClass" | "\\LoadClassWithOptions" => ("cls", false),
+            "\\input" | "\\include" => ("tex", false),
+            "\\bibliography" => ("bib", true),
+            "\\addbibresource" => ("bib", false),
+            "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions" => ("sty", true),
+            _ => continue,
+        };
+        let offset = scan::optional(tex, token.end);
+        let name = scan::argument(tex, offset, '{', '}').map(|(name, _)| name)
+            .or_else(|| {
+                (command == "\\input").then(|| {
+                    tex[scan::whitespace(tex, offset)..].split([' ', '\t', '\r', '\n', '%'])
+                        .next().unwrap_or_default()
+                })
+            });
+        if let Some(name) = name {
+            let names = name.split(|ch| multiple && ch == ',');
+            dependencies.extend(names.map(str::trim)
+                .filter(|name| !name.is_empty() && !name.contains(['\\', '{', '}', '%', '#']))
+                .map(|name| (name.to_owned(), extension)));
+        }
+    }
+    (document, dependencies)
+}
+
+
 #[derive(Debug, Serialize)]
 pub struct Imported {
     pub cards: usize,

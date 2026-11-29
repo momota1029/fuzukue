@@ -179,6 +179,40 @@ pub fn check(workspace: &Path, deck: &Path) -> Result<Report> {
     Ok(report)
 }
 
+/// Returns workspace-relative TeX locations with a matching recorded source hash.
+pub fn verified_tex_sources(
+    workspace: &Path,
+    deck: &Path,
+    manuscript: Option<&Path>,
+    card: &crate::Card,
+) -> Vec<(PathBuf, usize, usize)> {
+    if card.source_sha256.is_empty() {
+        return Vec::new();
+    }
+    let Ok(workspace) = workspace.canonicalize() else { return Vec::new() };
+    let root = match manuscript {
+        Some(path) => match workspace_paths::resolve(&workspace, deck, path) {
+            Ok(main) => main.parent().map(Path::to_owned).unwrap_or_else(|| deck.to_owned()),
+            Err(_) => return Vec::new(),
+        },
+        None => deck.to_owned(),
+    };
+    let mut files = BTreeMap::new();
+    card.source.iter().chain(&card.additional_sources).chain(&card.proof_sources)
+        .chain(card.source_sha256.keys()).collect::<BTreeSet<_>>().into_iter()
+        .filter_map(|source| {
+            let range = SourceRange::parse(source)?;
+            let path = workspace_paths::resolve(&workspace, &root, &range.path).ok()?;
+            let relative = path.strip_prefix(&workspace).ok()?;
+            if relative.starts_with("threads") || path.extension().is_none_or(|ext| ext != "tex") {
+                return None;
+            }
+            let expected = card.source_sha256.get(source)?;
+            compare_range(&workspace, &root, source, expected, &mut files).ok()?;
+            Some((relative.to_owned(), range.first, range.last))
+        }).collect()
+}
+
 fn compare_range(
     workspace: &Path,
     root: &Path,

@@ -63,6 +63,7 @@ mod workspace_requests;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 mod shot;
 mod source;
+mod tex_editor;
 mod file_browser;
 mod source_outline;
 mod style_notes;
@@ -1838,6 +1839,8 @@ impl Workbench {
                         ServerEvent::ExtensionUpdated { id, changed_files } => self.extensions.update = Some((id, changed_files)),
                         ServerEvent::LspDocument { document, update } => self.on_lsp_document(document, update, cx),
                         ServerEvent::LspResult { request, outcome } => self.on_lsp_result(request, outcome),
+                        ServerEvent::TexForwardLocation { request, pdf, location } => self.on_tex_forward(request, pdf, location, cx),
+                        ServerEvent::TexResolved { request, roots, message, cards } => self.on_tex_resolved(request, roots, message, cards),
                         ServerEvent::SourceSaveResult { request, outcome } => {
                             if self.card_file_save_pending(request) {
                                 self.on_card_file_saved(request, outcome, cx);
@@ -2344,6 +2347,7 @@ impl Workbench {
                 let failed = state == "failed";
                 self.update_review_job(deck, kind, state, paper::ReviewProgress { message, model, failed, started_at, count, card, details, _dismiss_timer: None }, cx);
             }
+            ServerEvent::TexBuild { root, status } => self.on_tex_build(root, status, replaying, cx),
             ServerEvent::BuildStatus { deck, state, message, pdf } => {
                 self.update_paper_job(deck.clone(), None, &state, message, cx);
                 if let Some(pdf) = pdf {
@@ -2504,7 +2508,7 @@ impl Workbench {
                 self.notice = Some(tr!("workbench-saved", path = path.to_string()).into());
             }
             ServerEvent::FileChanged { path } => {
-                if self.pdf_path.as_ref() == Some(&path) {
+                if self.pdf_path.as_ref() == Some(&path) && !self.tex_pdf_building(&path) {
                     self.invalidate_material_pdf_map(&path);
                     if self.protocol >= 10 && self.paper_pdf_visible() {
                         self.request_current_pdf_map(&path, cx);
@@ -3017,6 +3021,7 @@ impl Workbench {
 
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let empty = self.document_view_selected() && self.tex_pdf_path().is_none();
+        let tex_editor = self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL;
         let theme = cx.theme().clone();
         let peek = self.file_peek();
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted)
@@ -3033,6 +3038,7 @@ impl Workbench {
                 }))
                 .child(div().flex_1().min_h_0().child(view.clone())),
             (_, status) if peek => pane.children(status.clone().map(|status| div().px(PANE_INSET).py_1().text_sm().child(status))),
+            _ if tex_editor && empty => pane,
             (_, status) => pane.child(self.pane_heading(
                 div().text_sm().text_color(theme.muted_foreground).child(status.clone().filter(|_| !empty)
                     .unwrap_or_else(|| if empty { tr!("material-no-pdf").into() }
@@ -3449,7 +3455,8 @@ impl Workbench {
             self.render_file_header(&card.path, "card-file-breadcrumb", cx)
         });
         let mut toolbar = h_flex().gap_2().flex_wrap()
-            .children((!card.external).then(|| self.card_history_button(format!("card-history-{}", card.id), &card.id, cx.entity().downgrade())).flatten());
+            .children((!card.external).then(|| self.card_history_button(format!("card-history-{}", card.id), &card.id, cx.entity().downgrade())).flatten())
+            .children(self.render_card_tex_locations(card, &cx.entity()));
         if self.from_pdf && self.pdf.is_some() {
             toolbar = toolbar.child(icon_pill("back-pdf", Symbol::ArrowLeft, tr!("workbench-back-to-pdf"), cx).on_mouse_down(
                 MouseButton::Left,

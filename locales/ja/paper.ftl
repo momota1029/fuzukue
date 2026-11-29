@@ -103,3 +103,15 @@ material-locate = 対応箇所を開く
 material-no-source = 対応する原稿の位置が見つかりませんでした。
 material-no-pdf = 資料メニューか検索から PDF を開きます。
 material-close = { $title } を閉じる
+
+tex-editor-resolving = TeX のルート文書を探している…
+tex-editor-no-root = ルート文書が見つかりません。このファイルの % !TEX root で指定できます。
+tex-editor-choose-root = ルート文書を選択
+tex-editor-no-preview = ソースを保存すると PDF をビルドします。
+tex-editor-building = PDF をビルド中…
+tex-editor-built = PDF は最新
+tex-editor-failed = ビルドに失敗
+tex-editor-log = ビルドログ
+tex-editor-latexmk-missing = latexmk を起動できません。latexmk を含む TeX 環境をインストールし、サーバーの PATH から実行できるようにしてください。
+tex-editor-card = カードを開く：{ $title }
+tex-editor-show-in-pdf = この行を PDF で表示
