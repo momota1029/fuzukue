@@ -679,9 +679,17 @@ impl Hub {
             .map(|started| started.observed.instant.elapsed().as_millis() as u64)
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_partner_turn_started(
         &self, session: &str, request: Option<crate::front_desk::Request>, escalated: bool,
         update_proof: Option<String>,
+    ) {
+        self.publish_partner_turn_started_with_origin(session, request, escalated, update_proof, false);
+    }
+
+    pub(crate) fn publish_partner_turn_started_with_origin(
+        &self, session: &str, request: Option<crate::front_desk::Request>, escalated: bool,
+        update_proof: Option<String>, external_approval_input: bool,
     ) {
         let mut inner = self.inner.lock().unwrap();
         inner.next_partner_generation += 1;
@@ -694,7 +702,7 @@ impl Hub {
             request_revision: 0,
             handoff: None,
             escalated,
-            external_approval_input: false,
+            external_approval_input,
             tool_guard: Arc::new(Guard::new(self.tool_limits, false)),
         });
         self.publish_locked(&mut inner, ServerEvent::TurnActivity {

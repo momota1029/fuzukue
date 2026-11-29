@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use fuzukue_proto::{Actor, LocalizedMessage, ServerEvent};
-use tokio::sync::{Notify, OwnedRwLockReadGuard};
+use tokio::sync::Notify;
 
 use crate::{
     cancellation::Cancellation,
@@ -60,7 +60,7 @@ pub(crate) struct Mutation<'a> {
     app: &'a Workspace,
     registry: Option<Arc<App>>,
     admission: Option<(Arc<Update>, i64)>,
-    _permit: Option<OwnedRwLockReadGuard<()>>,
+    _permit: Option<crate::self_update::Admission>,
     cancel: Arc<Cancellation>,
     session: &'a str,
     id: String,
@@ -82,7 +82,7 @@ impl<'a> Mutation<'a> {
                 .self_update
                 .get()
                 .map(|update| {
-                    let (permit, epoch) = update.admit_mutation(None).context(update_busy())?;
+                    let (permit, epoch) = update.admit_mutation("Workspace mutation", None).context(update_busy())?;
                     Ok::<_, anyhow::Error>(((update.clone(), epoch), permit))
                 })
                 .transpose()?;
@@ -139,14 +139,14 @@ impl<'a> Mutation<'a> {
             decision = delegate::request_mutation_approval(self.app, self.session, prefix, actor, summary, full, move || {
                 cancel.check().is_ok() && admission.is_none_or(|(update, epoch)| {
                     // The original permit remains held while the answer is delivered and used.
-                    update.admit_mutation(Some(epoch)).is_ok()
+                    update.admit_mutation("Mutation approval check", Some(epoch)).is_ok()
                 })
             }) => decision?,
         };
         if reply.mode_grant {
             self.cancel.check().context(update_busy())?;
             if let Some((update, epoch)) = &self.admission {
-                update.admit_mutation(Some(*epoch)).context(update_busy())?;
+                update.admit_mutation("Mutation approval check", Some(*epoch)).context(update_busy())?;
             }
         }
         ensure!(

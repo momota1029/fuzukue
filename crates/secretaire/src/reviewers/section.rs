@@ -202,7 +202,7 @@ impl Workspace {
         cards: Vec<String>,
         origin: &str,
     ) -> Result<Requested> {
-        let work = Arc::new(self.admit_work()?);
+        let work = Arc::new(self.admit_work("Section review")?);
         let kinds = match kind {
             "math" => vec![Kind::Math],
             "output" => vec![Kind::Output],

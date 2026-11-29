@@ -2,7 +2,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_proto::{DrainReason, SelfUpdateBlockerKind as Kind};
-use tokio::{sync::RwLockWriteGuard, time::Instant};
+use tokio::time::Instant;
 
 use super::{
     SelfUpdateWait, SelfUpdateWaitReason, State, Step, Update, WaitAction, WaitControl, WaitGuard,
@@ -42,22 +42,29 @@ impl RequestingTurn {
 }
 
 impl Update {
-    // Use the same gate as work admission. Holding the write guard through
-    // begin_wait closes admission before any racing work can start.
     pub(super) fn check_planned(
         &self,
         app: &App,
         requester: Option<&RequestingTurn>,
-    ) -> Result<RwLockWriteGuard<'_, ()>> {
+    ) -> Result<()> {
         let gate = self.gate.try_write().ok();
-        planned_activity(app, requester, gate.is_none(), false)?;
+        self.check_planned_activity(app, requester, gate.is_none())
+    }
+
+    fn check_planned_activity(
+        &self,
+        app: &App,
+        requester: Option<&RequestingTurn>,
+        gate_held: bool,
+    ) -> Result<()> {
+        planned_activity(app, requester, gate_held, self.admitted_operations(), false)?;
         ensure!(
             matches!(*self.wait_control.lock().unwrap(), WaitControl::Closed)
                 && !*self.swapping.borrow()
                 && !self.trial_pending(),
             "The server is already draining or switching builds"
         );
-        gate.context("Planned operation refused: an admitted operation is active")
+        Ok(())
     }
 
     pub(super) fn begin_planned_wait(
@@ -66,7 +73,10 @@ impl Update {
         reason: DrainReason,
         requester: Option<&RequestingTurn>,
     ) -> Result<i64> {
-        let _gate = self.check_planned(app, requester)?;
+        // Hold the write gate through cutoff when idle. Otherwise close admission
+        // with the readers in place and require a fresh write gate before readiness.
+        let gate = self.gate.try_write().ok();
+        self.check_planned_activity(app, requester, gate.is_none())?;
         self.begin_wait_inner(reason, false, true)?
             .context("planned drain did not start")
     }
@@ -111,15 +121,14 @@ impl Update {
                 }
                 None => {}
             }
-            let (mut reason, mut waiting) = planned_activity(app, requester, gate.is_none(), true)?;
-            let gate =
-                gate.context("Planned operation refused: an admitted operation is active")?;
+            let (mut reason, mut waiting) =
+                planned_activity(app, requester, gate.is_none(), self.admitted_operations(), true)?;
             if !waiting {
                 tokio::time::timeout_at(deadline, app.flush_dirty_transcripts())
                     .await
                     .context("Planned operation aborted: timed out saving dirty transcripts")??;
                 // The write gate spans the last inventory check and readiness.
-                (reason, waiting) = planned_activity(app, requester, false, true)?;
+                (reason, waiting) = planned_activity(app, requester, false, Vec::new(), true)?;
             }
             if !waiting {
                 let mut control = self.wait_control.lock().unwrap();
@@ -128,7 +137,7 @@ impl Update {
                         if (id, reason) == (wait.id, wait.reason) =>
                     {
                         *control = WaitControl::Ready(id, reason);
-                        return Ok(WaitOutcome::Ready(gate));
+                        return Ok(WaitOutcome::Ready(gate.expect("readiness requires the write gate")));
                     }
                     WaitControl::Planned(id, reason, Some(_))
                         if (id, reason) == (wait.id, wait.reason) =>
@@ -140,10 +149,21 @@ impl Update {
             }
 
             let now = Instant::now();
+            let operations = reason.admitted_operations.join(", ");
             ensure!(
                 now < deadline,
-                "Server update aborted: the requesting front-desk turn is still active or finishing"
+                "Planned operation timed out waiting for {}",
+                if !operations.is_empty() {
+                    operations.as_str()
+                } else if reason.blockers.iter().any(|blocker| blocker.kind == Kind::Review) {
+                    "background reviews"
+                } else if reason.gate_held {
+                    "admission to clear"
+                } else {
+                    "the requesting front-desk turn to finish"
+                }
             );
+            let jobs_running = reason.admitted_operations.len().max(1);
             self.drain_status.send_if_modified(|current| {
                 let Some(status) = current
                     .as_mut()
@@ -151,10 +171,10 @@ impl Update {
                 else {
                     return false;
                 };
-                if status.blocking == reason && status.jobs_running == 1 {
+                if status.blocking == reason && status.jobs_running == jobs_running {
                     return false;
                 }
-                status.jobs_running = 1;
+                status.jobs_running = jobs_running;
                 status.blocking = reason.clone();
                 true
             });
@@ -189,6 +209,7 @@ fn planned_activity(
     app: &App,
     requester: Option<&RequestingTurn>,
     gate_held: bool,
+    admitted_operations: Vec<String>,
     wait_for_requester_state: bool,
 ) -> Result<(SelfUpdateWaitReason, bool)> {
     let workspaces = app
@@ -217,8 +238,12 @@ fn planned_activity(
     let scan = if wait_for_requester_state { BlockerScan::Cutoff } else { BlockerScan::Preflight };
     let mut reason = App::workspace_blockers(&workspaces, scan);
     let errors = App::workspace_drain_errors(&workspaces, &mut reason);
-    let waiting = reason
-        .threads
+    reason.gate_held = gate_held;
+    reason.admitted_operations = admitted_operations;
+    let waiting = reason.gate_held
+        || !reason.admitted_operations.is_empty()
+        || reason.blockers.iter().any(|blocker| blocker.kind == Kind::Review)
+        || reason.threads
         .iter()
         .any(|thread| checking_requester(thread) || thread.running && is_requester(&thread.workspace, &thread.id));
     let turns = reason
@@ -250,7 +275,7 @@ fn planned_activity(
     let mutations = app.mutations.count();
     let jobs: usize = workspaces
         .iter()
-        .map(|workspace| App::background_operation_count(workspace))
+        .map(|workspace| workspace.running_test_count() + usize::from(workspace.active_build().is_some()))
         .sum();
     let mut commands = 0;
     let mut unknown =
@@ -268,7 +293,7 @@ fn planned_activity(
         .filter(|blocker| {
             !matches!(
                 blocker.kind,
-                Kind::Turn | Kind::Worker | Kind::Approval | Kind::Question
+                Kind::Turn | Kind::Worker | Kind::Approval | Kind::Question | Kind::Review
             )
         })
         .count()
@@ -283,14 +308,14 @@ fn planned_activity(
         + recipes
         + operations
         > 0
-        || gate_held
         || unknown
         || !errors.is_empty()
     {
         bail!(
             "Planned operation refused: {turns} active turns, {workers} worker threads, {pending} queued work items or paused threads, \
              {approvals} approvals, {questions} questions, {mutations} mutations, {commands} background commands, \
-             {recipes} recipes, {operations} other operations; admission held: {gate_held}, activity unknown: {unknown}, save/read errors: {}",
+             {recipes} recipes, {operations} other operations; admitted operations: [{}]; activity unknown: {unknown}, save/read errors: {}",
+            reason.admitted_operations.join(", "),
             errors.len(),
         );
     }

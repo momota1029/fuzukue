@@ -63,7 +63,7 @@ impl Control {
 
 impl Update {
     pub(crate) async fn start_canary(self: &Arc<Self>, app: Arc<crate::App>, requester: Option<RequestingTurn>) -> Result<()> {
-        drop(self.admit()?);
+        drop(self.admit("Canary preflight")?);
         let mut build = Command::new("cargo");
         build.args(["build", "--locked", "--release", "-p", "secretaire"]);
         self.start_canary_with(app, build, Network::default(), requester.as_ref()).await
@@ -92,14 +92,14 @@ impl Update {
             "試運転のファイル隔離には Linux が必要だよ"
         );
 
-        drop(self.check_planned(&app, requester)?);
+        self.check_planned(&app, requester)?;
         self.end_canary(false).await?;
         let run = self
             .run
             .clone()
             .try_lock_owned()
             .context("サーバーの更新が進んでいるよ")?;
-        drop(self.check_planned(&app, requester)?);
+        self.check_planned(&app, requester)?;
         let lock = self.lock_builds()?;
         self.report_result(&app)?;
         self.status.send_modify(|status| {
@@ -136,7 +136,7 @@ impl Update {
             self.canary_phase() == Some(Phase::Running),
             "稼働中の試運転が見つからないよ"
         );
-        drop(self.check_planned(app, requester.as_ref())?);
+        self.check_planned(app, requester.as_ref())?;
         let job = self.canary.job().context("試運転は終了したよ")?;
         let (result_tx, result) = oneshot::channel();
         job.promote
@@ -307,7 +307,7 @@ impl Update {
                 ControlFlow::Break(end) => return Ok(end),
             };
             self.stop_candidate(&mut runtime).await?;
-            drop(self.check_planned(app, requester.as_ref())?);
+            self.check_planned(app, requester.as_ref())?;
             self.step(Step::Publish, State::Running);
             let build_state = checkout.path().join(".windows-build");
             tokio::select! {
@@ -443,7 +443,7 @@ impl Update {
                         let _ = reply.send(Err(anyhow::anyhow!("試運転の制限時間に達したよ")));
                         continue;
                     }
-                    if let Err(error) = self.check_planned(app, requester.as_ref()).map(drop) {
+                    if let Err(error) = self.check_planned(app, requester.as_ref()) {
                         let _ = reply.send(Err(error));
                         continue;
                     }

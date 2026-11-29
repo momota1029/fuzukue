@@ -138,7 +138,7 @@ async fn apply(app: Arc<Workspace>, editor: ReviewEditor, action: Action) -> Res
         !crate::canary(),
         "Editor review actions are unavailable in canary mode"
     );
-    let work = app.admit_work()?;
+    let work = app.admit_work("Blind review edit")?;
     let save = app.file_save.clone().lock_owned().await;
     // Keep the lock and complete an authorized edit if the client disconnects mid-request.
     tokio::spawn(async move {

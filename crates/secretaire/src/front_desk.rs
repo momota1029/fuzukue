@@ -54,9 +54,18 @@ pub(crate) enum TurnKind {
     WorkerDigest,
     WatchWake(crate::watch::WakeId),
     GoalDecision(u64),
+    UpdateResult,
 }
 
 impl TurnKind {
+    pub(crate) fn has_external_input(self) -> bool {
+        matches!(self, Self::ExternalInput | Self::WatchWake(_))
+    }
+
+    pub(crate) fn best_effort(self) -> bool {
+        matches!(self, Self::ExternalInput | Self::UpdateResult)
+    }
+
     pub(crate) fn buffers_reply(self) -> bool {
         matches!(self, Self::WorkerDigest | Self::WatchWake(_))
     }
@@ -137,7 +146,7 @@ impl Escalation {
         let _start = app.prompt_start.lock().await;
         let result = async {
             anyhow::ensure!(!app.hub.thread_active(&session), "Another turn is active");
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Front-desk escalation")?;
             anyhow::ensure!(app.usage.blocked(self.selection.backend.usage_key()).is_none(),
                 "{} usage is currently paused", self.selection.backend.label());
             let scope = match self.args.scope {

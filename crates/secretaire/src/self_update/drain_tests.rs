@@ -725,14 +725,14 @@ async fn admission_closes_atomically_across_workspaces_and_cancel_reopens_it() -
     ] {
         let (ready, admitted) = (ready.clone(), admitted.clone());
         jobs.push(tokio::spawn(async move {
-            let _permit = workspace.admit_work().unwrap();
+            let _permit = workspace.admit_work("Test work").unwrap();
             workspace.hub.publish(ServerEvent::TurnActivity {
                 session: session.clone(),
                 running: true,
             });
             ready.wait().await;
             admitted.wait().await;
-            assert!(workspace.admit_work().is_err());
+            assert!(workspace.admit_work("Test work").is_err());
             workspace.hub.publish(ServerEvent::TurnEnded {
                 session,
                 actor: Actor::Claude,
@@ -767,7 +767,7 @@ async fn admission_closes_atomically_across_workspaces_and_cancel_reopens_it() -
         job.await?;
     }
     drop(wait);
-    assert!(first.admit_work().is_ok() && second.admit_work().is_ok());
+    assert!(first.admit_work("Test work").is_ok() && second.admit_work("Test work").is_ok());
     Ok(())
 }
 
@@ -928,7 +928,7 @@ async fn safe_close_reports_active_threads_and_force_commits_only_the_matching_s
     assert_eq!(work.jobs_running, 1);
     assert_eq!(work.threads[0].id, session);
 
-    let job = workspace.admit_work()?;
+    let job = workspace.admit_work("Test work")?;
     let error = update.request_shutdown(app.clone(), Duration::from_secs(60), false).unwrap_err();
     assert!(error.to_string().contains("1 active turns"));
     assert!(!*update.shutdown_ready.borrow());
@@ -941,7 +941,7 @@ async fn safe_close_reports_active_threads_and_force_commits_only_the_matching_s
     assert!(!*update.shutdown_ready.borrow());
     update.force_shutdown(&app, Some(id)).await?;
     assert!(*update.shutdown_ready.borrow());
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     assert_eq!(update.drain_status.borrow().as_ref().unwrap().progress, DrainProgress::Ready);
     assert!(update.cancel_shutdown(id).is_err());
     tokio::task::yield_now().await;
@@ -949,7 +949,7 @@ async fn safe_close_reports_active_threads_and_force_commits_only_the_matching_s
 
     let other = tempfile::tempdir()?;
     let (app, update, workspace) = load(other.path())?;
-    let _job = workspace.admit_work()?;
+    let _job = workspace.admit_work("Test work")?;
     let (entered, running) = tokio::sync::oneshot::channel();
     let mutation = tokio::spawn(async move {
         let mutation = crate::mutations::Mutation::new(&workspace, "", "Shutdown fixture".into())?;
@@ -962,7 +962,7 @@ async fn safe_close_reports_active_threads_and_force_commits_only_the_matching_s
     running.await?;
     update.force_shutdown(&app, None).await?;
     assert!(*update.shutdown_ready.borrow());
-    assert!(app.loaded(None)?.admit_work().is_err());
+    assert!(app.loaded(None)?.admit_work("Test work").is_err());
     assert!(mutation.await?.unwrap_err().to_string().contains("needs review"));
     Ok(())
 }
@@ -1009,9 +1009,9 @@ async fn shutdown_restart_waits_for_trial_and_usage_then_replays_input_and_goal_
         .update_claude(&serde_json::json!({"unifiedWindows":{"five_hour":{
             "utilization":0.99, "resetsAt":reset, "status":"rejected"
         }}}));
-    let job = workspace.admit_work()?;
+    let job = workspace.admit_work("Test work")?;
     update.request_shutdown(app.clone(), Duration::from_millis(100), true)?;
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     crate::handle(
         &workspace,
         ClientMsg::Prompt {
@@ -1027,7 +1027,7 @@ async fn shutdown_restart_waits_for_trial_and_usage_then_replays_input_and_goal_
         update.drain_status.borrow().as_ref().unwrap().progress,
         DrainProgress::TimedOut
     );
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     assert_eq!(prompt_count(&workspace, "held input marker"), 0);
     drop(job);
 
@@ -1225,7 +1225,7 @@ async fn signal_child() -> Result<()> {
     );
     let (app, update, workspace) = load(&dir)?;
     let session = workspace.hub.edit_threads(|threads| threads.create(None))?;
-    let work = workspace.admit_work()?;
+    let work = workspace.admit_work("Test work")?;
     workspace.hub.publish(ServerEvent::TurnActivity {
         session: session.clone(),
         running: true,
@@ -1245,7 +1245,7 @@ async fn signal_child() -> Result<()> {
             })
         })
         .await?;
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     crate::handle(
         &workspace,
         ClientMsg::Prompt {
@@ -1296,7 +1296,7 @@ async fn force_timeout_leaves_admission_closed_and_allows_cancel() -> Result<()>
                     .is_some_and(|message| message.contains("Timed out"))
             })
             .await?;
-        assert!(workspace.admit_work().is_err());
+        assert!(workspace.admit_work("Test work").is_err());
         update.control_wait(wait.id, WaitAction::Cancel)?;
         Ok::<_, anyhow::Error>(())
     };
@@ -1342,7 +1342,7 @@ done
         })
     }).await??;
     assert!(matches!(outcome, WaitOutcome::Ready(_)));
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     assert!(!workspace.hub.thread_running(&session));
     assert_eq!(prompt_count(&workspace, r#""subtype":"interrupt""#), 1);
     assert_eq!(prompt_count(&workspace, "queued before drain"), 0);
@@ -1448,7 +1448,7 @@ async fn update_progress_resets_the_stall_timeout_then_aborts_without_force() ->
     assert!(error.to_string().contains("drain stalled"));
     assert_ne!(status.borrow().as_ref().unwrap().progress, DrainProgress::Forcing);
     drop(wait);
-    assert!(workspace.admit_work().is_ok());
+    assert!(workspace.admit_work("Test work").is_ok());
     Ok(())
 }
 
@@ -1514,7 +1514,7 @@ async fn status_write_failure_reopens_admission_without_losing_held_work() -> Re
     let dir = tempfile::tempdir()?;
     let (app, update, workspace) = load(dir.path())?;
     let session = workspace.hub.edit_threads(|threads| threads.create(None))?;
-    let permit = workspace.admit_work()?;
+    let permit = workspace.admit_work("Test work")?;
     let wait = begin(&update)?;
     crate::handle(
         &workspace,
@@ -1528,7 +1528,7 @@ async fn status_write_failure_reopens_admission_without_losing_held_work() -> Re
     assert!(update.wait_for_idle(&app, &wait, None).await.is_err());
     drop(wait);
     drop(permit);
-    assert!(workspace.admit_work().is_ok());
+    assert!(workspace.admit_work("Test work").is_ok());
     assert_eq!(workspace.drain.records(&workspace.state_dir)?.len(), 1);
     Ok(())
 }
@@ -1545,11 +1545,11 @@ async fn signal_takes_over_an_update_that_has_not_handed_off() -> Result<()> {
     let status = update.subscribe_drain().borrow().clone().unwrap();
     assert_eq!(status.reason, DrainReason::Shutdown);
     assert_ne!(status.started_at, wait.id);
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     drop(gate);
     drop(wait);
     until(|| *update.shutdown_ready.borrow()).await?;
-    assert!(workspace.admit_work().is_err());
+    assert!(workspace.admit_work("Test work").is_err());
     Ok(())
 }
 

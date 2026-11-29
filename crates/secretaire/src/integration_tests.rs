@@ -10421,6 +10421,74 @@ command = ["sh", "-c", "grep -qx 'from worker' sample.txt"]
 
 #[cfg(unix)]
 #[tokio::test]
+async fn update_result_preserves_full_allow_for_delegated_workers() -> Result<()> {
+    use fuzukue_proto::{AgentBackend, AgentSelection, ChatSettings, PermissionMode};
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    for backend in [AgentBackend::Claude, AgentBackend::Codex] {
+        let project = TempProject::new()?;
+        let root = project.path();
+        let state = tempfile::tempdir()?;
+        let fixture = root.join("claude-approval-matrix");
+        fs::write(&fixture, include_str!("../../../tests/shots/approval-matrix-claude.py"))?;
+        fs::write(root.join("approval-matrix.json"), include_str!("../../../tests/shots/approval-matrix.json"))?;
+        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
+        let mut app = Workspace::new(root.into(), "127.0.0.1:7878".into(),
+            state.path().into(), Arc::new(Hub::with_timeline(state.path())));
+        app.claude_program = Some(fixture);
+        let app = Arc::new(app);
+        stub_codex(&app, &state.path().join("codex.jsonl"), None).await?;
+        let session = app.hub.edit_threads(|store| {
+            let session = store.create(None)?;
+            let model = match backend {
+                AgentBackend::Claude => "claude-sonnet-5-5",
+                AgentBackend::Codex => "gpt-6.2-sol",
+            };
+            store.set_roles(&session, Some(ChatSettings { model: Some(model.into()), ..Default::default() }), None)?;
+            Ok(session)
+        })?;
+        app.set_permission_mode(Some(&session), Some(PermissionMode::AllowAll)).await?;
+        if backend == AgentBackend::Claude {
+            let mut command = tokio::process::Command::new("sh");
+            command.args(["-c", "while IFS= read -r line; do :; done"]);
+            let desk = crate::ClaudeSession::spawn_command(
+                command, session.clone(), root.into(), &app, Box::new(|_| {}),
+            )?;
+            app.sessions.lock().await.insert(session.clone(), desk);
+        }
+
+        crate::delegate::wake_for_update_result(&app, &session, "private-memory turn fixture".into());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !app.hub.thread_running(&session) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await?;
+        assert!(!app.hub.external_approval_input(&session), "{backend:?}");
+        assert_eq!(app.worker_permission(&session, false), PermissionMode::AllowAll);
+
+        let mut events = app.hub.subscribe(u64::MAX).1;
+        let decide = async {
+            for id in allow_all_matrix_cards(&mut events).await? {
+                crate::resolve_approval(&app, id, "decline".into(), false).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let selection = AgentSelection { backend, model: None, effort: None };
+        let (_, report) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(decide, crate::delegate::run_in(&app, &session,
+                "allow-all approval matrix fixture".into(), None, Some(selection)))
+        }).await??;
+        assert!(report.contains("Matrix complete."), "{backend:?}: {report}");
+
+        if backend == AgentBackend::Codex {
+            fs::write(root.join("release-private-memory-turn"), "")?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn allow_all_approval_matrix_claude() -> Result<()> {
     use fuzukue_proto::{AgentBackend, AgentSelection, ChatSettings, PermissionMode};
     use std::os::unix::fs::PermissionsExt;

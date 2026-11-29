@@ -5,7 +5,6 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use fuzukue_proto::slash::{self, Command, Spec, COMMANDS};
 use fuzukue_proto::{Actor, AgentBackend, GoalPace, LocalizedMessage, ServerEvent};
-use tokio::sync::OwnedRwLockReadGuard;
 
 use crate::cancellation::Cancellation;
 use crate::self_update::drain::Work;
@@ -229,7 +228,7 @@ async fn execute(app: &Arc<Workspace>, session: &str, spec: Spec, args: &str) ->
     Ok(match spec.command {
         New => Outcome::Created(app.hub.edit_threads(|store| store.create(None))?),
         Clear => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Clear thread")?;
             anyhow::ensure!(
                 !crate::has_held_prompt(app, session)?,
                 "このスレッドには送信待ちの入力があります"
@@ -255,7 +254,7 @@ async fn execute(app: &Arc<Workspace>, session: &str, spec: Spec, args: &str) ->
             anyhow::ensure!(!app.delegates.is_running(session), "busy: the thread has a running worker job");
             let update = app.update().context(
                 "splitting requires an installed previous server build that reads segmented threads")?;
-            let permit = update.admit()?;
+            let permit = update.admit("Split thread")?;
             drop(_start);
             let check_previous = move || {
                 let _keep_admission = &permit;
@@ -276,7 +275,7 @@ async fn execute(app: &Arc<Workspace>, session: &str, spec: Spec, args: &str) ->
             if !app.hub.read_threads(|store| store.is_segmented(session)) {
                 return Ok(message("command-not-segmented"));
             }
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Join thread")?;
             anyhow::ensure!(!app.delegates.is_running(session), "このスレッドには実行中の作業があります");
             app.hub.join_thread(session).await?;
             message("command-joined")
@@ -306,7 +305,7 @@ async fn execute(app: &Arc<Workspace>, session: &str, spec: Spec, args: &str) ->
             if crate::canary() {
                 return Ok(message("command-unavailable"));
             }
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Fetch references")?;
             let (app, session, text) = (app.clone(), session.to_owned(), args.to_owned());
             tokio::spawn(async move {
                 let result = async {
@@ -404,7 +403,7 @@ async fn request_compaction(
     session: &str,
     instructions: &str,
 ) -> Result<Outcome> {
-    let work = app.admit_work();
+    let work = app.admit_work("Claude compaction");
     let busy = app.hub.thread_running(session)
         || crate::has_held_prompt(app, session)?
         || !claude_idle(app, session).await
@@ -459,7 +458,7 @@ pub(crate) fn start_compaction(
     session: &str,
     instructions: String,
     id: String,
-    work: Option<OwnedRwLockReadGuard<()>>,
+    work: Option<crate::self_update::Admission>,
 ) {
     let cancel = Arc::new(Cancellation::default());
     app.hub.set_compaction(session, Some(cancel.clone()));

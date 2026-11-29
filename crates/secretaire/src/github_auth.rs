@@ -902,7 +902,7 @@ pub(crate) async fn handle(
             if title.trim().is_empty() || body.trim().is_empty() {
                 return Err(Error::EmptyReport);
             }
-            let _work = app.admit_work().map_err(|_| Error::Cancelled)?;
+            let _work = app.admit_work("GitHub report").map_err(|_| Error::Cancelled)?;
             let _operation = auth.operation.lock().await;
             let credential = auth.token.load(&config)?.ok_or(Error::NotConnected)?;
             if credential.login != login {

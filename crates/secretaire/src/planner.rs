@@ -1428,7 +1428,7 @@ pub(crate) async fn start_plan(
     routing: fuzukue_proto::TierRequest,
     personal_preferences: Option<PreferenceSelection>,
 ) -> Result<Plan> {
-    drop(app.admit_work()?);
+    drop(app.admit_work("Plan request")?);
     let goal = trimmed(&goal, 2000);
     ensure!(!goal.is_empty(), "目標を指定する");
     let thread = app.plans.get(app, session)?;
@@ -1463,7 +1463,7 @@ pub(crate) async fn replan(
     app: &Arc<Workspace>, session: &str, reason: String, from_desk: bool, pace: Option<GoalPace>,
     preference_override: Option<Option<PreferenceSelection>>,
 ) -> Result<Plan> {
-    drop(app.admit_work()?);
+    drop(app.admit_work("Replan request")?);
     let thread = app.plans.get(app, session)?;
     let _lock = thread.update.lock().await;
     if let Some(pace) = pace {
@@ -1511,8 +1511,8 @@ fn mark_replanned(thread: &ThreadPlan, generation: u64) {
 
 async fn recover_idle_goal(app: &Arc<Workspace>, session: &str, generation: u64) -> Result<()> {
     let thread = app.plans.get(app, session)?;
-    let result = {
-        let _update = thread.update.lock().await;
+    let result = loop {
+        let update = thread.update.lock().await;
         let plan = {
             let state = thread.state.lock().unwrap();
             if !state.active_goal() || state.decision != Some(DeskDecision::Replanning(generation)) {
@@ -1520,37 +1520,48 @@ async fn recover_idle_goal(app: &Arc<Workspace>, session: &str, generation: u64)
             }
             state.plan.clone().unwrap()
         };
+        let Some(_work) = app.admit_idle_planner("Idle plan review") else {
+            drop(update);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
         let result = revise(app, session, &thread, plan, idle_replan_instruction(), false, false, None,
             None, Default::default(), Some(generation), None).await;
         mark_replanned(&thread, generation);
-        result
+        break result
     };
     dispatch_idle_step(app, session, generation).await?;
     result.map(|_| ())
 }
 
 async fn dispatch_idle_step(app: &Arc<Workspace>, session: &str, generation: u64) -> Result<()> {
-    let _start = app.prompt_start.lock().await;
-    if app.hub.thread_active(session) || app.delegates.is_running(session)
-        || app.delegates.has_queued_desk_turn(session) {
-        return Ok(());
-    }
     let thread = app.plans.get(app, session)?;
-    let step = {
-        let state = thread.state.lock().unwrap();
-        if !state.active_goal() || state.decision != Some(DeskDecision::Replanned(generation)) {
+    loop {
+        let start = app.prompt_start.lock().await;
+        if app.hub.thread_active(session) || app.delegates.is_running(session)
+            || app.delegates.has_queued_desk_turn(session) || !app.hub.read_threads(|store| store.is_live(session)) {
             return Ok(());
         }
-        state.plan.as_ref().and_then(|plan| plan.next.iter().find(|step| step.blocker.is_none())).cloned()
-    };
-    if let Some(step) = step {
+        let step = {
+            let state = thread.state.lock().unwrap();
+            if !state.active_goal() || state.decision != Some(DeskDecision::Replanned(generation)) {
+                return Ok(());
+            }
+            state.plan.as_ref().and_then(|plan| plan.next.iter().find(|step| step.blocker.is_none())).cloned()
+        };
+        let Some(step) = step else { return Ok(()) };
+        let Some(_work) = app.admit_idle_planner("Idle plan dispatch") else {
+            drop(start);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
         let preferences = preference_selection(app, session)?;
         delegate::start_with_grants(
             app, session, step.task, None, None, step.agent.as_deref(), AgentCaller::Planner,
             step.routing, None, Vec::new(), None, false, preferences, Vec::new(),
         ).await?;
+        return Ok(());
     }
-    Ok(())
 }
 
 fn idle_backlog(app: &Workspace) -> Vec<String> {
@@ -1828,7 +1839,8 @@ async fn revise(
     idle_generation: Option<u64>,
     preference_override: Option<Option<PreferenceSelection>>,
 ) -> Result<Plan> {
-    let _work = app.admit_work()?;
+    // Idle recovery already holds admission across the revision and its retries.
+    let _work = if idle_generation.is_none() { app.admit_work("Plan review")? } else { None };
     let personal_preferences = preference_override
         .unwrap_or_else(|| thread.state.lock().unwrap().personal_preferences.clone())
         .map(|selection| selection.for_task(app, &plan.goal, [reason]));

@@ -475,7 +475,7 @@ async fn first_turn(
         paths: vec![path.into()],
         to_worker: false,
     };
-    let _work = match app.admit_work() {
+    let _work = match app.admit_work("Handoff continuation") {
         Ok(permit) => permit,
         Err(_) => {
             let save = || app.drain.enqueue(&app.state_dir, session, crate::user_item(),
@@ -507,14 +507,14 @@ pub(crate) async fn handle(
 ) -> Result<()> {
     let session = match request {
         HandoffRequest::CreateFromTranscript { source } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Handoff transcript generation")?;
             let path = transcript::generate(app, source, locale).await?;
             app.hub.publish_snapshot(snapshot(app).await);
             let _ = reply.send(ServerEvent::HandoffGenerated { path });
             return Ok(());
         }
         HandoffRequest::Receive { path } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Receive handoff")?;
             let (session, fresh) = receive(app, &path)?;
             let _ = reply.send(ServerEvent::HandoffOpened {
                 session: session.clone(),
@@ -535,7 +535,7 @@ pub(crate) async fn handle(
         }
         HandoffRequest::Detail { session } => session,
         HandoffRequest::CreateIssues { session, tasks } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Create handoff issues")?;
             let result = issues::create(app, &session, &tasks).await;
             let _ = reply.send(ServerEvent::HandoffDetail {
                 detail: detail(app, &session)?,
@@ -551,7 +551,7 @@ pub(crate) async fn handle(
             let _work = if matches!(mode, fuzukue_proto::HandoffWorkerMode::Stop) {
                 None
             } else {
-                app.admit_work()?
+                app.admit_work("Handoff action")?
             };
             let (_, note) = received_note(app, &session)?;
             let worker = note

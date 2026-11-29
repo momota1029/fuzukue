@@ -113,7 +113,7 @@ impl Workspace {
     pub(crate) fn run_planned_tests(
         self: &Arc<Self>, planned: Planned, all: bool, filter: Option<String>,
     ) -> Result<Vec<JoinHandle<TestRun>>> {
-        let work = Arc::new(self.admit_work()?);
+        let work = Arc::new(self.admit_work("Project tests")?);
         let Planned(suites) = planned;
         let mut jobs = self.tests.jobs.lock().unwrap();
         for suite in &suites {

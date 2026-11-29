@@ -681,7 +681,7 @@ impl Workspace {
     }
 
     pub(crate) async fn request_review(self: &Arc<Self>, deck: String, kind: &str, origin: Option<&str>) -> Result<String> {
-        let work = self.admit_work()?;
+        let work = self.admit_work("Deck review")?;
         let kind = Kind::parse(kind)?;
         ensure!(kind != Kind::Consistency, "整合の確認は、人の編集を閉じた時に自動で始まる");
         ensure!(kind != Kind::Output, "出力査読には節の cards が必要");

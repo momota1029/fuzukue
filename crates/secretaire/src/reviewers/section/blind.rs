@@ -202,7 +202,7 @@ pub(crate) async fn request(
     desk: AgentBackend,
     request: Request,
 ) -> Result<Value> {
-    let work = app.admit_work()?;
+    let work = app.admit_work("Blind section review")?;
     ensure!(
         !request.request_key.trim().is_empty(),
         "Provide a nonempty request_key"

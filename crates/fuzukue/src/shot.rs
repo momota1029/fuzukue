@@ -705,6 +705,7 @@ impl Runner {
                                     checking: false,
                                 }],
                                 gate_held: true,
+                                admitted_operations: vec!["Idle plan review".into()],
                                 checking_sessions: false,
                                 blockers: [
                                     (BlockerKind::Turn, Some(thread), thread, thread_title, 355_001),

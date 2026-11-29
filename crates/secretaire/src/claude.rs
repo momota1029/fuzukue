@@ -92,7 +92,7 @@ impl ActiveTurn {
         // External background wakes without a journal entry are best-effort.
         InterruptedTurn {
             kind: self.kind,
-            durable: !matches!(self.kind, TurnKind::ExternalInput) || !self.records.is_empty(),
+            durable: !self.kind.best_effort() || !self.records.is_empty(),
         }
     }
 }
@@ -777,7 +777,7 @@ impl ClaudeSession {
             None => text.clone(),
         };
         let app = self.app.upgrade();
-        let external = matches!(kind, TurnKind::ExternalInput) || app.as_ref()
+        let external = kind.has_external_input() || app.as_ref()
             .is_some_and(|app| !crate::mcp::exec::trusted_session(app, &self.id));
         let memory = if let Some(app) = app.as_ref().filter(|_| self.launch.is_some()) {
             crate::memory::for_turn(app, &self.id, kind).await?
@@ -862,10 +862,9 @@ impl ClaudeSession {
         let request = (matches!(kind, TurnKind::UserConversation) && !prompt.automatic_resume).then(|| crate::front_desk::Request {
             prompt: prompt.text.clone(), images: prompt.escalation_images.clone(),
         });
-        self.hub.publish_partner_turn_started(&self.id, request, matches!(kind, TurnKind::Escalated), update_proof);
-        if external {
-            self.hub.mark_external_approval_input(&self.id);
-        }
+        self.hub.publish_partner_turn_started_with_origin(
+            &self.id, request, matches!(kind, TurnKind::Escalated), update_proof, external,
+        );
         Ok(())
     }
 
@@ -883,7 +882,7 @@ impl ClaudeSession {
         let Some(prompt) = turns.queued.front() else { return Ok(()) };
         let app = self.app.upgrade();
         let _work = match &app {
-            Some(app) => match app.admit_work() {
+            Some(app) => match app.admit_work("Claude turn startup") {
                 Ok(work) => work,
                 Err(_) => return Ok(()),
             },
@@ -1204,7 +1203,7 @@ impl ClaudeSession {
             return Ok(());
         }
         if let Some(app) = self.app.upgrade() {
-            if app.admit_work().is_err() {
+            if app.admit_work("Claude usage resume").is_err() {
                 if force {
                     self.save_paused_continuation(&app, &mut turns, true)?;
                     app.drain.force_claude_resume(&app.state_dir, &self.id)?;
@@ -1226,8 +1225,8 @@ impl ClaudeSession {
         let mut records: Vec<_> = turns.pause_record.take().into_iter().collect();
         let continuation = harness_text!("(secretaire) The usage window has reset. Continue from where you stopped.", "（secretaire）使用量の枠が空いたので再開する。中断したところから作業を続けて。");
         self.hub.publish(ServerEvent::Resumed { session: self.id.clone() });
-        if matches!(interrupted, Some(TurnKind::ExternalInput))
-            || turns.queued.iter().any(|prompt| matches!(prompt.kind, TurnKind::ExternalInput)
+        if interrupted.is_some_and(TurnKind::best_effort)
+            || turns.queued.iter().any(|prompt| prompt.kind.best_effort()
                 || matches!(prompt.preference_inheritance, crate::preferences::Inheritance::Captured(_)))
         {
             // External and explicitly scoped inputs keep their own turn context.
@@ -1384,7 +1383,8 @@ impl ClaudeSession {
         }
         let route = active.is_some() && !interrupted && result["is_error"] != true;
         let from_github = self.app.upgrade().is_some_and(|app| app.issue_threads.automatic_policy(&self.id).is_some());
-        let needs_nudge = !from_github && route && active.as_ref().is_some_and(|turn| {
+        let needs_nudge = !from_github && !self.hub.external_approval_input(&self.id)
+            && route && active.as_ref().is_some_and(|turn| {
             let text = result["result"].as_str().filter(|text| !text.is_empty()).unwrap_or(&turn.last_text);
             crate::front_desk::needs_nudge(text, turn.acted_or_asked, turn.kind)
         }) && !self.app.upgrade().is_some_and(|app| {
@@ -1459,7 +1459,7 @@ impl ClaudeSession {
         }
         if needs_nudge && turns.paused_until.is_none() && self.usage.blocked("claude").is_none() {
             if let Some(app) = self.app.upgrade().filter(|app| app.front_desk_nudge) {
-                if let Ok(_work) = app.admit_work() {
+                if let Ok(_work) = app.admit_work("Claude front-desk nudge") {
                     let nudge = PendingPrompt {
                         text: front_desk::nudge_prompt().into(), images: Vec::new(), force: false, kind: TurnKind::Nudge,
                         not_before: None, records: Vec::new(), github_auth: None, escalation: None,
@@ -1518,7 +1518,7 @@ impl ClaudeSession {
 
     pub(crate) async fn trusted_turn(&self) -> bool {
         self.state.lock().await.active.as_ref().is_some_and(|turn| {
-            !turn.interrupted && !matches!(turn.kind, TurnKind::ExternalInput)
+            !turn.interrupted && !turn.kind.has_external_input()
         })
     }
 
@@ -1693,7 +1693,7 @@ impl ClaudeSession {
                 let launch_mode = self.process.lock().await.settings.permission_mode;
                 let mode = crate::full_approval::request_mode(launch_mode,
                     self.hub.role_settings(&self.id).map(|(settings, _)| settings.permission_mode));
-                let external = turns.active.as_ref().is_some_and(|turn| matches!(turn.kind, TurnKind::ExternalInput))
+                let external = turns.active.as_ref().is_some_and(|turn| turn.kind.has_external_input())
                     || self.app.upgrade().is_some_and(|app| !crate::mcp::exec::trusted_session(&app, &self.id));
                 let trusted = !external && turns.active.as_ref().is_some_and(|turn| !turn.interrupted);
                 let allow_all = trusted && mode.host_access();
@@ -1843,7 +1843,7 @@ impl ClaudeSession {
                                 // AcceptEdits can run native edits without a permission RPC.
                                 if matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
                                     && self.process.lock().await.settings.permission_mode == PermissionMode::AcceptEdits
-                                    && !turn.interrupted && !matches!(turn.kind, TurnKind::ExternalInput)
+                                    && !turn.interrupted && !turn.kind.has_external_input()
                                     && self.app.upgrade().is_some_and(|app| crate::mcp::exec::trusted_session(&app, &self.id))
                                 {
                                     if let Some(id) = block["id"].as_str() {
@@ -3127,7 +3127,7 @@ finally:
         cmd.args(["-c", "while IFS= read -r line; do :; done"]);
         let session = ClaudeSession::spawn_command(cmd, id.clone(), root.into(), &app, Box::new(|_| {}))?;
 
-        assert!(session.try_background_prompt("update result".into(), TurnKind::ExternalInput, None, Default::default()).await?);
+        assert!(session.try_background_prompt("external notification".into(), TurnKind::ExternalInput, None, Default::default()).await?);
         assert!(app.hub.external_approval_input(&id));
         session.finish_turn(&json!({ "is_error": true, "api_error_status": 429 }), session.process_generation.load(Ordering::Acquire)).await?;
         {

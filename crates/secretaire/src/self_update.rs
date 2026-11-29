@@ -18,7 +18,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -158,6 +159,26 @@ impl CommandLine {
     }
 }
 
+type AdmittedOperations = Arc<Mutex<BTreeMap<&'static str, usize>>>;
+
+pub(crate) struct Admission {
+    gate: Option<OwnedRwLockReadGuard<()>>,
+    operations: AdmittedOperations,
+    name: &'static str,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        let mut operations = self.operations.lock().unwrap();
+        drop(self.gate.take());
+        let count = operations.get_mut(self.name).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            operations.remove(self.name);
+        }
+    }
+}
+
 pub(crate) struct Update {
     config: Config,
     source: Option<PathBuf>,
@@ -168,6 +189,7 @@ pub(crate) struct Update {
     status: watch::Sender<Status>,
     pub(crate) swapping: watch::Sender<bool>,
     gate: Arc<RwLock<()>>,
+    admitted: AdmittedOperations,
     wait_control: std::sync::Mutex<WaitControl>,
     wait_changed: tokio::sync::Notify,
     last_wait: std::sync::atomic::AtomicI64,
@@ -285,6 +307,7 @@ impl Update {
             status: watch::channel(Status::default()).0,
             swapping: watch::channel(false).0,
             gate: Arc::default(),
+            admitted: Default::default(),
             wait_control: Default::default(),
             wait_changed: Default::default(),
             last_wait: Default::default(),
@@ -435,23 +458,36 @@ impl Update {
             && !*self.swapping.borrow()
     }
 
-    pub(crate) fn admit(&self) -> Result<OwnedRwLockReadGuard<()>> {
-        self.admit_mutation(None).map(|(permit, _)| permit)
+    pub(crate) fn admit(&self, name: &'static str) -> Result<Admission> {
+        self.admit_mutation(name, None).map(|(permit, _)| permit)
     }
 
-    pub(crate) fn admit_mutation(&self, expected_epoch: Option<i64>) -> Result<(OwnedRwLockReadGuard<()>, i64)> {
+    fn admitted_operations(&self) -> Vec<String> {
+        self.admitted.lock().unwrap().iter().map(|(name, count)| {
+            match count {
+                1 => (*name).to_owned(),
+                _ => format!("{name} ({count})"),
+            }
+        }).collect()
+    }
+
+    pub(crate) fn admit_mutation(
+        &self, name: &'static str, expected_epoch: Option<i64>,
+    ) -> Result<(Admission, i64)> {
         ensure!(!self.trial_pending(), "server startup check in progress");
         let control = self.wait_control.lock().unwrap();
         ensure!(matches!(*control, WaitControl::Closed), "server update is draining");
         let epoch = self.last_wait.load(std::sync::atomic::Ordering::Relaxed);
         ensure!(expected_epoch.is_none_or(|expected| expected == epoch), "a drain started after the request");
+        let mut operations = self.admitted.lock().unwrap();
         let work = self
             .gate
             .clone()
             .try_read_owned()
             .context("server swap in progress")?;
         ensure!(!*self.swapping.borrow(), "server swap in progress");
-        Ok((work, epoch))
+        *operations.entry(name).or_default() += 1;
+        Ok((Admission { gate: Some(work), operations: self.admitted.clone(), name }, epoch))
     }
 
     pub(crate) fn hold_input<T>(&self, save: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -610,7 +646,7 @@ impl Update {
         self: &Arc<Self>, app: Arc<crate::App>, rollback: bool, recipient: Option<Recipient>, requester: Option<RequestingTurn>,
     ) -> Result<()> {
         self.canary.ensure_open()?;
-        drop(self.admit()?);
+        drop(self.admit("Self-update preflight")?);
         ensure!(
             !self.trial_pending() && !*self.swapping.borrow(),
             "server swap in progress"
@@ -630,7 +666,7 @@ impl Update {
             .clone()
             .try_lock_owned()
             .context("self-update already running")?;
-        drop(self.check_planned(&app, requester.as_ref())?);
+        self.check_planned(&app, requester.as_ref())?;
         let lock = self.lock_builds()?;
         let supervisor_lock = lock.try_clone()?;
         self.report_result(&app)?;
@@ -705,7 +741,7 @@ impl Update {
     }
 
     async fn execute(&self, app: &crate::App, previous: Option<PathBuf>, lock: File, requester: Option<&RequestingTurn>) -> Result<()> {
-        drop(self.check_planned(app, requester)?);
+        self.check_planned(app, requester)?;
         let rollback = previous.is_some();
         let (candidate, registration) = match previous {
             Some(path) => (path, None),
@@ -1002,6 +1038,7 @@ impl Update {
         let gate = self.gate.try_write().ok();
         let mut reason = app.swap_blockers();
         reason.gate_held = gate.is_none();
+        reason.admitted_operations = self.admitted_operations();
         let blocked = reason.checking_sessions || reason.threads.iter().any(|thread| thread.running || thread.worker || thread.checking);
         (if blocked { None } else { gate }, reason)
     }
@@ -2083,7 +2120,7 @@ mod tests {
         let (idle, reason) = update.swap_gate(&app);
         assert_eq!(reason, SelfUpdateWaitReason::default());
         let idle = idle.context("server did not become idle")?;
-        assert!(update.admit().is_err());
+        assert!(update.admit("Test work").is_err());
         drop(idle);
         Ok(())
     }
@@ -2106,7 +2143,7 @@ mod tests {
     async fn wait_persists_changed_reasons_and_can_be_cancelled() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (app, update) = waiting_fixture(dir.path())?;
-        let _gate = update.admit()?;
+        let _gate = update.admit("Test work")?;
         assert!(update.control_wait(0, WaitAction::Cancel).is_err());
         let mut statuses = update.subscribe();
         let id = update.begin_wait(DrainReason::Update, false)?.unwrap();
@@ -2180,7 +2217,7 @@ IFS= read -r prompt && touch queued-ran
                 wait.started_at
             };
             update.control_wait(started_at, WaitAction::Force)?;
-            assert!(update.admit().is_err());
+            assert!(update.admit("Test work").is_err());
             Ok(())
         };
         let (idle, ()) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -2193,7 +2230,7 @@ IFS= read -r prompt && touch queued-ran
         let held = workspace.drain.records(&workspace.state_dir)?;
         assert!(held.iter().any(|record| !record.claimed && matches!(record.work, drain::Work::Claude(_))));
         assert!(held.iter().any(|record| record.claimed && record.review.is_some()));
-        assert!(update.admit().is_err());
+        assert!(update.admit("Test work").is_err());
         assert_eq!(job.await?.state, fuzukue_proto::TestState::Cancelled);
         Ok(())
     }

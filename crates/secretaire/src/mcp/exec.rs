@@ -396,7 +396,7 @@ pub(super) async fn call(
         (1..=MAX_TIMEOUT_MS).contains(&timeout),
         "exec timeout_ms must be between 1 and {MAX_TIMEOUT_MS}"
     );
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Shell command")?;
     caller.cancel.check()?;
     let project = app.project_dir.canonicalize()?;
     let root = caller

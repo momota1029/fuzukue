@@ -205,7 +205,7 @@ impl Workspace {
                     _ = cancel.cancelled() => return,
                     lock = app.builds.serial.lock() => lock,
                 };
-                let Ok(_work) = app.admit_work() else {
+                let Ok(_work) = app.admit_work("Deck build") else {
                     let mut pending = app.builds.pending.lock().unwrap();
                     if pending.get(&deck).is_some_and(|job| Arc::ptr_eq(&job.cancel, &cancel)) {
                         pending.remove(&deck);
@@ -321,7 +321,7 @@ impl Workspace {
         let app = self.clone();
         tokio::spawn(async move {
             let _serial = app.builds.serial.lock().await;
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Deck entry build")?;
             let cancel = Arc::new(Cancellation::default());
             app.start_build(&deck, cancel.clone());
             app.finish_build_entry(deck, entry.as_deref().map(Path::new), &cancel, false).await
@@ -335,7 +335,7 @@ impl Workspace {
         use fuzukue_proto::card_tex::BuildOutcome;
 
         let _serial = self.builds.serial.lock().await;
-        let _work = match self.admit_work() {
+        let _work = match self.admit_work("Deck build") {
             Ok(work) => work,
             Err(error) => return BuildOutcome::Failed { log: format!("{error:#}"), log_path: None },
         };
@@ -369,7 +369,7 @@ impl Workspace {
             let cancel = Arc::new(Cancellation::default());
             let _work = {
                 let mut batch = app.builds.batch.lock().unwrap();
-                let work = app.admit_work()?;
+                let work = app.admit_work("Deck build batch")?;
                 *batch = Some(cancel.clone());
                 work
             };

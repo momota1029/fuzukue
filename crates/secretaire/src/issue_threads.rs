@@ -788,8 +788,8 @@ impl std::fmt::Display for PollDeferred {
 
 impl std::error::Error for PollDeferred {}
 
-fn admit_poll_delivery(app: &Workspace) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-    app.admit_work().map_err(|_| PollDeferred.into())
+fn admit_poll_delivery(app: &Workspace) -> Result<Option<crate::self_update::Admission>> {
+    app.admit_work("GitHub poll delivery").map_err(|_| PollDeferred.into())
 }
 
 #[derive(Default)]
@@ -1646,7 +1646,7 @@ async fn dispatch(app: &Arc<Workspace>) -> Result<()> {
     let config = GitHubConfig::from_workspace(&app.project_dir).ok();
     for (session, _) in threads {
         let _start = app.prompt_start.lock().await;
-        let Ok(_work) = app.admit_work() else { return Ok(()) };
+        let Ok(_work) = app.admit_work("GitHub issue responder") else { return Ok(()) };
         let Some(state) = app
             .hub
             .read_threads(|store| store.github_responder(&session))

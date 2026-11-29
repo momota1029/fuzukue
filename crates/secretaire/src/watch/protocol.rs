@@ -95,7 +95,7 @@ pub(super) fn start(app: &Arc<Workspace>) {
             loop {
                 tick.tick().await;
                 let Some(app) = app.upgrade() else { return };
-                let Ok(_work) = app.admit_work() else { continue };
+                let Ok(_work) = app.admit_work("Relay poll") else { continue };
                 if let Err(error) = poll(&app, &config).await {
                     tracing::warn!(route = %config.name, %error, "work protocol poll failed");
                 }
@@ -238,7 +238,7 @@ pub(crate) async fn publish(
         .context("work protocol route is not configured for this thread")?;
     authorize()?;
     let (event, plan) = {
-        let _work = app.admit_work()?;
+        let _work = app.admit_work("Prepare relay publication")?;
         let _route = lock(app, &config).await;
         let (mut session, cache) = open(&app.state_dir, &config).await?;
         observe(&mut session, &cache, &config).await?;
@@ -256,7 +256,7 @@ pub(crate) async fn publish(
         app, thread, fuzukue_proto::GIT_APPROVAL, actor, approval_summary(&plan)?,
     ).await?;
     ensure!(decision == "accept", "work protocol publication was declined");
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Relay publication")?;
     let _route = lock(app, &config).await;
     authorize()?;
     ensure!(routes(&app.state_dir)?.contains(&config), "work protocol route changed during approval");

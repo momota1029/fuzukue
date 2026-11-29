@@ -200,7 +200,7 @@ pub(super) fn same_content(actual: &Content, approved: &Content) -> bool {
 }
 
 pub(crate) async fn register(app: &Arc<Workspace>, origin: &str, args: Register) -> Result<Value> {
-    let work = app.admit_work()?;
+    let work = app.admit_work("Register blind review")?;
     let save = app.file_save.clone().lock_owned().await;
     let (app, origin) = (app.clone(), origin.to_owned());
     tokio::task::spawn_blocking(move || {

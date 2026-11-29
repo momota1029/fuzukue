@@ -622,7 +622,7 @@ pub(crate) async fn execute(app: &Workspace, request: Request) -> Result<Outcome
             diff: review.diff(app, &branch).await?,
         }),
         Request::Test { branch, tip } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Branch review test")?;
             let branch = review.branch(&branch)?;
             review.check_tip(branch, &tip).await?;
             let path = branch

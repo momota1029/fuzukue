@@ -297,7 +297,7 @@ pub(crate) async fn user_confirmation(app: &Workspace, session: &str, text: &str
             app.partner_turn_settings(session).permission_mode != PermissionMode::Plan,
             "Memory changes require a writable conversation"
         );
-        let _work = app.admit_work()?;
+        let _work = app.admit_work("Memory change")?;
         let change = app.memory_confirmations.take(session, verb, token)?;
         let (home, workspace) = roots(app)?;
         tokio::task::spawn_blocking(move || {

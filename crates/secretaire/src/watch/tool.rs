@@ -159,7 +159,7 @@ pub(crate) async fn call(app: &Arc<Workspace>, session: &str, args: &Value) -> R
             Ok(json!({"deleted": id}))
         }
         Action::Test { id } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("Watch test")?;
             let (watch, mut runtime) = {
                 let store = app.watches.lock()?;
                 let watch = find(&store, &id)?;

@@ -47,7 +47,7 @@ echo 'fuzukue audit complete'
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await?;
-    update.check_planned(&app, None).map(drop).expect("a Lean sweep must not count as active work");
+    update.check_planned(&app, None).expect("a Lean sweep must not count as active work");
     update.begin_planned_wait(&app, DrainReason::Shutdown, None)?;
     let decls = tokio::time::timeout(Duration::from_secs(10), sweep).await???;
     assert!(decls.iter().any(|(name, _)| name == "(lean)"), "{decls:?}");
@@ -101,12 +101,12 @@ async fn preflight_exempts_only_the_authenticated_requesting_turn() -> Result<()
 
     set_running(&desk, &other_session, false);
     set_running(&other, &other_workspace_session, false);
-    let work = desk.admit_work()?;
-    assert!(update
-        .check_planned(&app, Some(&requester))
-        .unwrap_err()
-        .to_string()
-        .contains("admission held: true"));
+    let work = desk.admit_work("Idle plan review")?;
+    assert!(update.check_planned(&app, Some(&requester)).is_ok());
+    set_running(&other, &other_workspace_session, true);
+    let error = update.check_planned(&app, Some(&requester)).unwrap_err();
+    assert!(error.to_string().contains("Idle plan review"), "{error:#}");
+    set_running(&other, &other_workspace_session, false);
     drop(work);
 
     // A new turn in the same thread cannot inherit the earlier request.
@@ -127,7 +127,7 @@ async fn planned_update_waits_for_the_requester_and_closes_admission() -> Result
     let session = desk.hub.edit_threads(|store| store.create(None))?;
     let requester = start_requester(&desk, &session);
     let wait = begin(&app, &update, &requester)?;
-    assert!(desk.admit_work().is_err());
+    assert!(desk.admit_work("Test work").is_err());
     assert!(update
         .begin_planned_wait(&app, DrainReason::Update, Some(&requester))
         .is_err());
@@ -169,6 +169,66 @@ async fn planned_update_waits_for_the_requester_and_closes_admission() -> Result
     Ok(())
 }
 
+#[tokio::test]
+async fn planned_update_waits_for_a_running_plan_review_and_can_cancel() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let script = dir.path().join("mock-claude");
+    fs::write(script, r#"#!/bin/sh
+case "$1" in --help) echo 'Claude'; exit 0;; esac
+touch planner-started
+while [ ! -f planner-release ]; do sleep 0.02; done
+printf '%s\n' '{"status":"active","done_condition":"Verify behavior","next":[{"task":"Run tests","reason":"Verify behavior"}]}'
+"#)?;
+    let session = desk.hub.edit_threads(|store| store.create(None))?;
+    desk.agent_settings.lock().unwrap().overrides.insert("planner".into(),
+        fuzukue_proto::AgentSelection::from_model(Some("claude-sonnet-5-5".into()), None));
+    let plan = tokio::spawn({
+        let desk = desk.clone();
+        let session = session.clone();
+        async move {
+            crate::planner::start_plan(&desk, &session, "Verify behavior".into(), "Review fixture".into(),
+                false, None, Default::default(), None).await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !desk.project_dir.join("planner-started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
+    assert!(!desk.hub.thread_active(&session));
+
+    let requester = start_requester(&desk, &session);
+    let mut status = update.subscribe_drain();
+    for cancel in [true, false] {
+        let wait = begin(&app, &update, &requester)?;
+        assert!(desk.admit_idle_planner("Idle plan review").is_none());
+        assert!(desk.admit_idle_planner("Idle plan dispatch").is_none());
+        let observe = async {
+            status.wait_for(|status| status.as_ref().is_some_and(|status|
+                status.blocking.admitted_operations == ["Plan review"])).await?;
+            if cancel {
+                update.control_wait(wait.id, WaitAction::Cancel)?;
+            } else {
+                fs::write(desk.project_dir.join("planner-release"), "")?;
+                set_running(&desk, &session, false);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (outcome, ()) = tokio::try_join!(
+            update.wait_for_planned(&app, &wait, Some(&requester), deadline),
+            observe,
+        )?;
+        assert_eq!(matches!(outcome, WaitOutcome::Cancelled), cancel);
+        drop(outcome);
+        drop(wait);
+        assert!(desk.admit_idle_planner("Idle plan review").is_some());
+    }
+    plan.await??;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn planned_update_aborts_at_the_deadline_without_interrupting_the_requester() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -185,7 +245,7 @@ async fn planned_update_aborts_at_the_deadline_without_interrupting_the_requeste
     };
     assert!(error
         .to_string()
-        .contains("requesting front-desk turn is still active"));
+        .contains("requesting front-desk turn to finish"));
     assert!(desk.hub.thread_running(&session));
     assert_eq!(
         update.subscribe_drain().borrow().as_ref().unwrap().progress,
@@ -193,7 +253,7 @@ async fn planned_update_aborts_at_the_deadline_without_interrupting_the_requeste
     );
     assert!(!*update.swapping.borrow());
     drop(wait);
-    assert!(desk.admit_work().is_ok());
+    assert!(desk.admit_work("Test work").is_ok());
     Ok(())
 }
 

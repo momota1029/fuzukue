@@ -363,7 +363,7 @@ fn schedule(app: &Arc<Workspace>) -> Result<bool> {
         })
         .cloned()
         .collect();
-    let _work = match app.admit_work() {
+    let _work = match app.admit_work("Watch registration") {
         Ok(work) => work,
         Err(_) => return Ok(false),
     };
@@ -381,7 +381,7 @@ fn schedule(app: &Arc<Workspace>) -> Result<bool> {
         store.running.insert(watch.id.clone());
         let app = app.clone();
         tokio::spawn(async move {
-            let result = match app.admit_work() {
+            let result = match app.admit_work("Watch poll") {
                 Ok(_work) => {
                     let poll = app.watches.lock().map(|store| {
                         (store.runtime(&watch), !store.next_poll.contains_key(&watch.id))

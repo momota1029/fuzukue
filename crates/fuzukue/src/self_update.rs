@@ -300,6 +300,7 @@ impl Workbench {
             }))
             .children(reason.checking_sessions.then(|| div().text_sm().child(tr!("self-update-wait-checking"))))
             .children(reason.gate_held.then(|| div().text_sm().child(tr!("self-update-wait-gate"))))
+            .children(reason.admitted_operations.iter().cloned().map(|name| div().text_sm().child(name)))
             .children(wait.forcing.then(|| div().text_sm().child(tr!("self-update-wait-stopping"))))
             .when(self.protocol >= fuzukue_proto::SELF_UPDATE_WAIT_PROTOCOL, |section| {
                 section.child(h_flex().gap_2().flex_wrap()

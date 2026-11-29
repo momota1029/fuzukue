@@ -76,7 +76,7 @@ pub(crate) enum Inheritance {
 }
 
 pub(crate) fn trusted_turn(app: &crate::Workspace, session: &str, kind: crate::front_desk::TurnKind) -> bool {
-    !matches!(kind, crate::front_desk::TurnKind::ExternalInput) && trusted_session(app, session)
+    !kind.has_external_input() && trusted_session(app, session)
 }
 
 pub(crate) fn for_turn(

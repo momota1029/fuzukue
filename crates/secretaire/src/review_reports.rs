@@ -642,7 +642,7 @@ fn start_split(
     report: u32,
     source: String,
 ) -> Result<()> {
-    let work = app.admit_work()?;
+    let work = app.admit_work("Confirm review report")?;
     ensure!(!store.confirmed(&id, report)?, "Report already confirmed");
     ensure!(
         source.len() <= MAX_REVIEW_REPORT_TEXT_BYTES,

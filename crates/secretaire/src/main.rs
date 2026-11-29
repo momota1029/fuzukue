@@ -336,8 +336,14 @@ impl Workspace {
         workspace
     }
 
-    fn admit_work(&self) -> anyhow::Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-        self.update().map(|update| update.admit()).transpose()
+    fn admit_work(&self, name: &'static str) -> anyhow::Result<Option<self_update::Admission>> {
+        self.update().map(|update| update.admit(name)).transpose()
+    }
+
+    fn admit_idle_planner(&self, name: &'static str) -> Option<Option<self_update::Admission>> {
+        let Some(update) = self.update() else { return Some(None) };
+        let work = update.admit(name).ok()?;
+        update.start_planner_work(|| Some(work))
     }
 
     fn update(&self) -> Option<Arc<self_update::Update>> {
@@ -555,6 +561,12 @@ impl Workspace {
         let scope = launch.scope.as_ref().context("worker filesystem scope is missing")?;
         let (command, project) = if let Some(policy) = launch.execution {
             let mut command = policy.command(Path::new("codex"), scope).await?;
+            #[cfg(test)]
+            if policy.full {
+                if let Some(fixture) = self.worker_codex_command.get() {
+                    command = fixture();
+                }
+            }
             policy.backend_home(&mut command, &scope.scratch, "CODEX_HOME", ".codex", &["auth.json", "config.toml"])?;
             command.arg("app-server").envs(scope.temp_env());
             (command, scope.cwd.as_path())
@@ -1118,7 +1130,7 @@ async fn client_loop(
                 | fuzukue_proto::DrainProgress::Forcing
                 | fuzukue_proto::DrainProgress::Ready)
                 .then_some(status)
-                .filter(|_| update.admit().is_err())
+                .filter(|_| update.admit("Workspace admission check").is_err())
         });
         if let Some(status) = draining {
             // Workspace admission is closed. Send the drain state before disconnecting.
@@ -1181,7 +1193,7 @@ async fn client_loop(
 async fn select_workspace(registry: &Arc<App>, id: Option<String>) -> anyhow::Result<Arc<Workspace>> {
     let registry = registry.clone();
     tokio::task::spawn_blocking(move || {
-        let _work = registry.self_update.get().map(|update| update.admit()).transpose()?;
+        let _work = registry.self_update.get().map(|update| update.admit("Open workspace")).transpose()?;
         registry.select(id.as_deref())
     }).await?
 }
@@ -3123,7 +3135,7 @@ fn prepare_prompt_thread(app: &Workspace, prompt: &mut ClientMsg) -> anyhow::Res
     }
     anyhow::ensure!(!matches!(commands::parse(text), commands::Input::Command { name: "split", .. }),
         "/split は既存のスレッドで実行する");
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("New thread prompt")?;
     anyhow::ensure!(!text.trim().is_empty() || !paths.is_empty(), "メッセージを入力する");
     anyhow::ensure!(paths.len() <= fuzukue_proto::MAX_ATTACHMENTS, "添付が多すぎます");
     for path in paths {
@@ -3164,7 +3176,7 @@ async fn apply_comment_drafts(
 ) -> anyhow::Result<String> {
     use fuzukue_proto::{CommentApplication, CommentApplicationState};
 
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Apply review comment")?;
     let attachment = workspace::deck_path(&app.project_dir, if deck.is_empty() { "." } else { deck })?;
     let root = app.project_dir.join(&attachment);
     let _edit = app.comment_edit.lock().await;
@@ -3227,7 +3239,7 @@ async fn apply_comment_drafts(
 async fn start_side_thread(app: &Arc<Workspace>, thread: &str, text: String) -> anyhow::Result<()> {
     let event = Some(prompt_event(thread, fuzukue_proto::Actor::User, &text));
     let _start = app.prompt_start.lock().await;
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Review comment prompt")?;
     let settings = app.prepare_partner_turn_settings(thread).await;
     if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
         prompt_codex(app, thread.to_owned(), settings, text, event).await
@@ -3459,10 +3471,10 @@ async fn prompt_codex_with_images(
         app.hub.publish(event);
     }
     let mut update_proof = mail::session_key();
-    app.hub.publish_partner_turn_started(&session, request, matches!(kind, TurnKind::Escalated), Some(update_proof.clone()));
-    if matches!(kind, TurnKind::ExternalInput) || app.issue_threads.automatic_policy(&session).is_some() {
-        app.hub.mark_external_approval_input(&session);
-    }
+    let external = kind.has_external_input() || app.issue_threads.automatic_policy(&session).is_some();
+    app.hub.publish_partner_turn_started_with_origin(
+        &session, request, matches!(kind, TurnKind::Escalated), Some(update_proof.clone()), external,
+    );
     let app = app.clone();
     tokio::spawn(async move {
         let mut prompt = prompt;
@@ -3471,7 +3483,7 @@ async fn prompt_codex_with_images(
             let before = app.review_snapshot(&app.project_dir, &session).await;
             let history = app.start_partner_history(&app.project_dir, "codex", &session).await;
             let result = async {
-                let external = matches!(kind, TurnKind::ExternalInput);
+                let external = kind.has_external_input();
                 let selection = if is_nudge {
                     preferences::for_turn(&app, &session, kind, false, &prompt, &preferences::Inheritance::Desk)?
                 } else {
@@ -3528,6 +3540,7 @@ async fn prompt_codex_with_images(
             }
             if result.is_ok() { routing::finish_turn(&app, &session).await; }
             let from_github = app.issue_threads.automatic_policy(&session).is_some();
+            let external_input = app.hub.external_approval_input(&session);
             app.issue_threads.finish(&session);
             finish_goal_desk_turn(&app, &session, kind);
             let outcome = match &result {
@@ -3561,14 +3574,16 @@ async fn prompt_codex_with_images(
                 }
             }
             match result {
-                Ok(text) if !from_github && app.front_desk_nudge
+                Ok(text) if !from_github && !external_input && app.front_desk_nudge
                     && !planner::handles_desk_nudge(&app, &session) && front_desk::needs_nudge(
                     &text, codex.partner_acted_or_asked(&thread_id), kind,
                 ) => {
-                    let Ok(_work) = app.admit_work() else { break };
+                    let Ok(_work) = app.admit_work("Codex front-desk nudge") else { break };
                     prompt = front_desk::nudge_prompt().into();
                     update_proof = mail::session_key();
-                    app.hub.publish_partner_turn_started(&session, None, false, Some(update_proof.clone()));
+                    app.hub.publish_partner_turn_started_with_origin(
+                        &session, None, false, Some(update_proof.clone()), false,
+                    );
                 }
                 Ok(_) => {
                     if !from_github && (steered || kind.user_conversation() || is_nudge) {
@@ -3775,7 +3790,7 @@ fn with_attachments(project: &Path, state: &Path, text: &str, paths: &[String]) 
 
 async fn rewrite_reply(app: &Arc<Workspace>, session: &str, item: &str) -> anyhow::Result<()> {
     let _start = app.prompt_start.lock().await;
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Rewrite reply")?;
     anyhow::ensure!(!app.delegates.is_running(session), "Worker is running");
     let ((prompt, images), items) = app.hub.edit_threads(|threads| {
         threads.rewrite(session, item, |text, paths| with_attachments(&app.project_dir, &app.state_dir, text, paths))
@@ -3823,7 +3838,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
         }
     }
     let _start = app.prompt_start.lock().await;
-    let Ok(_work) = app.admit_work() else { return };
+    let Ok(_work) = app.admit_work("Held prompt replay") else { return };
     let Ok(records) = app.drain.records(&app.state_dir) else { return };
     let mut seen = std::collections::HashSet::new();
     let now = delivery_now();
@@ -3866,7 +3881,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
             }
             Work::Compact { instructions } => {
                 if !commands::claude_idle(app, session).await { continue; }
-                let Ok(work) = app.admit_work() else { return };
+                let Ok(work) = app.admit_work("Held compaction") else { return };
                 if matches!(app.drain.claim(&app.state_dir, session, &record.id), Ok(true)) {
                     commands::start_compaction(app, session, instructions, record.id, work);
                 }
@@ -4081,7 +4096,7 @@ async fn handle_from_client(
             planner::pause_goal(app, &session)?;
         }
         ClientMsg::Replan { session, reason } => {
-            drop(app.admit_work()?);
+            drop(app.admit_work("Replan request")?);
             anyhow::ensure!(app.hub.has_thread(&session), "スレッドが見つからない");
             let app = app.clone();
             tokio::spawn(async move {
@@ -4162,7 +4177,7 @@ async fn handle_from_client(
                 ServerEvent::UserPrompt { session: session.clone(), item: user_item(), text, paths, to_worker: false }
             });
             let settings = app.prepare_partner_turn_settings(&session).await;
-            let work = app.admit_work();
+            let work = app.admit_work("User prompt");
             let intake_turn = app.issue_threads.intake_turn(&session);
             let handoff_pending = app.hub.partner_handoff_pending(&session);
             if escalating {
@@ -4316,7 +4331,7 @@ async fn handle_from_client(
             app.issues_refresh.notify_one();
         }
         ClientMsg::WorkIssue { number } => {
-            let _work = app.admit_work()?;
+            let _work = app.admit_work("GitHub issue work")?;
             let dir = github::ensure_worktree(&app.project_dir, number).await?;
             let link = issue_threads::link(app, number)?;
             let prompt = github::work_prompt(&dir, &link.repo, number).await?;

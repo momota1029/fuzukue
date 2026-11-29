@@ -792,7 +792,7 @@ async fn watch_wake_held_by_drain_resumes_once_after_cancel() -> Result<()> {
     watch.wake = Wake::All;
     let item = enqueue(&app, &watch)?;
     // Hold the drain open independently of the pending watch event.
-    let permit = app.admit_work()?;
+    let permit = app.admit_work("Test work")?;
     let (id, drain) = update.test_update_drain(registry)?;
     super::schedule(&app)?;
     assert!(!transcript(&app, &thread).contains(&item));

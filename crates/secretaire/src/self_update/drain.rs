@@ -534,7 +534,7 @@ pub(crate) fn start(app: &Arc<Workspace>) {
                 app.self_update.get().map(|update| update.orphan_approval_age())
             }).unwrap_or(ORPHAN_APPROVAL_AGE);
             app.hub.expire_orphaned_approvals(orphan_age);
-            if let Ok(_work) = app.admit_work() {
+            if let Ok(_work) = app.admit_work("Drain recovery") {
                 if let Some(records) = &previous {
                     match app.drain.recover_interrupted(&app.state_dir, records) {
                         Ok(()) => previous = None,
@@ -542,7 +542,7 @@ pub(crate) fn start(app: &Arc<Workspace>) {
                     }
                 }
             }
-            if app.admit_work().is_ok() {
+            if app.admit_work("Drain replay check").is_ok() {
                 if let Ok(records) = app.drain.records(&app.state_dir) {
                     for record in records.into_iter().filter(|record| !record.claimed && record.review.is_none()) {
                         if let Work::Delegate(request) = record.work {
@@ -567,7 +567,7 @@ pub(crate) fn start(app: &Arc<Workspace>) {
                                     | Work::WatchWake { .. }
                             )
                     }) {
-                        let Ok(_work) = app.admit_work() else { break };
+                        let Ok(_work) = app.admit_work("Restore legacy work") else { break };
                         restore_legacy(&app, record);
                     }
                 }
@@ -604,7 +604,7 @@ async fn replay_background(app: &Arc<Workspace>) {
         ) {
             continue;
         }
-        let Ok(_work) = app.admit_work() else { return };
+        let Ok(_work) = app.admit_work("Deferred background work") else { return };
         if !matches!(
             app.drain.claim(&app.state_dir, &record.session, &record.id),
             Ok(true)

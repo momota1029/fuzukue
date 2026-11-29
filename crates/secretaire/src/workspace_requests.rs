@@ -789,7 +789,7 @@ pub(crate) fn client_action(
         principal.is_some_and(crate::remote::SettingsPrincipal::paired_device),
         UserError("workspace-request-credentials")
     );
-    let _admission = app.admit_work()?;
+    let _admission = app.admit_work("Workspace request action")?;
     registry.workspace_requests.action(registry, app, action)
 }
 
@@ -826,7 +826,7 @@ async fn start_one(registry: &Arc<App>, route: &Route) -> Result<()> {
     })
     .await??;
     let _prompt = app.prompt_start.lock().await;
-    let _admission = app.admit_work()?;
+    let _admission = app.admit_work("Workspace request delivery")?;
     ensure!(
         !app.hub.thread_active(&route.thread),
         "Workspace request thread is active"

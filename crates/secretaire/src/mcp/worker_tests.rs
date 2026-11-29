@@ -127,7 +127,7 @@ pub(super) async fn run(app: &Arc<Workspace>, session: &str, job: &str, args: &V
     };
     let target = args.target_dir.as_deref().map(|path| resolve(path, true)).transpose()?;
     let env = environment(&tmp, target.as_deref())?;
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Worker test")?;
     let runs = crate::project_tests::run_isolated(&root, planned, args.filter.as_deref(), &env, &cancel).await?;
     Ok(report(&root, &env, runs))
 }

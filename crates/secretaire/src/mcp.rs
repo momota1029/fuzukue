@@ -1267,7 +1267,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 if let Some((codex, key)) = &codex {
                     codex.check_mcp(&q.session, key, false, false)?;
                 }
-                let _admission = if matches!(tool, crate::recipes::Tool::Run) { app.admit_work()? } else { None };
+                let _admission = if matches!(tool, crate::recipes::Tool::Run) { app.admit_work("Recipe run")? } else { None };
                 let caller = crate::recipes::Caller::new(&app.id, &q.session, q.job.as_deref());
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let allow_all = if let Some((job, _)) = &worker {
@@ -1995,7 +1995,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         if let Some((codex, key)) = codex {
             codex.check_mcp(session, key, false, false)?;
         }
-        let _admission = app.admit_work()?;
+        let _admission = app.admit_work("Planning tool")?;
         return Ok(data_result(tool.call(app, session, args)?, false));
     }
     if matches!(tool, Tool::Watch) && args["action"] == "protocol_publish" {

@@ -1112,7 +1112,7 @@ impl Codex {
             });
             t.waiter = Some(tx);
             t.exec = kind.user_conversation().then(|| (exec.id.clone(), exec.cancel.clone()));
-            t.trusted_approval_turn = !matches!(kind, TurnKind::ExternalInput);
+            t.trusted_approval_turn = !kind.has_external_input();
             t.last_answer.clear();
             t.acted_or_asked = false;
             t.streamed.clear();
@@ -1126,7 +1126,7 @@ impl Codex {
                     stats.effort.clone_from(&options.settings.effort);
                     self.session_stats.update(&self.hub, &t.session, "codex", |s| stats.apply_metadata(s));
                 }
-                let restricted = matches!(kind, TurnKind::ExternalInput) || self.hub.external_approval_input(&t.session)
+                let restricted = kind.has_external_input() || self.hub.external_approval_input(&t.session)
                     || options.mail_enabled && !options.mode().host_access()
                          && self.hub.desk_automatic(&t.session, options.mode()).unwrap_or(false);
                 options.turn_params(&self.project_dir, restricted, t.observed.model.as_deref())

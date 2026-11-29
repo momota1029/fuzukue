@@ -538,7 +538,7 @@ impl Workspace {
             if changes.is_empty() {
                 return;
             }
-            let Ok(work) = self.admit_work() else {
+            let Ok(work) = self.admit_work("Automatic review scheduling") else {
                 self.drain.defer(&self.state_dir, session, crate::mail::session_key(),
                     crate::self_update::drain::Work::AutomaticReview { project: project.into(), before, kind: only });
                 return;
@@ -574,7 +574,7 @@ impl Workspace {
                         }
                         let _run = job.gate.lock().await;
                         let result = async {
-                            let Ok(_admission) = app.admit_work() else {
+                            let Ok(_admission) = app.admit_work("Automatic review") else {
                                 if let Some(Baseline::Automatic(before)) = &job.baseline {
                                     app.drain.defer(&app.state_dir, &origin, crate::mail::session_key(),
                                         crate::self_update::drain::Work::AutomaticReview {

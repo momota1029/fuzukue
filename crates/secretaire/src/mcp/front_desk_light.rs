@@ -87,7 +87,7 @@ pub(super) fn redeliver(app: &Workspace, session: &str, args: &Value) -> Result<
         )
     );
     ensure!(!id.trim().is_empty(), "Specify the item ID from desk_queue");
-    let _permit = app.admit_work()?;
+    let _permit = app.admit_work("Retry desk delivery")?;
     app.drain.redeliver(&app.state_dir, session, &id)?;
     Ok(json!({"id": id, "pending": true}))
 }

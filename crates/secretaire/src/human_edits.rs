@@ -186,7 +186,7 @@ impl Workspace {
             }
         }
         let Ok((root, deck)) = crate::workspace::resolve_deck(&self.project_dir, &root) else { return };
-        let Ok(work) = self.admit_work() else {
+        let Ok(work) = self.admit_work("Human-edit review scheduling") else {
             self.drain.defer(&self.state_dir, &deck, crate::mail::session_key(),
                 crate::self_update::drain::Work::HumanReview { root, baseline });
             return;
@@ -207,7 +207,7 @@ impl Workspace {
             let _run = job.gate.lock().await;
             let mut drafts = Vec::new();
             let result = async {
-                let Ok(_admission) = app.admit_work() else {
+                let Ok(_admission) = app.admit_work("Human-edit review") else {
                     if let Some(Baseline::Human(baseline)) = &job.baseline {
                         app.drain.defer(&app.state_dir, &deck, crate::mail::session_key(),
                             crate::self_update::drain::Work::HumanReview { root: root.clone(), baseline: baseline.clone() });

@@ -3401,6 +3401,8 @@ pub struct SelfUpdateWait {
 pub struct SelfUpdateWaitReason {
     pub threads: Vec<SelfUpdateBlockingThread>,
     pub gate_held: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admitted_operations: Vec<String>,
     pub checking_sessions: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blockers: Vec<SelfUpdateBlocker>,

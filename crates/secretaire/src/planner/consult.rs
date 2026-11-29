@@ -199,7 +199,7 @@ pub(crate) async fn consult(
         app.hub.has_thread(session),
         "Thread not found in this workspace"
     );
-    let _work = app.admit_work()?;
+    let _work = app.admit_work("Planner consultation")?;
     let thread = app.plans.get(app, session)?;
     let max_calls = configured("FUZUKUE_CONSULT_CALLS_PER_TURN", DEFAULT_CALLS, 0..=10);
     let max_tokens = configured(
