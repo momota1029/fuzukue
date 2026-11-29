@@ -385,6 +385,7 @@ enum UsageMeterForecast {
     Caution,
     Critical,
     NoPace,
+    Approximate,
 }
 
 fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut Context<Workbench>) {
@@ -410,9 +411,11 @@ fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut
     }, cx);
     let now = crate::unix_now();
     let window = |agent: &str, name: &str, used, reset_in, rate| UsageWindow {
-        agent: agent.into(), name: name.into(), used, resets_at: Some(now + reset_in),
+        agent: agent.into(), name: name.into(), used, resets_at: Some(now + if matches!(forecast, UsageMeterForecast::NoPace) {
+            if name == "5h" { 5 * 3600 - 60 } else { 7 * 86400 - 60 }
+        } else { reset_in }),
         rejected: false,
-        recent_pace: (!matches!(forecast, UsageMeterForecast::NoPace)).then_some(UsagePace {
+        recent_pace: (!matches!(forecast, UsageMeterForecast::NoPace | UsageMeterForecast::Approximate)).then_some(UsagePace {
             observed_at: now, used_per_hour: rate,
         }),
     };

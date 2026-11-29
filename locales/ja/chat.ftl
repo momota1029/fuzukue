@@ -296,6 +296,7 @@ chat-quota-no-reset = リセット時刻不明
 chat-quota-no-pace = ペース未測定
 chat-quota-no-pace-headline = { $quota } の見通しには利用データが必要
 chat-quota-percent = { $percent }% 使用済み
+chat-quota-approximate = 概算（前回のリセットから）：{ $headline }
 chat-quota-on-track = 順調。次のリセット（{ $time }）まで余裕あり
 chat-quota-at-limit = 停止中。{ $quota } は上限に到達
 chat-quota-critical = 上限間近。{ $quota } は{ $time }で使い切る見込み

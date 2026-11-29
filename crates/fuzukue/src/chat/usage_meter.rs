@@ -31,8 +31,8 @@ impl Forecast {
         if window.rejected || window.used >= pause_at {
             return Self::AtLimit;
         }
-        let Some((reset, seconds)) = window.resets_at.zip(
-            window.recent_pace.and_then(|pace| pace.runway_seconds(window.used, now)),
+        let Some((reset, (seconds, _))) = window.resets_at.zip(
+            fuzukue_view::usage::display_runway(window, now),
         ) else {
             return Self::NoPace;
         };
@@ -78,6 +78,7 @@ pub(super) struct Quota {
     reset_clock: Option<String>,
     reset_at: Option<i64>,
     forecast: Forecast,
+    approximate: bool,
 }
 
 impl Quota {
@@ -120,11 +121,13 @@ impl Quota {
             reset_clock,
             reset_at: window.resets_at,
             forecast: Forecast::for_window(window, now, pause_at),
+            approximate: fuzukue_view::usage::display_runway(window, now)
+                .is_some_and(|(_, approximate)| approximate),
         }
     }
 
     fn headline(&self) -> String {
-        match self.forecast {
+        let headline = match self.forecast {
             Forecast::OnTrack => tr!("chat-quota-on-track", time = self.reset_clock.as_deref().unwrap_or("—")),
             Forecast::NoPace => tr!("chat-quota-no-pace-headline", quota = self.name.as_str()),
             Forecast::AtLimit => tr!("chat-quota-at-limit", quota = self.name.as_str()),
@@ -136,6 +139,11 @@ impl Quota {
                     tr!("chat-quota-caution", quota = self.name.as_str(), time = time)
                 }
             }
+        };
+        if self.approximate && matches!(self.forecast, Forecast::OnTrack | Forecast::RunsOut { .. }) {
+            tr!("chat-quota-approximate", headline = headline)
+        } else {
+            headline
         }
     }
 
@@ -178,7 +186,7 @@ pub(super) fn quota_rows(quotas: &[Quota], width: Pixels, cx: &App) -> Option<im
     let headline = highest.headline();
     let theme = cx.theme();
     Some(v_flex().id("context-plan-quota").gap_2().text_sm().min_w_0()
-        .child(div().id("quota-headline").font_semibold().truncate()
+        .child(div().id("quota-headline").font_semibold()
             .text_color(highest.forecast.color(cx)).aria_label(headline.clone()).child(headline))
         .child(div().h(px(1.)).flex_none().bg(theme.border.opacity(0.55)))
         .children(quotas.iter().enumerate().map(|(index, quota)| {
@@ -233,7 +241,7 @@ mod tests {
             resets_at: Some(now + 3_600), rejected: false, recent_pace: None,
         };
         let forecast = |window: &UsageWindow| Forecast::for_window(window, now, 0.95);
-        assert_eq!(forecast(&window), Forecast::NoPace);
+        assert_eq!(forecast(&window), Forecast::OnTrack);
         window.recent_pace = Some(UsagePace { observed_at: now, used_per_hour: 0.5 });
         assert_eq!(forecast(&window), Forecast::OnTrack);
         window.recent_pace.as_mut().unwrap().used_per_hour = 1.;
@@ -241,12 +249,33 @@ mod tests {
         window.recent_pace.as_mut().unwrap().used_per_hour = 2.;
         assert_eq!(forecast(&window), Forecast::RunsOut { seconds: 900., critical: true });
         window.recent_pace.as_mut().unwrap().observed_at = now - UsagePace::MAX_AGE_SECS - 1;
-        assert_eq!(forecast(&window), Forecast::NoPace);
+        assert_eq!(forecast(&window), Forecast::OnTrack);
         window.used = 0.95;
         assert_eq!(forecast(&window), Forecast::AtLimit);
         window.resets_at = Some(now);
         assert_eq!(forecast(&window), Forecast::NoPace);
         assert_eq!(Quota::new(&window, now, 0.95).used, 0.);
+    }
+
+    #[test]
+    fn approximate_forecast_uses_existing_thresholds_and_pause_takes_priority() {
+        let now = 100_000;
+        let mut window = UsageWindow {
+            agent: "claude".into(), name: "5h".into(), used: 0.5,
+            resets_at: Some(now + 9_000), rejected: false, recent_pace: None,
+        };
+        let forecast = |w: &UsageWindow| Forecast::for_window(w, now, 0.95);
+        assert_eq!(forecast(&window), Forecast::OnTrack);
+        window.used = 0.75;
+        assert_eq!(forecast(&window), Forecast::RunsOut { seconds: 3_000., critical: true });
+        window.used = 0.625;
+        assert_eq!(forecast(&window), Forecast::RunsOut { seconds: 5_400., critical: false });
+        window.resets_at = None;
+        assert_eq!(forecast(&window), Forecast::NoPace);
+        window.used = 0.95;
+        assert_eq!(forecast(&window), Forecast::AtLimit);
+        window.resets_at = Some(now + 17_999);
+        assert_eq!(forecast(&window), Forecast::AtLimit);
     }
 
     #[test]

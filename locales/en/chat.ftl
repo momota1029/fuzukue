@@ -322,6 +322,7 @@ chat-quota-no-reset = Reset time unavailable
 chat-quota-no-pace = Pace unavailable
 chat-quota-no-pace-headline = { $quota } needs more usage data for a forecast
 chat-quota-percent = { $percent }% used
+chat-quota-approximate = Approximate (since last reset): { $headline }
 chat-quota-on-track = On track until the next reset at { $time }
 chat-quota-at-limit = Paused. { $quota } has reached its limit
 chat-quota-critical = High risk. { $quota } may run out in { $time }

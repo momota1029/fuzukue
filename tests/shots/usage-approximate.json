@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {"action": "size", "width": 1120, "height": 800},
+    {"action": "theme", "theme": "light"},
+    {"action": "locale", "locale": "ja"},
+    {"action": "connect"},
+    {"action": "usage_meter_preview", "forecast": "approximate"},
+    {"action": "click", "id": "composer-context-ring"},
+    {"action": "screenshot", "name": "usage-approximate-light"},
+    {"action": "theme", "theme": "dark"},
+    {"action": "screenshot", "name": "usage-approximate-dark"}
+  ]
+}

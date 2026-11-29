@@ -1,5 +1,30 @@
 use fuzukue_proto::UsageWindow;
 
+/// Runway for client forecasts, with a flag indicating an average since reset.
+pub fn display_runway(window: &UsageWindow, now: i64) -> Option<(f64, bool)> {
+    if let Some(seconds) = window.recent_pace.and_then(|pace| pace.runway_seconds(window.used, now)) {
+        return Some((seconds, false));
+    }
+    let reset_in = window.resets_at?.checked_sub(now)?;
+    let length: i64 = match window.name.as_str() {
+        "5h" => 5 * 3600,
+        "7d" => 7 * 86400,
+        _ => return None,
+    };
+    let elapsed = length.checked_sub(reset_in)?;
+    if reset_in <= 0 || elapsed < 180 || elapsed < length / 20
+        || !window.used.is_finite() || window.used < 0.0
+    {
+        return None;
+    }
+    if window.used == 0.0 {
+        return Some((f64::INFINITY, true));
+    }
+    let seconds = (1.0 - f64::from(window.used)).max(0.0) * elapsed as f64
+        / f64::from(window.used);
+    Some((seconds, true))
+}
+
 pub struct UsageOutlook {
     /// None when the reset is less than one minute away.
     pub reset_minutes: Option<i64>,
@@ -66,6 +91,35 @@ mod tests {
             rejected: false,
             recent_pace: None,
         }
+    }
+
+    #[test]
+    fn display_runway_approximates_and_prefers_fresh_measurements() {
+        let mut w = window(0.25, Some(3 * 3600));
+        w.name = "5h".into();
+        let (seconds, approximate) = display_runway(&w, NOW).unwrap();
+        assert_eq!(seconds, 6.0 * 3600.0);
+        assert!(approximate);
+        w.recent_pace = Some(UsagePace { observed_at: NOW, used_per_hour: 0.5 });
+        assert_eq!(display_runway(&w, NOW), Some((5400.0, false)));
+        w.recent_pace.as_mut().unwrap().observed_at -= UsagePace::MAX_AGE_SECS + 1;
+        assert_eq!(display_runway(&w, NOW), Some((21600.0, true)));
+        w.used = 0.0;
+        assert_eq!(display_runway(&w, NOW), Some((f64::INFINITY, true)));
+    }
+
+    #[test]
+    fn display_runway_requires_known_window_and_enough_elapsed_time() {
+        let mut w = window(0.1, Some(5 * 3600 - 899));
+        w.name = "5h".into();
+        assert_eq!(display_runway(&w, NOW), None);
+        w.resets_at = Some(NOW + 5 * 3600 - 900);
+        assert!(display_runway(&w, NOW).is_some());
+        w.name = "unknown".into();
+        assert_eq!(display_runway(&w, NOW), None);
+        w.name = "5h".into();
+        w.resets_at = None;
+        assert_eq!(display_runway(&w, NOW), None);
     }
 
     #[test]
