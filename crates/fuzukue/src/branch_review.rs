@@ -61,16 +61,22 @@ fn control(id: &'static str, label: &'static str) -> Button {
 
 impl Workbench {
     pub(super) fn toggle_branch_review(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = false;
         if self.right == RightPane::BranchReview {
+            self.settings_open = false;
             self.branch_review.close();
             self.right = RightPane::None;
+            cx.notify();
         } else {
-            self.right = RightPane::BranchReview;
-            if self.branch_review.pending.is_none() {
-                self.branch_review.diff = None;
-                self.send_branch_review(Request::List);
-            }
+            self.open_branch_review(cx);
+        }
+    }
+
+    pub(super) fn open_branch_review(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.right = RightPane::BranchReview;
+        if self.branch_review.pending.is_none() {
+            self.branch_review.diff = None;
+            self.send_branch_review(Request::List);
         }
         cx.notify();
     }

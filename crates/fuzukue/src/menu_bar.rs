@@ -622,9 +622,11 @@ impl Workbench {
                 |this, _, cx| this.open_handoffs(cx),
             ));
         }
-        if self.protocol >= 12 {
-            items.push(item(view, "more-workspace-git", "Git", None, |this, _, cx| {
-                this.open_workspace_git(cx);
+        let git = crate::sidebar::ViewDestination::Git;
+        if git.listed(self.protocol) {
+            let (id, label, _, _) = git.item();
+            items.push(item(view, id, label, None, move |this, window, cx| {
+                git.run(this, window, cx);
             }));
         }
         if self.protocol >= fuzukue_proto::CHANGE_HISTORY_PROTOCOL {

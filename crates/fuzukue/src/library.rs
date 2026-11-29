@@ -203,7 +203,7 @@ impl Workbench {
         self.open_library(window, cx);
     }
 
-    fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.protocol < LIBRARY_PROTOCOL {
             return;
         }

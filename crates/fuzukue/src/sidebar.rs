@@ -130,7 +130,7 @@ pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
 pub(super) struct WorkspaceItems {
     pub closed_threads: HashSet<String>,
     pub hidden_threads: HashSet<String>,
-    pub git_open: bool,
+    destinations: HashSet<ViewDestination>,
     settings_open: bool,
 }
 
@@ -145,7 +145,7 @@ pub(super) struct Sidebar {
     pub(super) hidden_threads: HashSet<String>,
     pub(super) memo_hits: Vec<fuzukue_proto::LibraryHit>,
     pub(super) closed_memos: HashSet<String>,
-    pub(super) git_open: bool,
+    pub(super) destinations: HashSet<ViewDestination>,
     workspace_settings_open: bool,
     global_previous: Option<(bool, bool)>,
     pub(super) mobile_open: bool,
@@ -207,8 +207,9 @@ fn card_collection_target<'a>(
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ViewDestination {
+    Git,
     Library,
     Overview,
     Inbox,
@@ -223,8 +224,22 @@ impl ViewDestination {
         Self::BranchReview, Self::Trash,
     ];
 
+    pub(super) const WORKSPACE_MENU: [Self; 7] = [
+        Self::Git, Self::Inbox, Self::Library, Self::Overview, Self::ResearchIssues,
+        Self::BranchReview, Self::Trash,
+    ];
+
+    pub(super) fn listed(self, protocol: u32) -> bool {
+        self != Self::Git || self.available(protocol)
+    }
+
+    pub(super) fn available(self, protocol: u32) -> bool {
+        protocol >= self.item().3
+    }
+
     pub(super) fn item(self) -> (&'static str, &'static str, Symbol, u32) {
         match self {
+            Self::Git => ("more-workspace-git", "Git", Symbol::GitBranch, 12),
             Self::Library => ("tool-library", tr!("library-title"), Symbol::Library, fuzukue_proto::LIBRARY_PROTOCOL),
             Self::Overview => ("tool-overview", tr!("sidebar-overview"), Symbol::LayoutList, 0),
             Self::Inbox => ("tool-inbox", tr!("inbox-title"), Symbol::Inbox, 13),
@@ -236,6 +251,7 @@ impl ViewDestination {
 
     fn pane(self, current: RightPane) -> RightPane {
         match self {
+            Self::Git => RightPane::WorkspaceGit,
             Self::Library => RightPane::Library,
             Self::Overview => RightPane::Overview,
             Self::Inbox => RightPane::Inbox,
@@ -246,9 +262,42 @@ impl ViewDestination {
         }
     }
 
+    pub(super) fn open(self, view: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+        if !self.available(view.protocol) {
+            return;
+        }
+        if self == Self::Git {
+            view.open_workspace_git(cx);
+            return;
+        }
+        view.sidebar.destinations.insert(self);
+        view.expand_focused_workspace();
+        view.sidebar.mobile_open = false;
+        if self.selected(view) {
+            cx.notify();
+            return;
+        }
+        view.settings_open = false;
+        match self {
+            Self::Library => view.open_library(window, cx),
+            Self::BranchReview => view.open_branch_review(cx),
+            Self::Trash => view.open_trash(cx),
+            _ => {
+                view.material_navigation_changed();
+                view.right = self.pane(view.right);
+                cx.notify();
+            }
+        }
+    }
+
+    fn selected(self, view: &Workbench) -> bool {
+        !view.settings_open && self.pane(view.right) == view.right
+    }
+
     pub(super) fn run(self, view: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
         view.sidebar.mobile_open = false;
         match self {
+            Self::Git => view.open_workspace_git(cx),
             Self::Library => view.toggle_library(window, cx),
             Self::BranchReview => view.toggle_branch_review(cx),
             Self::Trash => view.open_trash(cx),
@@ -260,6 +309,12 @@ impl ViewDestination {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceTool {
+    View(ViewDestination),
+    Settings,
 }
 
 pub(super) fn section_header(
@@ -677,12 +732,12 @@ impl Workbench {
     fn workspace_disclosable(&self, id: Option<&str>, active: bool) -> bool {
         if active {
             !self.threads_loaded || !self.threads.is_empty()
-                || self.sidebar.git_open || self.sidebar.workspace_settings_open
+                || !self.sidebar.destinations.is_empty() || self.sidebar.workspace_settings_open
                 || self.files.has_sidebar_folders() || self.has_sidebar_materials(None, None)
         } else if let Some(id) = id {
             self.workspaces.sidebar_listings.get(id).is_none_or(|listing| !listing.loaded || !listing.threads.is_empty())
                 || self.workspaces.saved.get(id).is_some_and(|saved| {
-                    saved.sidebar.git_open || saved.sidebar.settings_open || saved.files.has_sidebar_folders()
+                    !saved.sidebar.destinations.is_empty() || saved.sidebar.settings_open || saved.files.has_sidebar_folders()
                 }) || self.has_sidebar_materials(Some(id), None)
         } else {
             true
@@ -713,9 +768,8 @@ impl Workbench {
         let hover_key = format!("workspace-{}", id.as_deref().unwrap_or_default());
         let show_actions = active || self.workspace_files_open(id.as_deref()) || self.tree_menu_open(&hover_key)
             || window.last_input_was_touch() || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key);
-        let files = self.file_browser_supported();
         let new_thread = self.protocol >= 4;
-        let action_width = TREE_ROW_HEIGHT * (1 + usize::from(files) + usize::from(new_thread)) as f32;
+        let action_width = TREE_ROW_HEIGHT * (2 + usize::from(new_thread)) as f32;
         let running = workspace.is_some_and(|entry| entry.running);
         let stacked = active && {
             let mut font = self.appearance.ui_font.clone();
@@ -746,7 +800,7 @@ impl Workbench {
             .when(!active && !window.last_input_was_touch(), |row| row.absolute().right_0().top(TREE_ROW_PADDING).bg(theme.sidebar))
             .children(new_thread.then(|| self.workspace_new_thread_button(if active { None } else { id.as_deref() }, cx)))
             .child(settings_button)
-            .children(files.then(|| self.workspace_folder_button(id.clone(), active, cx))));
+            .child(self.workspace_folder_button(id.clone(), active, cx)));
         let (inline, below) = if active && !stacked || !active && window.last_input_was_touch() { (actions, None) } else { (None, actions) };
         let name = h_flex().min_w_0().min_h(TREE_ROW_PITCH).items_stretch()
             .when(disclosure, |row| row.child(
@@ -806,8 +860,11 @@ impl Workbench {
             self.render_open_workspace_folders(row_width, window, cx).into_any_element(),
         ];
         let list = tree_children(self.workspace_tree_nested(), cx)
-            .children(self.sidebar.git_open.then(|| self.render_workspace_tool(None, false, row_width, window, cx)))
-            .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(None, true, row_width, window, cx)));
+            .children(ViewDestination::WORKSPACE_MENU.into_iter()
+                .filter(|destination| self.sidebar.destinations.contains(destination))
+                .map(|destination| self.render_workspace_tool(None, WorkspaceTool::View(destination), row_width, window, cx)))
+            .children(self.sidebar.workspace_settings_open.then(||
+                self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx)));
         if self.protocol >= 4 {
             list.child(self.render_workspace_threads(None, &self.threads, row_width, items, window, cx))
         } else {
@@ -825,21 +882,26 @@ impl Workbench {
             self.render_saved_workspace_folders(id, row_width, window, cx).into_any_element(),
         ]);
         tree_children(self.workspace_tree_nested(), cx)
-            .children(saved.filter(|saved| saved.sidebar.git_open)
-                .map(|_| self.render_workspace_tool(Some(id), false, row_width, window, cx)))
+            .children(ViewDestination::WORKSPACE_MENU.into_iter()
+                .filter(|destination| saved.is_some_and(|saved| saved.sidebar.destinations.contains(destination)))
+                .map(|destination| self.render_workspace_tool(Some(id), WorkspaceTool::View(destination), row_width, window, cx)))
             .children(saved.filter(|saved| saved.sidebar.settings_open)
-                .map(|_| self.render_workspace_tool(Some(id), true, row_width, window, cx)))
+                .map(|_| self.render_workspace_tool(Some(id), WorkspaceTool::Settings, row_width, window, cx)))
             .child(self.render_workspace_threads(Some(id),
                 listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx))
     }
 
     fn render_workspace_tool(
-        &self, workspace: Option<&str>, settings: bool, width: Pixels, window: &Window, cx: &Context<Self>,
+        &self, workspace: Option<&str>, tool: WorkspaceTool, width: Pixels, window: &Window, cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (id, title, icon, selected) = if settings {
-            ("workspace-settings-item", tr!("settings-title"), Symbol::Settings, self.settings_open && self.sidebar.server_settings)
-        } else {
-            ("workspace-git-item", "Git", Symbol::GitBranch, !self.settings_open && self.right == RightPane::WorkspaceGit)
+        let (id, title, icon, selected) = match tool {
+            WorkspaceTool::Settings => ("workspace-settings-item", tr!("settings-title"), Symbol::Settings,
+                self.settings_open && self.sidebar.server_settings),
+            WorkspaceTool::View(destination) => {
+                let (id, title, icon, _) = destination.item();
+                let id = if destination == ViewDestination::Git { "workspace-git-item" } else { id };
+                (id, title, icon, destination.selected(self))
+            }
         };
         let selected = workspace.is_none() && selected;
         let inline = selected && self.sidebar_name_width(title.into(), window)
@@ -848,10 +910,11 @@ impl Workbench {
         let menu_workspace = open_workspace.clone();
         let close_workspace = open_workspace.clone();
         let view = cx.weak_entity();
-        let branch = (!settings && workspace.is_none()).then(|| self.thread_info.git.branch_indicator()).flatten();
+        let active_git = tool == WorkspaceTool::View(ViewDestination::Git) && workspace.is_none();
+        let branch = active_git.then(|| self.thread_info.git.branch_indicator()).flatten();
         let hover_key = format!("tool-{}-{id}", workspace.unwrap_or_default());
-        let actions = selected || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
-            || self.tree_menu_open(&hover_key);
+        let actions = selected || window.last_input_was_touch()
+            || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) || self.tree_menu_open(&hover_key);
         let track_menu = self.track_tree_menu(hover_key.clone(), cx);
         v_flex().id(format!("{id}-row")).relative().min_w_0().rounded_sm()
             .children(selected.then(|| tree_selection(self.workspace_tree_nested(), cx.theme().muted)))
@@ -864,9 +927,11 @@ impl Workbench {
             .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
             .child(action(id, icon, title, selected, cx).bg(gpui_kit::transparent_black()).flex_1().pr_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.navigate_workspace(open_workspace.clone(), move |this, _, cx| {
-                        if settings { this.show_sidebar_settings(true, cx); }
-                        else { this.open_workspace_git(cx); }
+                    this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
+                        match tool {
+                            WorkspaceTool::Settings => this.show_sidebar_settings(true, cx),
+                            WorkspaceTool::View(destination) => destination.open(this, window, cx),
+                        }
                     }, window, cx);
                 }))))
             .children(actions.then(|| h_flex().justify_end().min_h(TREE_ROW_HEIGHT)
@@ -874,40 +939,44 @@ impl Workbench {
                 .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(cx.theme().muted))
             .child(tree_row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                    if !settings && menu_workspace.is_none() {
+                    if active_git {
                         if let Some(branch) = &branch { menu = menu.label(branch.clone()).separator(); }
                         menu = menu.item(crate::menu_bar::item(&view, "workspace-git-refresh",
                             tr!("sidebar-refresh"), None, |this, _, _| this.refresh_workspace_git()));
                     }
                     let workspace = menu_workspace.clone();
                     menu.item(crate::menu_bar::item(&view, "workspace-tool-close", tr!("editor-close-tab"),
-                        None, move |this, _, cx| this.close_workspace_tool(workspace.as_deref(), settings, cx)))
+                        None, move |this, _, cx| this.close_workspace_tool(workspace.as_deref(), tool, cx)))
                 }).on_open_change(track_menu))
             .child(tree_row_button(format!("{id}-close"), Symbol::X, tr!("editor-close-tab"), cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(close_workspace.as_deref(), settings, cx))))))
+                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(close_workspace.as_deref(), tool, cx))))))
     }
 
-    fn close_workspace_tool(&mut self, workspace: Option<&str>, settings: bool, cx: &mut Context<Self>) {
+    fn close_workspace_tool(&mut self, workspace: Option<&str>, tool: WorkspaceTool, cx: &mut Context<Self>) {
         if let Some(workspace) = workspace {
             if let Some(saved) = self.workspaces.saved.get_mut(workspace) {
-                if settings {
-                    saved.sidebar.settings_open = false;
-                } else {
-                    saved.sidebar.git_open = false;
+                match tool {
+                    WorkspaceTool::Settings => saved.sidebar.settings_open = false,
+                    WorkspaceTool::View(destination) => { saved.sidebar.destinations.remove(&destination); }
                 }
             }
-        } else if settings {
-            self.sidebar.workspace_settings_open = false;
-            if let Some((workspace, _)) = &mut self.sidebar.global_previous {
-                *workspace = false;
-            }
-            if self.sidebar.server_settings {
-                self.settings_open = false;
-            }
         } else {
-            self.sidebar.git_open = false;
-            if self.right == RightPane::WorkspaceGit {
-                self.close_right_pane(cx);
+            match tool {
+                WorkspaceTool::Settings => {
+                    self.sidebar.workspace_settings_open = false;
+                    if let Some((workspace, _)) = &mut self.sidebar.global_previous {
+                        *workspace = false;
+                    }
+                    if self.sidebar.server_settings {
+                        self.settings_open = false;
+                    }
+                }
+                WorkspaceTool::View(destination) => {
+                    self.sidebar.destinations.remove(&destination);
+                    if destination.pane(self.right) == self.right {
+                        self.close_right_pane(cx);
+                    }
+                }
             }
         }
         cx.notify();
@@ -917,7 +986,7 @@ impl Workbench {
         WorkspaceItems {
             closed_threads: std::mem::take(&mut self.sidebar.closed_threads),
             hidden_threads: std::mem::take(&mut self.sidebar.hidden_threads),
-            git_open: self.sidebar.git_open,
+            destinations: std::mem::take(&mut self.sidebar.destinations),
             settings_open: self.sidebar.workspace_settings_open,
         }
     }
@@ -925,7 +994,7 @@ impl Workbench {
     pub(super) fn restore_workspace_items(&mut self, items: WorkspaceItems) {
         self.sidebar.closed_threads = items.closed_threads;
         self.sidebar.hidden_threads = items.hidden_threads;
-        self.sidebar.git_open = items.git_open;
+        self.sidebar.destinations = items.destinations;
         self.sidebar.workspace_settings_open = items.settings_open;
     }
 
@@ -935,7 +1004,7 @@ impl Workbench {
         self.sidebar.hidden_threads.clear();
         self.sidebar.memo_hits.clear();
         self.sidebar.closed_memos.clear();
-        self.sidebar.git_open = false;
+        self.sidebar.destinations.clear();
         self.sidebar.workspace_settings_open = false;
         self.sidebar.global_previous = None;
     }

@@ -206,8 +206,48 @@ fn background_row_popups_do_not_select_a_workspace_or_thread() {
                 assert!(messages.try_iter().any(|message| matches!(message, ClientMsg::ListWorkspaceFiles {
                     workspace: Some(id), documents: false, .. } if id == "bravo")));
                 check(cx)?;
-                click(cx, "chat-input")?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |view, _, _| view.workspace_files_open(Some("bravo")))?);
+                runner.key(cx, "Down")?;
+                runner.key(cx, "Down")?;
+                runner.key(cx, "Enter")?;
+                assert!(messages.try_iter().any(|message| matches!(message, ClientMsg::SwitchWorkspace { id } if id == "bravo")));
                 check(cx)?;
+
+                let select_workspace = |cx: &mut AsyncApp, id: &str| -> Result<()> {
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: id.into(), replay: false }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads { threads: vec![] }, window, cx);
+                    })?;
+                    runner.frame(cx)
+                };
+                select_workspace(cx, "bravo")?;
+                runner.update(cx, |view, _, _| {
+                    assert_eq!(view.right, RightPane::Inbox);
+                    assert!(view.sidebar.destinations.contains(&crate::sidebar::ViewDestination::Inbox));
+                })?;
+                select_workspace(cx, "alpha")?;
+                runner.update(cx, |view, _, _| {
+                    assert!(!view.sidebar.destinations.contains(&crate::sidebar::ViewDestination::Inbox));
+                })?;
+                select_workspace(cx, "bravo")?;
+                click(cx, "tool-inbox")?;
+                runner.frame(cx)?;
+                click(cx, "tool-inbox-close")?;
+                runner.update(cx, |view, _, _| {
+                    assert_eq!(view.right, RightPane::None);
+                    assert!(!view.sidebar.destinations.contains(&crate::sidebar::ViewDestination::Inbox));
+                })?;
+
+                runner.frame(cx)?;
+                runner.tap_element(cx, "workspace-folder")?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |view, _, _| view.workspace_files_open(None))?);
+                runner.tap_element(cx, "workspace-destination-tool-overview")?;
+                runner.update(cx, |view, _, _| {
+                    assert_eq!(view.right, RightPane::Overview);
+                    assert!(!view.workspace_file_flyout_open());
+                })?;
                 Ok(())
             })();
             result.send(outcome).unwrap();

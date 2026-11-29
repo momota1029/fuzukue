@@ -5,7 +5,7 @@ use crate::{
     materials::Material,
     sidebar::{
         row_button, sidebar_icon, tree_branch, tree_children, tree_disclosure_slot, tree_row_button,
-        SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
+        ViewDestination, SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
     },
     sidebar_flyout::{child_column, column_height, flyout_row_height, root_column, FlyoutScroll},
 };
@@ -63,7 +63,7 @@ impl Workbench {
         h_flex().id(id.clone()).flex_none().self_stretch()
             .on_prepaint(move |bounds, _, _| record.set(bounds))
             .child(tree_row_button(id, Symbol::Folder, tr!("material-browse"), cx)
-                .disabled(self.workspaces.pending || !active && self.protocol < fuzukue_proto::STOP_THREAD_PROTOCOL)
+                .disabled(self.workspaces.pending)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_file_flyout(workspace.clone(), None, anchor.get(), window, cx);
@@ -105,8 +105,36 @@ impl Workbench {
         self.files.tree.anchor = anchor;
         self.files.tree.flyout = Some(vec![Column::new(String::new(), 0)]);
         self.files.sidebar_error = None;
-        if self.file_browser_supported() { self.request_flyout_list("", cx); }
+        if self.flyout_can_list() { self.request_flyout_list("", cx); }
         cx.notify();
+    }
+
+    fn flyout_can_list(&self) -> bool {
+        self.file_browser_supported()
+            && (self.files.tree.workspace.is_none() || self.protocol >= fuzukue_proto::STOP_THREAD_PROTOCOL)
+    }
+
+    fn flyout_destinations(&self, depth: usize) -> &'static [ViewDestination] {
+        if depth != 0 || self.files.tree.materials.is_some() {
+            return &[];
+        }
+        let first = usize::from(!ViewDestination::Git.listed(self.protocol));
+        &ViewDestination::WORKSPACE_MENU[first..]
+    }
+
+    fn flyout_new_document(&self, depth: usize) -> bool {
+        depth == 0 && self.files.tree.materials.is_some() && self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL
+    }
+
+    fn choose_flyout_destination(&mut self, destination: ViewDestination, window: &mut Window, cx: &mut Context<Self>) {
+        if !destination.available(self.protocol) || self.workspaces.pending {
+            return;
+        }
+        let workspace = self.files.tree.workspace.clone();
+        let previous = self.files.tree.previous_focus.take();
+        self.close_workspace_file_flyout(cx);
+        if let Some(focus) = previous { focus.focus(window, cx); }
+        self.navigate_workspace(workspace, move |this, window, cx| destination.open(this, window, cx), window, cx);
     }
 
     fn request_flyout_list(&mut self, dir: &str, cx: &mut Context<Self>) {
@@ -244,8 +272,10 @@ impl Workbench {
         let entries = self.files.tree.listings.get(&column.dir)
             .and_then(|page| page.as_ref().ok()).map_or(&[][..], |page| page.entries.as_slice());
         let is_materials = self.files.tree.materials.is_some();
-        let create = is_materials && depth == 0 && self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL;
-        let count = entries.len() + usize::from(create);
+        let create = self.flyout_new_document(depth);
+        let destinations = self.flyout_destinations(depth);
+        let prefix = destinations.len() + usize::from(create);
+        let count = entries.len() + prefix;
         let current = self.files.tree.keyboard.map(|(_, index)| index.min(count.saturating_sub(1)));
         match event.keystroke.key.as_str() {
             "escape" => {
@@ -254,27 +284,35 @@ impl Workbench {
                 if let Some(focus) = previous { focus.focus(window, cx); }
             }
             "left" if depth > 0 => {
-                let parent_index = column.parent_index + usize::from(is_materials && depth == 1 && self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL);
+                let parent_index = column.parent_index + self.flyout_destinations(depth - 1).len()
+                    + usize::from(self.flyout_new_document(depth - 1));
                 self.files.tree.flyout.as_mut().unwrap().truncate(depth);
                 self.files.tree.keyboard = Some((depth - 1, parent_index));
             }
             key @ ("up" | "down" | "tab") if count > 0 => {
                 let back = key == "up" || key == "tab" && event.keystroke.modifiers.shift;
-                let index = current.map_or(if back { count - 1 } else { 0 }, |index| {
-                    if back { (index + count - 1) % count } else { (index + 1) % count }
-                });
-                column.scroll.handle.scroll_to_item(index);
-                self.files.tree.keyboard = Some((depth, index));
+                let start = current.map_or(if back { 0 } else { count - 1 }, |index| index);
+                let next = (1..=count)
+                    .map(|step| if back { (start + count - step) % count } else { (start + step) % count })
+                    .find(|&index| destinations.get(index).is_none_or(|destination| destination.available(self.protocol)));
+                if let Some(index) = next {
+                    column.scroll.handle.scroll_to_item(index);
+                    self.files.tree.keyboard = Some((depth, index));
+                }
             }
             key @ ("right" | "enter" | "space") => {
                 let index = current.unwrap_or(0);
-                if create && index == 0 {
+                if let Some(&destination) = destinations.get(index) {
+                    if key != "right" {
+                        self.choose_flyout_destination(destination, window, cx);
+                    }
+                } else if create && index == 0 {
                     if key != "right" {
                         self.choose_new_flyout_document(window, cx);
                     }
-                } else if let Some(entry) = entries.get(index - usize::from(create)).cloned() {
+                } else if let Some(entry) = entries.get(index - prefix).cloned() {
                     if entry.kind == FileKind::Directory && (key == "right" || is_materials) && self.flyout_document(&entry).is_none() {
-                        self.set_flyout_child(depth, index - usize::from(create), entry.path, true, cx);
+                        self.set_flyout_child(depth, index - prefix, entry.path, true, cx);
                         self.files.tree.keyboard = Some((depth + 1, 0));
                     } else if key != "right" {
                         self.choose_flyout_entry(entry, window, cx);
@@ -527,6 +565,7 @@ impl Workbench {
         let row_height = flyout_row_height(window, cx);
         let theme = cx.theme();
         let materials = self.files.tree.materials.as_ref();
+        let list_files = self.flyout_can_list();
         let anchor = self.files.tree.anchor;
         let mut overlay = div().id("workspace-files-overlay").absolute().inset_0()
             .when_some(self.files.tree.focus.as_ref(), |overlay, focus| overlay.track_focus(focus)
@@ -539,8 +578,10 @@ impl Workbench {
             let page = self.files.tree.listings.get(&column.dir);
             let entries = page.and_then(|page| page.as_ref().ok()).map_or(&[][..], |page| page.entries.as_slice());
             let show_search = materials.is_none() && page.and_then(|page| page.as_ref().ok()).is_some_and(|page| page.truncated);
-            let create = materials.is_some() && depth == 0 && self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL;
-            let total_rows = entries.len().max(1) + usize::from(show_search) + usize::from(create);
+            let create = self.flyout_new_document(depth);
+            let destinations = self.flyout_destinations(depth);
+            let prefix = destinations.len() + usize::from(create);
+            let total_rows = entries.len().max(usize::from(list_files)) + usize::from(show_search) + prefix;
             let selected_folder = columns.get(depth + 1).map(|column| column.dir.as_str());
             let selected_extra = if materials.is_some() { px(0.) } else { px(4.) };
             let extra = if selected_folder.is_some_and(|path| entries.iter().any(|entry| entry.path == path)) {
@@ -552,9 +593,8 @@ impl Workbench {
             let height = column_height(content_height, viewport);
             let mut back = false;
             let bounds = if let Some(parent) = parent {
-                let parent_rows = usize::from(materials.is_some() && depth == 1
-                    && self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL)
-                    + usize::from(previous_back);
+                let parent_rows = self.flyout_destinations(depth - 1).len()
+                    + usize::from(self.flyout_new_document(depth - 1)) + usize::from(previous_back);
                 let rows_top = parent.top() + px(1.) + parent_strip;
                 let rows_bottom = parent.bottom() - px(1.) - parent_strip;
                 let row_top = rows_top + row_height * (column.parent_index + parent_rows) as f32
@@ -607,14 +647,33 @@ impl Workbench {
                                 this.choose_new_flyout_document(window, cx);
                             }))
                     }))
-                    .when(entries.is_empty(), |list| list.child(folder_message(page, cx).min_h(row_height).flex_none()))
+                    .children(destinations.iter().enumerate().map(|(index, &destination)| {
+                         let (id, label, icon, _) = destination.item();
+                         let enabled = destination.available(self.protocol);
+                         let selected = self.files.tree.keyboard == Some((0, index));
+                         h_flex().id(format!("workspace-destination-{id}")).h(row_height)
+                             .flex_none().px_2().gap_1().aria_label(label)
+                             .when(list_files && index + 1 == destinations.len(), |row| {
+                                 row.border_b_1().border_color(theme.border)
+                             })
+                             .when(selected, |row| row.bg(theme.muted))
+                             .when(enabled, |row| row.cursor_pointer().hover(|row| row.bg(theme.accent)))
+                             .text_color(if enabled { theme.foreground } else { theme.muted_foreground })
+                             .child(icon.tinted(theme.muted_foreground).size(px(16.)).flex_none())
+                             .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
+                             .on_click(cx.listener(move |this, _, window, cx| {
+                                 cx.stop_propagation();
+                                 this.choose_flyout_destination(destination, window, cx);
+                             }))
+                     }))
+                     .when(list_files && entries.is_empty(), |list| list.child(folder_message(page, cx).min_h(row_height).flex_none()))
                     .children(entries.iter().enumerate().map(|(index, entry)| {
                         let target = entry.clone();
                         let document = materials.and_then(|_| self.flyout_document(entry));
                         let directory = target.kind == FileKind::Directory && document.is_none();
                         let label = document.unwrap_or_else(|| entry.name.clone());
                         let is_materials = materials.is_some();
-                        let keyboard = self.files.tree.keyboard == Some((depth, index + usize::from(create)));
+                        let keyboard = self.files.tree.keyboard == Some((depth, index + prefix));
                         let expandable = directory && (is_materials || self.files.tree.listings.get(&target.path)
                             .and_then(|result| result.as_ref().ok())
                             .is_none_or(|page| !page.entries.is_empty() || page.truncated));
