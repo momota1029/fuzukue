@@ -11251,3 +11251,33 @@ print(json.dumps({"type":"result","result":"根拠を確かめたよ〜","usage"
     assert_eq!(stats["agents"]["prose"]["days_30"]["light"]["cost_usd"], 0.04);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_thread_preserves_records_and_only_cancels_the_target_queue() -> Result<()> {
+    use crate::self_update::drain::Work;
+
+    let project = TempProject::new()?;
+    let app = planner_fixture(&project)?;
+    let (target, other) = app.hub.edit_threads(|store| {
+        let target = store.create(None)?;
+        store.set_archived(&target, true)?;
+        Ok((target, store.create(None)?))
+    })?;
+    for (session, id) in [(&target, "target-prompt"), (&other, "other-prompt")] {
+        app.drain.enqueue(&app.state_dir, session, id.into(), Work::Prompt {
+            text: "Saved prompt".into(), paths: vec![], reply_blocks: false, reply_interactions: false,
+        })?;
+    }
+    handle(&app, ClientMsg::StopThread { session: target.clone() }).await?;
+    let records = app.drain.records(&app.state_dir)?;
+    let stopped = records.iter().find(|record| record.id == "target-prompt").unwrap();
+    assert_eq!(stopped.session, target);
+    assert!(matches!(&stopped.work, Work::Prompt { text, .. } if text == "Saved prompt"));
+    assert!(stopped.review.is_some());
+    assert!(!stopped.ready(i64::MAX));
+    assert!(records.iter().find(|record| record.id == "other-prompt").unwrap().ready(i64::MAX));
+    assert!(app.hub.has_thread(&target));
+    assert!(!app.hub.thread_active(&target));
+    Ok(())
+}

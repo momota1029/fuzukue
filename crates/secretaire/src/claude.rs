@@ -1091,8 +1091,24 @@ impl ClaudeSession {
         }
     }
 
+    pub(crate) async fn stop_thread(&self) -> Result<()> {
+        let mut turns = self.state.lock().await;
+        turns.queued.clear();
+        turns.generation += 1;
+        turns.interrupted = None;
+        turns.pause_record = None;
+        if turns.paused_until.take().is_some() {
+            self.hub.publish(ServerEvent::Resumed { session: self.id.clone() });
+        }
+        self.interrupt_turn(&mut turns).await
+    }
+
     pub async fn interrupt(&self) -> Result<()> {
         let mut turns = self.state.lock().await;
+        self.interrupt_turn(&mut turns).await
+    }
+
+    async fn interrupt_turn(&self, turns: &mut TurnState) -> Result<()> {
         if let Some(turn) = &mut turns.active {
             turn.before = None;
             turn.resume_prompt = None;

@@ -1,0 +1,105 @@
+{
+  "steps": [
+    {
+      "action": "size",
+      "width": 1280,
+      "height": 900
+    },
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "theme",
+      "theme": "light"
+    },
+    {
+      "action": "connect"
+    },
+    {
+      "action": "new_thread",
+      "deck": "papers/bounds"
+    },
+    {
+      "action": "rename_active_thread",
+      "title": "Read the bounds manuscript"
+    },
+    {
+      "action": "open_thread_materials"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-papers"
+    },
+    {
+      "action": "hover",
+      "id": "workspace-flyout-papers"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-papers/bounds"
+    },
+    {
+      "action": "screenshot",
+      "name": "materials-folder-and-document"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-files-1-more"
+    },
+    {
+      "action": "click",
+      "id": "workspace-files-1-more"
+    },
+    {
+      "action": "hover",
+      "id": "chat-input"
+    },
+    {
+      "action": "wait",
+      "ms": 250
+    },
+    {
+      "action": "screenshot",
+      "name": "popup-scroll-clipping"
+    },
+    {
+      "action": "key",
+      "key": "escape"
+    },
+    {
+      "action": "open_thread_materials"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-papers"
+    },
+    {
+      "action": "hover",
+      "id": "workspace-flyout-papers"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-papers/bounds"
+    },
+    {
+      "action": "click",
+      "id": "workspace-flyout-papers/bounds"
+    },
+    {
+      "action": "wait_element",
+      "id": "read-head-summability"
+    },
+    {
+      "action": "wait_element",
+      "id": "read-head-norm"
+    },
+    {
+      "action": "wait_pdf"
+    },
+    {
+      "action": "screenshot",
+      "name": "document-cards-and-pdf"
+    }
+  ]
+}

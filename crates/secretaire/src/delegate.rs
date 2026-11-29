@@ -420,6 +420,17 @@ impl Workers {
         (!title.is_empty()).then_some(title)
     }
 
+    pub(crate) fn stop_thread(&self, session: &str) {
+        if let Some(queue) = self.desk.lock().unwrap().get_mut(session) {
+            queue.turns.clear();
+            queue.relay = relay::Queue::default();
+            queue.changed.notify_one();
+        }
+        for job in self.running.lock().unwrap().values().filter(|job| job.session == session) {
+            job.cancel.cancel();
+        }
+    }
+
     pub(crate) fn running_sessions(&self) -> BTreeSet<String> {
         self.running.lock().unwrap().values()
             .filter(|job| job.started.load(std::sync::atomic::Ordering::Acquire))

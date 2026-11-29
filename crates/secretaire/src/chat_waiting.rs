@@ -92,7 +92,7 @@ impl Feed {
         let (watched_threads, unbound_watch) = app.hub.read_threads(|store| {
             watches
                 .into_iter()
-                .partition::<Vec<_>, _>(|session| store.is_live(session))
+                .partition::<Vec<_>, _>(|session| store.contains(session))
         });
         let workspace = Waiting {
             update,
@@ -164,6 +164,16 @@ impl Feed {
             threads.entry(session).or_insert(workspace).compacting = true;
         }
 
+        let stopped = {
+            let mut stopped = app.stopped_background_waits.lock().unwrap();
+            if !workspace.test && !workspace.build { stopped.clear(); }
+            stopped.clone()
+        };
+        for session in stopped {
+            let waiting = threads.entry(session).or_insert(workspace);
+            waiting.test = false;
+            waiting.build = false;
+        }
         let workspace = workspace.reason();
         let waiting = ChatWaiting {
             workspace,

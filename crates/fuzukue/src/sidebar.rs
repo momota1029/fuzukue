@@ -1,8 +1,8 @@
-use std::{collections::{HashMap, HashSet}, path::PathBuf};
+use std::{cell::Cell, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
 use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::{Disableable as _, ElementExt as _, StyledExt as _, TooltipOverlay, TooltipRequest};
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::*, px, Anchor, Context, Div, ElementId, FocusHandle, Pixels,
+    div, prelude::*, px, Anchor, Bounds, Context, Div, ElementId, Entity, FocusHandle, Pixels,
     SharedString, Stateful, WeakEntity, Window,
 };
 use toml::{Table, Value};
@@ -23,13 +23,13 @@ pub(super) const SIDEBAR_ICON_GAP: Pixels = px(8.);
 const SIDEBAR_ICON_SIZE: Pixels = px(16.);
 pub(super) const TREE_ROW_HEIGHT: Pixels = px(32.);
 // The guide runs from the center of the parent's disclosure target.
-pub(super) const TREE_CHILD_INDENT: Pixels = px(16.);
+pub(super) const TREE_CHILD_INDENT: Pixels = px(20.);
+pub(super) const TREE_LEADING_WIDTH: Pixels = px(32.);
 pub(super) const TREE_NAME_GAP: Pixels = px(4.);
 
-// Row bounds meet without a layout gap, so the spacing at each edge stays clickable.
-pub(super) fn tree_row_height(selected: bool) -> Pixels {
-    if selected { TREE_ROW_HEIGHT + px(6.) } else { TREE_ROW_HEIGHT }
-}
+// Each row owns half the inter-row space at both edges.
+pub(super) const TREE_ROW_PADDING: Pixels = px(3.);
+pub(super) const TREE_ROW_PITCH: Pixels = px(38.);
 
 pub(super) fn sidebar_row() -> Div {
     h_flex()
@@ -49,34 +49,76 @@ pub(super) fn tree_row_button(
 ) -> Button {
     let theme = cx.theme();
     let hover = theme.sidebar_foreground.opacity(0.10);
-    row_button(id, icon, label).h_full().min_h(TREE_ROW_HEIGHT).self_stretch()
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let prepaint = bounds.clone();
+    let id = id.into();
+    let trigger = id.clone();
+    let view = cx.weak_entity();
+    // Use the standard tooltip timing and positioning without the component's
+    // width animation, which clips the new label on a rapid same-row switch.
+    Button::new(id).ghost().xsmall().compact().icon(icon.icon())
+        .size(TREE_ROW_HEIGHT).flex_none().self_center().relative().accessibility_label(label)
+        .on_prepaint(move |rect, _, _| prepaint.set(rect))
+        .on_hover(move |hover, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if *hover {
+                    if this.sidebar_popup_open() { return; }
+                    this.sidebar.row_tooltip_owner = Some(trigger.clone());
+                } else if this.sidebar.row_tooltip_owner.as_ref() == Some(&trigger) {
+                    this.sidebar.row_tooltip_owner = None;
+                } else {
+                    return;
+                }
+                let overlay = this.sidebar.row_tooltip.get_or_insert_with(|| cx.new(|_| TooltipOverlay::new()));
+                overlay.update(cx, |overlay, cx| {
+                    if *hover {
+                        let request = TooltipRequest::new(bounds.get(), move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                        });
+                        overlay.request_show(request, window, cx);
+                    } else {
+                        overlay.request_hide(window, cx);
+                    }
+                });
+                cx.notify();
+            });
+        })
         .custom(ButtonCustomVariant::new(cx)
             .color(gpui_kit::transparent_black()).foreground(theme.sidebar_foreground)
             .hover(hover).active(hover))
 }
 
-pub(super) fn tree_branch(cx: &Context<Workbench>) -> Div {
-    div().absolute().left(px(-1.)).top(gpui_kit::relative(0.5)).w(px(8.)).h(px(1.))
+const TREE_ELBOW_END: Pixels = px(7.);
+
+pub(super) fn tree_selection(nested: bool, color: gpui_kit::Hsla) -> Stateful<Div> {
+    div().id("tree-selected-background").absolute().right_0().top_0().bottom_0()
+        .left(if nested { TREE_ELBOW_END } else { px(0.) }).rounded_md().bg(color)
+}
+
+pub(super) fn tree_branch(cx: &Context<Workbench>) -> Stateful<Div> {
+    div().id("tree-branch").absolute().left(px(-1.)).top(gpui_kit::relative(0.5)).w(TREE_ELBOW_END + px(1.)).h(px(1.))
         .bg(cx.theme().sidebar_border.opacity(0.55))
 }
 
 pub(super) fn tree_children(nested: bool, cx: &Context<Workbench>) -> Div {
     v_flex().relative().min_w_0().when(nested, |list| {
         list.ml(TREE_CHILD_INDENT).child(
-            div().absolute().left(px(-1.)).top_0().bottom(TREE_ROW_HEIGHT / 2.).w(px(1.))
+            div().absolute().left(px(-1.)).top_0().bottom(TREE_ROW_PITCH / 2.).w(px(1.))
                 .bg(cx.theme().sidebar_border.opacity(0.55)),
         )
     })
 }
 
 pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
-    h_flex().w(px(12.)).h(px(16.)).flex_none().justify_center()
+    h_flex().size(px(16.)).flex_none().justify_center()
         .child((if open { Symbol::ChevronDown } else { Symbol::ChevronRight })
-            .tinted(cx.theme().muted_foreground).size(px(12.)))
+            .tinted(cx.theme().muted_foreground).size(px(16.)))
 }
 
 pub(super) fn tree_disclosure_slot(open: bool, cx: &Context<Workbench>) -> Div {
     h_flex().w(TREE_ROW_HEIGHT).min_h(TREE_ROW_HEIGHT).self_stretch().flex_none().justify_center()
+        .mr(TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
+        .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
         .child(tree_disclosure(open, cx))
 }
 
@@ -101,8 +143,6 @@ pub(super) struct Sidebar {
     pub(super) diary_collapsed: bool,
     pub(super) closed_threads: HashSet<String>,
     pub(super) hidden_threads: HashSet<String>,
-    pub(super) thread_materials: Option<crate::thread_materials::ThreadMaterials>,
-    pub(super) material_search: u64,
     pub(super) memo_hits: Vec<fuzukue_proto::LibraryHit>,
     pub(super) closed_memos: HashSet<String>,
     pub(super) git_open: bool,
@@ -113,6 +153,8 @@ pub(super) struct Sidebar {
     pub(super) hovered_thread: Option<ThreadRowKey>,
     pub(super) thread_menu_owner: Option<ThreadRowKey>,
     pub(super) hovered_tree_row: Option<String>,
+    pub(super) row_tooltip: Option<Entity<TooltipOverlay>>,
+    row_tooltip_owner: Option<ElementId>,
     tree_menu_owner: Option<String>,
     pub(super) thread_focus: HashMap<ThreadRowKey, FocusHandle>,
     pub(super) thread_drag: Option<WeakEntity<ThreadDragPreview>>,
@@ -227,7 +269,7 @@ pub(super) fn section_header(
     cx: &Context<Workbench>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    h_flex().min_h(TREE_ROW_HEIGHT).gap(TREE_NAME_GAP)
+    h_flex().min_h(TREE_ROW_PITCH).gap(TREE_NAME_GAP)
         .id(id)
         .rounded_md()
         .text_xs()
@@ -245,16 +287,21 @@ pub(super) fn action(
     cx: &Context<Workbench>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
+    let id = id.into();
+    let element_name = match &id {
+        ElementId::Name(name) => name.to_string(),
+        _ => format!("{id:?}"),
+    };
     sidebar_row()
         .id(id)
         .min_w_0()
-        .min_h(tree_row_height(active))
+        .min_h(TREE_ROW_PITCH)
         .rounded_md()
         .text_sm().line_height(crate::appearance::UI_LINE_HEIGHT)
         .cursor_pointer()
         .when(active, |row| row.bg(theme.muted))
-        .child(sidebar_icon(icon.tinted(theme.muted_foreground)))
-        .child(div().flex_1().min_w_0()
+        .child(sidebar_icon(icon.tinted(theme.muted_foreground)).id(format!("{element_name}-glyph")))
+        .child(div().id(format!("{element_name}-name")).flex_1().min_w_0()
             .when(active, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
             .when(!active, |name| name.truncate()).child(label.into()))
 }
@@ -465,7 +512,7 @@ impl Workbench {
 
     pub(super) fn sidebar_popup_open(&self) -> bool {
         self.app_menu.is_expanded() || self.sidebar.thread_menu_owner.is_some()
-            || self.sidebar.tree_menu_owner.is_some() || self.sidebar.thread_materials.is_some()
+            || self.sidebar.tree_menu_owner.is_some()
             || self.workspace_file_flyout_open()
     }
 
@@ -491,9 +538,11 @@ impl Workbench {
     }
 
     pub(super) fn close_sidebar_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let thread = self.sidebar.thread_materials.take().is_some();
-        if thread { cx.notify(); }
-        self.close_workspace_file_flyout(cx) || thread
+        self.sidebar.row_tooltip_owner = None;
+        if let Some(tooltip) = &self.sidebar.row_tooltip {
+            tooltip.update(cx, |tooltip, cx| tooltip.hide(cx));
+        }
+        self.close_workspace_file_flyout(cx)
     }
 
     pub(super) fn show_sidebar_settings(&mut self, server: bool, cx: &mut Context<Self>) {
@@ -580,7 +629,7 @@ impl Workbench {
         let workspace_width = width - window.rem_size();
         let row_width = workspace_width - if self.workspace_tree_nested() { TREE_CHILD_INDENT } else { px(0.) };
         let mut tree = v_flex().min_w_0()
-            .child(h_flex()
+            .child(h_flex().id("sidebar-diary-row")
                 .child(section_header("sidebar-diary", tr!("sidebar-diary"), diary_open, cx)
                     .flex_1()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -593,8 +642,7 @@ impl Workbench {
                 .child(tree_row_button("sidebar-memo-settings", Symbol::Settings, tr!("menu-memos"), cx)
                     .disabled(!memos)
                     .on_click(cx.listener(|this, _, window, cx| this.show_memos(window, cx)))))
-            .children((diary_open && memos).then(|| self.render_sidebar_memos(workspace_width - TREE_CHILD_INDENT, window, cx)))
-            .child(div().my_2().mx_2().border_t_1().border_color(theme.sidebar_border));
+            .children((diary_open && memos).then(|| self.render_sidebar_memos(workspace_width - TREE_CHILD_INDENT, window, cx)));
         if self.workspaces.current().is_none() && !self.active_workspace_closed() {
             tree = tree.child(self.workspace_tree_row(None, true, workspace_width, window, cx))
                 .children(self.workspace_expanded(self.workspaces.active.as_deref()).then(|| {
@@ -650,6 +698,8 @@ impl Workbench {
             .or(self.workspace_title.as_deref()).unwrap_or(tr!("sidebar-server-connection"));
         let select = id.clone();
         let settings = id.clone();
+        let track_menu = self.track_tree_menu(format!("workspace-{}", id.as_deref().unwrap_or_default()), cx);
+        let view = cx.weak_entity();
         let open = self.workspace_expanded(id.as_deref());
         let disclosure = self.workspace_tree_nested() && self.workspace_disclosable(id.as_deref(), active);
         let toggle = id.clone();
@@ -661,8 +711,8 @@ impl Workbench {
         });
         let theme = cx.theme();
         let hover_key = format!("workspace-{}", id.as_deref().unwrap_or_default());
-        let show_actions = active || (!window.last_input_was_touch()
-            && self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key));
+        let show_actions = active || self.workspace_files_open(id.as_deref()) || self.tree_menu_open(&hover_key)
+            || window.last_input_was_touch() || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key);
         let files = self.file_browser_supported();
         let new_thread = self.protocol >= 4;
         let action_width = TREE_ROW_HEIGHT * (1 + usize::from(files) + usize::from(new_thread)) as f32;
@@ -678,23 +728,27 @@ impl Workbench {
                 }],
                 None,
             ).width;
-            let leading = if self.workspace_tree_nested() { TREE_ROW_HEIGHT } else { px(6.) };
+            let leading = if self.workspace_tree_nested() { TREE_LEADING_WIDTH } else { px(6.) };
             title_width + leading + window.rem_size() * 0.75 + action_width
                 + if running { TREE_ROW_HEIGHT } else { px(0.) } > width
         };
+        let settings_button = tree_row_button(if active { "workspace-settings".into() } else {
+            format!("workspace-settings-{}", id.as_deref().unwrap_or_default())
+        }, Symbol::Settings, tr!("settings-workspace-details"), cx).disabled(self.workspaces.pending);
+        let settings_button = settings_button.dropdown_menu(move |menu, _, _| {
+            let settings = settings.clone();
+            menu.item(crate::menu_bar::item(&view, "workspace-open-settings", tr!("settings-workspace-details"), None,
+                move |this, window, cx| this.navigate_workspace(settings.clone(), |this, _, cx| {
+                    this.show_sidebar_settings(true, cx);
+                }, window, cx)))
+        }).on_open_change(track_menu);
         let actions = show_actions.then(|| h_flex().justify_end().flex_none().min_h(TREE_ROW_HEIGHT)
-            .when(!active, |row| row.absolute().right_0().top_0().bg(theme.sidebar))
+            .when(!active && !window.last_input_was_touch(), |row| row.absolute().right_0().top(TREE_ROW_PADDING).bg(theme.sidebar))
             .children(new_thread.then(|| self.workspace_new_thread_button(if active { None } else { id.as_deref() }, cx)))
-            .child(tree_row_button(if active { "workspace-settings".into() } else {
-                format!("workspace-settings-{}", id.as_deref().unwrap_or_default())
-            }, Symbol::Settings, tr!("settings-workspace-details"), cx)
-                .disabled(self.workspaces.pending)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_workspace_row_action(settings.clone(), crate::workspaces::RowAction::Settings, window, cx);
-                })))
+            .child(settings_button)
             .children(files.then(|| self.workspace_folder_button(id.clone(), active, cx))));
-        let (inline, below) = if active && !stacked { (actions, None) } else { (None, actions) };
-        let name = h_flex().min_w_0()
+        let (inline, below) = if active && !stacked || !active && window.last_input_was_touch() { (actions, None) } else { (None, actions) };
+        let name = h_flex().min_w_0().min_h(TREE_ROW_PITCH).items_stretch()
             .when(disclosure, |row| row.child(
                 tree_disclosure_slot(open, cx).id(format!("workspace-disclosure-{}", id.as_deref().unwrap_or_default()))
                 .cursor_pointer().rounded_sm()
@@ -707,7 +761,8 @@ impl Workbench {
                 .when(!self.workspace_tree_nested(), |row| row.pl(px(6.)))
                 .when(disclosure, |row| row.pl_1())
                 .when(self.workspace_tree_nested() && !disclosure, |row| row.child(
-                    h_flex().w(TREE_ROW_HEIGHT).flex_none().justify_center()
+                    h_flex().w(TREE_LEADING_WIDTH).flex_none().justify_center()
+                        .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
                         .child(Symbol::Folder.tinted(cx.theme().muted_foreground).size(px(12.)))))
                 .when(!active, |row| row.cursor_pointer())
                 .when(!self.sidebar_popup_open(), |row| {
@@ -746,29 +801,36 @@ impl Workbench {
     }
 
     fn render_active_workspace(&self, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
-        tree_children(self.workspace_tree_nested(), cx)
+        let items = [
+            self.render_workspace_material_tabs(None, "", row_width, window, cx).into_any_element(),
+            self.render_open_workspace_folders(row_width, window, cx).into_any_element(),
+        ];
+        let list = tree_children(self.workspace_tree_nested(), cx)
             .children(self.sidebar.git_open.then(|| self.render_workspace_tool(None, false, row_width, window, cx)))
-            .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(None, true, row_width, window, cx)))
-            .when(self.protocol >= 4, |list| {
-                list.child(self.render_workspace_threads(None, &self.threads, row_width, window, cx))
-            })
-            .child(self.render_workspace_material_tabs(None, "", row_width, window, cx))
-            .child(self.render_open_workspace_folders(row_width, window, cx))
+            .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(None, true, row_width, window, cx)));
+        if self.protocol >= 4 {
+            list.child(self.render_workspace_threads(None, &self.threads, row_width, items, window, cx))
+        } else {
+            list.children(items)
+        }
     }
 
     fn render_background_workspace(&self, id: &str, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
         let saved = self.workspaces.saved.get(id);
         let listing = self.workspaces.sidebar_listings.get(id);
+        let items = listing.and_then(|listing| listing.error.as_ref()).map(|message| {
+            div().px_2().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element()
+        }).into_iter().chain([
+            self.render_workspace_material_tabs(Some(id), "", row_width, window, cx).into_any_element(),
+            self.render_saved_workspace_folders(id, row_width, window, cx).into_any_element(),
+        ]);
         tree_children(self.workspace_tree_nested(), cx)
             .children(saved.filter(|saved| saved.sidebar.git_open)
                 .map(|_| self.render_workspace_tool(Some(id), false, row_width, window, cx)))
             .children(saved.filter(|saved| saved.sidebar.settings_open)
                 .map(|_| self.render_workspace_tool(Some(id), true, row_width, window, cx)))
-            .children(listing.map(|listing| self.render_workspace_threads(Some(id), &listing.threads, row_width, window, cx)))
-            .children(listing.and_then(|listing| listing.error.as_ref())
-                .map(|message| div().px_2().text_xs().text_color(cx.theme().danger).child(message.clone())))
-            .child(self.render_workspace_material_tabs(Some(id), "", row_width, window, cx))
-            .child(self.render_saved_workspace_folders(id, row_width, window, cx))
+            .child(self.render_workspace_threads(Some(id),
+                listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx))
     }
 
     fn render_workspace_tool(
@@ -792,7 +854,7 @@ impl Workbench {
             || self.tree_menu_open(&hover_key);
         let track_menu = self.track_tree_menu(hover_key.clone(), cx);
         v_flex().id(format!("{id}-row")).relative().min_w_0().rounded_sm()
-            .when(selected, |row| row.bg(cx.theme().muted))
+            .children(selected.then(|| tree_selection(self.workspace_tree_nested(), cx.theme().muted)))
             .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                 if *hovering { this.sidebar.hovered_tree_row = Some(hover_key.clone()); }
                 else if this.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) { this.sidebar.hovered_tree_row = None; }
@@ -800,7 +862,7 @@ impl Workbench {
             }))
             .child(h_flex().relative().min_w_0().items_stretch()
             .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
-            .child(action(id, icon, title, selected, cx).flex_1().pr_0()
+            .child(action(id, icon, title, selected, cx).bg(gpui_kit::transparent_black()).flex_1().pr_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.navigate_workspace(open_workspace.clone(), move |this, _, cx| {
                         if settings { this.show_sidebar_settings(true, cx); }
@@ -871,7 +933,6 @@ impl Workbench {
         self.sidebar.workspace_collapsed = false;
         self.sidebar.closed_threads.clear();
         self.sidebar.hidden_threads.clear();
-        self.sidebar.thread_materials = None;
         self.sidebar.memo_hits.clear();
         self.sidebar.closed_memos.clear();
         self.sidebar.git_open = false;

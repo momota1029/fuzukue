@@ -6,6 +6,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::DropdownMenu as _,
         scroll::ScrollableElement as _,
         v_flex, ActiveTheme as _, Sizable as _,
     },
@@ -17,12 +18,6 @@ use gpui_kit::{
 use fuzukue_proto::{ClientMsg, SidebarThreadActivity, ThreadView, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
 
 use crate::{chat::WorkspaceTranscriptPosition, composing, icons::Symbol, Workbench};
-
-#[derive(Clone, Copy)]
-pub(super) enum RowAction {
-    Settings,
-    Files,
-}
 
 #[derive(Default)]
 pub(super) struct SidebarListing {
@@ -38,6 +33,7 @@ type WorkspaceNavigation = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Cont
 pub(super) struct SavedWorkspace {
     pub sidebar: crate::sidebar::WorkspaceItems,
     pub materials: crate::materials::Materials,
+    pub tabs: Vec<fuzukue_proto::TabView>,
     pub files: crate::file_browser::Files,
     pub source: crate::source::SourcePane,
     editing: Option<crate::source::card::CardFileEditor>,
@@ -53,7 +49,6 @@ pub(super) struct WorkspaceState {
     pub(super) closed: HashSet<String>,
     pub pending: bool,
     pending_draft_inbox: Option<String>,
-    pending_new_thread: Option<String>,
     pending_navigation: Option<(String, WorkspaceNavigation)>,
     pub sidebar_listings: HashMap<String, SidebarListing>,
     pub saved: HashMap<String, SavedWorkspace>,
@@ -181,9 +176,7 @@ impl Workbench {
         if self.workspaces.pending_draft_inbox.take().as_ref() == Some(&id) {
             self.show_workspace_request_inbox(cx);
         }
-        if self.workspaces.pending_new_thread.take().as_ref() == Some(&id)
-            || (first && self.auto_prompt.is_some())
-        {
+        if first && self.auto_prompt.is_some() {
             let _ = self.out.send(ClientMsg::NewThread);
         }
     }
@@ -201,6 +194,7 @@ impl Workbench {
         let saved = SavedWorkspace {
             sidebar: self.take_workspace_items(),
             materials: std::mem::take(&mut self.materials),
+            tabs: self.tabs.clone(),
             files: self.files.take_workspace_items(),
             source,
             editing: self.editing.take(),
@@ -269,7 +263,6 @@ impl Workbench {
         self.pending_workspace_link = None;
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
-        self.workspaces.pending_new_thread = None;
         self.workspaces.pending_navigation = None;
         self.workspaces.pending = false;
         self.workspaces.error = Some(message.into());
@@ -333,38 +326,26 @@ impl Workbench {
         self.workspaces.error.clone()
     }
 
-    pub(super) fn run_workspace_row_action(
-        &mut self, workspace: Option<String>, action: RowAction, window: &mut Window, cx: &mut Context<Self>,
-    ) {
-        self.navigate_workspace(workspace, move |this, window, cx| match action {
-            RowAction::Settings => this.show_sidebar_settings(true, cx),
-            RowAction::Files => this.toggle_workspace_file_flyout(window, cx),
-        }, window, cx);
-    }
-
     pub(super) fn workspace_new_thread_button(
         &self, workspace: Option<&str>, cx: &Context<Self>,
-    ) -> Button {
+    ) -> impl IntoElement {
         let id = workspace.map_or_else(|| "new-thread".to_owned(), |id| format!("workspace-new-thread-{id}"));
+        let track = self.track_tree_menu(format!("workspace-{}", workspace.or(self.workspaces.active.as_deref()).unwrap_or_default()), cx);
         let workspace = workspace.map(str::to_owned);
+        let view = cx.weak_entity();
         crate::sidebar::tree_row_button(id, Symbol::Plus, tr!("menu-new-thread"), cx)
             .disabled(self.workspaces.pending)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if this.workspaces.pending {
-                    return;
-                }
-                if let Some(id) = &workspace {
-                    this.switch_workspace(id.clone(), cx);
-                    if this.workspaces.pending {
-                        this.workspaces.pending_new_thread = Some(id.clone());
-                    }
-                } else {
-                    this.sidebar.mobile_open = false;
-                    let _ = this.out.send(ClientMsg::NewThread);
-                    cx.notify();
-                }
-            }))
+            .dropdown_menu(move |menu, _, _| {
+                let workspace = workspace.clone();
+                menu.item(crate::menu_bar::item(&view, "workspace-create-thread", tr!("menu-new-thread"), None,
+                    move |this, window, cx| {
+                        this.navigate_workspace(workspace.clone(), |this, _, cx| {
+                            this.sidebar.mobile_open = false;
+                            let _ = this.out.send(ClientMsg::NewThread);
+                            cx.notify();
+                        }, window, cx);
+                    }))
+            }).on_open_change(track)
     }
 
 
@@ -485,7 +466,6 @@ impl Workbench {
             }
             self.workspaces.error = Some(tr!("workspace-disconnected-from-server").into());
         }
-        self.workspaces.pending_new_thread = None;
         self.workspaces.pending_navigation = None;
         self.workspaces.pending = false;
     }

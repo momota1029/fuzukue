@@ -193,6 +193,7 @@ pub struct Workspace {
     github_auth: github_auth::Auth,
     memory_confirmations: memory::Confirmations,
     watches: watch::Watches,
+    stopped_background_waits: std::sync::Mutex<std::collections::HashSet<String>>,
     handoff: handoff::State,
     builds: build_jobs::Builds,
     tests: project_tests::Tests,
@@ -259,6 +260,7 @@ impl Workspace {
             github_auth: github_auth::Auth::new(&state_dir),
             memory_confirmations: Default::default(),
             watches: watch::Watches::load(&project_dir, &state_dir),
+            stopped_background_waits: Default::default(),
             handoff: Default::default(),
             registry: Default::default(),
             deck: Default::default(),
@@ -2475,6 +2477,22 @@ async fn serve_workspace(
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::WorkspaceDirectory { request, result });
                 }
+                Ok(ClientMsg::ListWorkspaceFiles { request, workspace, dir, hidden, documents })
+                    if protocol >= fuzukue_proto::STOP_THREAD_PROTOCOL =>
+                {
+                    let registry = registry.clone();
+                    let app = app.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        let app = match workspace {
+                            Some(id) if id != app.id => registry.known_workspace(&id)?,
+                            _ => app,
+                        };
+                        if documents { file_browser::list_materials(&app.project_dir, &dir, hidden) }
+                        else { file_browser::list(&app.project_dir, &dir, hidden) }
+                    }).await.map_err(anyhow::Error::from).and_then(|result| result)
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = reply.send(ServerEvent::FileList { request, result });
+                }
                 Ok(msg @ (ClientMsg::ListFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. }))
                     if protocol >= fuzukue_proto::FILE_BROWSER_PROTOCOL =>
                 {
@@ -3942,6 +3960,26 @@ fn canary_disables(msg: &ClientMsg) -> bool {
         | RememberShellApproval { .. } | RevokeShellApproval { .. } | SetTodoState { .. })
 }
 
+async fn stop_thread(app: &Workspace, session: &str) -> anyhow::Result<()> {
+    let _start = app.prompt_start.lock().await;
+    anyhow::ensure!(app.hub.has_thread(session), "Unknown thread");
+    app.watches.pause_thread(session)?;
+    planner::pause_thread_goal(app, session)?;
+    app.drain.stop_thread(&app.state_dir, session)?;
+    app.delegates.stop_thread(session);
+    if app.has_running_tests() || app.active_build().is_some() {
+        app.stopped_background_waits.lock().unwrap().insert(session.into());
+    }
+    let claude = app.sessions.lock().await.get(session).cloned();
+    if let Some(claude) = claude {
+        claude.stop_thread().await?;
+    } else if app.hub.chat_activity().1.contains_key(session) {
+        app.hub.publish(ServerEvent::Resumed { session: session.into() });
+    }
+    if let Some(cancel) = app.hub.compaction(session) { cancel.cancel(); }
+    interrupt_codex_partner(app, session).await
+}
+
 async fn interrupt_partner(app: &Workspace, session: &str) -> anyhow::Result<()> {
     if let Some(cancel) = app.hub.compaction(session) {
         cancel.cancel();
@@ -3950,6 +3988,10 @@ async fn interrupt_partner(app: &Workspace, session: &str) -> anyhow::Result<()>
     if let Some(s) = app.sessions.lock().await.get(session) {
         s.interrupt().await?;
     }
+    interrupt_codex_partner(app, session).await
+}
+
+async fn interrupt_codex_partner(app: &Workspace, session: &str) -> anyhow::Result<()> {
     let partner = app.issue_threads.intake_codex(session).or_else(|| {
         app.session_records.lock().unwrap().get(session).and_then(|r| r.codex_thread_id.clone())
     });
@@ -4062,7 +4104,7 @@ async fn handle_from_client(
         | ClientMsg::GetThreadToolDetails { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
-        | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
+        | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }
         ClientMsg::DetachThread { id, deck } => { app.hub.edit_threads(|store| store.detach(&id, &deck))?; }
@@ -4276,6 +4318,9 @@ async fn handle_from_client(
         }
         ClientMsg::Interrupt { session } => {
             interrupt_partner(app, &session).await?;
+        }
+        ClientMsg::StopThread { session } => {
+            stop_thread(app, &session).await?;
         }
         ClientMsg::RefreshIssues => {
             app.issues_refresh.notify_one();

@@ -18,6 +18,7 @@
     {"action": "self_update_preview"},
     {"action": "distribution_preview"},
     {"action": "click", "id": "workspace-settings"},
+    {"action": "click", "id": "workspace-open-settings"},
     {"action": "wait_element", "id": "workspace-account-menu"},
     {"action": "screenshot", "name": "workspace-details"},
     {"action": "key", "key": "escape"},

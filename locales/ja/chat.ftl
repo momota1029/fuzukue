@@ -131,6 +131,7 @@ chat-send-cmd-enter = 送信（Command+Enter）
 chat-send-to-this-worker = この作業へ送る
 chat-stop = 停止
 chat-stop-reply = 返答を止める
+chat-stop-thread = スレッドを停止
 chat-stop-worker = 作業役『{ $title }』を止める
 chat-thinking = 考えている…
 chat-consulting = 相談中…

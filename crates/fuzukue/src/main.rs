@@ -1850,7 +1850,6 @@ impl Workbench {
                         ServerEvent::LibraryResults { request, hits, more, decks } => {
                             match request >> 62 {
                                 0 => self.on_library_results(request, hits, more, decks),
-                                1 => self.on_thread_materials(request, hits, more),
                                 2 if self.palette.is_some() && request == (self.palette_cards.0 | (1 << 63)) => {
                                     self.palette_cards.1 = hits;
                                 }
@@ -2710,7 +2709,7 @@ impl Render for Workbench {
             .children(self.render_palette(cx))
             .children(self.render_screenshots(window, cx))
             .children(self.render_workspace_file_flyout(window, cx))
-            .children(self.render_thread_materials_flyout(window, cx))
+            .children(self.sidebar.row_tooltip.clone())
             .children(self.render_workspace_browser(cx).map(|browser| gpui_kit::deferred(browser).with_priority(10)))
     }
 }

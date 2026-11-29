@@ -19,6 +19,7 @@ const STATE_KEY: &str = "material_tabs_v1";
 pub(super) enum Material {
     Pdf { path: String },
     Card { deck: String, id: String },
+    Deck { deck: String },
     Tex { path: String },
     File { path: String },
 }
@@ -35,6 +36,7 @@ impl Material {
     pub(super) fn name(&self) -> &str {
         match self {
             Self::Card { id, .. } => id,
+            Self::Deck { deck } => deck.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("."),
             Self::Pdf { path } | Self::Tex { path } | Self::File { path } => Path::new(path)
                 .file_name().and_then(|name| name.to_str()).unwrap_or(path),
         }
@@ -42,11 +44,78 @@ impl Material {
 
     fn location(&self) -> &str {
         match self {
-            Self::Card { deck, .. } => if deck.is_empty() { "." } else { deck },
+            Self::Card { deck, .. } | Self::Deck { deck } => if deck.is_empty() { "." } else { deck },
             Self::Pdf { path } | Self::Tex { path } | Self::File { path } => path,
         }
     }
 
+}
+
+pub(super) fn document_title<'a>(tabs: &'a [fuzukue_proto::TabView], deck: &str) -> Option<&'a str> {
+    tabs.iter().find(|tab| tab.deck.as_deref() == Some(deck)).map(|tab| tab.title.as_str())
+        .or_else(|| tabs.iter().flat_map(|tab| &tab.papers)
+            .find(|paper| paper.decks.iter().any(|path| path == deck)).map(|paper| paper.name.as_str()))
+}
+
+fn document_material(item: &Material, tabs: &[fuzukue_proto::TabView]) -> Option<Material> {
+    let deck = match item {
+        Material::Card { deck, .. } => deck.as_str(),
+        Material::Pdf { path } => tabs.iter().flat_map(|tab| &tab.papers).find_map(|paper| {
+            if let Some(entry) = paper.tex_entries.iter().find(|entry| &entry.pdf == path) {
+                return Some(entry.deck.as_str());
+            }
+            let [deck] = paper.decks.as_slice() else { return None };
+            let generated = Path::new(path).strip_prefix(if deck.is_empty() { "." } else { deck })
+                .ok().is_some_and(|path| matches!(path.to_str(), Some("build/cards.pdf" | "cards.pdf")));
+            (generated || paper.pdfs.contains(path)).then_some(deck.as_str())
+        })?,
+        _ => return None,
+    };
+    Some(Material::Deck { deck: deck.into() })
+}
+
+pub(super) fn plain_document_title(title: &str) -> String {
+    let mut parts = title.split('$');
+    let mut label = parts.next().unwrap_or_default().to_owned();
+    while let Some(math) = parts.next() {
+        let Some(prose) = parts.next() else {
+            label.push('$');
+            label.push_str(math);
+            break;
+        };
+        let mut chars = math.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    let mut command = String::new();
+                    while chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                        command.push(chars.next().unwrap());
+                    }
+                    label.push_str(match command.as_str() {
+                        "ell" => "ℓ", "alpha" => "α", "beta" => "β", "gamma" => "γ",
+                        "lambda" => "λ", "pi" => "π", "infty" => "∞", "times" => "×",
+                        _ => &command,
+                    });
+                }
+                script @ ('^' | '_') => {
+                    let grouped = chars.next_if_eq(&'{').is_some();
+                    while let Some(ch) = chars.next() {
+                        if grouped && ch == '}' { break; }
+                        let digits = if ch.is_ascii_digit() {
+                            let symbols = if script == '^' { "⁰¹²³⁴⁵⁶⁷⁸⁹" } else { "₀₁₂₃₄₅₆₇₈₉" };
+                            symbols.chars().nth((ch as u8 - b'0') as usize)
+                        } else { None };
+                        label.push(digits.unwrap_or(ch));
+                        if !grouped { break; }
+                    }
+                }
+                '{' | '}' => {}
+                _ => label.push(ch),
+            }
+        }
+        label.push_str(prose);
+    }
+    label
 }
 
 pub(super) fn relative_path(path: &str) -> Option<String> {
@@ -509,20 +578,6 @@ impl Workbench {
         self.schedule_material_save(cx);
     }
 
-    pub(super) fn open_thread_material_items(&self, session: &str) -> Vec<(String, Material)> {
-        self.materials.tabs.open.iter()
-            .filter(|tab| !tab.preview_only && !tab.workspace && tab.thread == session)
-            .map(|tab| (tab.title.clone(), tab.item.clone()))
-            .collect()
-    }
-
-    pub(super) fn thread_manuscript_entries<'a>(&'a self, thread: &'a fuzukue_proto::ThreadView)
-        -> impl Iterator<Item = &'a PaperTexEntry> {
-        self.manuscript_entries().filter(move |entry| {
-            thread.attached.iter().any(|deck| crate::wire_deck(deck) == entry.deck)
-        })
-    }
-
     fn manuscript_entries(&self) -> impl Iterator<Item = &PaperTexEntry> {
         self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
     }
@@ -680,6 +735,7 @@ impl Workbench {
         match item {
             Material::Pdf { path } => self.open_pdf(path, Some(window), cx),
             Material::Card { deck, id } => self.open_card_material(deck, id, false, None, cx),
+            Material::Deck { deck } => self.open_deck_material(deck, cx),
             Material::File { path } => self.open_source_file(path, None, window, cx),
             Material::Tex { path } => {
                 let line = self.materials.tab(&Material::tex(&path)).or_else(|| {
@@ -796,7 +852,7 @@ impl Workbench {
             return tab.title.clone();
         }
         let location = match &tab.item {
-            Material::Card { .. } => tab.item.location(),
+            Material::Card { .. } | Material::Deck { .. } => tab.item.location(),
             Material::Pdf { path } | Material::Tex { path } | Material::File { path } => {
                 path.rsplit_once('/').map_or(".", |(dir, _)| dir)
             }
@@ -827,6 +883,9 @@ impl Workbench {
     ) -> Div {
         let Some((materials, threads, active)) = self.workspace_materials(workspace) else { return v_flex() };
         let theme = cx.theme();
+        let decks = workspace.and_then(|id| self.workspaces.saved.get(id))
+            .map_or(self.tabs.as_slice(), |saved| &saved.tabs);
+        let mut shown = std::collections::HashSet::new();
         let selection = if self.tex_screen() || self.tex_card_path().is_some() {
             self.materials.tabs.tex.as_ref()
         } else if self.chat_material_pane() {
@@ -837,32 +896,44 @@ impl Workbench {
         crate::sidebar::tree_children(!thread.is_empty(), cx)
             .children(materials.tabs.open.iter().enumerate()
                 .filter(|(_, tab)| !tab.preview_only && Self::material_owner(tab, threads, active) == thread)
-                .map(|(index, tab)| {
-                    let selected = workspace.is_none() && !self.settings_open && selection == Some(&tab.item);
+                .filter_map(|(index, tab)| {
+                    let key = document_material(&tab.item, decks).unwrap_or_else(|| tab.item.clone());
+                    if !shown.insert(key.clone()) { return None; }
+                    let selected = workspace.is_none() && !self.settings_open && selection.is_some_and(|item| {
+                        *item == key || document_material(item, decks).as_ref() == Some(&key)
+                    });
                     let source = workspace.and_then(|id| self.workspaces.saved.get(id)).map_or(&self.source, |saved| &saved.source);
                     let dirty = matches!(&tab.item, Material::Tex { path } | Material::File { path } if source.material_dirty(path));
                     let open_workspace = workspace.map(str::to_owned);
                     let close_workspace = open_workspace.clone();
+                    let close_owner = thread.to_owned();
+                    let menu_owner = close_owner.clone();
                     let menu_workspace = open_workspace.clone();
                     let session = thread.to_owned();
-                    let item = tab.item.clone();
+                    let item = key;
                     let close = item.clone();
                     let menu_item = item.clone();
                     let view = cx.weak_entity();
-                    let label = Self::material_label(materials, tab);
+                    let label = match &item {
+                        Material::Deck { deck } => document_title(decks, deck)
+                            .map(plain_document_title)
+                            .or_else(|| materials.tab(&item).map(|tab| tab.title.clone()))
+                            .unwrap_or_else(|| item.name().to_owned()),
+                        _ => Self::material_label(materials, tab),
+                    };
                     let indent = if thread.is_empty() { px(0.) } else { crate::sidebar::TREE_CHILD_INDENT };
                     let dirty_space = if dirty { px(12.) } else { px(0.) };
                     let inline = selected && self.sidebar_name_width(label.clone().into(), window)
                         + indent + dirty_space + crate::sidebar::SIDEBAR_ROW_INSET
                         + window.rem_size() + px(15.) + crate::sidebar::TREE_ROW_HEIGHT * 2. <= width;
-                    let tip = format!("{} · {}", tab.title, tab.item.location());
+                    let tip = format!("{} · {}", label, item.location());
                     let menu_title = tip.clone();
                     let hover_key = format!("material-{}-{thread}-{index}", workspace.unwrap_or_default());
                     let actions = selected || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
                         || self.tree_menu_open(&hover_key);
                     let track_menu = self.track_tree_menu(hover_key.clone(), cx);
-                    v_flex().id(format!("material-tab-{index}")).relative().min_w_0().rounded_sm()
-                        .when(selected, |row| row.bg(theme.muted))
+                    Some(v_flex().id(format!("material-tab-{index}")).relative().min_w_0().rounded_sm()
+                        .children(selected.then(|| crate::sidebar::tree_selection(self.workspace_tree_nested() || !thread.is_empty(), theme.muted)))
                         .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                             if *hovering { this.sidebar.hovered_tree_row = Some(hover_key.clone()); }
                             else if this.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) { this.sidebar.hovered_tree_row = None; }
@@ -871,7 +942,7 @@ impl Workbench {
                         .child(h_flex().relative().min_w_0().items_stretch()
                         .when(self.workspace_tree_nested() || !thread.is_empty(), |row| row.child(crate::sidebar::tree_branch(cx)))
                         .child(h_flex().id(format!("material-open-{index}")).flex_1().min_w_0()
-                            .min_h(crate::sidebar::tree_row_height(selected)).self_stretch()
+                            .min_h(crate::sidebar::TREE_ROW_PITCH).self_stretch()
                             .pl(crate::sidebar::SIDEBAR_ROW_INSET).pr_2().gap_2()
                             .line_height(crate::appearance::UI_LINE_HEIGHT)
                             .cursor_pointer().text_sm()
@@ -879,8 +950,8 @@ impl Workbench {
                             .when(!self.sidebar_popup_open(), |row| {
                                 row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             })
-                            .child(Symbol::FileText.tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.)).flex_none())
-                            .child(div().flex_1().min_w_0()
+                            .child(crate::sidebar::sidebar_icon(Symbol::FileText.tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.))).id(format!("material-glyph-{index}")))
+                            .child(div().id(format!("material-name-{index}")).flex_1().min_w_0()
                                 .when(selected, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
                                 .when(!selected, |name| name.truncate()).child(label))
                             .when(dirty, |row| row.child(crate::source::editing::dirty_dot(cx)))
@@ -902,19 +973,43 @@ impl Workbench {
                             .dropdown_menu(move |menu, _, _| {
                                 let item = menu_item.clone();
                                 let workspace = menu_workspace.clone();
+                                let owner = menu_owner.clone();
                                 menu.label(menu_title.clone()).separator()
                                     .item(crate::menu_bar::item(&view, "material-close", tr!("editor-close-tab"), None,
-                                    move |this, window, cx| this.close_workspace_material(workspace.clone(), item.clone(), window, cx)))
+                                    move |this, window, cx| this.close_workspace_material(workspace.clone(), &owner, item.clone(), window, cx)))
                             }).on_open_change(track_menu))
                         .child(crate::sidebar::tree_row_button(format!("material-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_workspace_material(close_workspace.clone(), close.clone(), window, cx);
-                            })))))
+                                this.close_workspace_material(close_workspace.clone(), &close_owner, close.clone(), window, cx);
+                            }))))))
                 }))
     }
 
-    fn close_workspace_material(&mut self, workspace: Option<String>, item: Material, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_workspace_material(&mut self, workspace: Option<String>, owner: &str, item: Material, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(item, Material::Deck { .. }) {
+            let keys = self.workspace_materials(workspace.as_deref()).map(|(materials, threads, active)| {
+                let decks = workspace.as_deref().and_then(|id| self.workspaces.saved.get(id))
+                    .map_or(self.tabs.as_slice(), |saved| &saved.tabs);
+                materials.tabs.open.iter().filter(|tab| {
+                    Self::material_owner(tab, threads, active) == owner
+                        && (tab.item == item || document_material(&tab.item, decks).as_ref() == Some(&item))
+                }).map(|tab| tab.item.clone()).collect::<Vec<_>>()
+            }).unwrap_or_default();
+            if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get_mut(id)) {
+                for key in keys { saved.materials.close(&key); }
+                saved.materials.persist();
+                cx.notify();
+            } else {
+                self.capture_material_positions(cx);
+                let selected = self.materials.tabs.chat.as_ref().is_some_and(|item| keys.contains(item));
+                for key in keys { self.materials.close(&key); }
+                if selected { self.return_to_sidebar_conversation(cx); }
+                self.schedule_material_save(cx);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get_mut(id)) {
             if matches!(&item, Material::Tex { path } | Material::File { path } if saved.source.material_dirty(path)) {
                 self.navigate_workspace(workspace, move |this, window, cx| {
@@ -969,6 +1064,31 @@ impl Workbench {
 
     pub(super) fn document_view_selected(&self) -> bool {
         self.tex_screen() || self.document_cards_selected()
+    }
+
+    fn open_deck_material(&mut self, deck: String, cx: &mut Context<Self>) {
+        let item = Material::Deck { deck: deck.clone() };
+        let title = document_title(&self.tabs, &deck).map(plain_document_title)
+            .or_else(|| self.materials.tab(&item).map(|tab| tab.title.clone()))
+            .unwrap_or_else(|| item.name().to_owned());
+        self.open_titled_deck_material(deck, title, cx);
+    }
+
+    pub(crate) fn open_titled_deck_material(&mut self, deck: String, title: String, cx: &mut Context<Self>) {
+        self.capture_material_positions(cx);
+        self.material_navigation_changed();
+        let item = Material::Deck { deck: deck.clone() };
+        self.materials.open(item.clone(), &self.active, title);
+        self.materials.tabs.chat = Some(item);
+        self.materials.tabs.pdf = None;
+        self.materials.tabs.editing = false;
+        self.materials.narrow_chat = true;
+        self.materials.narrow_tex = false;
+        self.materials.focused_card = true;
+        self.set_paper_pdf(false, cx);
+        self.open_paper_target(deck, None, false, cx);
+        self.read_list.scroll_to(gpui_kit::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.schedule_material_save(cx);
     }
 
     pub(super) fn open_sidebar_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {

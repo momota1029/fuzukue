@@ -49,7 +49,6 @@ struct DocumentForm {
 }
 
 struct Browser {
-    as_material: bool,
     previous: RightPane,
     previous_settings: bool,
     previous_focus: Option<FocusHandle>,
@@ -275,7 +274,6 @@ impl Workbench {
             }
         }).detach();
         self.files.browser = Some(Browser {
-            as_material: false,
             previous,
             previous_settings: self.settings_open,
             previous_focus: window.focused(cx),
@@ -341,6 +339,7 @@ impl Workbench {
     }
 
     pub(super) fn on_file_list(&mut self, request: u64, result: Page) {
+        let Err(result) = self.receive_flyout_list(request, result) else { return };
         if let Some(dir) = self.files.pending.remove(&request) {
             self.files.listings.insert(dir, result);
         }
@@ -537,16 +536,19 @@ impl Workbench {
             if generation == self.material_generation() {
                 match result {
                     Ok(_) => {
+                        let session = self.materials_flyout_session().map(str::to_owned);
                         self.close_workspace_file_flyout(cx);
                         self.sidebar.mobile_open = false;
+                        if let Some(session) = &session {
+                            self.select_thread(session.clone(), cx);
+                            self.sidebar.closed_threads.remove(session);
+                        }
                         self.files.last_dir = parent(&entry.path).into();
                         self.files.recent.retain(|recent| recent != &entry.path);
                         self.files.recent.push_front(entry.path.clone());
                         self.files.recent.truncate(50);
-                        let as_material = self.right == RightPane::WorkspaceFolder
-                            && self.files.browser.as_ref().is_some_and(|browser| browser.as_material);
                         self.files.browser = None;
-                        self.open_workspace_tree_file(entry.path, window, cx, as_material);
+                        self.open_workspace_tree_file(entry.path, window, cx, session.is_some());
                     }
                     Err(error) => {
                         self.files.sidebar_error = Some(tr!("workbench-cannot-open", path = entry.path, e = error));
@@ -580,14 +582,6 @@ impl Workbench {
 
 
 impl Workbench {
-    pub(super) fn open_thread_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_thread(session, cx);
-        self.open_file_browser(window, cx);
-        if let Some(browser) = &mut self.files.browser {
-            browser.as_material = true;
-        }
-    }
-
     pub(super) fn start_new_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("thread-document-name")));
         cx.subscribe_in(&input, window, |this, input, event, window, cx| {
@@ -762,6 +756,7 @@ mod tests {
             kind,
             size: 0,
             modified_ms: None,
+            document: None,
         }
     }
 

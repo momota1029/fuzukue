@@ -105,6 +105,26 @@ impl Watches {
         }).collect()
     }
 
+    pub(crate) fn pause_thread(&self, session: &str) -> Result<()> {
+        let mut store = self.lock()?;
+        let ids: Vec<_> = store.watches().filter_map(|watch| {
+            let runtime = store.runtime(watch);
+            (runtime.thread(watch) == session && !runtime.stopped_by_thread)
+                .then(|| watch.id.clone())
+        }).collect();
+        if !ids.is_empty() {
+            store.edit(|state| {
+                for id in ids {
+                    let runtime = state.runtime.entry(id).or_default();
+                    runtime.paused = Some(true);
+                    runtime.stopped_by_thread = true;
+                }
+            })?;
+            store.queued_wakes.retain(|_, thread| thread != session);
+        }
+        Ok(())
+    }
+
     pub(crate) fn held_threads(&self, only_enabled: bool) -> Vec<String> {
         let Ok(store) = self.lock() else { return Vec::new() };
         store.watches().filter_map(|watch| {
@@ -454,6 +474,7 @@ fn deliver(app: &Arc<Workspace>, store: &mut Store, watch: &Watch) -> Result<()>
     let Some(mut runtime) = store.state.runtime.get(&watch.id).cloned() else {
         return Ok(());
     };
+    if runtime.stopped_by_thread { return Ok(()); }
     while let Some(event) = runtime.outbox.front() {
         let thread = runtime.thread(watch).to_owned();
         let item = event.item(&watch.id);
@@ -575,7 +596,7 @@ pub(crate) fn begin_wake(app: &Workspace, watch_id: &str, session: &str) -> Resu
     let Some(watch) = store.by_id(watch_id).cloned() else { return Ok(None) };
     let mut runtime = store.runtime(&watch);
     acknowledge_wake(app, &mut store, watch_id, &mut runtime)?;
-    if matches!(watch.wake, model::Wake::Silent)
+    if runtime.stopped_by_thread || matches!(watch.wake, model::Wake::Silent)
         || runtime.thread(&watch) != session
         || !app.hub.read_threads(|threads| threads.is_live(session))
     {

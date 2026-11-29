@@ -138,7 +138,7 @@ impl Workbench {
                 || self.tree_menu_open(&hover_key);
             let track_menu = self.track_tree_menu(hover_key.clone(), cx);
             rows = rows.child(v_flex().id(format!("memo-row-{index}")).relative().min_w_0().rounded_sm()
-                .when(current, |row| row.bg(cx.theme().muted))
+                .children(current.then(|| crate::sidebar::tree_selection(true, cx.theme().muted)))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if *hovering { this.sidebar.hovered_tree_row = Some(hover_key.clone()); }
                     else if this.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) { this.sidebar.hovered_tree_row = None; }
@@ -146,7 +146,7 @@ impl Workbench {
                 }))
                 .child(h_flex().relative().min_w_0().items_stretch()
                 .child(crate::sidebar::tree_branch(cx))
-                .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, cx).flex_1()
+                .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, cx).bg(gpui_kit::transparent_black()).flex_1()
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx)))))
                 .children(show_actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
                     .when(!current, |row| row.absolute().right_0().top_0().bg(cx.theme().sidebar))

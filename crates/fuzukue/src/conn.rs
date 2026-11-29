@@ -674,7 +674,7 @@ impl Sender {
         let request = match id {
             Some(id) if !matches!(request, ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. }
                 | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. }
-                | ClientMsg::BrowseWorkspace { .. } | ClientMsg::CreateWorkspace { .. }
+                | ClientMsg::BrowseWorkspace { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::ListWorkspaceFiles { .. }
                 | ClientMsg::RequestDrain { .. } | ClientMsg::CancelDrain { .. } | ClientMsg::ForceShutdown { .. }) =>
             {
                 ClientMsg::InWorkspace { id, request: Box::new(request) }

@@ -5,7 +5,6 @@ sidebar-flyout-scroll-up = 上へスクロール
 sidebar-folder-contents = フォルダーの内容
 sidebar-refresh = 更新
 sidebar-close-thread = スレッドを閉じる
-thread-materials-empty = このスレッドに資料はない
 menu-button = メニュー
 menu-file = ファイル
 menu-edit = 編集
@@ -36,6 +35,7 @@ menu-button-tooltip = メニュー（Alt / Alt+F10）
 search-button-tooltip = 検索（{ $shortcut }）
 
 menu-open-file = ファイルを開く…
+file-browser-back = 親フォルダーに戻る
 file-browser-root = ワークスペース
 file-browser-name-placeholder = ファイル名やフォルダー名
 file-browser-find-all = 全体から探す

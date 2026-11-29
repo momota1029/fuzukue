@@ -862,7 +862,7 @@ impl Workbench {
                     .pt_6()
                     .pb_2()
                     .text_xl()
-                    .child(t.clone())
+                    .child(crate::materials::plain_document_title(t))
                     .into_any_element(),
                 ReadRow::Section(t) => div()
                     .px(PANE_INSET)
@@ -1261,7 +1261,7 @@ impl Workbench {
                 h_flex().id("paper-metadata").min_w_0().gap_3().flex_wrap()
                     .px(PANE_INSET).py_2().border_b_1().border_color(theme.sidebar_border)
                     .children(show_title.then(|| div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(title.to_owned())))
+                        .child(crate::materials::plain_document_title(title))))
                     .children((!status.is_empty()).then(|| div().text_xs().text_color(theme.muted_foreground)
                         .child(tr!("paper-metadata-status", status = status))))
             })

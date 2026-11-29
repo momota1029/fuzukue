@@ -4954,7 +4954,12 @@ impl Workbench {
             self.self_update.status.as_ref().is_some_and(|status| status.wait.is_some())
         });
         let has_content = !text.trim().is_empty() || !chat.attachments.is_empty();
-        let action_state = composer_action(has_content, turn_running || stoppable_job.is_some(), ime, draining);
+        let thread_waiting = self.protocol >= fuzukue_proto::STOP_THREAD_PROTOCOL && !turn_running
+            && (self.thread_usage_paused(&self.active) || self.chat_waiting.reason(&self.active).is_some_and(|wait| {
+                matches!(wait.reason, ChatWaitReason::BackgroundTest | ChatWaitReason::BackgroundBuild
+                    | ChatWaitReason::QueuedTurn | ChatWaitReason::Watch | ChatWaitReason::Goal | ChatWaitReason::UsagePaused { .. })
+            }) || matches!(self.chat_waiting.goal_status.get(&self.active), Some(GoalTail::PendingVerification { .. })));
+        let action_state = composer_action(has_content, turn_running || thread_waiting || stoppable_job.is_some(), ime, draining);
         let blocked = chat
             .attachments
             .iter()
@@ -5069,6 +5074,10 @@ impl Workbench {
         let stop = || {
                 let interrupt = || ClientMsg::Interrupt { session: self.active.clone() };
                 let (command, label) = match stoppable_job {
+                    _ if thread_waiting => (
+                        ClientMsg::StopThread { session: self.active.clone() },
+                        tr!("chat-stop-thread").to_owned(),
+                    ),
                     Some((job, title)) if !turn_running => {
                         let command = if self.protocol >= 14 {
                             ClientMsg::StopWorker { session: self.active.clone(), job: job.to_owned() }
@@ -5122,7 +5131,7 @@ impl Workbench {
             }
         };
         let extra_stop = (matches!(action_state, ComposerAction::Send { .. })
-            && (turn_running || stoppable_job.is_some())).then(&stop);
+            && (turn_running || thread_waiting || stoppable_job.is_some())).then(&stop);
         if self.document_view_selected() {
             return h_flex().id("tex-chat-bar").w_full().px_3().py_1().gap_2()
                 .border_t_1().border_color(theme.sidebar_border)
@@ -5411,7 +5420,7 @@ impl Workbench {
         self.thread_usage_paused(session)
             || self.chats.get(session).is_some_and(|chat| chat.pending_jobs().next().is_some())
             || self.chat_waiting.threads.get(session).is_some_and(Option::is_some)
-            || self.chat_waiting.goal_status.contains_key(session)
+            || matches!(self.chat_waiting.goal_status.get(session), Some(GoalTail::PendingVerification { .. }))
                 && !self.thread_info.goal_paused_by_user(session)
     }
 

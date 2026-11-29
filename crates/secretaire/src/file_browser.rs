@@ -143,6 +143,7 @@ impl Root {
                 } else {
                     0
                 },
+                document: None,
                 modified_ms: (stat.st_mtime as i64)
                     .checked_mul(1000)
                     .and_then(|secs| secs.checked_add(stat.st_mtime_nsec as i64 / 1_000_000)),
@@ -193,6 +194,63 @@ pub(crate) fn new_document(project: &Path, mut name: String) -> Result<String> {
     openat(&root.fd, name.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
         Mode::from_bits_truncate(0o666))?;
     Ok(name)
+}
+
+#[cfg(test)]
+#[test]
+fn material_listing_uses_deck_titles_in_lab_layouts() -> Result<()> {
+    let project = crate::test_support::TestDir::new();
+    project.write("research/topic/deck.toml", "kind = 'research'\ntitle = 'Research notebook'\ndirs = ['cards']\n");
+    project.write("research/topic/cards/idea.md", "# An individual idea");
+    project.write("papers/topic/harness.toml", "structure = 'outline.yml'\n");
+    project.write("papers/topic/outline.yml", "title: 'Bounds on $\\ell^1$'\nsections: []\n");
+    project.write("papers/topic/build/cards.pdf", "synthetic file");
+    assert_eq!(list_materials(project.path(), "", false)?.entries.iter()
+        .filter_map(|entry| entry.document.as_ref()).count(), 0);
+    let research = list_materials(project.path(), "research", false)?;
+    let paper = list_materials(project.path(), "papers", false)?;
+    assert_eq!(research.entries.len(), 1);
+    assert_eq!(research.entries[0].document.as_deref(), Some("Research notebook"));
+    assert_eq!(paper.entries.len(), 1);
+    assert_eq!(paper.entries[0].document.as_deref(), Some("Bounds on $\\ell^1$"));
+    Ok(())
+}
+
+pub(crate) fn list_materials(project: &Path, dir: &str, hidden: bool) -> Result<FilePage> {
+    let root = Root::new(project)?;
+    let mut page = list(project, dir, hidden)?;
+    let config = |path: &Path| -> Option<fuzukue_cards::DeckConfig> {
+        ["deck.toml", "harness.toml", "cards.toml"].iter().any(|name| {
+            std::fs::symlink_metadata(path.join(name)).is_ok_and(|meta| meta.is_file())
+        }).then(|| fuzukue_cards::DeckConfig::read(path).ok()).flatten()
+    };
+    for entry in page.entries.iter_mut().filter(|entry| entry.kind == FileKind::Directory) {
+        let Ok(path) = root.resolve(&entry.path, hidden) else { continue };
+        let path = root.path.join(path);
+        if let Some(cfg) = config(&path) {
+            if cfg.meta.kind != crate::memos::DECK {
+                entry.document = Some(crate::workspace::deck_title(&path, Some(&cfg)));
+            }
+        } else if entry.path.starts_with("research/") && path.join("plan.md").is_file() {
+            entry.document = Some(crate::workspace::deck_title(&path, None));
+        }
+    }
+    if dir.is_empty() {
+        if let Some(cfg) = config(&root.path).filter(|cfg| cfg.meta.kind != crate::memos::DECK) {
+            let title = crate::workspace::deck_title(&root.path, Some(&cfg));
+            page.entries.retain(|entry| {
+                let path = Path::new(&entry.path);
+                !cfg.dirs.iter().any(|cards| path == cards)
+                    && !matches!(path.to_str(), Some("deck.toml" | "cards.toml" | "harness.toml" | "build" | "cards.pdf"))
+                    && path != cfg.structure
+            });
+            page.entries.insert(0, FileEntry {
+                path: String::new(), name: title.clone(), document: Some(title),
+                kind: FileKind::Directory, size: 0, modified_ms: None,
+            });
+        }
+    }
+    Ok(page)
 }
 
 pub(crate) fn list(project: &Path, dir: &str, hidden: bool) -> Result<FilePage> {

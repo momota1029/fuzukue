@@ -412,6 +412,20 @@ impl Journal {
         Ok(())
     }
 
+    pub(crate) fn stop_thread(&self, dir: &Path, session: &str) -> Result<()> {
+        self.edit(dir, session, |records| {
+            for record in records.iter_mut().filter(|record| {
+                record.session == session && record.review.is_none()
+                    && (!record.claimed || record.preparing)
+                    && matches!(record.work, Work::Desk(_) | Work::Claude(_) | Work::Prompt { .. }
+                        | Work::Compact { .. } | Work::Delegate(_) | Work::WatchWake { .. } | Work::GitHubWake { .. })
+            }) {
+                record.preparing = false;
+                record.review = Some("Stopped by the user before delivery".into());
+            }
+        })
+    }
+
     pub fn finish(&self, dir: &Path, session: &str, id: &str, review: Option<String>) {
         self.resolve(dir, session, id, Completion::Finish(review));
     }

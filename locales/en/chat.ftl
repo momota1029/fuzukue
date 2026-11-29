@@ -134,6 +134,7 @@ chat-send-cmd-enter = Send (Command+Enter)
 chat-send-to-this-worker = Send to this task
 chat-stop = Stop
 chat-stop-reply = Stop reply
+chat-stop-thread = Stop thread
 chat-stop-worker = Stop worker "{ $title }"
 chat-thinking = Thinking…
 chat-consulting = Consulting…

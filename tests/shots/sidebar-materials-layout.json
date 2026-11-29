@@ -1,0 +1,168 @@
+{
+  "steps": [
+    {
+      "action": "size",
+      "width": 1280,
+      "height": 900
+    },
+    {
+      "action": "seed_workspace_sidebar"
+    },
+    {
+      "action": "theme",
+      "theme": "light"
+    },
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "Review the manuscript and verify the card layout",
+      "width": 320
+    },
+    {
+      "action": "wait",
+      "ms": 150
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-en-shared"
+    },
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "Review the manuscript and verify all card and document links",
+      "width": 320
+    },
+    {
+      "action": "wait",
+      "ms": 150
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-en-separate"
+    },
+    {
+      "action": "locale",
+      "locale": "ja"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "第２章のカードと本文の対応を最後に確認する",
+      "width": 320
+    },
+    {
+      "action": "wait",
+      "ms": 150
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-ja-shared"
+    },
+    {
+      "action": "locale",
+      "locale": "ja"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "第２章のカードと本文の対応を確認して関連する資料の整理を終える",
+      "width": 320
+    },
+    {
+      "action": "wait",
+      "ms": 150
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-ja-separate"
+    },
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "Materials and card documents",
+      "width": 400
+    },
+    {
+      "action": "hover",
+      "id": "thread-materials-selected"
+    },
+    {
+      "action": "wait_element",
+      "id": "tooltip-popup"
+    },
+    {
+      "action": "wait",
+      "ms": 180
+    },
+    {
+      "action": "screenshot",
+      "name": "add-material-tooltip"
+    },
+    {
+      "action": "hover",
+      "id": "thread-menu-selected"
+    },
+    {
+      "action": "wait_element",
+      "id": "tooltip-popup"
+    },
+    {
+      "action": "wait",
+      "ms": 400
+    },
+    {
+      "action": "screenshot",
+      "name": "thread-actions-tooltip"
+    },
+    {
+      "action": "hover",
+      "id": "chat-input"
+    },
+    {
+      "action": "wait",
+      "ms": 350
+    },
+    {
+      "action": "screenshot",
+      "name": "contiguous-sidebar-tree"
+    },
+    {
+      "action": "seed_archive_fixture"
+    },
+    {
+      "action": "screenshot",
+      "name": "archive-collapsed"
+    },
+    {
+      "action": "click",
+      "id": "archived-threads-toggle"
+    },
+    {
+      "action": "click",
+      "id": "archived-threads-toggle-bravo"
+    },
+    {
+      "action": "screenshot",
+      "name": "archive-expanded"
+    },
+    {
+      "action": "click",
+      "id": "thread-row-title-archived-wait"
+    },
+    {
+      "action": "wait_element",
+      "id": "stop-prompt"
+    },
+    {
+      "action": "screenshot",
+      "name": "archive-waiting-stop"
+    }
+  ]
+}

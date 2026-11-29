@@ -80,7 +80,8 @@ pub const TOOL_DETAILS_PROTOCOL: u32 = 75;
 pub const PERMISSION_MODE_PROTOCOL: u32 = 77;
 pub const NEW_DOCUMENT_PROTOCOL: u32 = 78;
 pub const WORKSPACE_SIDEBAR_PROTOCOL: u32 = 79;
-pub const PROTOCOL_VERSION: u32 = WORKSPACE_SIDEBAR_PROTOCOL;
+pub const STOP_THREAD_PROTOCOL: u32 = 80;
+pub const PROTOCOL_VERSION: u32 = STOP_THREAD_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1178,6 +1179,13 @@ pub enum ClientMsg {
     CompleteWorkspacePath { prefix: String },
     BrowseWorkspace { request: u64, path: String, hidden: bool },
     ListFiles { request: u64, dir: String, hidden: bool },
+    ListWorkspaceFiles {
+        request: u64,
+        workspace: Option<String>,
+        dir: String,
+        hidden: bool,
+        documents: bool,
+    },
     FindFiles { request: u64, query: String, hidden: bool, recent: Vec<String> },
     ResolveFile { request: u64, path: String, lookup_deck: bool },
     NewDocument { request: u64, name: String },
@@ -1278,6 +1286,7 @@ pub enum ClientMsg {
     PinThread { id: String, pinned: bool },
     /// 実行中のターンを止める。
     Interrupt { session: String },
+    StopThread { session: String },
     /// Issue をローカルの作業者（Claude）に取り組ませる。スレッドができる。
     WorkIssue { number: u64 },
     IssueThreads { action: IssueThreadAction },

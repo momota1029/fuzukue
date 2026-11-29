@@ -897,15 +897,23 @@ fn verification_step(question: String) -> PlanStep {
 }
 
 pub(crate) fn pause_goal(app: &Workspace, session: &str) -> Result<()> {
+    anyhow::ensure!(pause_thread_goal(app, session)?,
+        harness_text!("There is no active goal in this thread.", "このスレッドに進行中の目標がない。"));
+    Ok(())
+}
+
+pub(crate) fn pause_thread_goal(app: &Workspace, session: &str) -> Result<bool> {
     let thread = app.plans.get(app, session)?;
     let mut state = thread.state.lock().unwrap();
-    let mut plan = state.plan.clone().filter(|plan| matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser))
-        .context(harness_text!("There is no active goal in this thread.", "このスレッドに進行中の目標がない。"))?;
+    let Some(mut plan) = state.plan.clone().filter(|plan| {
+        matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser) || plan.verification.is_some()
+    }) else { return Ok(false) };
+    if plan.paused_by_user { return Ok(true); }
     plan.paused_by_user = true;
     save_plan(app, session, &thread, &mut state, plan)?;
     state.decision = None;
     state.resume_pending = false;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) fn wake_goal(app: &Arc<Workspace>, session: &str) -> Result<bool> {

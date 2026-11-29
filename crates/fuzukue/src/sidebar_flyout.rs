@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{
+    base::Disableable as _,
     component::{h_flex, ActiveTheme as _}, point, prelude::*, px, size,
     Bounds, Context, Div, Pixels, ScrollHandle, Size, Stateful, Task, Window,
 };
@@ -62,16 +63,27 @@ pub(crate) struct FlyoutScroll {
 }
 
 impl FlyoutScroll {
+    pub(crate) fn strip(height: Pixels, content_height: Pixels) -> Pixels {
+        if content_height > height {
+            TREE_ROW_HEIGHT.min((height - px(2.)).max(px(0.)) / 3.)
+        } else {
+            px(0.)
+        }
+    }
     pub(crate) fn edges(
         &self, panel: Stateful<Div>, id: &str, height: Pixels, content_height: Pixels, cx: &Context<Workbench>,
     ) -> Stateful<Div> {
+        let strip = Self::strip(height, content_height);
         let offset = self.handle.offset().y;
-        let down = content_height > height && offset > height - content_height;
-        panel.children((offset < px(0.)).then(|| self.edge(id, Direction::Up, height, cx)))
-            .children(down.then(|| self.edge(id, Direction::Down, height, cx)))
+        let bottom = height - content_height - strip * 2.;
+        panel.h(height).overflow_hidden().pt(strip).pb(strip)
+            .children((strip > px(0.)).then(|| self.edge(id, Direction::Up, strip, height, offset < px(0.), cx)))
+            .children((strip > px(0.)).then(|| self.edge(id, Direction::Down, strip, height, offset > bottom, cx)))
     }
 
-    fn edge(&self, id: &str, direction: Direction, height: Pixels, cx: &Context<Workbench>) -> impl IntoElement {
+    fn edge(
+        &self, id: &str, direction: Direction, strip: Pixels, height: Pixels, enabled: bool, cx: &Context<Workbench>,
+    ) -> impl IntoElement {
         let (suffix, icon) = match direction {
             Direction::Up => ("up", Symbol::ChevronUp),
             Direction::Down => ("more", Symbol::ChevronDown),
@@ -79,23 +91,23 @@ impl FlyoutScroll {
         let scroll = self.handle.clone();
         let click_scroll = scroll.clone();
         let task = self.hover.clone();
-        h_flex().absolute().left_1().right_1().h(TREE_ROW_HEIGHT).justify_center()
-            .when(direction == Direction::Up, |edge| edge.top_1())
-            .when(direction == Direction::Down, |edge| edge.bottom_1())
+        h_flex().absolute().left(px(1.)).right(px(1.)).h(strip).justify_center()
+            .when(direction == Direction::Up, |edge| edge.top(px(1.)))
+            .when(direction == Direction::Down, |edge| edge.bottom(px(1.)))
             .bg(cx.theme().background).occlude()
             .child(row_button(format!("{id}-{suffix}"), icon, match direction {
                 Direction::Up => tr!("sidebar-flyout-scroll-up"),
                 Direction::Down => tr!("sidebar-more-files"),
-            }).w_full().h_full()
+            }).w_full().h_full().disabled(!enabled)
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    let y = click_scroll.offset().y + direction.sign() * (height - TREE_ROW_HEIGHT * 2.).max(TREE_ROW_HEIGHT);
+                    let y = click_scroll.offset().y + direction.sign() * (height - strip * 2. - TREE_ROW_HEIGHT).max(TREE_ROW_HEIGHT);
                     click_scroll.set_offset(point(px(0.), y.clamp(-click_scroll.max_offset().y, px(0.))));
                     cx.notify();
                 })))
             .id(format!("{id}-edge-{suffix}"))
             .on_hover(cx.listener(move |_, hovered: &bool, _, cx| {
                 let mut task = task.borrow_mut();
-                if !*hovered {
+                if !*hovered || !enabled {
                     if task.as_ref().is_some_and(|(current, _)| *current == direction) {
                         task.take();
                     }

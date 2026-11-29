@@ -512,7 +512,7 @@ fn paper_title(deck: &Path) -> Option<String> {
     is_paper(deck, &cfg).then(|| deck_title(deck, Some(&cfg)))
 }
 
-fn deck_title(deck: &Path, cfg: Option<&DeckConfig>) -> String {
+pub(crate) fn deck_title(deck: &Path, cfg: Option<&DeckConfig>) -> String {
     let document_title = cfg.filter(|cfg| is_paper(deck, cfg))
         .and_then(|cfg| structure_title(deck, cfg));
     crate::cards::deck_display_title(deck, cfg, document_title.as_deref())

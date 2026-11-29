@@ -139,7 +139,9 @@ pub(crate) async fn call(app: &Arc<Workspace>, session: &str, args: &Value) -> R
             let mut store = app.watches.lock()?;
             let watch = find(&store, &id)?.clone();
             store.edit(|state| {
-                state.runtime.entry(watch.id.clone()).or_default().paused = Some(paused)
+                let runtime = state.runtime.entry(watch.id.clone()).or_default();
+                runtime.paused = Some(paused);
+                if !paused { runtime.stopped_by_thread = false; }
             })?;
             store.next_poll.remove(&watch.id);
             Ok(status(&store, &watch, false))

@@ -368,7 +368,7 @@ fn file_resolution_preserves_focus_moved_after_the_request() {
             result: Ok(FilePage {
                 entries: vec![FileEntry {
                     path: "fixture.rs".into(), name: "fixture.rs".into(),
-                    kind: FileKind::File, size: 10, modified_ms: None,
+                    kind: FileKind::File, size: 10, modified_ms: None, document: None,
                 }],
                 truncated: false,
             }),

@@ -510,6 +510,8 @@ pub(super) struct Binding {
 pub(super) struct Runtime {
     pub binding: Option<Binding>,
     pub paused: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_by_thread: bool,
     pub last_poll: Option<i64>,
     pub last_error: Option<String>,
     pub failures: u32,

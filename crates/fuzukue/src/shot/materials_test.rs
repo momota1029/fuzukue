@@ -319,3 +319,66 @@ fn manuscript_entries_pair_sources_and_send_the_selected_build() {
     server.join().unwrap();
     completed.recv().unwrap().unwrap();
 }
+
+#[test]
+fn deck_folder_and_legacy_card_tabs_open_one_document_with_its_pdf() {
+    use fuzukue_proto::{ClientMsg, FileEntry, FileKind, FilePage, TabView};
+
+    let (address, stop, server) = serve_documents();
+    let scratch = tempfile::tempdir().unwrap();
+    let (result, completed) = mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1280., 900.).unwrap();
+        cx.spawn(async move |cx| {
+            let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome: Result<()> = async {
+                seed(&runner, address, &scratch.path().join("settings.toml"), cx)?;
+                let (out, messages) = mpsc::channel();
+                let title = r"Bounds on $\ell^1$";
+                runner.update(cx, |view, window, cx| {
+                    view.out = out.into();
+                    view.select_sidebar_thread("observations".into(), window, cx);
+                    let tab: TabView = serde_json::from_value(serde_json::json!({
+                        "id": SUPPLEMENT, "title": title, "summary": "", "status": "", "next": "",
+                        "kind": "paper", "deck": SUPPLEMENT, "notes": [], "lean": [], "related": [],
+                        "papers": [{"name": title, "refs": 0, "decks": [SUPPLEMENT], "pdfs": [OTHER_PDF]}],
+                    })).unwrap();
+                    view.tabs = vec![tab];
+                    view.open_card_link(format!("{SUPPLEMENT}#{CARD}"), cx);
+                    view.open_card_link(format!("{SUPPLEMENT}#another"), cx);
+                    view.open_material_file(OTHER_PDF.into(), None, window, cx);
+                    view.select_sidebar_thread("observations".into(), window, cx);
+                })?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("material-open-0").is_some())?);
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("material-open-1").is_none())?);
+                click(&mut runner, cx, "thread-materials-observations").await?;
+                let request = messages.try_iter().find_map(|message| match message {
+                    ClientMsg::ListWorkspaceFiles { request, documents: true, .. } => Some(request),
+                    _ => None,
+                }).context("missing documents listing")?;
+                runner.update(cx, |view, _, cx| {
+                    view.on_file_list(request, Ok(FilePage { entries: vec![FileEntry {
+                        path: SUPPLEMENT.into(), name: SUPPLEMENT.into(), kind: FileKind::Directory,
+                        size: 0, modified_ms: None, document: Some(title.into()),
+                    }], truncated: false }));
+                    cx.notify();
+                })?;
+                click(&mut runner, cx, "workspace-flyout-supplement").await?;
+                wait_pdf(&mut runner, cx, OTHER_PDF, 0).await?;
+                assert!(runner.update(cx, |view, window, _| view.right == RightPane::Read
+                    && view.document_cards_selected()
+                    && window.shot_element_bounds("tex-chat-bar").is_some())?);
+                assert_eq!(crate::materials::plain_document_title(title), "Bounds on ℓ¹");
+                Ok(())
+            }.await;
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    let _ = stop.send(());
+    server.join().unwrap();
+    completed.recv().unwrap().unwrap();
+}

@@ -139,6 +139,8 @@ enum Step {
     },
     SeedThreadSwitch,
     SeedWorkspaceSidebar,
+    SeedArchiveFixture,
+    SidebarTitleFixture { title: String, width: f32 },
     AcknowledgeFixtureWorkspace { id: String },
     SingleWorkspaceSidebar,
     SeedSidebarPlan,
@@ -546,6 +548,23 @@ fn seed_workspace_sidebar(view: &mut Workbench, window: &mut Window, cx: &mut Co
     sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
         id: "empty".into(), threads: Some(Vec::new()), activity: Default::default(),
     }, window, cx);
+}
+
+fn seed_archive_fixture(view: &mut Workbench, cx: &mut Context<Workbench>) {
+    let mut threads = view.threads.clone();
+    let mut archived = sidebar_fixture_threads(&[("archived-wait", "Archived manuscript review")]).pop().unwrap();
+    archived.archived = true;
+    threads.push(archived);
+    view.on_event(ServerEvent::Threads { threads }, cx);
+    if let Some(listing) = view.workspaces.sidebar_listings.get_mut("bravo") {
+        let mut archived = sidebar_fixture_threads(&[("archived-bravo", "Archived research notes")]).pop().unwrap();
+        archived.archived = true;
+        listing.threads.push(archived);
+    }
+    view.on_event(ServerEvent::ChatWaiting { waiting: fuzukue_proto::ChatWaiting {
+        threads: [("archived-wait".into(), Some(fuzukue_proto::ChatWaitReason::QueuedTurn))].into(),
+        ..Default::default()
+    }}, cx);
 }
 
 fn seed_sidebar_plan(view: &mut Workbench, cx: &mut Context<Workbench>) {
@@ -1082,6 +1101,17 @@ impl Runner {
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
+            Step::SeedArchiveFixture => self.update(cx, |view, _, cx| seed_archive_fixture(view, cx))?,
+            Step::SidebarTitleFixture { title, width } => {
+                self.update(cx, |view, _, cx| {
+                    if let Some(thread) = view.threads.iter_mut().find(|thread| thread.id == view.active) {
+                        thread.title = title;
+                    }
+                    view.appearance.remember_sidebar_width(width)?;
+                    cx.notify();
+                    Ok::<_, anyhow::Error>(())
+                })??;
+            }
             Step::OpenThreadMaterials => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
                 ensure!(!id.is_empty(), "no active thread");
@@ -1299,6 +1329,8 @@ impl Runner {
                             id: "new-thread".into(),
                         },
                     )?;
+                    self.frame(cx)?;
+                    self.click(cx, ClickTarget::Element { id: "workspace-create-thread".into() })?;
                 }
                 self.wait_for(cx, "new thread", TIMEOUT_MS, |view, _| {
                     view.active != active
@@ -2021,9 +2053,11 @@ impl Runner {
                 _ => bail!("capture requires the isolated X11 window"),
             };
             let size = window.viewport_size();
+            let scale = window.scale_factor();
             Ok::<_, anyhow::Error>((
                 id,
-                (f32::from(size.width) as u32, f32::from(size.height) as u32),
+                ((f32::from(size.width) * scale).round() as u32,
+                    (f32::from(size.height) * scale).round() as u32),
             ))
         })??;
         let captured = crate::screenshot::capture_x11(xid)?;
@@ -7465,6 +7499,7 @@ mod tests {
                     assert!(runner.update(cx, |view, _, _| view.settings_open)?);
                     click(cx, "close-settings")?;
                     click(cx, "workspace-settings")?;
+                    click(cx, "workspace-open-settings")?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |view, window, _| {
                         view.settings_open && view.sidebar.server_settings
@@ -7608,14 +7643,14 @@ mod tests {
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |view, _, cx| view.active == "a" && !cx.has_active_drag())?);
 
-                    use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
+                    use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_CHILD_INDENT, TREE_LEADING_WIDTH, TREE_NAME_GAP};
                     let icon = bounds(cx, "thread-row-icon-a")?;
                     let workspace = bounds(cx, "workspace-account")?;
                     let workspace_arrow = bounds(cx, "workspace-disclosure-")?;
-                    assert_eq!(icon.left(), workspace_arrow.center().x);
-                    assert!((icon.center().x - workspace.left()).abs() <= crate::sidebar::TREE_NAME_GAP);
+                    assert_eq!(icon.left(), workspace_arrow.left() + TREE_CHILD_INDENT);
+                    assert!((icon.left() + TREE_CHILD_INDENT - (workspace.left() + TREE_NAME_GAP)).abs() <= TREE_NAME_GAP);
                     assert!(bounds(cx, "new-thread")?.left() >= workspace.right());
-                    assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.right() + crate::sidebar::TREE_NAME_GAP);
+                    assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.left() + TREE_LEADING_WIDTH + TREE_NAME_GAP);
                     let a = bounds(cx, "thread-row-title-a")?.center();
                     assert!(runner.update(cx, |_, window, _| {
                         window.shot_element_bounds("archived-threads-toggle").is_none()
@@ -7742,11 +7777,12 @@ mod tests {
                         let workspace_arrow = window.shot_element_bounds("workspace-disclosure-alpha").unwrap();
                         let thread_arrow = window.shot_element_bounds("thread-documents-toggle-selected").unwrap();
                         let material = window.shot_element_bounds("material-tab-0").unwrap();
-                        assert_eq!(idle.left(), workspace_arrow.center().x);
-                        assert_eq!(material.left(), thread_arrow.center().x);
-                        assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_HEIGHT);
+                        let guide = |arrow: Bounds<Pixels>| arrow.left() + crate::sidebar::TREE_CHILD_INDENT;
+                        assert_eq!(idle.left(), guide(workspace_arrow));
+                        assert_eq!(material.left(), guide(thread_arrow));
+                        assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_PITCH);
                         assert_eq!(running.size.height, idle.size.height);
-                        assert!(selected.size.height > idle.size.height);
+                        assert!(selected.size.height >= idle.size.height);
                         assert!(idle.bottom() == running.top() || running.bottom() == idle.top());
                         assert_eq!(titled("thread-row-title-idle"), titled("thread-row-title-selected"));
                         assert!(window.shot_element_bounds("thread-menu-idle").is_none());
@@ -7757,7 +7793,7 @@ mod tests {
                         for target in [add, menu, close] {
                             assert!(target.size.width >= crate::sidebar::TREE_ROW_HEIGHT);
                             assert!(target.size.height >= crate::sidebar::TREE_ROW_HEIGHT);
-                            assert!(target.top() >= title.bottom());
+                            assert!(target.top() >= title.top());
                         }
                         assert_eq!((add.right(), menu.right(), close.right()), (menu.left(), close.left(), selected.right()));
                     })?;

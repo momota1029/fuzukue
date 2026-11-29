@@ -14,6 +14,8 @@ pub struct FileEntry {
     pub kind: FileKind,
     pub size: u64,
     pub modified_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
