@@ -50,6 +50,7 @@ pub(super) struct WorkspaceState {
     pub pending: bool,
     pending_draft_inbox: Option<String>,
     pending_navigation: Option<(String, WorkspaceNavigation)>,
+    pub(super) pending_thread: Option<(String, String)>,
     pub sidebar_listings: HashMap<String, SidebarListing>,
     pub saved: HashMap<String, SavedWorkspace>,
     last_thread: HashMap<String, String>,
@@ -126,20 +127,20 @@ impl Workbench {
             if let Some(previous) = self.workspaces.active.clone() {
                 if changed {
                     self.remember_focused_workspace_expansion(&previous);
-                    if self.protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL && self.threads_loaded {
-                        let activity = self.threads.iter().map(|thread| {
-                            let (running, waiting) = self.sidebar_thread_status(None, &thread.id, cx);
-                            (thread.id.clone(), SidebarThreadActivity {
-                                running,
-                                waiting,
-                                has_plan: self.thread_info.plans.contains_key(&thread.id),
-                                ..Default::default()
-                            })
-                        }).collect();
-                        self.workspaces.sidebar_listings.insert(previous.clone(), SidebarListing {
-                            threads: self.threads.clone(), loaded: true, activity, error: None,
-                        });
-                    }
+                }
+                if self.threads_loaded {
+                    let activity = self.threads.iter().map(|thread| {
+                        let (running, waiting) = self.sidebar_thread_status(None, &thread.id, cx);
+                        (thread.id.clone(), SidebarThreadActivity {
+                            running,
+                            waiting,
+                            needs_input: self.thread_needs_input(&thread.id, cx),
+                            has_plan: self.thread_info.plans.contains_key(&thread.id),
+                        })
+                    }).collect();
+                    self.workspaces.sidebar_listings.insert(previous.clone(), SidebarListing {
+                        threads: self.threads.clone(), loaded: true, activity, error: None,
+                    });
                 }
                 self.suspend_workspace(previous, cx);
             }
@@ -155,7 +156,10 @@ impl Workbench {
             self.clear_workspace(window, cx);
             self.connection_epoch += 1;
             self.restore_workspace(&id, window, cx);
-            if let Some(thread) = self.workspaces.last_thread.get(&id).cloned() {
+            let clicked = self.workspaces.pending_thread.as_ref()
+                .filter(|(workspace, _)| workspace == &id)
+                .map(|(_, session)| session);
+            if let Some(thread) = clicked.or_else(|| self.workspaces.last_thread.get(&id)).cloned() {
                 self.switch_session(thread, cx);
             }
         }
@@ -209,6 +213,7 @@ impl Workbench {
         if let Some(saved) = self.workspaces.saved.remove(id) {
             self.restore_workspace_items(saved.sidebar);
             self.restore_workspace_materials(saved.materials);
+            self.tabs = saved.tabs;
             self.files.restore_workspace_items(saved.files);
             self.restore_source(saved.source, window, cx);
             self.editing = saved.editing;
@@ -234,7 +239,44 @@ impl Workbench {
         }
     }
 
+    pub(super) fn select_workspace_thread(
+        &mut self, workspace: Option<String>, session: String, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = workspace.or_else(|| self.workspaces.active.clone()) else {
+            self.select_sidebar_thread(session, window, cx);
+            return;
+        };
+        self.workspaces.pending_navigation = None;
+        self.workspaces.pending_thread = Some((workspace, session));
+        self.finish_workspace_thread_selection(window, cx);
+        cx.notify();
+    }
+
+    fn finish_workspace_thread_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspaces.pending {
+            return;
+        }
+        let Some((workspace, session)) = self.workspaces.pending_thread.clone() else { return };
+        if self.workspaces.active.as_ref() != Some(&workspace) {
+            // Finish the in-flight switch before sending the latest request.
+            if self.workspaces.closed.contains(&workspace) {
+                self.workspaces.pending_thread = None;
+            } else {
+                self.switch_workspace(workspace, cx);
+                if !self.workspaces.pending {
+                    self.workspaces.pending_thread = None;
+                }
+            }
+        } else if !self.receiving_backlog && self.threads_loaded {
+            self.workspaces.pending_thread = None;
+            if self.threads.iter().any(|thread| thread.id == session) {
+                self.select_sidebar_thread(session, window, cx);
+            }
+        }
+    }
+
     pub(super) fn finish_workspace_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_workspace_thread_selection(window, cx);
         if !self.receiving_backlog && self.threads_loaded && self.workspaces.pending_navigation.as_ref()
             .is_some_and(|(id, _)| Some(id) == self.workspaces.active.as_ref())
         {
@@ -264,6 +306,11 @@ impl Workbench {
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
         self.workspaces.pending_navigation = None;
+        if self.workspaces.pending_thread.as_ref()
+            .is_some_and(|(workspace, _)| self.workspaces.active.as_ref() != Some(workspace))
+        {
+            self.workspaces.pending_thread = None;
+        }
         self.workspaces.pending = false;
         self.workspaces.error = Some(message.into());
     }
@@ -467,6 +514,7 @@ impl Workbench {
             self.workspaces.error = Some(tr!("workspace-disconnected-from-server").into());
         }
         self.workspaces.pending_navigation = None;
+        self.workspaces.pending_thread = None;
         self.workspaces.pending = false;
     }
 

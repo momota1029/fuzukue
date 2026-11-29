@@ -2,6 +2,223 @@ use super::*;
 use gpui_kit::Pixels;
 
 #[test]
+fn hovered_thread_controls_remain_clickable() {
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench(cx).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                runner.update(cx, |view, window, cx| {
+                    window.resize(size(px(1480.), px(900.)));
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    seed_workspace_sidebar(view, window, cx);
+                })?;
+                runner.frame(cx)?;
+                runner.hover_element(cx, "thread-row-title-idle")?;
+                runner.frame(cx)?;
+                let (close, menu) = runner.update(cx, |_, window, _| (
+                    window.shot_element_bounds("thread-close-button-idle").unwrap(),
+                    window.shot_element_bounds("thread-menu-idle").unwrap(),
+                ))?;
+                for position in [close.center(), point(close.left() + px(1.), close.center().y),
+                    point(close.right() - px(1.), close.center().y),
+                    point(close.center().x, close.top() + px(1.)),
+                    point(close.center().x, close.bottom() - px(1.)),
+                    point((menu.right() + close.left()) / 2., close.center().y)] {
+                    for _ in 0..4 {
+                        cx.update_window(runner.handle, |_, window, cx| {
+                            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                        })?;
+                        runner.frame(cx)?;
+                        assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-close-button-idle").is_some())?, "control disappeared at {position:?}");
+                    }
+                }
+                runner.click(cx, ClickTarget::Element { id: "thread-close-button-idle".into() })?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("idle") && view.active == "selected")?);
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-idle").is_none())?);
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn removed_row_button_hides_its_tooltip() {
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench(cx).unwrap();
+        cx.spawn(async move |cx| {
+            let mut runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome: Result<()> = async {
+                let temp = tempfile::tempdir()?;
+                runner.update(cx, |view, window, cx| {
+                    window.resize(size(px(1480.), px(900.)));
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    seed_workspace_sidebar(view, window, cx);
+                })?;
+                runner.frame(cx)?;
+                runner.hover_element(cx, "thread-row-title-idle")?;
+                runner.frame(cx)?;
+                runner.hover_element(cx, "thread-close-button-idle")?;
+                runner.step(Step::WaitElement { id: "tooltip-popup".into() }, cx).await?;
+                runner.update(cx, |view, _, cx| {
+                    view.sidebar.hidden_threads.insert("idle".into());
+                    cx.notify();
+                })?;
+                runner.frame(cx)?;
+                pause(cx, 600).await;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("tooltip-popup").is_none())?);
+                Ok(())
+            }.await;
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn workspace_switch_keeps_sidebar_thread_rows() {
+    use fuzukue_proto::{FileEntry, FileKind};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1480., 1000.).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                let (out, messages) = std::sync::mpsc::channel();
+                runner.update(cx, |view, window, cx| {
+                    view.out = out.into();
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                    view.status = crate::ConnectionStatus::Connected;
+                    view.workspaces.entries = ["alpha", "bravo"].map(|id| fuzukue_proto::WorkspaceInfo {
+                        id: id.into(), title: id.into(), path: format!("/fixture/{id}"),
+                        last_opened: Some(0), running: false,
+                    }).into();
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: false }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::Threads {
+                        threads: sidebar_fixture_threads(&[("idle", "Current thread")]),
+                    }, window, cx);
+                    view.open_workspace_git(cx);
+                    view.files.add_sidebar_folder_fixture(FileEntry {
+                        name: "Notes".into(), path: "notes".into(), kind: FileKind::Directory,
+                        size: 0, modified_ms: None, document: None,
+                    }, vec![FileEntry {
+                        name: "Draft".into(), path: "notes/draft.md".into(), kind: FileKind::File,
+                        size: 0, modified_ms: None, document: None,
+                    }]);
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    view.open_material_file("draft.md".into(), None, window, cx);
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    view.remember_workspace_expansion("bravo".into(), true);
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        id: "bravo".into(),
+                        threads: Some(sidebar_fixture_threads(&[("release", "Release"), ("compile", "Compile")])),
+                        activity: Default::default(),
+                    }, window, cx);
+                    view.transcripts.scoped = true;
+                })?;
+                let backlog = ["thread-row-all-release", "thread-row-all-compile"];
+                let stable_rows = [
+                    "workspace-git-item-row", "thread-row-all-idle", "material-tab-0",
+                    "workspace-folder-row-notes", "workspace-child-notes/draft.md",
+                ];
+                let mut frames = Vec::new();
+                let mut record = |cx: &mut AsyncApp, phase, selected, keep_bravo| -> Result<()> {
+                    runner.frame(cx)?;
+                    frames.push(runner.update(cx, |_, window, _| {
+                        let bounds = |id: &str| window.shot_element_bounds(id);
+                        let missing: Vec<_> = stable_rows.iter().copied().filter(|id| bounds(id).is_none()).collect();
+                        let bravo = backlog.map(|id| bounds(id));
+                        (
+                            phase, missing,
+                            if keep_bravo { bravo.iter().all(Option::is_some) } else { bravo.iter().all(Option::is_none) },
+                            bravo[0].zip(bravo[1]).is_none_or(|(first, second)| first.top() < second.top()),
+                            bounds(selected).is_some(),
+                        )
+                    })?);
+                    Ok(())
+                };
+                let event = |cx: &mut AsyncApp, workspace: Option<&str>, event| runner.update(cx, |view, window, cx| {
+                    view.on_conn(crate::conn::ConnEvent::Event(fuzukue_proto::Envelope {
+                        seq: 0, workspace: workspace.map(str::to_owned), event,
+                    }), window, cx);
+                });
+                let sync = || ServerEvent::ThreadSync { epoch: "sidebar-fixture".into(), through: 1, reset_sessions: vec![] };
+                let select = |cx: &mut AsyncApp, id: &str| runner.click(cx, ClickTarget::Element {
+                    id: format!("thread-row-title-{id}"),
+                });
+                let release = "thread-row-selection-release";
+                let idle = "thread-row-selection-idle";
+                record(cx, "before click", idle, true)?;
+                select(cx, "release")?;
+                assert!(messages.try_iter().any(|msg| matches!(msg, ClientMsg::SwitchWorkspace { id } if id == "bravo")));
+                record(cx, "awaiting workspace acknowledgement", release, true)?;
+                event(cx, None, ServerEvent::WorkspaceSidebar {
+                    id: "bravo".into(), threads: None, activity: Default::default(),
+                })?;
+                record(cx, "activity-only update", release, true)?;
+                event(cx, None, ServerEvent::WorkspaceSidebarError { id: "bravo".into(), message: "Temporary read error".into() })?;
+                record(cx, "sidebar error", release, true)?;
+                event(cx, None, ServerEvent::WorkspaceError { message: "Switch failed".into() })?;
+                record(cx, "failed switch", idle, true)?;
+                select(cx, "release")?;
+                record(cx, "retry requested", release, true)?;
+                event(cx, None, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false })?;
+                record(cx, "awaiting thread snapshot", release, true)?;
+                event(cx, Some("bravo"), ServerEvent::Threads {
+                    threads: sidebar_fixture_threads(&[("release", "Release"), ("compile", "Compile")]),
+                })?;
+                record(cx, "thread snapshot buffered", release, true)?;
+                event(cx, Some("bravo"), sync())?;
+                record(cx, "thread sync completed", release, true)?;
+                assert!(runner.update(cx, |view, _, _| view.active == "release")?);
+
+                select(cx, "idle")?;
+                record(cx, "return requested", idle, true)?;
+                select(cx, "compile")?;
+                record(cx, "changed selection during switch", "thread-row-selection-compile", true)?;
+                event(cx, None, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: false })?;
+                record(cx, "return acknowledged before snapshot", "thread-row-selection-compile", true)?;
+                event(cx, None, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false })?;
+                record(cx, "latest switch acknowledged", "thread-row-selection-compile", true)?;
+                event(cx, Some("alpha"), ServerEvent::Threads { threads: Vec::new() })?;
+                record(cx, "stale empty snapshot", "thread-row-selection-compile", true)?;
+                event(cx, Some("bravo"), ServerEvent::Threads { threads: Vec::new() })?;
+                record(cx, "empty snapshot buffered", "thread-row-selection-compile", true)?;
+                event(cx, Some("bravo"), sync())?;
+                record(cx, "authoritative empty snapshot", "", false)?;
+                assert!(runner.update(cx, |view, _, _| view.active.is_empty())?);
+                for (phase, missing, expected_bravo, ordered, selected) in frames {
+                    assert!(missing.is_empty() && expected_bravo && ordered && (selected || phase == "authoritative empty snapshot"),
+                        "{phase}: missing {missing:?}, expected Bravo rows {expected_bravo}, order kept {ordered}, selection shown {selected}");
+                }
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
 fn sidebar_controls_fit_and_menus_stay_open_for_mouse_and_touch() {
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {

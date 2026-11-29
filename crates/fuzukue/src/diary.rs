@@ -61,7 +61,7 @@ impl Workbench {
         let background = (!self.diary_active()).then_some(DIARY_WORKSPACE);
         let listing = self.workspaces.sidebar_listings.get(DIARY_WORKSPACE);
         let threads = if background.is_none() {
-            self.threads.as_slice()
+            self.active_sidebar_threads()
         } else {
             listing.map_or(&[][..], |listing| listing.threads.as_slice())
         };

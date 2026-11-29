@@ -99,7 +99,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::base::input::Enter;
 use gpui_kit::base::text::TextViewState;
-use gpui_kit::base::{TextSelection, TextSelectionScopeId};
+use gpui_kit::base::{ElementExt as _, TextSelection, TextSelectionScopeId};
 use gpui_kit::Focusable;
 use gpui_kit::{
     div, prelude::*, px, relative, AnyElement, App, Context, Entity, EntityInputHandler, MouseButton, Pixels, Point, SharedString, Task, Window,
@@ -2140,6 +2140,9 @@ impl Workbench {
                 }
                 self.threads_loaded = true;
                 self.threads = threads;
+                if let Some(workspace) = &self.workspaces.active {
+                    self.workspaces.sidebar_listings.remove(workspace);
+                }
                 if pick_active {
                     let next = self
                         .threads
@@ -2660,8 +2663,31 @@ impl Render for Workbench {
             && !window.has_active_dialog(cx);
         self.report_workspace_request_surface(chat_visible, uncovered);
         let root = self.render_workbench_layout(chat_col, window, cx);
+        let tooltip_owner = self.sidebar.row_tooltip_owner.clone();
+        let tooltip_seen = self.sidebar.row_tooltip_seen.clone();
+        let tooltip_view = cx.weak_entity();
         div()
             .id("workbench")
+            .on_prepaint(move |_, window, cx| {
+                let Some(owner) = tooltip_owner.clone() else { return };
+                // A removed button gets no mouse-leave event. Its prepaint
+                // callback marks the current tooltip anchor while it exists.
+                tooltip_seen.set(false);
+                let seen = tooltip_seen.clone();
+                let view = tooltip_view.clone();
+                window.defer(cx, move |_, cx| {
+                    if !seen.get() {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.sidebar.row_tooltip_owner.as_ref() == Some(&owner) {
+                                this.sidebar.row_tooltip_owner = None;
+                                if let Some(tooltip) = &this.sidebar.row_tooltip {
+                                    tooltip.update(cx, |tooltip, cx| tooltip.hide(cx));
+                                }
+                            }
+                        });
+                    }
+                });
+            })
             .track_focus(&self.view_focus)
             .relative()
             .size_full()

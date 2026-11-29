@@ -64,18 +64,30 @@ pub(super) fn tree_row_button(
     let prepaint = bounds.clone();
     let id = id.into();
     let trigger = id.clone();
+    let prepaint_trigger = trigger.clone();
+    let prepaint_view = cx.weak_entity();
     let view = cx.weak_entity();
     // Use the standard tooltip timing and positioning without the component's
     // width animation, which clips the new label on a rapid same-row switch.
     Button::new(id).ghost().xsmall().compact().icon(icon.icon())
         .size(TREE_ROW_HEIGHT).flex_none().self_center().relative().accessibility_label(label)
-        .on_prepaint(move |rect, _, _| prepaint.set(rect))
+        .on_prepaint(move |rect, _, cx| {
+            prepaint.set(rect);
+            if let Some(view) = prepaint_view.upgrade() {
+                let sidebar = &view.read(cx).sidebar;
+                if sidebar.row_tooltip_owner.as_ref().is_some_and(|(owner, anchor)| {
+                    owner == &prepaint_trigger && *anchor == rect
+                }) {
+                    sidebar.row_tooltip_seen.set(true);
+                }
+            }
+        })
         .on_hover(move |hover, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 if *hover {
                     if this.sidebar_popup_open() { return; }
-                    this.sidebar.row_tooltip_owner = Some(trigger.clone());
-                } else if this.sidebar.row_tooltip_owner.as_ref() == Some(&trigger) {
+                    this.sidebar.row_tooltip_owner = Some((trigger.clone(), bounds.get()));
+                } else if this.sidebar.row_tooltip_owner.as_ref().is_some_and(|(owner, _)| owner == &trigger) {
                     this.sidebar.row_tooltip_owner = None;
                 } else {
                     return;
@@ -166,7 +178,8 @@ pub(super) struct Sidebar {
     pub(super) thread_menu_owner: Option<ThreadRowKey>,
     pub(super) hovered_tree_row: Option<String>,
     pub(super) row_tooltip: Option<Entity<TooltipOverlay>>,
-    row_tooltip_owner: Option<ElementId>,
+    pub(super) row_tooltip_owner: Option<(ElementId, Bounds<Pixels>)>,
+    pub(super) row_tooltip_seen: Rc<Cell<bool>>,
     tree_menu_owner: Option<String>,
     pub(super) thread_focus: HashMap<ThreadRowKey, FocusHandle>,
     pub(super) thread_drag: Option<WeakEntity<ThreadDragPreview>>,
@@ -493,7 +506,11 @@ impl Workbench {
         if !self.diary_active() && self.workspace_expanded(Some(fuzukue_proto::DIARY_WORKSPACE)) {
             ids.push(fuzukue_proto::DIARY_WORKSPACE.into());
         }
-        self.workspaces.sidebar_listings.retain(|id, _| ids.contains(id));
+        self.workspaces.sidebar_listings.retain(|id, _| {
+            self.workspaces.active.as_ref() == Some(id)
+                || id == fuzukue_proto::DIARY_WORKSPACE
+                || self.workspaces.entries.iter().any(|entry| &entry.id == id)
+        });
         for id in &ids {
             if id != fuzukue_proto::DIARY_WORKSPACE && !self.workspaces.saved.contains_key(id) {
                 let materials = self.load_background_materials(id);
@@ -691,9 +708,11 @@ impl Workbench {
 
     pub(super) fn render_sidebar(&mut self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_sidebar_preferences();
-        let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();
-        self.sidebar.closed_threads.retain(|id| thread_ids.contains(id.as_str()));
-        let focus_keys: HashSet<_> = self.threads.iter().map(|thread| (None, thread.id.clone()))
+        if self.threads_loaded {
+            let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();
+            self.sidebar.closed_threads.retain(|id| thread_ids.contains(id.as_str()));
+        }
+        let focus_keys: HashSet<_> = self.active_sidebar_threads().iter().map(|thread| (None, thread.id.clone()))
             .chain(self.workspaces.sidebar_listings.iter().flat_map(|(workspace, listing)| {
                 listing.threads.iter().map(|thread| (Some(workspace.clone()), thread.id.clone()))
             })).collect();
@@ -874,7 +893,7 @@ impl Workbench {
             .children(self.sidebar.workspace_settings_open.then(||
                 self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx)));
         if self.protocol >= 4 {
-            list.child(self.render_workspace_threads(None, &self.threads, row_width, items, window, cx))
+            list.child(self.render_workspace_threads(None, self.active_sidebar_threads(), row_width, items, window, cx))
         } else {
             list.children(items)
         }

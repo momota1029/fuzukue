@@ -892,7 +892,8 @@ impl Workbench {
             let threads = self.workspaces.sidebar_listings.get(workspace).map_or(&[][..], |list| list.threads.as_slice());
             Some((&saved.materials, threads, saved.materials.tabs.active_thread.as_str()))
         } else {
-            Some((&self.materials, &self.threads, &self.active))
+            let active = if self.threads_loaded { &self.active } else { &self.materials.tabs.active_thread };
+            Some((&self.materials, self.active_sidebar_threads(), active))
         }
     }
 

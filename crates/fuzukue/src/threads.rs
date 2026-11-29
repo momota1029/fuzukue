@@ -206,7 +206,7 @@ impl Workbench {
         }
     }
 
-    fn thread_needs_input(&self, id: &str, cx: &gpui_kit::App) -> bool {
+    pub(super) fn thread_needs_input(&self, id: &str, cx: &gpui_kit::App) -> bool {
         self.thread_info.plan_needs_attention(id) || self.approval_count(id) > 0
             || self.chats.get(id).is_some_and(|chat| !chat.pending_questions(cx).is_empty())
     }
@@ -632,20 +632,33 @@ impl Workbench {
         }
     }
 
+    pub(super) fn active_sidebar_threads(&self) -> &[ThreadView] {
+        self.loading_sidebar_workspace()
+            .and_then(|id| self.workspaces.sidebar_listings.get(id))
+            .map_or(&self.threads, |cached| &cached.threads)
+    }
+
+    fn loading_sidebar_workspace(&self) -> Option<&str> {
+        self.workspaces.active.as_deref().filter(|id| {
+            !self.threads_loaded && self.workspaces.sidebar_listings.contains_key(*id)
+        })
+    }
+
     fn sidebar_thread_activity(&self, workspace: &str, id: &str) -> fuzukue_proto::SidebarThreadActivity {
         self.workspaces.sidebar_listings.get(workspace)
             .and_then(|listing| listing.activity.get(id)).copied().unwrap_or_default()
     }
 
     fn sidebar_thread_needs_input(&self, background: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
-        background.map_or_else(|| self.thread_needs_input(id, cx), |workspace| {
+        let cached = background.or_else(|| self.loading_sidebar_workspace());
+        cached.map_or_else(|| self.thread_needs_input(id, cx), |workspace| {
             self.sidebar_thread_activity(workspace, id).needs_input
         })
     }
 
     pub(super) fn sidebar_thread_status(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> (bool, bool) {
         let needs_input = self.sidebar_thread_needs_input(workspace, id, cx);
-        if let Some(workspace) = workspace {
+        if let Some(workspace) = workspace.or_else(|| self.loading_sidebar_workspace()) {
             let status = self.sidebar_thread_activity(workspace, id);
             (status.running, status.waiting || needs_input)
         } else {
@@ -687,8 +700,13 @@ impl Workbench {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let diary = background.or(self.workspaces.active.as_deref()) == Some(fuzukue_proto::DIARY_WORKSPACE);
-        let selected = background.is_none() && thread.id == self.active && !self.settings_open
-            && matches!(self.right, crate::RightPane::None | crate::RightPane::ThreadTool(_));
+        let workspace_id = background.or(self.workspaces.active.as_deref());
+        let selected = if let Some((workspace, session)) = &self.workspaces.pending_thread {
+            workspace_id == Some(workspace.as_str()) && thread.id == *session
+        } else {
+            background.is_none() && thread.id == self.active && !self.settings_open
+                && matches!(self.right, crate::RightPane::None | crate::RightPane::ThreadTool(_))
+        };
         let (running, waiting) = self.sidebar_thread_status(background, &thread.id, cx);
         let needs_input = self.sidebar_thread_needs_input(background, &thread.id, cx);
         let busy = running || waiting;
@@ -840,10 +858,7 @@ impl Workbench {
             .child(v_flex().min_w_0().flex_1().py(crate::sidebar::tree_text_padding(window))
                 .line_height(UI_LINE_HEIGHT).child(title_lines))
             .on_click(cx.listener(move |this, _, window, cx| {
-                let id = select_id.clone();
-                this.navigate_workspace(select_workspace.clone(), move |this, window, cx| {
-                    this.select_sidebar_thread(id, window, cx);
-                }, window, cx);
+                this.select_workspace_thread(select_workspace.clone(), select_id.clone(), window, cx);
             }))
             .when(background.is_none() && !diary, |content| content.on_drag(drag, move |drag, cursor_offset, window, cx| {
                 drag_focus.focus(window, cx);
@@ -868,10 +883,7 @@ impl Workbench {
                         this.move_thread_with_key(&keyboard_id, key.key == "down", cx);
                     }
                     "enter" | "space" if key.modifiers.number_of_modifiers() == 0 => {
-                        let id = keyboard_id.clone();
-                        this.navigate_workspace(keyboard_workspace.clone(), move |this, window, cx| {
-                            this.select_sidebar_thread(id, window, cx);
-                        }, window, cx);
+                        this.select_workspace_thread(keyboard_workspace.clone(), keyboard_id.clone(), window, cx);
                     }
                     "escape" if this.sidebar.thread_drag.as_ref().is_some_and(|preview| preview.upgrade().is_some())
                         && cx.stop_active_drag(window) => {}
@@ -907,7 +919,7 @@ impl Workbench {
                         .and_then(|listing| listing.threads.iter().find(|thread| thread.id == menu_id)) else { return menu };
                     return workbench.background_thread_menu(menu, workspace, thread, view.clone(), cx);
                 }
-                let Some(thread) = workbench.threads.iter().find(|thread| thread.id == menu_id) else {
+                let Some(thread) = workbench.active_sidebar_threads().iter().find(|thread| thread.id == menu_id) else {
                     return menu;
                 };
                 let build = workbench.thread_menu(menu, thread, true, view.clone(), cx);
@@ -971,8 +983,9 @@ impl Workbench {
         let (inline, below) = if stacked || overlay || trailing_controls {
             // Keep the name the same width when the hover controls cover its end.
             let spacer = overlay.then(|| div().flex_none().w(idle_status_width));
+            // The controls must leave the parent hitbox hoverable while they cover the title.
             let controls = right.when(overlay, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING)
-                .bg(theme.sidebar).occlude())
+                .bg(theme.sidebar))
                 // The row's bottom padding places the hit targets around the last line's center.
                 .when(trailing_controls, |row| row.absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING).occlude());
             (spacer.map(IntoElement::into_any_element), Some(controls))
@@ -981,7 +994,8 @@ impl Workbench {
         };
         v_flex().child(
             v_flex().id(format!("thread-row-all-{id}")).relative().min_w_0().rounded_md()
-                .children(selected.then(|| crate::sidebar::tree_selection(nested, theme.muted)))
+                .children(selected.then(|| crate::sidebar::tree_selection(nested, theme.muted)
+                    .id(format!("thread-row-selection-{id}"))))
                 .when(is_dragged, |row| row.opacity(THREAD_DRAG_SOURCE_OPACITY))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if *hovering {
