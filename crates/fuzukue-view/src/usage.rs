@@ -1,4 +1,4 @@
-use fuzukue_proto::UsageWindow;
+use fuzukue_proto::{UsagePeriod, UsageWindow};
 
 /// Runway for client forecasts, with a flag indicating an average since reset.
 pub fn display_runway(window: &UsageWindow, now: i64) -> Option<(f64, bool)> {
@@ -6,11 +6,7 @@ pub fn display_runway(window: &UsageWindow, now: i64) -> Option<(f64, bool)> {
         return Some((seconds, false));
     }
     let reset_in = window.resets_at?.checked_sub(now)?;
-    let length: i64 = match window.name.as_str() {
-        "5h" => 5 * 3600,
-        "7d" => 7 * 86400,
-        _ => return None,
-    };
+    let length = UsagePeriod::from_name(&window.name)?.seconds();
     let elapsed = length.checked_sub(reset_in)?;
     if reset_in <= 0 || elapsed < 180 || elapsed < length / 20
         || !window.used.is_finite() || window.used < 0.0

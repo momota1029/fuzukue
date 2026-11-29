@@ -1,5 +1,5 @@
 use chrono::{DateTime, Datelike as _, Local, Utc, Weekday};
-use fuzukue_proto::UsageWindow;
+use fuzukue_proto::{UsagePeriod, UsageWindow};
 use gpui_kit::{
     base::StyledExt as _, component::{h_flex, v_flex, ActiveTheme as _},
     div, prelude::*, px, relative, rgb, App, Hsla, Pixels,
@@ -88,10 +88,10 @@ impl Quota {
             "codex" => "Codex",
             name => name,
         };
-        let period = match window.name.as_str() {
-            "5h" => tr!("chat-quota-five-hours"),
-            "7d" => tr!("chat-quota-seven-days"),
-            name => name,
+        let period = match UsagePeriod::from_name(&window.name) {
+            Some(UsagePeriod::FiveHours) => tr!("chat-quota-five-hours"),
+            Some(UsagePeriod::SevenDays) => tr!("chat-quota-seven-days"),
+            None => window.name.as_str(),
         };
         let reset_clock = window.resets_at.and_then(clock_at).map(|reset| {
             let time = reset.format("%H:%M").to_string();
@@ -276,6 +276,28 @@ mod tests {
         assert_eq!(forecast(&window), Forecast::AtLimit);
         window.resets_at = Some(now + 17_999);
         assert_eq!(forecast(&window), Forecast::AtLimit);
+    }
+
+    #[test]
+    fn quota_localizes_server_period_names_and_short_aliases() {
+        let previous = crate::i18n::current();
+        crate::i18n::set_test_locale(fuzukue_i18n::Locale::supported("en").unwrap());
+        for (period, alias, label) in [
+            (UsagePeriod::FiveHours, "5h", "Claude 5 hours"),
+            (UsagePeriod::SevenDays, "7d", "Claude 7 days"),
+        ] {
+            for name in [period.wire_name(), alias] {
+                let window = UsageWindow {
+                    agent: "claude".into(), name: name.into(), used: 0.5,
+                    resets_at: Some(100_000 + period.seconds() / 2),
+                    rejected: false, recent_pace: None,
+                };
+                let quota = Quota::new(&window, 100_000, 0.95);
+                assert_eq!(quota.name, label);
+                assert!(quota.approximate);
+            }
+        }
+        crate::i18n::set_test_locale(previous);
     }
 
     #[test]

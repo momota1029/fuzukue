@@ -3249,7 +3249,12 @@ impl Workbench {
                 name => name,
             };
             let used = if window.resets_at.is_some_and(|reset| reset <= now) { 0.0 } else { window.used };
-            let mut parts = vec![format!("{agent} {} {:.0}%", window.name, used * 100.0)];
+            let period = match fuzukue_proto::UsagePeriod::from_name(&window.name) {
+                Some(fuzukue_proto::UsagePeriod::FiveHours) => tr!("chat-quota-five-hours"),
+                Some(fuzukue_proto::UsagePeriod::SevenDays) => tr!("chat-quota-seven-days"),
+                None => window.name.as_str(),
+            };
+            let mut parts = vec![format!("{agent} {period} {:.0}%", used * 100.0)];
             let mut estimate_text = None;
             if let Some(look) = fuzukue_view::usage::outlook(window, now) {
                 parts.push(match look.reset_minutes {

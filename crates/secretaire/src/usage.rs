@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fuzukue_proto::{ServerEvent, UsagePace, UsageWindow};
+use fuzukue_proto::{ServerEvent, UsagePace, UsagePeriod, UsageWindow};
 use fuzukue_view::usage::outlook;
 use serde_json::Value;
 
@@ -19,8 +19,8 @@ pub fn now() -> i64 {
 
 fn window_name(key: &str, minutes: Option<i64>) -> String {
     match (key, minutes) {
-        ("five_hour", _) | (_, Some(300)) => "5時間".into(),
-        ("seven_day", _) | (_, Some(10080)) => "7日".into(),
+        ("five_hour", _) | (_, Some(300)) => UsagePeriod::FiveHours.wire_name().into(),
+        ("seven_day", _) | (_, Some(10080)) => UsagePeriod::SevenDays.wire_name().into(),
         (_, Some(m)) if m % 1440 == 0 => format!("{}日", m / 1440),
         (_, Some(m)) if m % 60 == 0 => format!("{}時間", m / 60),
         (k, _) => k.into(),
@@ -368,6 +368,49 @@ mod tests {
         for &(at, used) in samples {
             usage.record_windows(at, [(window(name, used, Some(reset)), true)]);
         }
+    }
+
+    #[test]
+    fn provider_payloads_reach_client_approximate_forecast() {
+        let usage = usage();
+        let at = now();
+        usage.update_claude(&serde_json::json!({
+            "unifiedWindows": {
+                "five_hour": {"status": "allowed", "utilization": 0.5, "resetsAt": at + 9000},
+                "seven_day": {"status": "allowed", "utilization": 0.5, "resetsAt": at + 302400}
+            }
+        }));
+        usage.update_codex(&serde_json::json!({
+            "primary": {"usedPercent": 50, "windowDurationMins": 300, "resetsAt": at + 9000},
+            "secondary": {"usedPercent": 50, "windowDurationMins": 10080, "resetsAt": at + 302400}
+        }));
+        // Include the wire serialization between server ingestion and client forecast.
+        let wire = serde_json::to_string(&usage.snapshot()).unwrap();
+        let ServerEvent::Usage { windows, .. } = serde_json::from_str(&wire).unwrap() else {
+            panic!("expected usage event");
+        };
+        assert_eq!(windows.len(), 4);
+        for agent in ["claude", "codex"] {
+            assert!(windows.iter().any(|w| w.agent == agent && w.name == "5時間"));
+            assert!(windows.iter().any(|w| w.agent == agent && w.name == "7日"));
+        }
+        for window in &windows {
+            assert_eq!(window.recent_pace, None);
+            let (seconds, approximate) = fuzukue_view::usage::display_runway(window, at).unwrap();
+            assert!(approximate);
+            let expected = match UsagePeriod::from_name(&window.name).unwrap() {
+                UsagePeriod::FiveHours => 9000.0,
+                UsagePeriod::SevenDays => 302400.0,
+            };
+            assert_eq!(seconds, expected);
+        }
+        assert_eq!(window_name("primary", Some(1440)), "1日");
+        assert_eq!(window_name("primary", Some(120)), "2時間");
+        assert_eq!(window_name("primary", Some(45)), "primary");
+        assert_eq!(window_name("other", None), "other");
+        assert_eq!(UsagePeriod::from_name("5h"), Some(UsagePeriod::FiveHours));
+        assert_eq!(UsagePeriod::from_name("7d"), Some(UsagePeriod::SevenDays));
+        assert_eq!(UsagePeriod::from_name("1日"), None);
     }
 
     fn steady(usage: &Usage, reset: i64) {

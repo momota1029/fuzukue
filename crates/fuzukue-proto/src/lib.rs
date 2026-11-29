@@ -1878,6 +1878,39 @@ pub struct CardStyleNote {
     pub limit: Option<usize>,
 }
 
+/// Known usage periods and their existing wire names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsagePeriod {
+    FiveHours,
+    SevenDays,
+}
+
+impl UsagePeriod {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::FiveHours => "5時間",
+            Self::SevenDays => "7日",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name == Self::FiveHours.wire_name() || name == "5h" {
+            Some(Self::FiveHours)
+        } else if name == Self::SevenDays.wire_name() || name == "7d" {
+            Some(Self::SevenDays)
+        } else {
+            None
+        }
+    }
+
+    pub fn seconds(self) -> i64 {
+        match self {
+            Self::FiveHours => 5 * 3600,
+            Self::SevenDays => 7 * 86400,
+        }
+    }
+}
+
 /// 使用量の枠 1 つ。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UsageWindow {
