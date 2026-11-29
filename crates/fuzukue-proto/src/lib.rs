@@ -84,7 +84,11 @@ pub const STOP_THREAD_PROTOCOL: u32 = 80;
 pub const TEX_EDITOR_PROTOCOL: u32 = 81;
 pub const DIARY_PROTOCOL: u32 = 82;
 pub const DIARY_WORKSPACE: &str = "diary";
-pub const PROTOCOL_VERSION: u32 = DIARY_PROTOCOL;
+pub const SOURCE_CARDS_PROTOCOL: u32 = 83;
+pub const PROTOCOL_VERSION: u32 = SOURCE_CARDS_PROTOCOL;
+
+mod source_cards;
+pub use source_cards::*;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1353,6 +1357,15 @@ pub enum ClientMsg {
     SaveFile { path: String, text: String },
     SaveSource { request: u64, edit: SourceEdit },
     ResolveTex { request: u64, path: String, root: Option<String> },
+    OpenSourceCards { request: u64, path: String, root: Option<String> },
+    ReadSourceCards {
+        request: u64,
+        root: String,
+        generation: u64,
+        list: SourceCardsList,
+        offset: usize,
+        limit: usize,
+    },
     TexForwardSync { request: u64, pdf: String, path: String, line: usize },
     LspBuffer { document: u64, update: LspBuffer },
     LspRequest { request: u64, document: u64, query: LspQuery },
@@ -2802,6 +2815,15 @@ pub enum ServerEvent {
     SourceSaveResult { request: u64, outcome: SourceSaveOutcome },
     TexResolved { request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<TexCardLink> },
     TexBuild { root: String, status: TexBuildStatus },
+    SourceCards {
+        /// Present for the response to OpenSourceCards. Absent for a subsequent update.
+        request: Option<u64>,
+        root: Option<String>,
+        candidates: Vec<String>,
+        summary: Option<SourceCardsSummary>,
+        page: Option<std::sync::Arc<SourceCardsPage>>,
+        issue: Option<SourceCardsIssue>,
+    },
     TexForwardLocation { request: u64, pdf: String, location: Option<(usize, Option<f32>)> },
     LspDocument { document: u64, update: LspUpdate },
     LspResult { request: u64, outcome: LspOutcome },

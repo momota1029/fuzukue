@@ -35,6 +35,7 @@ pub struct App {
     pub(crate) github_auth: Arc<crate::github_auth::Auth>,
     pub(crate) shutdown_drain_seconds: std::sync::OnceLock<u64>,
     pub(crate) mutations: crate::mutations::Mutations,
+    source_cards: Arc<crate::source_cards::Jobs>,
     pub(crate) delegate_admission: Arc<crate::delegate::admission::Scheduler>,
     hold_planner_during_update: bool,
     #[cfg(test)]
@@ -148,6 +149,7 @@ impl App {
             self_update: Default::default(),
             shutdown_drain_seconds: Default::default(),
             mutations: Default::default(),
+            source_cards: Default::default(),
             delegate_admission: Arc::new(crate::delegate::admission::Scheduler::new(delegate)),
             hold_planner_during_update,
             #[cfg(test)]
@@ -183,6 +185,7 @@ impl App {
             self_update: Default::default(),
             shutdown_drain_seconds: Default::default(),
             mutations: Default::default(),
+            source_cards: workspace.source_cards.clone(),
             delegate_admission: workspace.worker_admission(),
             hold_planner_during_update: workspace.hold_planner_during_update,
             #[cfg(test)]
@@ -943,6 +946,7 @@ impl App {
         workspace.memo_home = self.home.clone();
         workspace.hold_planner_during_update = hold_planner_during_update;
         workspace.registry = Arc::downgrade(self);
+        workspace.source_cards = self.source_cards.clone();
         #[cfg(test)]
         { workspace.claude_program = self.test_claude_program.get().cloned(); }
         workspace.mail = self.mail.clone();

@@ -275,6 +275,9 @@ fn write_revision(
         baseline.record();
     }
     drop(_write);
+    if let Some(app) = human_history {
+        app.source_cards.saved(path);
+    }
     if let Some(app) = human_history.filter(|_| changed) {
         if cards::is_card_source(project, path) || cards::is_harness_card(project, path).unwrap_or(false) {
             crate::extensions::card_saved(app, path);

@@ -80,6 +80,10 @@ Build from the fixture directory with LuaHBTeX (TeX Live 2023).
 
 Cargo dependencies
 
+* Tojihimo 0.1.0, MIT OR Apache-2.0.
+  Upstream: https://github.com/momota1029/tojihimo/tree/041e24dbffaeac0cca098cd541d023f2c3c77574
+  License texts: LICENSE-MIT and LICENSE-APACHE in that upstream revision.
+
 option-ext 0.2.0 is MPL-2.0. The covered dependency source and its LICENSE.txt
 are available in the published source package:
 https://crates.io/crates/option-ext/0.2.0

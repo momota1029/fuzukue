@@ -2615,6 +2615,7 @@ dependencies = [
  "signal-hook-registry",
  "subtle",
  "tempfile",
+ "tojihimo",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -3006,6 +3007,17 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tojihimo"
+version = "0.1.0"
+source = "git+https://github.com/momota1029/tojihimo?rev=041e24dbffaeac0cca098cd541d023f2c3c77574#041e24dbffaeac0cca098cd541d023f2c3c77574"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "tokio"

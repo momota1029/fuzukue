@@ -1,0 +1,224 @@
+use serde::{Deserialize, Serialize};
+
+use crate::SourceRange;
+
+use std::sync::Arc;
+
+/// A versioned, byte- and count-bounded page of a manuscript's source cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsPage {
+    pub offset: usize,
+    pub next: Option<usize>,
+    pub rows: SourceCardsRows,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "list", content = "items", rename_all = "snake_case")]
+pub enum SourceCardsRows {
+    Index(Vec<Arc<SourceCardIndex>>),
+    Bodies(Vec<Arc<SourceCardBody>>),
+    Missing(Vec<SourceCardMissing>),
+    Blocked(Vec<SourceCardBlock>),
+    Diagnostics(Vec<SourceCardDiagnostic>),
+    Changes(Vec<SourceCardsChange>),
+    BodyChunk(SourceCardBodyChunk),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardsList {
+    Index,
+    Bodies,
+    Missing,
+    Blocked,
+    Diagnostics,
+    Changes,
+    BodyChunk { unit: usize, text_offset: usize, span_offset: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsSummary {
+    pub generation: u64,
+    pub units: usize,
+    pub pending_count: usize,
+    pub missing: usize,
+    pub blocked: usize,
+    pub diagnostics: usize,
+    pub delta_from: Option<u64>,
+    pub delta_count: usize,
+    pub details_changed: SourceCardsDetailsChanged,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsDetailsChanged {
+    pub missing: bool,
+    pub blocked: bool,
+    pub diagnostics: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SourceCardsChange {
+    Remove { key: String },
+    Put { unit: Arc<SourceCardIndex> },
+    /// Insert or move a key after an existing key, or to the beginning.
+    Place { key: String, after: Option<String> },
+    Body { body: Arc<SourceCardBody> },
+    /// The body changed. Obtain it separately if needed.
+    BodyChanged { key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardIndex {
+    pub key: String,
+    pub id: Option<String>,
+    pub kind: SourceCardKind,
+    pub section_path: Vec<SourceCardSection>,
+    pub statuses: Vec<SourceCardStatus>,
+    pub entry_key: Option<String>,
+    pub content_hash: String,
+    pub bytes: usize,
+}
+
+/// A slice of a single oversized body with independent text and span cursors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardBodyChunk {
+    pub key: String,
+    pub text_offset: usize,
+    pub text: String,
+    pub next_text: Option<usize>,
+    pub span_offset: usize,
+    pub spans: Vec<SourceCardSpan>,
+    pub next_span: Option<usize>,
+}
+
+/// Exact TeX and UTF-8 spans for a unit at the response generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardBody {
+    pub key: String,
+    pub text: String,
+    pub spans: Vec<SourceCardSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardSection {
+    pub id: Option<String>,
+    pub command: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardSpan {
+    pub path: String,
+    pub range: SourceRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardKind {
+    Paragraph,
+    Theorem,
+    Proof,
+    Figure,
+    Heading,
+    Frame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardStatus {
+    Confirmed,
+    Added,
+    Changed,
+    Moved,
+    SplitChild,
+    SplitParent,
+    MergeSurvivor,
+    MergeRetired,
+    Deleted,
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardMissing {
+    pub id: String,
+    pub kind: SourceCardKind,
+    pub text: String,
+    pub status: SourceCardStatus,
+    pub entry_key: String,
+    pub successor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardBlock {
+    pub entry_key: Option<String>,
+    pub reason: SourceCardBlockReason,
+    pub retained: Vec<String>,
+    pub observed: Vec<SourceCardObservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardBlockReason {
+    Unresolved,
+    PendingDamage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardObservation {
+    pub kind: SourceCardKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardDiagnostic {
+    pub span: SourceCardSpan,
+    pub kind: SourceCardDiagnosticKind,
+    pub severity: SourceCardSeverity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardDiagnosticKind {
+    Io,
+    InvalidUtf8,
+    InvalidInput,
+    InputCycle,
+    Incomplete,
+    Unsupported,
+    SkippedLatexdiff,
+    Limit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsIssue {
+    pub kind: SourceCardsIssueKind,
+    pub message: String,
+    pub diagnostics: Vec<SourceCardDiagnostic>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardsIssueKind {
+    Resolve,
+    NoRoot,
+    SelectRoot,
+    Repository,
+    Locked,
+    InvalidState,
+    BaseMismatch,
+    Scan,
+    Storage,
+    NotOpen,
+    Stale,
+    TooLarge,
+    InvalidRange,
+}

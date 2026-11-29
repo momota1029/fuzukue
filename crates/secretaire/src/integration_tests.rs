@@ -51,6 +51,9 @@ mod large_deck;
 #[path = "integration_tests/source_preview.rs"]
 mod source_preview;
 
+#[path = "integration_tests/source_cards.rs"]
+mod source_cards;
+
 #[cfg(unix)]
 #[path = "integration_tests/thread_todo.rs"]
 mod thread_todo;

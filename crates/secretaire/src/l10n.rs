@@ -93,6 +93,29 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
         return None;
     }
     Some(match event {
+        ServerEvent::SourceCards { request, root, candidates, summary, page, issue: Some(issue) } => {
+            use fuzukue_proto::SourceCardsIssueKind::*;
+            let mut issue = issue.clone();
+            issue.message = match issue.kind {
+                Resolve => locale.text("source-cards-resolve"),
+                NoRoot => locale.text("source-cards-no-root"),
+                SelectRoot => locale.text("source-cards-select-root"),
+                Repository => locale.text("source-cards-repository"),
+                Locked => locale.text("source-cards-locked"),
+                InvalidState => locale.text("source-cards-invalid-state"),
+                BaseMismatch => locale.text("source-cards-base-mismatch"),
+                Scan => locale.text("source-cards-scan"),
+                Storage => locale.text("source-cards-storage"),
+                NotOpen => locale.text("source-cards-not-open"),
+                Stale => locale.text("source-cards-stale"),
+                TooLarge => locale.text("source-cards-too-large"),
+                InvalidRange => locale.text("source-cards-invalid-range"),
+            }.into();
+            ServerEvent::SourceCards {
+                request: *request, root: root.clone(), candidates: candidates.clone(),
+                summary: summary.clone(), page: page.clone(), issue: Some(issue),
+            }
+        }
         ServerEvent::Error { message } => ServerEvent::Error {
             message: match message.as_str() {
                 "スレッドが見つからない" => {
