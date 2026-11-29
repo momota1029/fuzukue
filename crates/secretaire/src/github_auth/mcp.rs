@@ -69,15 +69,15 @@ impl Tool {
         match self {
             Self::Start => match Auth::start(app, &config, Some(session)).await {
                 Ok(updates) => Ok(serde_json::to_value(&*updates.borrow())?),
-                Err(Error::AlreadyConnected) => self.connection_status(app, &config).await,
+                Err(Error::AlreadyConnected) => self.connection_status(app).await,
                 Err(error) => Err(tool_error(error)),
             },
-            Self::Status => self.connection_status(app, &config).await,
+            Self::Status => self.connection_status(app).await,
             Self::Disconnect => {
                 let auth = &app.github_auth;
                 let expected = {
                     let operation = auth.operation.lock().await;
-                    auth.account_state(&config, &operation)
+                    auth.account_state(app, &operation)
                         .map_err(tool_error)?
                 };
                 let summary = LocalizedMessage::new("github-auth-confirm-disconnect", []);
@@ -97,15 +97,15 @@ impl Tool {
                 auth.disconnect(app, Some(&expected))
                     .await
                     .map_err(tool_error)?;
-                self.connection_status(app, &config).await
+                self.connection_status(app).await
             }
         }
     }
 
-    async fn connection_status(self, app: &Workspace, config: &GitHubConfig) -> Result<Value> {
+    async fn connection_status(self, app: &Workspace) -> Result<Value> {
         let auth = &app.github_auth;
         let operation = auth.operation.lock().await;
-        let state = auth.account_state(config, &operation).map_err(tool_error)?;
+        let state = auth.account_state(app, &operation).map_err(tool_error)?;
         if matches!(state, State::Pending { .. }) {
             return Ok(json!({"state": "pending"}));
         }
@@ -117,9 +117,9 @@ pub(crate) fn tool_error(error: Error) -> anyhow::Error {
     if error == RECONNECT {
         anyhow::anyhow!(reconnect_message())
     } else if error == Error::Disabled {
-        anyhow::anyhow!("{}", harness_text!(
-            "GitHub OAuth is not configured. Set github.oauth_client_id in fuzukue.toml. See docs/github-auth.md.",
-            "GitHub OAuth が未設定。fuzukue.toml の github.oauth_client_id を設定して。手順は docs/github-auth.md。"))
+        anyhow::anyhow!("GitHub OAuth is disabled. See docs/github-auth.md.")
+    } else if error == Error::Config {
+        anyhow::anyhow!("Check the GitHub OAuth client ID and scope in the server and workspace settings. See docs/github-auth.md.")
     } else {
         anyhow::anyhow!("GitHub authorization: {error:?}")
     }

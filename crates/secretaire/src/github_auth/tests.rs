@@ -34,6 +34,10 @@ impl Http for Fake {
                 .expect("unexpected HTTP request")
         })
     }
+
+    fn avatar(&self, _url: String) -> BoxFuture<'_, Option<(String, String)>> {
+        Box::pin(async { Some(("fake-etag".into(), "fake-png".into())) })
+    }
 }
 
 const TEST_DEVICE: &str = "fake-device-secret";
@@ -176,7 +180,8 @@ fn stores_credentials_outside_the_workspace_and_removes_them_on_disconnect() {
     let file = TokenFile(tmp.path().join("state").join("github-oauth.json"));
     let path = fuzukue_proto::compat::workspace_config(&project);
     fs::write(path, "[github]\noauth_client_id = \"example\"\n").unwrap();
-    let mut config = GitHubConfig::from_workspace(&project).unwrap();
+    let config = GitHubConfig::from_workspace(&project).unwrap();
+    let mut oauth = OAuth::resolve(config.oauth, Settings::default());
     file.save(&fake_credential(), &project).unwrap();
     #[cfg(unix)]
     {
@@ -186,9 +191,11 @@ fn stores_credentials_outside_the_workspace_and_removes_them_on_disconnect() {
             0o600
         );
     }
-    assert_eq!(file.load(&config).unwrap().unwrap().token, TEST_TOKEN);
-    config.oauth_scope = Scope::Repo;
-    assert!(file.load(&config).unwrap().is_none());
+    let credential = file.read().unwrap().flatten().unwrap();
+    assert_eq!(credential.token, TEST_TOKEN);
+    assert!(oauth.accepts(&credential));
+    oauth.scope = Scope::Repo;
+    assert!(!oauth.accepts(&credential));
     assert_eq!(
         TokenFile(project.join("token")).save(&fake_credential(), &project),
         Err(Error::Storage)
@@ -315,7 +322,7 @@ fn report_workspace(tmp: &tempfile::TempDir, fake: Fake) -> Arc<Workspace> {
         state.clone(),
         Arc::new(crate::Hub::with_timeline(&state)),
     );
-    app.github_auth.http = Box::new(fake);
+    Arc::get_mut(&mut app.github_auth).unwrap().http = Box::new(fake);
     Arc::new(app)
 }
 
@@ -600,7 +607,7 @@ async fn mcp_refuses_automatic_turns_and_explains_missing_configuration() {
         }
         app.issue_threads.finish("chat");
     }
-    fs::write(app.project_dir.join("fuzukue.toml"), "[github]\n").unwrap();
+    fs::write(app.project_dir.join("fuzukue.toml"), "[github]\noauth_client_id = ''\n").unwrap();
     app.hub
         .set_github_auth_request("chat", mcp::request("GitHub につないで"));
     assert!(Tool::Start
@@ -708,4 +715,192 @@ fn avatar_source_and_image_are_bounded() {
         assert!(avatar::normalize(mime, bytes.get_ref()).is_none());
     }
     assert!(avatar::normalize("image/png", b"GIF87a").is_none());
+}
+
+fn server_project(home: &Path, name: &str, settings: &str) -> PathBuf {
+    let project = home.join(name);
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("fuzukue.toml"), settings).unwrap();
+    project
+}
+
+fn registered(app: &Arc<crate::App>, path: &Path) -> String {
+    app.register(path.to_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn server_migrates_a_broader_credential_once_and_keeps_it_shared() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let default = server_project(&home, "default", "[github]\nreport_repo = 'owner/default'\n");
+    let other = server_project(&home, "other", "[github]\nreport_repo = 'owner/other'\n");
+    let state = root.path().join("state");
+    let app = crate::App::new(home.clone(), default.clone(), state.clone(), String::new(), None).unwrap();
+    let other_id = registered(&app, &other);
+    let legacy = TokenFile(state.join(LEGACY_TOKEN));
+    let secondary = TokenFile(state.join("workspaces").join(&other_id).join(LEGACY_TOKEN));
+    let mut stored = fake_credential();
+    stored.client_id = DEFAULT_CLIENT_ID.into();
+    stored.scope = Scope::Repo;
+    legacy.save(&stored, &default).unwrap();
+    stored.login = "secondary".into();
+    secondary.save(&stored, &other).unwrap();
+
+    let first = app.load(&crate::workspaces::id_for(&default)).unwrap();
+    let second = app.load(&other_id).unwrap();
+    let (reply, _) = mpsc::unbounded_channel();
+    for (workspace, repo) in [(&first, "owner/default"), (&second, "owner/other")] {
+        let Ok(Update::Status { status }) = handle(workspace, 0, Action::Status, &reply).await else {
+            panic!("expected GitHub report status");
+        };
+        assert_eq!(status.login.as_deref(), Some("reporter"));
+        assert_eq!(status.report_repo.as_deref(), Some(repo));
+    }
+    assert!(!legacy.0.exists());
+    assert!(secondary.0.exists());
+    let record = first.github_auth.token.read().unwrap().flatten().unwrap();
+    assert!(record.scope == Scope::Repo);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&first.github_auth.token.0).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    handle(&second, 0, Action::Disconnect, &reply).await.unwrap();
+    assert!(matches!(Auth::snapshots(&first).await.as_slice(),
+        [ServerEvent::GitHubAccountChanged { state: State::Disconnected }]));
+    drop(first);
+    drop(second);
+    drop(app);
+    let app = crate::App::new(home, default, state, String::new(), None).unwrap();
+    let second = app.load(&other_id).unwrap();
+    assert!(matches!(Auth::snapshots(&second).await.as_slice(),
+        [ServerEvent::GitHubAccountChanged { state: State::Disconnected }]));
+}
+
+#[tokio::test]
+async fn failed_migration_leaves_the_legacy_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let default = server_project(&home, "default", "[github]\noauth_client_id = 'example'\n");
+    let other = server_project(&home, "other", "");
+    let state = other.join("state");
+    let app = crate::App::new(home, default.clone(), state.clone(), String::new(), None).unwrap();
+    registered(&app, &other);
+    let legacy = TokenFile(state.join(LEGACY_TOKEN));
+    legacy.save(&fake_credential(), &default).unwrap();
+    let workspace = app.load(&crate::workspaces::id_for(&default)).unwrap();
+    let (reply, _) = mpsc::unbounded_channel();
+    assert_eq!(handle(&workspace, 0, Action::Status, &reply).await, Err(Error::Storage));
+    assert!(legacy.read().unwrap().flatten().is_some());
+    assert!(!workspace.github_auth.token.0.exists());
+}
+
+#[tokio::test]
+async fn server_adopts_registered_settings_and_rejects_workspace_mismatches() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let default = server_project(&home, "default", "");
+    let configured = server_project(&home, "configured", "[github]\noauth_client_id = 'example'\n");
+    let state = root.path().join("state");
+    let app = crate::App::new(home.clone(), default.clone(), state.clone(), String::new(), None).unwrap();
+    let configured_id = registered(&app, &configured);
+    drop(app);
+    let app = crate::App::new(home.clone(), default.clone(), state.clone(), String::new(), None).unwrap();
+    let legacy = TokenFile(state.join("workspaces").join(configured_id).join(LEGACY_TOKEN));
+    legacy.save(&fake_credential(), &configured).unwrap();
+    let workspace = app.load(&crate::workspaces::id_for(&default)).unwrap();
+    assert!(matches!(Auth::snapshots(&workspace).await.as_slice(),
+        [ServerEvent::GitHubAccountChanged { state: State::Connected { login } }] if login == "reporter"));
+    assert!(!legacy.0.exists());
+
+    for (settings, disabled) in [
+        ("oauth_client_id = 'different'", false),
+        ("oauth_scope = 'repo'", false),
+        ("oauth_client_id = ''", true),
+    ] {
+        let path = server_project(&home, if disabled { "disabled" } else { "conflict" }, &format!("[github]\n{settings}\n"));
+        let workspace = app.load(&registered(&app, &path)).unwrap();
+        let auth = &workspace.github_auth;
+        let _operation = auth.operation.lock().await;
+        let result = auth.credential_for(&workspace, &config(&workspace).unwrap());
+        if disabled {
+            assert!(matches!(result, Ok(None)));
+            assert_eq!(auth.account_state(&workspace, &_operation).unwrap(), State::NotConfigured);
+        } else {
+            assert!(matches!(result, Err(Error::Config)));
+            assert_eq!(auth.account_state(&workspace, &_operation).unwrap(), State::Connected { login: "reporter".into() });
+        }
+    }
+}
+
+#[test]
+fn oauth_settings_resolve_each_field_and_preserve_empty_values() {
+    let server = Settings { client_id: Some("server".into()), scope: Some(Scope::Repo) };
+    let defaults = OAuth::resolve(Settings::default(), Settings::default());
+    assert_eq!(defaults.client_id, DEFAULT_CLIENT_ID);
+    assert!(defaults.scope == Scope::PublicRepo);
+    let inherited = OAuth::resolve(Settings::default(), server.clone());
+    assert_eq!(inherited.client_id, "server");
+    assert!(inherited.scope == Scope::Repo);
+    let disabled = OAuth::resolve(Settings { client_id: Some(" ".into()), scope: Some(Scope::PublicRepo) }, server);
+    assert!(!disabled.enabled());
+    assert!(disabled.scope == Scope::PublicRepo);
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_shares_one_device_code_and_publishes_the_account_and_avatar() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let default = server_project(&home, "default", "");
+    let other = server_project(&home, "other", "");
+    let state = root.path().join("state");
+    let mut app = crate::App::new(home.clone(), default.clone(), state, String::new(), None).unwrap();
+    let auth = Arc::get_mut(&mut Arc::get_mut(&mut app).unwrap().github_auth).unwrap();
+    auth.http = Box::new(Fake::new([
+        device(120),
+        json!({"access_token":TEST_TOKEN}),
+        json!({"login":"reporter","avatar_url":"https://avatars.githubusercontent.com/u/123"}),
+    ]));
+    let first = app.load(&crate::workspaces::id_for(&default)).unwrap();
+    let second = app.load(&registered(&app, &other)).unwrap();
+    let (_, mut first_live) = first.hub.subscribe(0);
+    let (_, mut second_live) = second.hub.subscribe(0);
+    let first_config = config(&first).unwrap();
+    let second_config = config(&second).unwrap();
+    let (first_flow, second_flow) = tokio::join!(
+        Auth::start(&first, &first_config, Some("chat")),
+        Auth::start(&second, &second_config, Some("chat")),
+    );
+    let first_flow = first_flow.unwrap();
+    let second_flow = second_flow.unwrap();
+    let pending = first_flow.borrow().clone();
+    assert!(matches!(&pending, State::Pending { code, .. } if code == "ABCD-EFGH"));
+    assert_eq!(*second_flow.borrow(), pending);
+
+    async fn account_and_avatar(live: &mut tokio::sync::broadcast::Receiver<fuzukue_proto::Envelope>) {
+        loop {
+            if let ServerEvent::GitHubAccountChanged { state: State::Connected { login } } = live.recv().await.unwrap().event {
+                assert_eq!(login, "reporter");
+                break;
+            }
+        }
+        loop {
+            if let ServerEvent::GitHubAvatar { avatar } = live.recv().await.unwrap().event {
+                assert_eq!(avatar.login, "reporter");
+                break;
+            }
+        }
+    }
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        async { tokio::join!(account_and_avatar(&mut first_live), account_and_avatar(&mut second_live)); },
+    ).await.unwrap();
+
+    let late = server_project(&home, "late", "");
+    let late = app.load(&registered(&app, &late)).unwrap();
+    assert!(matches!(Auth::snapshots(&late).await.as_slice(), [
+        ServerEvent::GitHubAccountChanged { state: State::Connected { login } },
+        ServerEvent::GitHubAvatar { avatar },
+    ] if login == "reporter" && avatar.login == "reporter"));
 }

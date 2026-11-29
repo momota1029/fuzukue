@@ -1,7 +1,7 @@
 //! GitHub device authorization and the authenticated issue-write path.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -23,13 +23,15 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{issue_threads::GitHubConfig, Workspace};
+use crate::{issue_threads::GitHubConfig, Hub, Workspace};
 
 const DEVICE_CODE: &str = "https://github.com/login/device/code";
 const ACCESS_TOKEN: &str = "https://github.com/login/oauth/access_token";
 const VERIFY: &str = "https://github.com/login/device";
 const API: &str = "https://api.github.com";
 const MAX_RESPONSE: u64 = 1024 * 1024;
+const DEFAULT_CLIENT_ID: &str = "Ov23lipzGMSIKniiZHYr";
+const LEGACY_TOKEN: &str = "github-oauth.json";
 
 type Result<T> = std::result::Result<T, Error>;
 const RECONNECT: Error = Error::Rejected(401);
@@ -54,12 +56,71 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
+    fn covers(self, required: Self) -> bool {
+        self == required || self == Self::Repo
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::PublicRepo => "public_repo",
             Self::Repo => "repo",
         }
     }
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub(crate) struct Settings {
+    #[serde(rename = "oauth_client_id")]
+    client_id: Option<String>,
+    #[serde(rename = "oauth_scope")]
+    scope: Option<Scope>,
+}
+
+impl Settings {
+    fn disabled(&self) -> bool {
+        self.client_id.as_ref().is_some_and(|id| id.trim().is_empty())
+    }
+
+    fn check(&self, oauth: &OAuth, scope: Scope) -> Result<()> {
+        if self.client_id.as_ref().is_some_and(|id| id.trim() != oauth.client_id)
+            || self.scope.is_some_and(|required| !scope.covers(required))
+        {
+            return Err(Error::Config);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct OAuth {
+    client_id: String,
+    scope: Scope,
+}
+
+impl OAuth {
+    fn resolve(workspace: Settings, server: Settings) -> Self {
+        Self {
+            client_id: workspace.client_id.or(server.client_id)
+                .unwrap_or_else(|| DEFAULT_CLIENT_ID.into()).trim().into(),
+            scope: workspace.scope.or(server.scope).unwrap_or_default(),
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        !isolated() && !self.client_id.is_empty()
+    }
+
+    fn accepts(&self, stored: &Credential) -> bool {
+        stored.client_id == self.client_id && stored.scope.covers(self.scope)
+    }
+}
+
+fn isolated() -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::self_update::wait_route::package_marker().is_some_and(|marker| marker.exists()) {
+        return true;
+    }
+    crate::canary()
 }
 
 // Requests and credentials deliberately have no Debug implementation.
@@ -357,8 +418,8 @@ struct Credential {
 struct TokenFile(PathBuf);
 
 impl TokenFile {
-    fn load(&self, config: &GitHubConfig) -> Result<Option<Credential>> {
-        if config.oauth_client_id.trim().is_empty() || crate::canary() {
+    fn read(&self) -> Result<Option<Option<Credential>>> {
+        if isolated() {
             return Ok(None);
         }
         let mut options = OpenOptions::new();
@@ -382,26 +443,36 @@ impl TokenFile {
                 return Err(Error::Storage);
             }
         }
-        let stored: Credential =
-            serde_json::from_reader(file.take(8192)).map_err(|_| Error::Storage)?;
-        Ok((stored.client_id == config.oauth_client_id.trim()
-            && stored.scope == config.oauth_scope)
-            .then_some(stored))
+        serde_json::from_reader(file.take(8192)).map(Some).map_err(|_| Error::Storage)
     }
 
+    #[cfg(test)]
     fn save(&self, credential: &Credential, project: &Path) -> Result<()> {
+        self.write(Some(credential), [project])
+    }
+
+    fn write<'a>(
+        &self,
+        credential: Option<&Credential>,
+        projects: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<()> {
+        if isolated() {
+            return Err(Error::Disabled);
+        }
         let store = || -> anyhow::Result<()> {
             let dir = self
                 .0
                 .parent()
                 .ok_or_else(|| anyhow::anyhow!("Missing state directory"))?;
             // Prevent accidentally placing a credential in the checkout with a custom state root.
-            let project = project.canonicalize()?;
             fs::create_dir_all(dir)?;
-            anyhow::ensure!(
-                !dir.canonicalize()?.starts_with(project),
-                "State directory is inside the workspace"
-            );
+            let resolved = dir.canonicalize()?;
+            for project in projects {
+                anyhow::ensure!(
+                    !resolved.starts_with(project.canonicalize()?),
+                    "State directory is inside the workspace"
+                );
+            }
             // NamedTempFile opens with 0600 on Unix before any content is written.
             let mut file = tempfile::NamedTempFile::new_in(dir)?;
             #[cfg(unix)]
@@ -410,7 +481,7 @@ impl TokenFile {
                 file.as_file()
                     .set_permissions(fs::Permissions::from_mode(0o600))?;
             }
-            serde_json::to_writer(&mut file, credential)?;
+            serde_json::to_writer(&mut file, &credential)?;
             file.flush()?;
             crate::durable::persist(file, &self.0)?;
             Ok(())
@@ -445,25 +516,19 @@ fn device_update(state: &State) -> Option<Update> {
 #[derive(Default)]
 struct Operation {
     attempt: Option<Attempt>,
-    cards: BTreeMap<String, ServerEvent>,
+    cards: BTreeMap<String, BTreeMap<String, ServerEvent>>,
     avatar_request: Option<String>,
     avatar: Option<GitHubAvatar>,
 }
 
 struct Attempt {
     id: String,
-    client_id: String,
-    scope: Scope,
     state: watch::Sender<State>,
     cancel: Option<oneshot::Sender<()>>,
-    sessions: BTreeSet<String>,
+    sessions: BTreeMap<(String, String), Arc<Hub>>,
 }
 
 impl Attempt {
-    fn matches(&self, config: &GitHubConfig) -> bool {
-        self.client_id == config.oauth_client_id.trim() && self.scope == config.oauth_scope
-    }
-
     fn card(&self, session: &str) -> ServerEvent {
         ServerEvent::GitHubConnectCard {
             session: session.into(),
@@ -476,22 +541,24 @@ impl Attempt {
 impl Operation {
     fn watch_in_chat(&mut self, app: &Workspace, session: &str) {
         let attempt = self.attempt.as_mut().expect("attempt is open");
-        if attempt.sessions.insert(session.into()) {
-            self.cards.insert(session.into(), attempt.card(session));
-            app.hub.publish_snapshot(attempt.card(session));
+        let key = (app.id.clone(), session.to_owned());
+        if attempt.sessions.insert(key, app.hub.clone()).is_none() {
+            let event = attempt.card(session);
+            self.cards.entry(app.id.clone()).or_default().insert(session.into(), event.clone());
+            app.hub.publish_snapshot(event);
         }
     }
 
-    fn finish(&mut self, app: &Workspace, state: State) {
+    fn finish(&mut self, state: State) {
         let Some(attempt) = &mut self.attempt else {
             return;
         };
         attempt.cancel.take();
-        attempt.state.send_replace(state.clone());
-        for session in &attempt.sessions {
+        attempt.state.send_replace(state);
+        for ((workspace, session), hub) in &attempt.sessions {
             let event = attempt.card(session);
-            self.cards.insert(session.clone(), event.clone());
-            app.hub.publish_snapshot(event);
+            self.cards.entry(workspace.clone()).or_default().insert(session.clone(), event.clone());
+            hub.publish_snapshot(event);
         }
     }
 }
@@ -499,59 +566,157 @@ impl Operation {
 pub(crate) struct Auth {
     http: Box<dyn Http>,
     token: TokenFile,
+    oauth: Option<OAuth>,
     operation: Mutex<Operation>,
     reads: read::Cache,
 }
 
 impl Auth {
-    pub(crate) fn new(state: &Path) -> Self {
+    pub(crate) fn new<'a>(
+        state: &Path,
+        server: Settings,
+        default: &str,
+        projects: impl Iterator<Item = (&'a str, &'a Path)>,
+    ) -> Self {
+        let mut workspace = Settings::default();
+        let mut fallback = None;
+        if !isolated() {
+            for (id, path) in projects {
+                let Ok(config) = GitHubConfig::from_workspace(path) else { continue };
+                if id == default {
+                    workspace = config.oauth;
+                } else if fallback.is_none() && config.oauth.client_id.as_ref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                {
+                    fallback = Some(config.oauth);
+                }
+            }
+        }
+        if workspace.client_id.is_none() && server.client_id.is_none() {
+            if let Some(fallback) = fallback {
+                workspace.client_id = fallback.client_id;
+                workspace.scope = workspace.scope.or(fallback.scope);
+            }
+        }
+        Self::with_token(state.join("github-account.json"), Some(OAuth::resolve(workspace, server)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn standalone(state: &Path) -> Self {
+        Self::with_token(state.join(LEGACY_TOKEN), None)
+    }
+
+    fn with_token(path: PathBuf, oauth: Option<OAuth>) -> Self {
         Self {
             http: Box::new(GitHubHttp),
-            token: TokenFile(state.join("github-oauth.json")),
+            token: TokenFile(path),
+            oauth,
             operation: Mutex::default(),
             reads: read::Cache::default(),
         }
     }
 
+    fn oauth<'a>(&'a self, app: &Workspace) -> Result<std::borrow::Cow<'a, OAuth>> {
+        match &self.oauth {
+            Some(oauth) => Ok(std::borrow::Cow::Borrowed(oauth)),
+            None => Ok(std::borrow::Cow::Owned(OAuth::resolve(config(app)?.oauth, Settings::default()))),
+        }
+    }
+
+    // The caller holds the operation lock. A stored null records a disconnect
+    // so credentials left behind by migration cannot reconnect the server.
+    fn credential(&self, app: &Workspace, oauth: &OAuth) -> Result<Option<Credential>> {
+        if !oauth.enabled() {
+            return Ok(None);
+        }
+        if let Some(stored) = self.token.read()? {
+            return Ok(stored.filter(|stored| oauth.accepts(stored)));
+        }
+        let Some(registry) = app.registry.upgrade() else { return Ok(None) };
+        let projects = registry.github_projects();
+        for (_, state) in &projects {
+            let legacy = TokenFile(state.join(LEGACY_TOKEN));
+            let stored = match legacy.read() {
+                Ok(Some(Some(stored))) if oauth.accepts(&stored) => stored,
+                Ok(_) => continue,
+                Err(_) => {
+                    tracing::warn!("Skipping unreadable legacy GitHub OAuth credential");
+                    continue;
+                }
+            };
+            self.token.write(Some(&stored), projects.iter().map(|(path, _)| path.as_path()))?;
+            if legacy.remove().is_err() {
+                tracing::warn!("Could not remove the legacy GitHub OAuth credential after migration");
+            }
+            return Ok(Some(stored));
+        }
+        Ok(None)
+    }
+
+    fn store(&self, app: &Workspace, credential: Option<&Credential>) -> Result<()> {
+        let projects = app.registry.upgrade().map(|registry| registry.github_projects()).unwrap_or_default();
+        let paths = projects.iter().map(|(path, _)| path.as_path());
+        self.token.write(credential, paths.chain([app.project_dir.as_path()]))
+    }
+
+    fn publish(app: &Workspace, event: ServerEvent) {
+        match app.registry.upgrade() {
+            Some(registry) => registry.publish_github(event),
+            None => app.hub.publish_snapshot(event),
+        }
+    }
+
     fn status(&self, app: &Workspace, config: &GitHubConfig) -> Result<Update> {
+        let oauth = self.oauth(app)?;
+        let enabled = oauth.enabled() && !config.oauth.disabled();
+        let login = if enabled {
+            self.credential(app, &oauth)?.map(|stored| stored.login)
+        } else {
+            None
+        };
         Ok(Update::Status {
             status: Status {
-                enabled: configured(config),
-                login: self.token.load(config)?.map(|stored| stored.login),
+                enabled,
+                login,
                 report_repo: report_target(app, config),
                 workspace_kind: workspace_kind(&app.project_dir),
             },
         })
     }
 
-    fn account_state(&self, config: &GitHubConfig, operation: &Operation) -> Result<State> {
-        if !configured(config) {
+    fn account_state(&self, app: &Workspace, operation: &Operation) -> Result<State> {
+        let oauth = self.oauth(app)?;
+        if !oauth.enabled() || workspace_disabled(app) {
             return Ok(State::NotConfigured);
         }
-        if let Some(credential) = self.token.load(config)? {
-            return Ok(State::Connected {
-                login: credential.login,
-            });
+        if let Some(credential) = self.credential(app, &oauth)? {
+            return Ok(State::Connected { login: credential.login });
         }
-        Ok(operation
-            .attempt
-            .as_ref()
-            .filter(|attempt| attempt.matches(config))
-            .map_or(State::Disconnected, |attempt| {
-                attempt.state.borrow().clone()
-            }))
+        Ok(operation.attempt.as_ref().map_or(State::Disconnected, |attempt| {
+            attempt.state.borrow().clone()
+        }))
+    }
+
+    fn credential_for(&self, app: &Workspace, config: &GitHubConfig) -> Result<Option<Credential>> {
+        let oauth = self.oauth(app)?;
+        if !oauth.enabled() || config.oauth.disabled() {
+            return Ok(None);
+        }
+        let credential = self.credential(app, &oauth)?;
+        let scope = credential.as_ref().map_or(oauth.scope, |stored| stored.scope);
+        config.oauth.check(&oauth, scope)?;
+        Ok(credential)
     }
 
     pub(crate) async fn snapshots(app: &Arc<Workspace>) -> Vec<ServerEvent> {
         let auth = &app.github_auth;
         let mut operation = auth.operation.lock().await;
-        let state = config(app)
-            .and_then(|config| auth.account_state(&config, &operation))
+        let state = auth.account_state(app, &operation)
             .unwrap_or_else(|error| State::Failed { error });
         let avatar = if let State::Connected { login } = &state {
             if operation.avatar_request.is_none() {
                 if let Ok(Some(credential)) =
-                    config(app).and_then(|config| auth.token.load(&config))
+                    auth.oauth(app).and_then(|oauth| auth.credential(app, &oauth))
                 {
                     Self::load_avatar(app, &mut operation, login.clone(), credential.avatar_url);
                 }
@@ -566,7 +731,7 @@ impl Auth {
         };
         std::iter::once(ServerEvent::GitHubAccountChanged { state })
             .chain(avatar.map(|avatar| ServerEvent::GitHubAvatar { avatar }))
-            .chain(operation.cards.values().cloned())
+            .chain(operation.cards.get(&app.id).into_iter().flat_map(|cards| cards.values().cloned()))
             .collect()
     }
 
@@ -590,8 +755,7 @@ impl Auth {
             if operation.avatar_request.as_ref() == Some(&id) {
                 let avatar = GitHubAvatar { login, etag, png };
                 operation.avatar = Some(avatar.clone());
-                app.hub
-                    .publish_snapshot(ServerEvent::GitHubAvatar { avatar });
+                Self::publish(&app, ServerEvent::GitHubAvatar { avatar });
             }
         });
     }
@@ -601,40 +765,33 @@ impl Auth {
         config: &GitHubConfig,
         session: Option<&str>,
     ) -> Result<watch::Receiver<State>> {
-        if !configured(config) {
-            return Err(Error::Disabled);
-        }
         let auth = &app.github_auth;
         let mut operation = auth.operation.lock().await;
-        if auth.token.load(config)?.is_some() {
+        let oauth = auth.oauth(app)?;
+        if !oauth.enabled() || config.oauth.disabled() {
+            return Err(Error::Disabled);
+        }
+        if auth.credential(app, &oauth)?.is_some() {
             return Err(Error::AlreadyConnected);
         }
+        config.oauth.check(&oauth, oauth.scope)?;
         if let Some(attempt) = &operation.attempt {
-            if attempt.matches(config) && attempt.cancel.is_some() {
+            if attempt.cancel.is_some() {
                 let state = attempt.state.subscribe();
                 if let Some(session) = session {
                     operation.watch_in_chat(app, session);
                 }
                 return Ok(state);
             }
-            if attempt.cancel.is_some() {
-                operation.finish(
-                    app,
-                    State::Failed {
-                        error: Error::Cancelled,
-                    },
-                );
-            }
             operation.attempt = None;
         }
         operation.avatar_request = None;
         operation.avatar = None;
-        let client_id = config.oauth_client_id.trim().to_owned();
-        let scope = config.oauth_scope;
+        let OAuth { client_id, scope } = oauth.into_owned();
         let device = match Device::start(&*auth.http, &client_id, scope).await {
             Ok(device) => device,
             Err(error) => {
-                app.hub.publish_snapshot(ServerEvent::GitHubAccountChanged {
+                Self::publish(app, ServerEvent::GitHubAccountChanged {
                     state: failed(error),
                 });
                 return Err(error);
@@ -646,17 +803,14 @@ impl Auth {
         let id = crate::mail::session_key();
         operation.attempt = Some(Attempt {
             id: id.clone(),
-            client_id: client_id.clone(),
-            scope,
             state: updates,
             cancel: Some(cancel),
-            sessions: BTreeSet::new(),
+            sessions: BTreeMap::new(),
         });
         if let Some(session) = session {
             operation.watch_in_chat(app, session);
         }
-        app.hub
-            .publish_snapshot(ServerEvent::GitHubAccountChanged { state });
+        Self::publish(app, ServerEvent::GitHubAccountChanged { state });
         let app = app.clone();
         tokio::spawn(async move {
             let auth = &app.github_auth;
@@ -665,18 +819,15 @@ impl Auth {
                 result = device.authorize(&*auth.http, &client_id, scope) => result,
             };
             let mut operation = auth.operation.lock().await;
-            let Some(attempt) = operation
-                .attempt
-                .as_ref()
-                .filter(|attempt| attempt.id == id)
-            else {
+            if !operation.attempt.as_ref().is_some_and(|attempt| attempt.id == id) {
                 return;
-            };
+            }
             let result = result.and_then(|credential| {
-                if !attempt.matches(&self::config(&app)?) {
+                let oauth = auth.oauth(&app)?;
+                if !oauth.enabled() || !oauth.accepts(&credential) {
                     return Err(Error::Cancelled);
                 }
-                auth.token.save(&credential, &app.project_dir)?;
+                auth.store(&app, Some(&credential))?;
                 tracing::warn!(
                     workspace = %app.id,
                     connected_at = ?credential.connected_at,
@@ -695,9 +846,8 @@ impl Auth {
                     login: credential.login,
                 }
             });
-            operation.finish(&app, state.clone());
-            app.hub
-                .publish_snapshot(ServerEvent::GitHubAccountChanged { state });
+            operation.finish(state.clone());
+            Self::publish(&app, ServerEvent::GitHubAccountChanged { state });
         });
         Ok(receiver)
     }
@@ -715,7 +865,10 @@ impl Auth {
                 let _ = reply.send(event(request, Ok(device)));
             } else {
                 return match state {
-                    State::Connected { .. } => app.github_auth.status(app, &self::config(app)?),
+                    State::Connected { .. } => {
+                        let _operation = app.github_auth.operation.lock().await;
+                        app.github_auth.status(app, &self::config(app)?)
+                    }
                     State::Denied => Err(Error::Denied),
                     State::Expired => Err(Error::Expired),
                     State::Failed { error } => Err(error),
@@ -730,17 +883,21 @@ impl Auth {
     }
 
     async fn disconnect(&self, app: &Workspace, expected: Option<&State>) -> Result<Update> {
-        if crate::canary() {
+        if isolated() || workspace_disabled(app) {
             return Err(Error::Disabled);
         }
         let mut operation = self.operation.lock().await;
         let config = config(app)?;
         if let Some(expected) = expected {
-            if &self.account_state(&config, &operation)? != expected {
+            if &self.account_state(app, &operation)? != expected {
                 return Err(Error::AccountChanged);
             }
         }
-        self.token.remove()?;
+        if self.oauth.is_some() {
+            self.store(app, None)?;
+        } else {
+            self.token.remove()?;
+        }
         operation.avatar_request = None;
         operation.avatar = None;
         if operation
@@ -748,22 +905,17 @@ impl Auth {
             .as_ref()
             .is_some_and(|attempt| attempt.cancel.is_some())
         {
-            operation.finish(
-                app,
-                State::Failed {
-                    error: Error::Cancelled,
-                },
-            );
+            operation.finish(State::Failed { error: Error::Cancelled });
         }
         operation.attempt = None;
-        let state = self.account_state(&config, &operation)?;
-        app.hub
-            .publish_snapshot(ServerEvent::GitHubAccountChanged { state });
+        let state = self.account_state(app, &operation)?;
+        Self::publish(app, ServerEvent::GitHubAccountChanged { state });
         self.status(app, &config)
     }
 
     pub(crate) async fn create_if_connected(
         &self,
+        app: &Workspace,
         config: &GitHubConfig,
         repo: &str,
         title: &str,
@@ -771,7 +923,7 @@ impl Auth {
         label: Option<&str>,
     ) -> Result<Option<String>> {
         let _operation = self.operation.lock().await;
-        let Some(credential) = self.token.load(config)? else {
+        let Some(credential) = self.credential_for(app, config)? else {
             return Ok(None);
         };
         create_issue(&*self.http, &credential, repo, title, body, label)
@@ -863,8 +1015,8 @@ fn config(app: &Workspace) -> Result<GitHubConfig> {
     GitHubConfig::from_workspace(&app.project_dir).map_err(|_| Error::Config)
 }
 
-fn configured(config: &GitHubConfig) -> bool {
-    !crate::canary() && !config.oauth_client_id.trim().is_empty()
+pub(crate) fn workspace_disabled(app: &Workspace) -> bool {
+    config(app).is_ok_and(|config| config.oauth.disabled())
 }
 
 fn failed(error: Error) -> State {
@@ -884,7 +1036,10 @@ pub(crate) async fn handle(
     let auth = &app.github_auth;
     let config = config(app)?;
     match action {
-        Action::Status => auth.status(app, &config),
+        Action::Status => {
+            let _operation = auth.operation.lock().await;
+            auth.status(app, &config)
+        }
         Action::Connect => Auth::connect(app, &config, request, reply).await,
         Action::Disconnect => auth.disconnect(app, None).await,
         Action::Submit {
@@ -893,7 +1048,7 @@ pub(crate) async fn handle(
             title,
             body,
         } => {
-            if crate::canary() || config.oauth_client_id.trim().is_empty() {
+            if !auth.oauth(app)?.enabled() || config.oauth.disabled() {
                 return Err(Error::Disabled);
             }
             let target = report_target(app, &config)
@@ -904,7 +1059,7 @@ pub(crate) async fn handle(
             }
             let _work = app.admit_work("GitHub report").map_err(|_| Error::Cancelled)?;
             let _operation = auth.operation.lock().await;
-            let credential = auth.token.load(&config)?.ok_or(Error::NotConnected)?;
+            let credential = auth.credential_for(app, &config)?.ok_or(Error::NotConnected)?;
             if credential.login != login {
                 return Err(Error::AccountChanged);
             }

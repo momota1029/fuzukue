@@ -117,8 +117,8 @@ pub(crate) struct GitHubConfig {
     intake: Intake,
     echo_window_secs: u64,
     issue_repos: Option<Vec<String>>,
-    pub(crate) oauth_client_id: String,
-    pub(crate) oauth_scope: crate::github_auth::Scope,
+    #[serde(flatten)]
+    pub(crate) oauth: crate::github_auth::Settings,
     report_repo: Option<String>,
 }
 
@@ -139,8 +139,7 @@ impl Default for GitHubConfig {
             intake: Intake::All,
             echo_window_secs: 600,
             issue_repos: None,
-            oauth_client_id: String::new(),
-            oauth_scope: Default::default(),
+            oauth: Default::default(),
             report_repo: None,
         }
     }

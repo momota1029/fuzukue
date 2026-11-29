@@ -32,6 +32,7 @@ pub struct CreateWorkspace {
 pub struct App {
     home: PathBuf,
     state_dir: PathBuf,
+    pub(crate) github_auth: Arc<crate::github_auth::Auth>,
     pub(crate) shutdown_drain_seconds: std::sync::OnceLock<u64>,
     pub(crate) mutations: crate::mutations::Mutations,
     pub(crate) delegate_admission: Arc<crate::delegate::admission::Scheduler>,
@@ -91,7 +92,7 @@ impl App {
         addr: String,
         mail: Option<Arc<mail::Store>>,
     ) -> Result<Arc<Self>> {
-        Self::with_delegate_config(home, project, state_dir, addr, mail, Default::default())
+        Self::with_delegate_config(home, project, state_dir, addr, mail, Default::default(), Default::default())
     }
 
     pub(crate) fn with_delegate_config(
@@ -101,6 +102,7 @@ impl App {
         addr: String,
         mail: Option<Arc<mail::Store>>,
         delegate: crate::delegate::admission::Overrides,
+        github: crate::github_auth::Settings,
     ) -> Result<Arc<Self>> {
         let home = home
             .canonicalize()
@@ -134,8 +136,13 @@ impl App {
             known: known(project),
             loaded: None,
         });
+        let projects = entries.iter()
+            .filter(|(_, entry)| checked_dir(&home, &entry.known.path).is_ok_and(|p| p == entry.known.path))
+            .map(|(id, entry)| (id.as_str(), entry.known.path.as_path()));
+        let github_auth = Arc::new(crate::github_auth::Auth::new(&state_dir, github, &default, projects));
         let (changed, _) = watch::channel(());
         let app = Arc::new(Self {
+            github_auth,
             home,
             tailnet_addr: Default::default(),
             self_update: Default::default(),
@@ -171,6 +178,7 @@ impl App {
         workspace.hub.attach_notification_feed(&id, notices.clone());
         Arc::new(Self {
             home: path.parent().unwrap().to_owned(),
+            github_auth: workspace.github_auth.clone(),
             tailnet_addr: Default::default(),
             self_update: Default::default(),
             shutdown_drain_seconds: Default::default(),
@@ -876,6 +884,25 @@ impl App {
         }
     }
 
+    pub(crate) fn github_projects(&self) -> Vec<(PathBuf, PathBuf)> {
+        let entries = self.entries.lock().unwrap();
+        entries.get_key_value(&self.default).into_iter()
+            .chain(entries.iter().filter(|(id, _)| *id != &self.default))
+            .filter(|(_, entry)| checked_dir(&self.home, &entry.known.path).is_ok_and(|p| p == entry.known.path))
+            .map(|(id, entry)| (entry.known.path.clone(), self.workspace_state_dir(id)))
+            .collect()
+    }
+
+    pub(crate) fn publish_github(&self, event: fuzukue_proto::ServerEvent) {
+        let workspaces: Vec<_> = self.entries.lock().unwrap().values()
+            .filter_map(|entry| entry.loaded.clone()).collect();
+        for workspace in workspaces {
+            if !crate::github_auth::workspace_disabled(&workspace) {
+                workspace.hub.publish_snapshot(event.clone());
+            }
+        }
+    }
+
     pub(crate) fn intake_state_root(&self) -> &Path {
         &self.state_dir
     }
@@ -911,7 +938,7 @@ impl App {
         let hold_planner_during_update = crate::delegate::admission::Overrides::load_workspace(&path)?
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
-        let mut workspace = Workspace::new_with_root(id.into(), path, self.addr.clone(), state_dir, hub, root);
+        let mut workspace = Workspace::new_with_root(id.into(), path, self.addr.clone(), state_dir, hub, root, self.github_auth.clone());
         workspace._layout_lease = Some(lease);
         workspace.memo_home = self.home.clone();
         workspace.hold_planner_during_update = hold_planner_during_update;

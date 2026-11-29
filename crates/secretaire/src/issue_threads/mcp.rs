@@ -297,7 +297,7 @@ impl Tool {
                 let _serial = app.issue_threads.serial.lock().await;
                 let at = chrono::Utc::now().timestamp();
                 let url = match app.github_auth
-                    .create_if_connected(&config, &repo, &args.title, &args.body, label)
+                    .create_if_connected(app, &config, &repo, &args.title, &args.body, label)
                     .await
                     .map_err(crate::github_auth::mcp::tool_error)?
                 {

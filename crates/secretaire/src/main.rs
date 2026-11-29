@@ -192,7 +192,7 @@ pub struct Workspace {
     last_issues: github::LastIssues,
     research_issues: workshop::Queue,
     issue_threads: issue_threads::Watch,
-    github_auth: github_auth::Auth,
+    github_auth: Arc<github_auth::Auth>,
     memory_confirmations: memory::Confirmations,
     diary_privacy: std::sync::Mutex<()>,
     watches: watch::Watches,
@@ -238,10 +238,11 @@ impl Workspace {
     #[cfg(test)]
     fn new(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>) -> Self {
         let root = state_dir.parent().unwrap_or(&state_dir).to_owned();
-        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root)
+        let auth = Arc::new(github_auth::Auth::standalone(&state_dir));
+        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root, auth)
     }
 
-    fn new_with_root(id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path) -> Self {
+    fn new_with_root(id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path, github_auth: Arc<github_auth::Auth>) -> Self {
         if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
@@ -259,7 +260,7 @@ impl Workspace {
             id,
             research_issues,
             issue_threads: Default::default(),
-            github_auth: github_auth::Auth::new(&state_dir),
+            github_auth,
             memory_confirmations: Default::default(),
             diary_privacy: Default::default(),
             watches: watch::Watches::load(&project_dir, &state_dir),
@@ -799,7 +800,7 @@ async fn run_server() -> anyhow::Result<()> {
     let shutdown_control = update.clone().unwrap_or_else(|| {
         Arc::new(self_update::Update::shutdown_only(&project_dir, &state_dir))
     });
-    let app = App::with_delegate_config(home, project_dir, state_dir, local_addr.to_string(), mail, config.delegate)?;
+    let app = App::with_delegate_config(home, project_dir, state_dir, local_addr.to_string(), mail, config.delegate, config.github)?;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     server_memory::start_trimming(&app);
     let _ = app.shutdown_drain_seconds.set(config.shutdown_drain_seconds);

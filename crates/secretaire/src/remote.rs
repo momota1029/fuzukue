@@ -38,6 +38,7 @@ const MAX_REQUEST_BODY: usize = 64 * 1024;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ConfigFile {
+    github: crate::github_auth::Settings,
     remote: RemoteConfig,
     shutdown: ShutdownConfig,
     self_update: crate::self_update::Config,
@@ -88,6 +89,7 @@ pub struct Config {
     pub listen: Vec<String>,
     pub server_config: String,
     pub(crate) server_config_path: Option<PathBuf>,
+    pub(crate) github: crate::github_auth::Settings,
     pub self_update: crate::self_update::Config,
     allowed_logins: HashSet<String>,
     allow_shared_token: bool,
@@ -143,6 +145,7 @@ impl Config {
             self_update: config.self_update,
             server_config,
             server_config_path: path.map(std::path::absolute).transpose()?,
+            github: config.github,
             allowed_logins,
             allow_shared_token: config.remote.allow_shared_token,
             trusted_proxy: config
@@ -1047,6 +1050,7 @@ allowed_logins = ["owner@example.com"]"#,
             listen: vec!["127.0.0.1:7878".into(), "0.0.0.0:7878".into()],
             server_config: String::new(),
             server_config_path: None,
+            github: Default::default(),
             self_update: Default::default(),
             allowed_logins: HashSet::new(),
             allow_shared_token: true,

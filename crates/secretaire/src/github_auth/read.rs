@@ -148,7 +148,7 @@ impl Tool {
         let config = super::config(app)
             .map_err(|_| anyhow::anyhow!("Cannot read the workspace GitHub configuration."))?;
         let (repo, page, request) = self.prepare(&config, app.research_issues.repo().ok(), args)?;
-        app.github_auth.read(config, repo, page, request).await
+        app.github_auth.read(app, config, repo, page, request).await
     }
 
     fn prepare(
@@ -472,6 +472,7 @@ struct CacheState {
 impl Auth {
     async fn read(
         &self,
+        app: &Workspace,
         config: GitHubConfig,
         repo: String,
         page: Page,
@@ -479,23 +480,21 @@ impl Auth {
     ) -> Result<Value> {
         static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| http::agent_builder().build());
         ensure!(
-            super::configured(&config),
-            "GitHub OAuth is unavailable. Set github.oauth_client_id in the workspace configuration."
+            self.oauth(app).map_err(super::mcp::tool_error)?.enabled() && !config.oauth.disabled(),
+            "GitHub OAuth is disabled. See docs/github-auth.md."
         );
         let mut cache = self.reads.0.lock().await;
-        let credential = self
-            .token
-            .load(&config)
-            .map_err(|_| anyhow::anyhow!("Cannot read the server's GitHub connection."))?
-            .context(
-                "GitHub is disconnected. Connect GitHub in the front desk chat or settings.",
-            )?;
+        let credential = {
+            let _operation = self.operation.lock().await;
+            self.credential_for(app, &config).map_err(super::mcp::tool_error)?
+                .context("GitHub is disconnected. Connect GitHub in the front desk chat or settings.")?
+        };
         let result = cache
             .execute(&AGENT, &credential.token, &repo, page, query)
             .await;
         if matches!(&result, Err(error) if error.is::<http::Unauthorized>()) {
             let _operation = self.operation.lock().await;
-            let current = self.token.load(&config).map_err(super::mcp::tool_error)?;
+            let current = self.credential_for(app, &config).map_err(super::mcp::tool_error)?;
             if current.is_some_and(|current| current.token == credential.token)
                 && super::verify_rejected_token(&*self.http, &credential).await
             {
