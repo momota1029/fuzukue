@@ -41,6 +41,8 @@ pub struct SourceCardsSummary {
     pub generation: u64,
     pub units: usize,
     pub pending_count: usize,
+    #[serde(default)]
+    pub initial_additions: bool,
     pub missing: usize,
     pub blocked: usize,
     pub diagnostics: usize,
@@ -78,6 +80,10 @@ pub struct SourceCardIndex {
     pub entry_key: Option<String>,
     pub content_hash: String,
     pub bytes: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_span: Option<SourceCardSpan>,
 }
 
 /// A slice of a single oversized body with independent text and span cursors.
@@ -221,4 +227,53 @@ pub enum SourceCardsIssueKind {
     Stale,
     TooLarge,
     InvalidRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardAnchor {
+    pub unit: String,
+    pub revision: String,
+    pub range: SourceRange,
+    pub quote: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardAnchorStatus {
+    Current,
+    #[default]
+    NeedsCheck,
+    Orphan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardDraft {
+    pub id: String,
+    pub anchor: SourceCardAnchor,
+    pub text: String,
+    #[serde(default)]
+    pub status: SourceCardAnchorStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SourceCardDraftOp {
+    Load,
+    Add { generation: u64, anchor: SourceCardAnchor, text: String },
+    Edit { id: String, previous: String, text: String },
+    Delete { id: String, previous: String },
+    Reanchor { id: String, previous: SourceCardAnchor, generation: u64, anchor: SourceCardAnchor },
+    Send { expected: Vec<SourceCardDraft> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCardDraftIssue {
+    Unavailable,
+    Stale,
+    Invalid,
+    NoThread,
+    Conflict,
+    Storage,
+    Send,
 }

@@ -145,6 +145,11 @@ enum Step {
     SingleWorkspaceSidebar,
     SeedSidebarPlan,
     OpenFileLink { target: String },
+    MeasureSourceCards { path: String, units: usize },
+    WaitSourceCard { row: usize, text: String },
+    DragSourceCardText { row: usize, start: f32, end: f32 },
+    AssertSourceCardDrafts { quotes: Vec<String> },
+    WaitSourceCardDelivery { thread: String, notes: Vec<String> },
     SeedChatReply {
         text: String,
         #[serde(default)]
@@ -1070,6 +1075,44 @@ impl Runner {
             Step::OpenFileLink { target } => self.update(cx, |view, _, _| {
                 view.link_tx.unbounded_send(crate::MarkdownLink::File(target))
             })??,
+            Step::MeasureSourceCards { path, units } => {
+                ensure!(!self.read_only, "source cards measurement needs an isolated workbench");
+                self.measure_source_cards(cx, path, units).await?;
+            }
+            Step::WaitSourceCard { row, text } => {
+                self.wait_for(cx, "rendered source card", TIMEOUT_MS, |view, window| {
+                    view.source_card_shot_body(row).is_some_and(|body| body.contains(&text))
+                        && window.shot_element_bounds(&format!("source-card-body-{row}")).is_some()
+                        && window.shot_element_bounds("source-pane").is_none()
+                        && window.shot_element_bounds("pdf-page-image-0").is_none()
+                        && window.shot_element_bounds("tex-composer-viewport").is_some()
+                }).await?;
+            }
+            Step::DragSourceCardText { row, start, end } => {
+                let id = format!("source-card-body-{row}");
+                let bounds = self.update(cx, |_, window, _| window.shot_element_bounds(&id))?
+                    .context("source card text is not visible")?;
+                let point_at = |x| bounds.origin + point(px(x), px(10.));
+                self.drag(cx, point_at(start), point_at(end))?;
+            }
+            Step::AssertSourceCardDrafts { quotes } => {
+                self.wait_for(cx, "source card drafts", TIMEOUT_MS, |view, _| {
+                    view.source_card_shot_drafts().is_some_and(|drafts| {
+                        drafts.len() == quotes.len() && drafts.iter().zip(&quotes).all(|(draft, expected)| {
+                            draft.anchor.quote.contains(expected)
+                        })
+                    })
+                }).await?;
+            }
+            Step::WaitSourceCardDelivery { thread, notes } => {
+                self.wait_for(cx, "comments in the opening thread", TIMEOUT_MS, |view, _| {
+                    let opens = view.threads.iter().find(|item| item.title == thread);
+                    opens.and_then(|owner| view.chats.get(&owner.id)).is_some_and(|chat| {
+                        view.source_card_shot_drafts().is_some_and(|drafts| drafts.is_empty())
+                            && chat.has_user_message_with_all(&notes)
+                    })
+                }).await?;
+            }
             Step::SeedSidebarPlan => {
                 ensure!(!self.read_only, "sidebar plan fixture needs an isolated workbench");
                 self.update(cx, |view, _, cx| seed_sidebar_plan(view, cx))?;
@@ -1724,6 +1767,47 @@ impl Runner {
         self.handle.update(cx, |_, window, cx| {
             self.view.update(cx, |view, cx| action(view, window, cx))
         })
+    }
+
+    async fn measure_source_cards(&self, cx: &mut AsyncApp, path: String, units: usize) -> Result<()> {
+        let started = Instant::now();
+        self.update(cx, |view, window, cx| view.open_source_file(path, None, window, cx))?;
+        self.wait_for(cx, "resolved manuscript root", TIMEOUT_MS, |view, window| {
+            view.tex_document().is_some() && window.shot_element_bounds("source-cards-show").is_some()
+        }).await?;
+        let resolved = started.elapsed();
+        self.click(cx, ClickTarget::Element { id: "source-cards-show".into() })?;
+        let clicked = Instant::now();
+        let mut first = None;
+        let mut frames = Vec::new();
+        let mut heartbeat_max = Duration::ZERO;
+        let mut prior = clicked;
+        loop {
+            let now = Instant::now();
+            heartbeat_max = heartbeat_max.max(now.duration_since(prior));
+            prior = now;
+            self.frame(cx)?;
+            frames.push(now.elapsed());
+            let (index, cached, painted) = self.update(cx, |view, window, _| {
+                view.source_card_shot_counts(window)
+            })?;
+            if let Some(row) = painted.filter(|_| first.is_none()) {
+                first = Some((row, clicked.elapsed()));
+            }
+            if let Some((first_row, first)) = first.filter(|_| index == units) {
+                ensure!(cached <= 128, "cached {cached} bodies for {index} cards");
+                frames.sort_unstable();
+                let p95 = frames[(frames.len() - 1) * 95 / 100];
+                eprintln!("source-cards measurement units={index} cached={cached} first_row={first_row} resolve_ms={} first_card_ms={} index_ms={} frames={} draw_p95_ms={:.1} draw_max_ms={:.1} heartbeat_max_ms={:.1}",
+                    resolved.as_millis(), first.as_millis(), clicked.elapsed().as_millis(),
+                    frames.len(), p95.as_secs_f64() * 1000., frames.last().unwrap().as_secs_f64() * 1000.,
+                    heartbeat_max.as_secs_f64() * 1000.);
+                return Ok(());
+            }
+            ensure!(clicked.elapsed() < Duration::from_millis(TIMEOUT_MS * 4),
+                "source cards did not open: indexed {index} of {units} units, cached {cached}");
+            pause(cx, 16).await;
+        }
     }
 
     fn frame(&self, cx: &mut AsyncApp) -> Result<()> {

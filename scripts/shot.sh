@@ -148,6 +148,13 @@ if [[ $mode == fixture ]]; then
     # The change history keeps a shadow git repository in the server state.
     git_program=$(command -v git) || { echo "Missing dependency: git" >&2; exit 2; }
     [[ -e $run/bin/git ]] || ln -s "$git_program" "$run/bin/git"
+    if shot_scenario_uses "$scenario" measure_source_cards || shot_scenario_uses "$scenario" wait_source_card; then
+        env -i PATH="$run/bin" HOME="$run/home" GIT_CONFIG_NOSYSTEM=1 \
+            git -C "$run/home/project" init -q
+    fi
+    if [[ $stem == source-cards.json && ! -e $run/home/project/main.pdf ]]; then
+        cp "$root/crates/secretaire/tests/fixtures/pdf-audit/valid.pdf" "$run/home/project/main.pdf"
+    fi
     ln -s "$(command -v python3)" "$run/bin/python3"
     if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("auto_review") is not True)' "$scenario"; then
         auto_review=1

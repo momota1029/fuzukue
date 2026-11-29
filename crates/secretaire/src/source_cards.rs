@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 use crate::Workspace;
 
+mod drafts;
 mod snapshot;
 mod tojihimo_state;
 use snapshot::{PAGE_ROWS, Snapshot};

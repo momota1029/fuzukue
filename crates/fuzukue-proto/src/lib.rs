@@ -85,7 +85,8 @@ pub const TEX_EDITOR_PROTOCOL: u32 = 81;
 pub const DIARY_PROTOCOL: u32 = 82;
 pub const DIARY_WORKSPACE: &str = "diary";
 pub const SOURCE_CARDS_PROTOCOL: u32 = 83;
-pub const PROTOCOL_VERSION: u32 = SOURCE_CARDS_PROTOCOL;
+pub const SOURCE_CARD_COMMENTS_PROTOCOL: u32 = 84;
+pub const PROTOCOL_VERSION: u32 = SOURCE_CARD_COMMENTS_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
@@ -1366,6 +1367,7 @@ pub enum ClientMsg {
         offset: usize,
         limit: usize,
     },
+    SourceCardDrafts { request: u64, root: String, thread: String, op: SourceCardDraftOp },
     TexForwardSync { request: u64, pdf: String, path: String, line: usize },
     LspBuffer { document: u64, update: LspBuffer },
     LspRequest { request: u64, document: u64, query: LspQuery },
@@ -2815,6 +2817,11 @@ pub enum ServerEvent {
     SourceSaveResult { request: u64, outcome: SourceSaveOutcome },
     TexResolved { request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<TexCardLink> },
     TexBuild { root: String, status: TexBuildStatus },
+    SourceCardDrafts {
+        request: u64,
+        root: String,
+        result: Result<Vec<SourceCardDraft>, SourceCardDraftIssue>,
+    },
     SourceCards {
         /// Present for the response to OpenSourceCards. Absent for a subsequent update.
         request: Option<u64>,

@@ -1,0 +1,30 @@
+\documentclass{article}
+\usepackage{amsmath}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\section{Sampling bounds}
+Opening text explains why the model uses the bound $x^2 + 1$. This paragraph is the first passage in the synthetic manuscript.
+
+The comparison is carried out for a fixed scale. In a second pass we will compare these estimates with the observed values.
+
+\begin{theorem}[A uniform estimate]
+For $x \ge 0$, the function is monotone. Its normalized form satisfies
+\[
+  a_n \le \frac{1}{1+n^2}.
+\]
+\end{theorem}
+
+\begin{proof}
+Apply the triangle inequality to each term. Summing the estimates gives the claimed bound.
+\end{proof}
+
+\begin{figure}
+\caption{A comparison of the synthetic samples}
+\begin{tikzpicture}
+\draw (0,0) -- (1,1);
+\end{tikzpicture}
+\end{figure}
+
+\section{Next steps}
+Both estimates can be checked using the same normalization.
+\end{document}

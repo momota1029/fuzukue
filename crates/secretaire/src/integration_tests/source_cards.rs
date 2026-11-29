@@ -200,3 +200,80 @@ A small result.
     restarted.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<()> {
+    use fuzukue_proto::{
+        SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor, SourceCardAnchorStatus,
+        SourceCardDraftIssue, SourceCardDraftOp, SourceRange,
+    };
+
+    let project = TempProject::new()?;
+    let root = project.path();
+    assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
+    fs::write(root.join("harness.toml"), "[build]\nauto = false\n")?;
+    fs::create_dir(root.join("draft"))?;
+    let before = "\\documentclass{article}\n\\begin{document}\nA precise formula $x^2$ in the text.\n\\end{document}\n";
+    let after = before.replace("x^2", "y^3");
+    fs::write(root.join("draft/main.tex"), before)?;
+
+    let (incoming, server) = start(&project)?;
+    let mut client = connect(&incoming, SOURCE_CARD_COMMENTS_PROTOCOL).await?;
+    send(&mut client, open(1)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(summary), page: Some(index), issue: None, .. } = event
+        else { panic!("{event:?}") };
+    let SourceCardsRows::Index(rows) = &index.rows else { panic!("{index:?}") };
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+
+    send(&mut client, read(2, summary.generation, SourceCardsList::Bodies, 0, 1)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
+    let ServerEvent::SourceCards { page: Some(body), .. } = event else { panic!("{event:?}") };
+    let SourceCardsRows::Bodies(bodies) = &body.rows else { panic!("{body:?}") };
+    let quote = "$x^2$";
+    let offset = bodies[0].text.find(quote).unwrap();
+    let anchor = SourceCardAnchor {
+        unit: row.id.clone().unwrap(), revision: row.revision.clone(),
+        range: SourceRange { start: offset, end: offset + quote.len() }, quote: quote.into(),
+    };
+    let drafts = |request, op| ClientMsg::SourceCardDrafts {
+        request, root: "draft/main.tex".into(), thread: String::new(), op,
+    };
+    let mut bad = anchor.clone();
+    bad.range.start += 1;
+    send(&mut client, drafts(3, SourceCardDraftOp::Add {
+        generation: summary.generation, anchor: bad, text: "Check the exponent.".into(),
+    })).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 3, .. })).await?;
+    assert!(matches!(event, ServerEvent::SourceCardDrafts { result: Err(SourceCardDraftIssue::Invalid), .. }));
+
+    send(&mut client, drafts(4, SourceCardDraftOp::Add {
+        generation: summary.generation, anchor: anchor.clone(), text: "Check the exponent.".into(),
+    })).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 4, .. })).await?;
+    let ServerEvent::SourceCardDrafts { result: Ok(added), .. } = event else { panic!("{event:?}") };
+    assert_eq!(added[0].status, SourceCardAnchorStatus::Current);
+    assert_eq!(fs::read_to_string(root.join("draft/main.tex"))?, before);
+    assert!(root.join("draft/.fuzukue/main.tex.source-comments.json").is_file());
+
+    send(&mut client, ClientMsg::SaveSource { request: 5, edit: SourceEdit {
+        path: "draft/main.tex".into(), base_hash: format!("{:x}", Sha256::digest(before)),
+        text: after, range: None,
+    }}).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(current), issue: None, .. } = event else { panic!("{event:?}") };
+    assert!(current.generation > summary.generation);
+    send(&mut client, drafts(6, SourceCardDraftOp::Load)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 6, .. })).await?;
+    let ServerEvent::SourceCardDrafts { result: Ok(stored), .. } = event else { panic!("{event:?}") };
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].anchor, anchor);
+    assert_ne!(stored[0].status, SourceCardAnchorStatus::Current);
+
+    send(&mut client, drafts(7, SourceCardDraftOp::Send { expected: stored.clone() })).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 7, .. })).await?;
+    assert!(matches!(event, ServerEvent::SourceCardDrafts { result: Err(SourceCardDraftIssue::NoThread), .. }));
+    server.abort();
+    Ok(())
+}

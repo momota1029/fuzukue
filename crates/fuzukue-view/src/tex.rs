@@ -42,6 +42,7 @@ enum Style {
 enum Flow {
     Paragraph(Vec<Run>),
     Math(String),
+    Heading { level: usize, title: Vec<Run> },
     List {
         start: Option<usize>,
         items: Vec<Item>,
@@ -230,10 +231,11 @@ struct Reader<'a> {
     refs: Option<&'a DocReferences>,
     cards: BTreeMap<&'a str, &'a DocReference>,
     macros: &'a [(String, String)],
+    manuscript: bool,
 }
 
 impl<'a> Reader<'a> {
-    fn new(refs: Option<&'a DocReferences>, macros: &'a [(String, String)]) -> Self {
+    fn new(refs: Option<&'a DocReferences>, macros: &'a [(String, String)], manuscript: bool) -> Self {
         let mut cards = BTreeMap::new();
         if let Some(refs) = refs {
             for (key, reference) in &refs.labels {
@@ -249,6 +251,7 @@ impl<'a> Reader<'a> {
             refs,
             macros,
             cards,
+            manuscript,
         }
     }
 
@@ -287,6 +290,27 @@ impl<'a> Reader<'a> {
                         *input = next;
                         self.environment(input, name.rest(), start)
                     }),
+                    Some(command) if self.manuscript => {
+                        let level = match command {
+                            "part" | "chapter" => 1,
+                            "section" => 2,
+                            "subsection" => 3,
+                            "subsubsection" => 4,
+                            "paragraph" => 5,
+                            "subparagraph" => 6,
+                            _ => 0,
+                        };
+                        if level == 0 {
+                            None
+                        } else {
+                            next.take("*");
+                            next.arg('[');
+                            next.arg('{').map(|title| {
+                                *input = next;
+                                Flow::Heading { level, title: self.runs(title) }
+                            })
+                        }
+                    }
                     _ => None,
                 }
             };
@@ -374,6 +398,21 @@ impl<'a> Reader<'a> {
                 | "mainmatter" | "backmatter" | "appendix" | "newpage" | "clearpage"
                 | "cleardoublepage" | "begingroup" | "endgroup" => return,
                 "\\" | "newline" | "linebreak" => Inline::Break,
+                "caption" | "frametitle" if self.manuscript => {
+                    input.arg('[');
+                    if let Some(title) = input.arg('{') {
+                        runs.extend(self.runs(title));
+                    } else {
+                        runs.push(marker(command, start..input.pos));
+                    }
+                    return;
+                }
+                "includegraphics" if self.manuscript => {
+                    input.take("*");
+                    input.arg('[');
+                    input.arg('{');
+                    Inline::Code(input.tex[start..input.pos].to_owned())
+                }
                 "label" => {
                     input.arg('{');
                     return;
@@ -947,8 +986,17 @@ pub fn read_card_tex(
     refs: Option<&DocReferences>,
     macros: &[(String, String)],
 ) -> TexMarkdown {
+    markdown::serialize(tex, &read_blocks(tex, refs, macros, false))
+}
+
+/// Render source cards and report whether any blocks needed a raw TeX fallback.
+pub fn read_manuscript_tex(tex: &str) -> (TexMarkdown, bool) {
+    markdown::serialize_manuscript(tex, &read_blocks(tex, None, &[], true))
+}
+
+fn read_blocks(tex: &str, refs: Option<&DocReferences>, macros: &[(String, String)], manuscript: bool) -> Vec<Block> {
     let code = markdown_code::ranges(tex);
-    let blocks = Reader::new(refs, macros).blocks(
+    Reader::new(refs, macros, manuscript).blocks(
         &mut Input {
             tex,
             code: &code,
@@ -957,8 +1005,7 @@ pub fn read_card_tex(
         },
         None,
         None,
-    );
-    markdown::serialize(tex, &blocks)
+    )
 }
 
 #[cfg(test)]

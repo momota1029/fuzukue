@@ -1058,6 +1058,12 @@ impl Chat {
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn has_user_message_with_all(&self, needles: &[String]) -> bool {
+        self.rows.iter().any(|row| row.actor == Actor::User
+            && matches!(&row.content, Content::Message(message) if needles.iter().all(|needle| message.text.contains(needle))))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(super) fn has_partner_text(&self, needle: &str) -> bool {
         self.rows.iter().any(|row| {
             matches!(row.actor, Actor::Claude | Actor::Codex { parent_tool_use: None, .. })

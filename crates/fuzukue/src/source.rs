@@ -188,6 +188,16 @@ impl SourcePane {
         })
     }
 
+    pub(super) fn card_source_position(&self, cx: &gpui_kit::App) -> Option<(&str, usize)> {
+        let tab = self.active_tab()?;
+        let doc = tab.document.as_ref()?;
+        if doc.dirty || doc.pending.is_some() {
+            return None;
+        }
+        let begin = doc.focus.as_ref().map_or(0, |(range, _)| range.start);
+        Some((&tab.path, begin + doc.editor.read(cx).cursor()))
+    }
+
     pub(super) fn material_dirty(&self, path: &str) -> bool {
         self.tabs.iter().any(|tab| tab.path == path && tab.document.as_ref().is_some_and(|doc| doc.dirty))
     }
@@ -366,6 +376,9 @@ impl Workbench {
             path
         } else if tex {
             let Some(path) = crate::materials::relative_path(&path) else { return };
+            if reveal && !self.tex_screen() {
+                self.source_cards.remember_origin(self.active.clone());
+            }
             self.remember_tex_material(&path, reveal, cx);
             if reveal {
                 self.resolve_tex_source(path.clone(), None);
@@ -543,6 +556,19 @@ impl Workbench {
         self.source = saved;
     }
 
+    pub(super) fn apply_source_card_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(jump) = &self.source_cards.jump else { return };
+        let Some(tab) = self.source.active_tab().filter(|tab| tab.path == jump.span.path) else { return };
+        let Some(doc) = tab.document.as_ref() else { return };
+        let range = &jump.span.range;
+        if !doc.dirty && doc.pending.is_none() && doc.focus.is_none()
+            && doc.base.get(range.start..range.end) == Some(jump.text.as_str())
+        {
+            jump_offset(&doc.editor, range.start, window, cx);
+        }
+        self.source_cards.jump = None;
+    }
+
     fn install_source_document(
         &mut self,
         id: u64,
@@ -604,6 +630,7 @@ impl Workbench {
         if let Some(line) = tab.reading_line.take() {
             self.show_lean_reading(id, Some(line), cx);
         }
+        self.apply_source_card_jump(window, cx);
     }
 
     #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
@@ -910,6 +937,8 @@ impl Workbench {
             if conflict.latest != latest {
                 conflict.latest = latest;
                 conflict.diff = None;
+                let path = tab.path.clone();
+                self.refresh_source_cards_on_disk_change(&path, cx);
                 cx.notify();
             }
         } else if doc.base != latest {
@@ -933,6 +962,8 @@ impl Workbench {
                 Self::reset_source(doc, &tab.path, latest, focus, window, cx);
                 doc.lsp.sync(doc.base.clone(), false);
             }
+            let path = tab.path.clone();
+            self.refresh_source_cards_on_disk_change(&path, cx);
             cx.notify();
         }
     }

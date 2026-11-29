@@ -14,6 +14,7 @@ use fuzukue_proto::{
     SourceCardSeverity, SourceCardSpan, SourceCardStatus, SourceCardsIssue, SourceCardsIssueKind as Issue,
     SourceRange,
 };
+use sha2::{Digest, Sha256};
 use tojihimo::{
     ByteRange, UnitKind,
     publication::{StagedJson, sync_directory},
@@ -21,7 +22,7 @@ use tojihimo::{
     v3::{self, Block, BlockReason, ConfirmedMap, CurrentView, Patch, UnitStatus},
 };
 
-use super::snapshot::{Unit, View};
+use super::snapshot::{SourceRevision, Unit, View};
 
 pub(super) struct Scan {
     pub(super) view: View,
@@ -218,7 +219,8 @@ pub(super) fn refresh(
     }
     let projecting = Instant::now();
     let diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
-    let view = project_view(&current, diagnostics);
+    let from_empty_map = map.units.is_empty() && map.retired.is_empty();
+    let view = project_view(&current, diagnostics, from_empty_map);
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
     if superseded(&sources) {
         return Ok(None);
@@ -253,11 +255,11 @@ fn incomplete_source_set(diagnostic: &TexDiagnostic) -> bool {
     )
 }
 
-fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>) -> View {
+fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, from_empty_map: bool) -> View {
     let text_by_source: HashMap<_, _> = current.snapshot.sources.iter()
         .map(|source| (source.path.as_str(), source.original_text.as_str())).collect();
     let mut unassigned = HashMap::new();
-    let units = current.units.iter().map(|unit| {
+    let units: Vec<_> = current.units.iter().map(|unit| {
         let data = &current.snapshot.units[unit.unit_index];
         let hash = data.content_hash.as_str();
         let id = unit.id.as_ref().map(|id| id.as_str().to_owned());
@@ -269,6 +271,7 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>) -
         let text: String = unit.positions.iter().map(|span| {
             &text_by_source[span.source_path.as_str()][span.range.start..span.range.end]
         }).collect();
+        let spans: Vec<_> = unit.positions.iter().map(|span| wire_span(&span.source_path, &span.range)).collect();
         let index = SourceCardIndex {
             key: key.clone(), id, kind: wire_kind(data.kind),
             section_path: unit.section_path.iter().map(|section| SourceCardSection {
@@ -280,8 +283,9 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>) -
             entry_key: unit.entry_key.as_ref().map(|id| id.as_str().to_owned()),
             content_hash: hash.to_owned(),
             bytes: text.len(),
+            revision: unit_revision(&text, &spans),
+            first_span: spans.first().cloned(),
         };
-        let spans = unit.positions.iter().map(|span| wire_span(&span.source_path, &span.range)).collect();
         Unit { index: Arc::new(index), body: Arc::new(SourceCardBody { key, text, spans }) }
     }).collect();
     let missing = current.missing.iter().map(|item| SourceCardMissing {
@@ -297,7 +301,26 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>) -
         .chain(current.patch.unkeyed.iter().map(|block| wire_block(None, block))).collect();
     let pending_count = current.patch.entries.len() + current.patch.unkeyed.len()
         + current.units.iter().filter(|unit| unit.id.is_none() && unit.blocks.is_empty()).count();
-    View { units, missing, blocked, diagnostics, pending_count }
+    let source_revisions = text_by_source.into_iter().map(|(path, text)| (
+        path.to_owned(),
+        SourceRevision { bytes: text.len(), hash: Sha256::digest(text.as_bytes()).into() },
+    )).collect();
+    let initial_additions = from_empty_map && !units.is_empty() && pending_count == units.len()
+        && units.iter().all(|unit| unit.index.statuses == [SourceCardStatus::Added]);
+    View { units, missing, blocked, diagnostics, pending_count, initial_additions, source_revisions }
+}
+
+fn unit_revision(text: &str, spans: &[SourceCardSpan]) -> String {
+    let mut revision = Sha256::new();
+    revision.update((text.len() as u64).to_le_bytes());
+    revision.update(text.as_bytes());
+    for span in spans {
+        revision.update((span.path.len() as u64).to_le_bytes());
+        revision.update(span.path.as_bytes());
+        revision.update((span.range.start as u64).to_le_bytes());
+        revision.update((span.range.end as u64).to_le_bytes());
+    }
+    format!("{:x}", revision.finalize())
 }
 
 fn wire_block(key: Option<&str>, block: &Block) -> SourceCardBlock {

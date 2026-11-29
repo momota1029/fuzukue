@@ -63,6 +63,7 @@ mod workspace_requests;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 mod shot;
 mod source;
+mod source_cards;
 mod tex_editor;
 mod file_browser;
 mod source_outline;
@@ -282,6 +283,8 @@ struct Workbench {
     /// コメントを書いているカードと、その入力欄
     comment_target: Option<CommentTarget>,
     comment_input: Entity<TextareaState>,
+    source_cards: source_cards::SourceCards,
+    source_card_input: Entity<TextareaState>,
     comment_popup: Option<(CommentTarget, Point<Pixels>)>,
     comment_selection: Option<ReadPart>,
     /// The manuscript passage where a text selection started
@@ -686,6 +689,13 @@ impl Workbench {
         })
         .detach();
 
+        let source_card_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 4)
+            .placeholder(tr!("workbench-write-a-comment")));
+        cx.subscribe_in(&source_card_input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, shift: false } = event {
+                this.save_source_card_draft(window, cx);
+            }
+        }).detach();
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(tr!("workbench-enter-a-message")));
         composer_markdown::observe(&input, window, cx);
         cx.subscribe(&input, |this, _, event: &gpui_kit::base::input::InputEditsEvent, _| {
@@ -803,6 +813,8 @@ impl Workbench {
             comment_target: None,
             comment_input,
             comment_popup: None,
+            source_cards: Default::default(),
+            source_card_input,
             comment_selection: None,
             prose_selection: None,
             prose_popup: None,
@@ -1663,6 +1675,7 @@ impl Workbench {
                 self.invalidate_review_findings();
                 self.card_file_disconnected(cx);
                 self.source_disconnected(cx);
+                self.disconnect_source_cards();
                 self.thread_info.git.disconnect();
                 self.thread_info.compaction.retain(|_, (state, _)| !chat::compaction_pending(state));
                 self.history.reset();
@@ -1843,6 +1856,12 @@ impl Workbench {
                         ServerEvent::LspResult { request, outcome } => self.on_lsp_result(request, outcome),
                         ServerEvent::TexForwardLocation { request, pdf, location } => self.on_tex_forward(request, pdf, location, cx),
                         ServerEvent::TexResolved { request, roots, message, cards } => self.on_tex_resolved(request, roots, message, cards),
+                        ServerEvent::SourceCards { request, root, summary, page, issue, .. } => {
+                            self.on_source_cards(request, root, summary, page, issue, cx);
+                        }
+                        ServerEvent::SourceCardDrafts { request, root, result } => {
+                            self.on_source_card_drafts(request, &root, result, window, cx);
+                        }
                         ServerEvent::SourceSaveResult { request, outcome } => {
                             if self.card_file_save_pending(request) {
                                 self.on_card_file_saved(request, outcome, cx);
@@ -1920,6 +1939,8 @@ impl Workbench {
         self.reset_workspace_tree();
         self.clear_materials(cx);
         self.source.clear(window);
+        self.source_cards = Default::default();
+        self.source_card_input.update(cx, |input, cx| input.clean(window, cx));
         self.tests = Default::default();
         self.symbols.clear();
         self.library.clear();
@@ -2697,6 +2718,7 @@ impl Render for Workbench {
             .text_color(theme.foreground)
             .capture_any_mouse_up(cx.listener(|this, event: &gpui_kit::MouseUpEvent, window, cx| {
                 if event.button == MouseButton::Left {
+                    this.finish_source_card_selection(event.position, window, cx);
                     this.finish_comment_selection(event.position, window, cx);
                 }
             }))
@@ -2709,6 +2731,7 @@ impl Render for Workbench {
                 // IME の確定は OS に任せ、変換中の Enter をアプリの操作に渡さない。
                 if focused_composition(&this.input, window, cx)
                     || focused_composition(&this.comment_input, window, cx)
+                    || focused_composition(&this.source_card_input, window, cx)
                     || this.palette.as_ref().is_some_and(|input| focused_composition(input, window, cx))
                     || this.editing.as_ref().is_some_and(|editor| focused_composition(&editor.input, window, cx))
                 {

@@ -1,0 +1,21 @@
+{
+  "steps": [
+    {
+      "action": "size",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "connect"
+    },
+    {
+      "action": "measure_source_cards",
+      "path": "main.tex",
+      "units": 12001
+    }
+  ]
+}

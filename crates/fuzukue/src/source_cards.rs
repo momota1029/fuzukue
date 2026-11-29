@@ -1,0 +1,1182 @@
+use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
+
+use fuzukue_proto::{
+    ClientMsg, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
+    SourceCardAnchorStatus, SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
+    SourceCardIndex, SourceCardKind, SourceCardSpan, SourceCardStatus, SourceCardsChange,
+    SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsRows,
+    SourceCardsSummary, SourceRange,
+};
+use fuzukue_view::TexMarkdown;
+use gpui_kit::{
+    App, AnyElement, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    Pixels, Point, Window, div, list, prelude::*, px,
+};
+use gpui_kit::base::{Disableable as _, ElementExt as _, ScrollBounce, Selectable as _, TextSelection};
+use gpui_kit::base::text::TextViewState;
+use gpui_kit::component::text::TextView;
+use gpui_kit::Focusable as _;
+use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Textarea;
+use gpui_kit::component::scroll::ScrollableElement as _;
+
+use crate::{Workbench, composing, scroll_list_by_key};
+
+const BODY_PAGE: usize = 16;
+const BODY_CACHE_RADIUS: usize = 64;
+const CARD_HEIGHT_ESTIMATE: f32 = 124.;
+
+#[derive(Default)]
+pub(super) struct SourceCards {
+    shown: HashSet<String>,
+    book: Option<Book>,
+    origin: Option<String>,
+    pub(super) jump: Option<SourceJump>,
+}
+
+struct Book {
+    root: String,
+    thread: String,
+    list: ListState,
+    open: Option<u64>,
+    loads: HashMap<u64, (SourceCardsList, usize)>,
+    summary: Option<SourceCardsSummary>,
+    rows: Vec<Arc<SourceCardIndex>>,
+    bodies: HashMap<String, Body>,
+    failed_bodies: HashSet<String>,
+    chunk: Option<SourceCardBody>,
+    changes: Vec<SourceCardsChange>,
+    ready: bool,
+    issue: Option<SourceCardsIssue>,
+    bookmark: Option<Bookmark>,
+    source_cursor: Option<(String, usize)>,
+    selecting: Option<(String, Point<Pixels>)>,
+    selection: Option<(String, Selection)>,
+    drafts: Vec<SourceCardDraft>,
+    editing: Option<DraftEdit>,
+    draft_request: Option<(u64, bool)>,
+    draft_refresh: bool,
+    draft_issue: Option<SourceCardDraftIssue>,
+    drafts_collapsed: bool,
+    draft_scroll: gpui_kit::ScrollHandle,
+    details: Option<Details>,
+    reconnect: bool,
+    reanchor: Option<SourceCardDraft>,
+    nearby: bool,
+}
+
+struct Details {
+    list: SourceCardsList,
+    items: Vec<String>,
+    next: Option<usize>,
+}
+
+struct Body {
+    source: Arc<SourceCardBody>,
+    display: TexMarkdown,
+    view: Entity<TextViewState>,
+    raw: bool,
+}
+
+struct Bookmark {
+    key: String,
+    position: ListOffset,
+}
+
+pub(super) struct SourceJump {
+    pub(super) span: SourceCardSpan,
+    pub(super) text: String,
+}
+
+struct Selection {
+    target: Option<SourceCardAnchor>,
+    offset: Point<Pixels>,
+}
+
+enum DraftEdit {
+    Add(SourceCardAnchor),
+    Edit(SourceCardDraft),
+}
+
+impl SourceCards {
+    pub(super) fn remember_origin(&mut self, thread: String) {
+        self.origin = Some(thread);
+    }
+}
+
+impl Book {
+    fn new(root: String, thread: String) -> Self {
+        Self {
+            root, thread,
+            list: ListState::new(1, ListAlignment::Top, px(320.)),
+            open: None,
+            loads: HashMap::new(),
+            summary: None,
+            rows: Vec::new(),
+            bodies: HashMap::new(),
+            failed_bodies: HashSet::new(),
+            chunk: None,
+            changes: Vec::new(),
+            ready: false,
+            issue: None,
+            bookmark: None,
+            source_cursor: None,
+            selecting: None,
+            selection: None,
+            drafts: Vec::new(),
+            editing: None,
+            draft_request: None,
+            draft_refresh: false,
+            draft_issue: None,
+            drafts_collapsed: false,
+            draft_scroll: gpui_kit::ScrollHandle::new(),
+            details: None,
+            reconnect: false,
+            reanchor: None,
+            nearby: false,
+        }
+    }
+
+    fn remeasure_tail(&self) {
+        let end = self.rows.len();
+        self.list.remeasure_items(end..end + 1);
+    }
+
+    fn generation(&self) -> Option<u64> {
+        self.summary.as_ref().map(|summary| summary.generation)
+    }
+
+    fn remember_position(&mut self) {
+        let position = self.list.logical_scroll_top();
+        if let Some(row) = self.rows.get(position.item_ix.min(self.rows.len().saturating_sub(1))) {
+            self.bookmark = Some(Bookmark { key: row.key.clone(), position });
+        }
+    }
+
+    fn restore_position(&mut self) {
+        if let Some(bookmark) = &self.bookmark {
+            if let Some(item_ix) = self.rows.iter().position(|row| row.key == bookmark.key) {
+                self.list.scroll_to(ListOffset { item_ix, ..bookmark.position });
+                self.bookmark = None;
+            } else if self.ready && !self.rows.is_empty() {
+                let item_ix = bookmark.position.item_ix.min(self.rows.len() - 1);
+                self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                self.bookmark = None;
+                self.nearby = true;
+            }
+        }
+    }
+
+    fn go_to_source_cursor(&mut self) {
+        if !self.ready || self.issue.is_some() {
+            return;
+        }
+        let Some((path, offset)) = self.source_cursor.take() else { return };
+        let Some(relative) = source_path_in_root(&self.root, &path) else { return };
+        let previous = self.list.logical_scroll_top().item_ix;
+        let nearest = self.rows.iter().enumerate().filter_map(|(index, row)| {
+            let spans = self.bodies.get(&row.key).map_or_else(
+                || row.first_span.as_slice(),
+                |body| body.source.spans.as_slice(),
+            );
+            let distance = spans.iter().filter(|span| span.path == relative).map(|span| {
+                span.range.start.saturating_sub(offset)
+                    .max(offset.saturating_sub(span.range.end.saturating_sub(1)))
+            }).min()?;
+            Some((distance, index.abs_diff(previous), index))
+        }).min();
+        if let Some((distance, _, item_ix)) = nearest {
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+            self.nearby = distance != 0;
+        } else {
+            self.nearby = true;
+        }
+    }
+
+    fn replace_rows(&mut self, new: Vec<Arc<SourceCardIndex>>) {
+        let prefix = self.rows.iter().zip(&new).take_while(|(a, b)| a.key == b.key).count();
+        let suffix = self.rows[prefix..].iter().rev().zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a.key == b.key).count();
+        let old = prefix..self.rows.len() - suffix;
+        let count = new.len() - suffix - prefix;
+        if !old.is_empty() || count != 0 {
+            self.list.splice_with_height_estimates(old, std::iter::repeat_n(px(CARD_HEIGHT_ESTIMATE), count));
+        }
+        self.rows = new;
+    }
+
+    fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
+        let (mut display, contains_raw) = fuzukue_view::read_manuscript_tex(&source.text);
+        let raw = !source.text.trim().is_empty() && (display.markdown.trim().is_empty()
+            || self.rows.get(offset).is_some_and(|row| row.statuses.contains(&SourceCardStatus::Blocked)));
+        if raw {
+            display = TexMarkdown::raw_source(&source.text);
+        }
+        let view = cx.new(|cx| TextViewState::markdown(&display.markdown, cx));
+        self.bodies.insert(source.key.clone(), Body { source, display, view, raw: raw || contains_raw });
+        self.list.remeasure_items(offset..offset + 1);
+    }
+
+    fn collect_bodies(&mut self, center: usize) {
+        let low = center.saturating_sub(BODY_CACHE_RADIUS);
+        let high = (center + BODY_CACHE_RADIUS).min(self.rows.len());
+        if low < high && self.bodies.len() > BODY_CACHE_RADIUS {
+            let visible: HashSet<_> = self.rows[low..high].iter().map(|row| row.key.as_str()).collect();
+            self.bodies.retain(|key, _| visible.contains(key.as_str()));
+        }
+    }
+
+    fn apply_changes(&mut self, cx: &mut Context<Workbench>) {
+        let old_positions: HashMap<_, _> = self.rows.iter().enumerate()
+            .map(|(index, row)| (row.key.clone(), index)).collect();
+        let mut keys: Vec<_> = self.rows.iter().map(|row| row.key.clone()).collect();
+        let mut rows: HashMap<_, _> = self.rows.iter().map(|row| (row.key.clone(), row.clone())).collect();
+        let mut updates = Vec::new();
+        for change in self.changes.drain(..) {
+            match change {
+                SourceCardsChange::Remove { key } => {
+                    keys.retain(|candidate| *candidate != key);
+                    rows.remove(&key);
+                    self.bodies.remove(&key);
+                }
+                SourceCardsChange::Put { unit } => { rows.insert(unit.key.clone(), unit); }
+                SourceCardsChange::Place { key, after } => {
+                    keys.retain(|candidate| *candidate != key);
+                    let index = after.and_then(|key| keys.iter().position(|candidate| *candidate == key))
+                        .map_or(0, |index| index + 1);
+                    keys.insert(index, key);
+                }
+                SourceCardsChange::Body { body } => {
+                    if self.bodies.contains_key(&body.key) {
+                        updates.push(body);
+                    }
+                }
+                SourceCardsChange::BodyChanged { key } => {
+                    if self.bodies.remove(&key).is_some() {
+                        if let Some(index) = old_positions.get(&key) {
+                            self.list.remeasure_items(*index..*index + 1);
+                        }
+                    }
+                }
+            }
+        }
+        let ordered: Vec<_> = keys.into_iter().filter_map(|key| rows.remove(&key)).collect();
+        self.replace_rows(ordered);
+        for body in updates {
+            if let Some(index) = self.rows.iter().position(|unit| unit.key == body.key) {
+                self.set_body(index, body, cx);
+            }
+        }
+    }
+}
+
+impl Workbench {
+    pub(super) fn source_cards_visible(&self) -> bool {
+        self.tex_screen() && self.tex_document()
+            .is_some_and(|document| self.source_cards.shown.contains(&document.root))
+    }
+
+    pub(super) fn sync_source_cards(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.tex_document().map(|document| document.root.clone()) else { return };
+        if !self.source_cards_visible() {
+            return;
+        }
+        let origin = self.source_cards.origin.take();
+        let replace = self.source_cards.book.as_ref().is_none_or(|book| {
+            book.root != root || origin.as_ref().is_some_and(|origin| *origin != book.thread)
+        });
+        if replace {
+            let thread = origin.unwrap_or_else(|| self.active.clone());
+            self.source_cards.book = Some(Book::new(root, thread));
+            self.open_source_cards(cx);
+        } else if matches!(self.status, crate::ConnectionStatus::Connected) && !self.receiving_backlog
+            && self.source_cards.book.as_ref().is_some_and(|book| book.reconnect) {
+            self.open_source_cards(cx);
+        }
+    }
+
+    pub(super) fn disconnect_source_cards(&mut self) {
+        if let Some(book) = &mut self.source_cards.book {
+            book.reconnect = true;
+            book.open = None;
+            book.loads.clear();
+            book.draft_request = None;
+            book.selection = None;
+            book.draft_issue = Some(SourceCardDraftIssue::Unavailable);
+        }
+    }
+
+    pub(super) fn refresh_source_cards_on_disk_change(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.source_cards.book.as_ref().is_some_and(|book| {
+            book.open.is_none() && source_path_in_root(&book.root, path).is_some()
+        }) {
+            self.open_source_cards(cx);
+        }
+    }
+
+    fn open_source_cards(&mut self, cx: &mut Context<Self>) {
+        let Some(book) = &mut self.source_cards.book else { return };
+        book.reconnect = false;
+        let request = self.source.id();
+        if self.out.send(ClientMsg::OpenSourceCards {
+            request, path: book.root.clone(), root: Some(book.root.clone()),
+        }).is_ok() {
+            book.open = Some(request);
+            book.loads.clear();
+            book.chunk = None;
+            book.details = None;
+            book.failed_bodies.clear();
+        } else {
+            book.issue = Some(SourceCardsIssue {
+                kind: SourceCardsIssueKind::NotOpen, message: String::new(), diagnostics: Vec::new(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn load_source_cards_page(&mut self, list: SourceCardsList, offset: usize) {
+        let Some(book) = &mut self.source_cards.book else { return };
+        let Some(generation) = book.generation() else { return };
+        let request = self.source.id();
+        let limit = if list == SourceCardsList::Bodies { BODY_PAGE } else { 128 };
+        if self.out.send(ClientMsg::ReadSourceCards {
+            request, root: book.root.clone(), generation, list, offset, limit,
+        }).is_ok() {
+            book.loads.insert(request, (list, offset));
+        }
+    }
+
+    fn request_source_card_body(&mut self, root: &str, key: &str, offset: usize) {
+        let Some(book) = self.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
+        let Some(row) = book.rows.get(offset).filter(|row| row.key == key) else { return };
+        if book.open.is_some() || book.issue.is_some() || book.bodies.contains_key(key) || book.failed_bodies.contains(key)
+            || book.loads.values().any(|(list, _)| matches!(list, SourceCardsList::Bodies | SourceCardsList::BodyChunk { .. }))
+        {
+            return;
+        }
+        let list = if row.bytes > 64 * 1024 {
+            SourceCardsList::BodyChunk { unit: offset, text_offset: 0, span_offset: 0 }
+        } else {
+            SourceCardsList::Bodies
+        };
+        book.collect_bodies(offset);
+        self.load_source_cards_page(list, offset);
+    }
+
+    pub(super) fn on_source_cards(
+        &mut self, request: Option<u64>, root: Option<String>, summary: Option<SourceCardsSummary>,
+        page: Option<Arc<SourceCardsPage>>, issue: Option<SourceCardsIssue>, cx: &mut Context<Self>,
+    ) {
+        let Some(book) = &mut self.source_cards.book else { return };
+        let opening = request.is_some() && request == book.open;
+        if root.as_deref() != Some(book.root.as_str()) && !(opening && root.is_none()) {
+            return;
+        }
+        if opening {
+            book.open = None;
+        }
+        let load = request.and_then(|request| book.loads.remove(&request));
+        if request.is_some() && !opening && load.is_none() {
+            return;
+        }
+        if let Some(issue) = issue {
+            if issue.kind == SourceCardsIssueKind::TooLarge {
+                match load {
+                    Some((SourceCardsList::Bodies, unit)) => {
+                        self.load_source_cards_page(SourceCardsList::BodyChunk { unit, text_offset: 0, span_offset: 0 }, unit);
+                        return;
+                    }
+                    Some((SourceCardsList::BodyChunk { unit, .. }, _)) => {
+                        if let Some(row) = book.rows.get(unit) {
+                            book.failed_bodies.insert(row.key.clone());
+                        }
+                        book.chunk = None;
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let reopen = issue.kind == SourceCardsIssueKind::Stale && load.is_some();
+            book.issue = Some(issue);
+            book.selection = None;
+            book.chunk = None;
+            if reopen {
+                self.open_source_cards(cx);
+            }
+            self.refresh_source_card_drafts();
+            cx.notify();
+            return;
+        }
+        let Some(summary) = summary else { return };
+        let changed = book.generation() != Some(summary.generation);
+        let was_stale = book.issue.take().is_some();
+        let mut next = None;
+        let mut reload = false;
+        if opening || changed {
+            book.remember_position();
+            book.loads.clear();
+            book.failed_bodies.clear();
+            book.selection = None;
+            book.selecting = None;
+            book.details = None;
+            book.changes.clear();
+            book.chunk = None;
+            let can_delta = book.ready && book.generation().is_some()
+                && book.generation() == summary.delta_from && summary.delta_count <= 2048
+                && page.as_ref().is_some_and(|page| matches!(page.rows, SourceCardsRows::Changes(_)));
+            book.ready = false;
+            if !can_delta {
+                book.replace_rows(Vec::new());
+                book.bodies.clear();
+                reload = page.as_ref().is_none_or(|page| !matches!(page.rows, SourceCardsRows::Index(_)));
+            }
+        }
+        book.summary = Some(summary);
+        if reload {
+            self.load_source_cards_page(SourceCardsList::Index, 0);
+        } else if let Some(page) = page {
+            let book = self.source_cards.book.as_mut().unwrap();
+            match &page.rows {
+                SourceCardsRows::Index(rows) if page.offset == book.rows.len() => {
+                    let position = book.list.logical_scroll_top();
+                    book.list.splice_with_height_estimates(page.offset..page.offset,
+                        std::iter::repeat_n(px(CARD_HEIGHT_ESTIMATE), rows.len()));
+                    book.rows.extend(rows.iter().cloned());
+                    if page.offset == 0 && book.bookmark.is_none() {
+                        book.list.scroll_to(ListOffset::default());
+                    } else if position.item_ix == page.offset {
+                        book.list.scroll_to(position);
+                    }
+                    book.ready = page.next.is_none();
+                    book.restore_position();
+                    book.go_to_source_cursor();
+                    next = page.next.map(|offset| (SourceCardsList::Index, offset));
+                }
+                SourceCardsRows::Changes(changes) => {
+                    book.changes.extend(changes.iter().cloned());
+                    if let Some(offset) = page.next {
+                        next = Some((SourceCardsList::Changes, offset));
+                    } else {
+                        book.apply_changes(cx);
+                        book.ready = true;
+                        book.restore_position();
+                        book.go_to_source_cursor();
+                    }
+                }
+                SourceCardsRows::Bodies(bodies) => {
+                    for (index, body) in (page.offset..).zip(bodies) {
+                        if book.rows.get(index).is_some_and(|row| row.key == body.key) && !book.bodies.contains_key(&body.key) {
+                            book.set_body(index, body.clone(), cx);
+                        }
+                    }
+                }
+                SourceCardsRows::BodyChunk(chunk) => {
+                    let body = book.chunk.get_or_insert_with(|| SourceCardBody {
+                        key: chunk.key.clone(), text: String::new(), spans: Vec::new(),
+                    });
+                    if body.key == chunk.key && body.text.len() == chunk.text_offset && body.spans.len() == chunk.span_offset {
+                        body.text.push_str(&chunk.text);
+                        body.spans.extend(chunk.spans.iter().cloned());
+                        if chunk.next_text.is_some() || chunk.next_span.is_some() {
+                            next = Some((SourceCardsList::BodyChunk {
+                                unit: page.offset,
+                                text_offset: body.text.len(),
+                                span_offset: body.spans.len(),
+                            }, page.offset));
+                        } else if let Some(body) = book.chunk.take() {
+                            book.set_body(page.offset, Arc::new(body), cx);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(details) = &mut book.details {
+                        if load.is_some_and(|(list, _)| list == details.list) {
+                            details.push(&page);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((list, offset)) = next {
+            self.load_source_cards_page(list, offset);
+        }
+        if opening || changed || was_stale {
+            self.refresh_source_card_drafts();
+        }
+        cx.notify();
+    }
+}
+
+
+impl Workbench {
+    fn source_card_draft_request(&mut self, op: SourceCardDraftOp) {
+        if self.protocol < SOURCE_CARD_COMMENTS_PROTOCOL {
+            return;
+        }
+        let Some(book) = &mut self.source_cards.book else { return };
+        if book.draft_request.is_some() {
+            if matches!(op, SourceCardDraftOp::Load) {
+                book.draft_refresh = true;
+            }
+            return;
+        }
+        let close_editor = matches!(op, SourceCardDraftOp::Add { .. } | SourceCardDraftOp::Edit { .. });
+        let request = self.source.id();
+        if self.out.send(ClientMsg::SourceCardDrafts {
+            request, root: book.root.clone(), thread: book.thread.clone(), op,
+        }).is_ok() {
+            book.draft_request = Some((request, close_editor));
+            book.draft_issue = None;
+        } else {
+            book.draft_issue = Some(SourceCardDraftIssue::Unavailable);
+        }
+    }
+
+    fn refresh_source_card_drafts(&mut self) {
+        self.source_card_draft_request(SourceCardDraftOp::Load);
+    }
+
+    pub(super) fn on_source_card_drafts(
+        &mut self, request: u64, root: &str, result: Result<Vec<SourceCardDraft>, SourceCardDraftIssue>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(book) = self.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
+        let Some((_, close_editor)) = book.draft_request.filter(|(current, _)| *current == request) else { return };
+        book.draft_request = None;
+        match result {
+            Ok(drafts) => {
+                book.drafts = drafts;
+                book.reanchor = None;
+                book.draft_issue = None;
+                if close_editor {
+                    book.editing = None;
+                    self.source_card_input.update(cx, |input, cx| input.clean(window, cx));
+                }
+            }
+            Err(issue) => book.draft_issue = Some(issue),
+        }
+        book.remeasure_tail();
+        if std::mem::take(&mut book.draft_refresh) {
+            self.refresh_source_card_drafts();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_source_card_selection(
+        &mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if !self.source_cards_visible() {
+            return;
+        }
+        let Some(book) = &mut self.source_cards.book else { return };
+        let Some((key, start)) = book.selecting.take() else { return };
+        let root = book.root.clone();
+        let workbench = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let selected = TextSelection::selected_text(window, cx);
+            let _ = workbench.update(cx, |this, cx| {
+                let Some(book) = this.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
+                let Some(body) = book.bodies.get(&key) else { return };
+                let state = body.view.read(cx);
+                let bounds = state.bounds();
+                let distance = position - start;
+                let click = distance.x.abs() <= px(3.) && distance.y.abs() <= px(3.);
+                let range = if !selected.trim().is_empty() && selected.trim() == state.selected_text().trim() {
+                    state.selected_source_range()
+                } else if selected.is_empty() && click {
+                    state.source_range_at(position).filter(|range| {
+                        body.display.markdown.get(range.clone()).is_some_and(|source| {
+                            let source = source.trim();
+                            source.starts_with('$') && source.ends_with('$') && source.len() > 2
+                        })
+                    })
+                } else {
+                    None
+                };
+                let Some(range) = range else { return };
+                let target = book.rows.iter().find(|row| row.key == key)
+                    .filter(|row| book.open.is_none() && book.issue.is_none() && book.ready && !row.revision.is_empty()
+                        && !row.statuses.contains(&SourceCardStatus::Blocked))
+                    .and_then(|row| {
+                        let unit = row.id.clone()?;
+                        let range = body.display.tex_range(range)?;
+                        let quote = body.source.text.get(range.clone())?;
+                        (!quote.trim().is_empty() && quote.len() <= 8 * 1024).then(|| SourceCardAnchor {
+                            unit, revision: row.revision.clone(),
+                            range: SourceRange { start: range.start, end: range.end },
+                            quote: quote.to_owned(),
+                        })
+                    });
+                let mut offset = position - bounds.origin;
+                offset.x = offset.x.clamp(px(0.), (bounds.size.width - px(180.)).max(px(0.)));
+                offset.y = (offset.y - px(33.)).clamp(px(0.), (bounds.size.height - px(24.)).max(px(0.)));
+                book.selection = Some((key, Selection { target, offset }));
+                cx.notify();
+            });
+        });
+    }
+
+    fn start_source_card_draft(&mut self, target: SourceCardAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(book) = &mut self.source_cards.book else { return };
+        if book.draft_request.is_some() || book.editing.is_some() {
+            return;
+        }
+        let reanchor = book.reanchor.take().zip(book.generation());
+        book.selection = None;
+        book.drafts_collapsed = false;
+        book.remeasure_tail();
+        if let Some((item, generation)) = reanchor {
+            self.source_card_draft_request(SourceCardDraftOp::Reanchor {
+                id: item.id, previous: item.anchor, generation, anchor: target,
+            });
+        } else {
+            book.editing = Some(DraftEdit::Add(target));
+            self.source_card_input.update(cx, |input, cx| input.clean(window, cx));
+            self.source_card_input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_source_card_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if composing(&self.source_card_input, window, cx) {
+            return;
+        }
+        let text = self.source_card_input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some(book) = &self.source_cards.book else { return };
+        let op = match &book.editing {
+            Some(DraftEdit::Add(anchor)) => {
+                let Some(generation) = book.generation() else { return };
+                SourceCardDraftOp::Add { generation, anchor: anchor.clone(), text }
+            }
+            Some(DraftEdit::Edit(item)) => SourceCardDraftOp::Edit {
+                id: item.id.clone(), previous: item.text.clone(), text,
+            },
+            None => return,
+        };
+        self.source_card_draft_request(op);
+        cx.notify();
+    }
+
+    fn show_source_cards(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.tex_document().map(|doc| doc.root.clone()) else { return };
+        if shown == self.source_cards.shown.contains(&root) {
+            return;
+        }
+        if shown {
+            self.source_cards.shown.insert(root);
+            self.sync_source_cards(cx);
+            let position = self.source.card_source_position(cx)
+                .map(|(path, offset)| (path.to_owned(), offset));
+            if let Some(book) = &mut self.source_cards.book {
+                book.nearby = false;
+                book.source_cursor = position;
+                book.go_to_source_cursor();
+            }
+        } else {
+            self.source_cards.shown.remove(&root);
+            let jump = self.source_cards.book.as_mut().and_then(|book| {
+                book.selection = None;
+                book.selecting = None;
+                if book.issue.is_some() || !book.ready { return None; }
+                let row = book.rows.get(book.list.logical_scroll_top().item_ix)?;
+                let body = book.bodies.get(&row.key)?;
+                let span = body.source.spans.first()?.clone();
+                let text = body.source.text.get(..span.range.end.checked_sub(span.range.start)?)?.to_owned();
+                let path = Path::new(&root).parent()?.join(&span.path);
+                Some(SourceJump { span: SourceCardSpan { path: path.to_str()?.replace('\\', "/"), ..span }, text })
+            });
+            if let Some(jump) = jump {
+                self.materials.narrow_tex = false;
+                let path = jump.span.path.clone();
+                self.source_cards.jump = Some(jump);
+                if self.source.active_path() != Some(path.as_str()) {
+                    self.open_source_file(path, None, window, cx);
+                }
+                self.apply_source_card_jump(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_source_cards_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.source_cards_visible();
+        let resolved = self.tex_document().is_some();
+        let bar = h_flex().id("source-cards-switch").flex_none().w_full().gap_1()
+            .px_3().py_1().border_b_1().border_color(cx.theme().sidebar_border);
+        bar.children([
+            ("source-cards-show", tr!("source-card-view"), true),
+            ("source-cards-hide", tr!("source-card-source-and-pdf"), false),
+        ].map(|(id, label, shown)| {
+            let selected = cards == shown;
+            Button::new(id).label(label).ghost()
+                .when(selected, |button| button.primary()).selected(selected)
+                .disabled(shown && !resolved)
+                .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(shown, window, cx)))
+        })).when(!resolved, |bar| bar.child(div().text_xs().text_color(cx.theme().muted_foreground)
+            .child(tr!("source-card-no-root"))))
+    }
+
+    pub(super) fn render_source_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(book) = &self.source_cards.book else { return div().into_any_element() };
+        let overlay = book.editing.is_some() || !book.drafts.is_empty() || book.draft_issue.is_some();
+        let window_height = window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT;
+        let composer_height = if self.input.read(cx).focus_handle(cx).is_focused(window) {
+            window_height * 0.42
+        } else {
+            px(47.)
+        };
+        let overlay_height = (window_height - composer_height - px(128.)).max(px(0.)) * 0.4;
+        let tail = if overlay && !book.drafts_collapsed { overlay_height + px(16.) } else { px(48.) };
+        let root = book.root.clone();
+        let entity = cx.entity();
+        let reader = list(book.list.clone(), move |index, window, cx| {
+            let missing = entity.read(cx).source_cards.book.as_ref().filter(|book| book.root == root)
+                .and_then(|book| book.rows.get(index).filter(|row| !book.bodies.contains_key(&row.key)))
+                .map(|row| row.key.clone());
+            if let Some(key) = missing {
+                let (entity, root) = (entity.downgrade(), root.clone());
+                window.defer(cx, move |_, cx| {
+                    let _ = entity.update(cx, |this, _| this.request_source_card_body(&root, &key, index));
+                });
+            }
+            let this = entity.read(cx);
+            if let Some((book, row)) = this.source_cards.book.as_ref().filter(|book| book.root == root)
+                .and_then(|book| book.rows.get(index).map(|row| (book, row)))
+            {
+                return this.render_source_card_row(book, row, index, &entity, cx);
+            }
+            div().h(tail).into_any_element()
+        }).with_height_estimates(0, move |_, _| px(CARD_HEIGHT_ESTIMATE));
+        let status = if book.open.is_some() && !book.rows.is_empty() {
+            Some(tr!("source-card-updating").to_owned())
+        } else if let Some(issue) = &book.issue {
+            let label = if book.rows.is_empty() { tr!("source-card-load-error") } else { tr!("source-card-stale") };
+            Some(format!("{label} · {}", issue.message))
+        } else if book.open.is_some() || book.summary.is_none() {
+            Some(tr!("source-card-loading").to_owned())
+        } else if !book.ready {
+            Some(tr!("source-card-updating").to_owned())
+        } else if self.source.active_path().is_some_and(|path| self.source.material_dirty(path)) {
+            Some(tr!("source-card-unsaved").to_owned())
+        } else if book.nearby {
+            Some(format!("{} · {}", tr!("source-card-simplified"), tr!("source-card-nearby")))
+        } else {
+            None
+        };
+        let summary = book.summary.as_ref().map(|summary| {
+            let count = summary.pending_count as i64;
+            let pending = if summary.initial_additions { tr!("source-card-new", count = count) }
+                else { tr!("source-card-pending", count = count) };
+            format!("{pending} · {}", tr!("source-card-details", missing = summary.missing as i64,
+                blocked = summary.blocked as i64, diagnostics = summary.diagnostics as i64))
+        });
+        let status_bar = v_flex().id("source-card-status").flex_none().w_full().h(px(54.))
+            .px_4().justify_center().gap_1().border_b_1().border_color(theme.sidebar_border)
+            .text_xs().text_color(theme.muted_foreground)
+            .child(h_flex().w_full().gap_2().min_w_0()
+                .child(div().flex_1().truncate().child(status.unwrap_or_else(|| tr!("source-card-simplified").to_owned())))
+                .when(book.issue.is_some(), |line| line.child(
+                    Button::new("source-card-retry").ghost().label(tr!("source-card-retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_source_cards(cx))),
+                )))
+            .child(h_flex().w_full().gap_2().min_w_0()
+                .child(div().flex_1().truncate().child(summary.unwrap_or_default()))
+                .when(book.summary.as_ref().is_some_and(|summary| {
+                    summary.missing + summary.blocked + summary.diagnostics > 0
+                }), |line| line.child(Button::new("source-card-details").ghost()
+                    .label(tr!("source-card-details-open")).on_click(cx.listener(|this, _, _, cx| {
+                        let Some(book) = &mut this.source_cards.book else { return };
+                        if book.details.take().is_none() {
+                            let Some(summary) = &book.summary else { return };
+                            let list = if summary.missing > 0 { SourceCardsList::Missing }
+                                else if summary.blocked > 0 { SourceCardsList::Blocked }
+                                else { SourceCardsList::Diagnostics };
+                            this.open_source_card_details(list);
+                        }
+                        cx.notify();
+                    })))));
+        let list_section = div().id("source-cards-viewport").size_full().relative().min_h_0()
+            .track_focus(&self.paper_focus).tab_index(0)
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                let Some(book) = &this.source_cards.book else { return };
+                if scroll_list_by_key(&book.list, &event.keystroke, window) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(ScrollBounce::new("source-cards-scroll", &book.list, reader.size_full()))
+            .vertical_scrollbar(&book.list)
+            .when(book.ready && book.rows.is_empty(), |pane| pane.child(div().absolute().inset_0()
+                .p_4().text_color(theme.muted_foreground).child(tr!("source-card-empty"))))
+            .children(book.details.as_ref().map(|details| self.render_source_card_details(details, cx)))
+            .children(overlay.then(|| h_flex().absolute().left_3().right_3().bottom_3().justify_end()
+                .child(self.render_source_draft_stack(book, overlay_height, cx))))
+            .text_selection_region(self.reader_selection_scope);
+        v_flex().id("source-cards-pane").size_full().min_h_0().min_w_0()
+            .child(status_bar)
+            .child(div().flex_1().min_h_0().w_full().child(list_section))
+            .into_any_element()
+    }
+
+    fn render_source_card_row(
+        &self, book: &Book, row: &SourceCardIndex, index: usize,
+        entity: &Entity<Self>, cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = book.bodies.get(&row.key);
+        let mut labels = [
+            (SourceCardStatus::Blocked, tr!("source-card-review")),
+            (SourceCardStatus::Deleted, tr!("source-card-deleted")),
+            (SourceCardStatus::MergeRetired, tr!("source-card-merged")),
+            (SourceCardStatus::MergeSurvivor, tr!("source-card-merged")),
+            (SourceCardStatus::SplitParent, tr!("source-card-split")),
+            (SourceCardStatus::SplitChild, tr!("source-card-split")),
+            (SourceCardStatus::Changed, tr!("source-card-changed")),
+            (SourceCardStatus::Moved, tr!("source-card-moved")),
+            (SourceCardStatus::Added, tr!("source-card-added")),
+        ].into_iter().filter(|(status, _)| row.statuses.contains(status)).map(|(_, label)| label).collect::<Vec<_>>();
+        labels.dedup();
+        if book.summary.as_ref().is_some_and(|summary| summary.initial_additions) {
+            labels.retain(|label| *label != tr!("source-card-added"));
+        }
+        if row.id.is_none() && labels.first().copied() != Some(tr!("source-card-review")) {
+            labels.insert(0, tr!("source-card-review"));
+        }
+        if body.is_some_and(|body| body.raw) {
+            labels.push(tr!("source-card-raw"));
+        }
+        let kind = match row.kind {
+            SourceCardKind::Paragraph | SourceCardKind::Heading => "",
+            SourceCardKind::Theorem => tr!("source-card-theorem"),
+            SourceCardKind::Proof => tr!("source-card-proof"),
+            SourceCardKind::Figure => tr!("source-card-figure"),
+            SourceCardKind::Frame => tr!("source-card-frame"),
+        };
+        if !kind.is_empty() {
+            labels.insert(0, kind);
+        }
+        let has_status = !labels.is_empty();
+        let content = if let Some(body) = body {
+            let entity = entity.clone();
+            let key = row.key.clone();
+            let target = book.selection.as_ref().filter(|(key, _)| *key == row.key);
+            let mut content = self.appearance.style_paper(div().relative().w_full().min_w_0())
+                .id(format!("source-card-body-{index}"))
+                .capture_any_mouse_down({
+                    let entity = entity.clone();
+                    move |event, window, cx| {
+                        if event.button == MouseButton::Left && TextSelection::is_selectable_at(event.position, window, cx) {
+                            entity.update(cx, |this, cx| {
+                                if let Some(book) = &mut this.source_cards.book {
+                                    book.selecting = Some((key.clone(), event.position));
+                                    book.selection = None;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    }
+                })
+                .child(crate::paper::paper_text(TextView::new(&body.view), cx).selectable(true));
+            if let Some((_, selection)) = target {
+                let dismiss = entity.clone();
+                let popup = h_flex().id("source-card-selection").absolute().left(selection.offset.x).top(selection.offset.y)
+                    .occlude().shadow_md().rounded_md().bg(theme.background)
+                    .on_mouse_down_out(move |_, _, cx| dismiss.update(cx, |this, cx| {
+                        if let Some(book) = &mut this.source_cards.book {
+                            book.selection = None;
+                        }
+                        cx.notify();
+                    }));
+                let popup = if let Some(anchor) = selection.target.clone().filter(|_| self.protocol >= SOURCE_CARD_COMMENTS_PROTOCOL) {
+                    let label = if book.reanchor.is_some() { tr!("source-card-use-selection") } else { tr!("source-card-comment") };
+                    popup.child(Button::new("source-card-comment").primary().label(label)
+                        .on_click(move |_, window, cx| {
+                            entity.update(cx, |this, cx| this.start_source_card_draft(anchor.clone(), window, cx));
+                        }))
+                } else {
+                    popup.child(div().p_2().text_xs().child(tr!("source-card-selection-unavailable")))
+                };
+                content = content.child(popup);
+            }
+            content.into_any_element()
+        } else {
+            div().min_h(px(45.)).text_sm().text_color(theme.muted_foreground)
+                .child(if book.failed_bodies.contains(&row.key) { tr!("source-card-load-error") } else { tr!("source-card-loading") })
+                .into_any_element()
+        };
+        div().w_full().flex().justify_center().px_3().pb_2().pt_1()
+            .child(v_flex().id(format!("source-card-{index}")).w_full().max_w(px(760.)).min_w_0()
+                .gap_1().rounded_md().border_1().border_l_2()
+                .border_color(if row.kind == SourceCardKind::Heading { gpui_kit::transparent_black() }
+                    else if has_status { theme.border } else { theme.sidebar_border })
+                .bg(theme.background).px(px(18.)).py_2()
+                .child(div().w_full().h(px(17.)).text_xs().text_color(theme.muted_foreground)
+                    .truncate().child(labels.join(" · ")))
+                .child(content))
+            .into_any_element()
+    }
+}
+
+pub(super) fn source_cards_available(protocol: u32) -> bool {
+    protocol >= SOURCE_CARDS_PROTOCOL
+}
+
+fn source_path_in_root<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    Path::new(path).strip_prefix(Path::new(root).parent()?).ok()?.to_str()
+}
+
+
+impl Workbench {
+    fn render_source_draft_stack(&self, book: &Book, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let title = tr!("source-card-drafts", count = book.drafts.len() as i64);
+        let busy = book.draft_request.is_some();
+        let has_thread = !book.thread.is_empty();
+        let controls = h_flex().justify_between().gap_1().w_full().flex_none()
+            .child(Button::new("source-card-toggle-drafts").ghost().label(title)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(book) = &mut this.source_cards.book {
+                        book.drafts_collapsed = !book.drafts_collapsed;
+                        book.remeasure_tail();
+                    }
+                    cx.notify();
+                })))
+            .children(self.threads.iter().find(|thread| thread.id == book.thread)
+                .filter(|thread| !thread.title.is_empty() && !book.drafts_collapsed)
+                .map(|thread| div().text_xs().truncate().text_color(theme.muted_foreground)
+                    .child(tr!("source-card-destination", thread = thread.title.as_str()))));
+        let pane = v_flex().id("source-card-drafts").occlude()
+            .w(px(360.)).max_w_full().max_h(height).overflow_hidden().gap_1().p_2()
+            .shadow_lg().border_1().border_color(theme.border).rounded_lg().bg(theme.background)
+            .child(controls);
+        if book.drafts_collapsed {
+            return pane.into_any_element();
+        }
+        let mut content = v_flex().id("source-card-draft-scroll").w_full().min_h_0().gap_2()
+            .overflow_y_scroll().track_scroll(&book.draft_scroll);
+        if let Some(edit) = &book.editing {
+            let quote = match edit {
+                DraftEdit::Add(anchor) => &anchor.quote,
+                DraftEdit::Edit(item) => &item.anchor.quote,
+            };
+            content = content.child(v_flex().id("source-card-draft-editor").w_full().gap_1()
+                .child(div().text_sm().text_color(theme.muted_foreground)
+                    .child(fuzukue_view::truncate(quote, 160)))
+                .child(Textarea::new(&self.source_card_input).aria_label(tr!("workbench-write-a-comment")))
+                .child(h_flex().justify_end().gap_1()
+                    .child(Button::new("source-card-cancel").ghost().label(tr!("source-card-cancel"))
+                        .disabled(busy).on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(book) = &mut this.source_cards.book {
+                                book.editing = None;
+                                book.remeasure_tail();
+                            }
+                            this.source_card_input.update(cx, |input, cx| input.clean(window, cx));
+                            cx.notify();
+                        })))
+                    .child(Button::new("source-card-save-draft").primary().label(tr!("source-card-save"))
+                        .disabled(busy).on_click(cx.listener(|this, _, window, cx| this.save_source_card_draft(window, cx))))));
+        }
+        if let Some(issue) = book.draft_issue {
+            let message = match issue {
+                SourceCardDraftIssue::Unavailable => tr!("source-card-drafts-unavailable"),
+                SourceCardDraftIssue::Stale => tr!("source-card-draft-stale"),
+                SourceCardDraftIssue::Invalid => tr!("source-card-draft-invalid"),
+                SourceCardDraftIssue::NoThread => tr!("source-card-no-thread"),
+                SourceCardDraftIssue::Conflict => tr!("source-card-draft-conflict"),
+                SourceCardDraftIssue::Storage => tr!("source-card-draft-storage"),
+                SourceCardDraftIssue::Send => tr!("source-card-draft-send-error"),
+            };
+            content = content.child(h_flex().justify_between().gap_1()
+                .child(div().text_sm().text_color(theme.danger).child(message))
+                .child(Button::new("source-card-drafts-reload").ghost().label(tr!("source-card-retry"))
+                    .disabled(busy).on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_source_card_drafts();
+                        cx.notify();
+                    }))));
+        } else if !has_thread {
+            content = content.child(div().text_xs().text_color(theme.muted_foreground).child(tr!("source-card-no-thread")));
+        }
+        if book.reanchor.is_some() {
+            content = content.child(h_flex().justify_between().gap_1()
+                .child(div().text_xs().child(tr!("source-card-reanchor-hint")))
+                .child(Button::new("source-card-reanchor-cancel").ghost().label(tr!("source-card-cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(book) = &mut this.source_cards.book {
+                            book.reanchor = None;
+                        }
+                        cx.notify();
+                    }))));
+        }
+        let locked = busy || book.editing.is_some();
+        for item in &book.drafts {
+            let edit = item.clone();
+            let remove = item.clone();
+            let reanchor = item.clone();
+            let status = match item.status {
+                SourceCardAnchorStatus::Current => None,
+                SourceCardAnchorStatus::NeedsCheck => Some(tr!("source-card-anchor-check")),
+                SourceCardAnchorStatus::Orphan => Some(tr!("source-card-anchor-orphan")),
+            };
+            content = content.child(v_flex().id(format!("source-card-draft-{}", item.id)).w_full()
+                .border_t_1().border_color(theme.border).pt_2().gap_1()
+                .children(status.map(|status| div().text_xs().text_color(theme.danger).child(status)))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(fuzukue_view::truncate(&item.anchor.quote, 160)))
+                .child(div().text_sm().child(item.text.clone()))
+                .child(h_flex().gap_1().flex_wrap()
+                    .child(Button::new(format!("source-card-edit-{}", item.id)).ghost().xsmall().label(tr!("source-card-edit"))
+                        .disabled(locked).on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(book) = &mut this.source_cards.book else { return };
+                            book.editing = Some(DraftEdit::Edit(edit.clone()));
+                            book.reanchor = None;
+                            this.source_card_input.update(cx, |input, cx| input.set_value(&edit.text, window, cx));
+                            this.source_card_input.read(cx).focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        })))
+                    .child(Button::new(format!("source-card-delete-{}", item.id)).ghost().xsmall().label(tr!("source-card-delete"))
+                        .disabled(locked).on_click(cx.listener(move |this, _, _, cx| {
+                            this.source_card_draft_request(SourceCardDraftOp::Delete { id: remove.id.clone(), previous: remove.text.clone() });
+                            cx.notify();
+                        })))
+                    .when(status.is_some(), |row| row.child(
+                        Button::new(format!("source-card-reanchor-{}", item.id)).ghost().xsmall().label(tr!("source-card-reanchor"))
+                            .disabled(locked).on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(book) = &mut this.source_cards.book {
+                                    book.reanchor = Some(reanchor.clone());
+                                    book.selection = None;
+                                }
+                                cx.notify();
+                            })),
+                    ))));
+        }
+        pane.child(div().relative().w_full().min_h_0().flex_1().child(content)
+            .vertical_scrollbar(&book.draft_scroll)).child(
+            Button::new("source-card-send").primary().label(tr!("source-card-send")).w_full().flex_none()
+                .disabled(busy || !has_thread || book.drafts.is_empty() || book.editing.is_some())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let Some(book) = &this.source_cards.book else { return };
+                    let expected = book.drafts.clone();
+                    this.source_card_draft_request(SourceCardDraftOp::Send { expected });
+                    cx.notify();
+                })),
+        ).into_any_element()
+    }
+}
+
+
+impl Details {
+    fn push(&mut self, page: &SourceCardsPage) {
+        match &page.rows {
+            SourceCardsRows::Missing(rows) => {
+                self.items.extend(rows.iter().map(|row| format!("{} · {}", row.id, row.text)));
+            }
+            SourceCardsRows::Blocked(rows) => {
+                self.items.extend(rows.iter().map(|row| {
+                    let retained = row.retained.join(", ");
+                    let observed = row.observed.iter().map(|unit| unit.text.as_str()).collect::<Vec<_>>().join("\n");
+                    if retained.is_empty() { observed } else { format!("{retained}\n{observed}") }
+                }));
+            }
+            SourceCardsRows::Diagnostics(rows) => {
+                self.items.extend(rows.iter().map(|row| {
+                    let message = match row.kind {
+                        SourceCardDiagnosticKind::Io => tr!("source-card-diagnostic-io"),
+                        SourceCardDiagnosticKind::InvalidUtf8 => tr!("source-card-diagnostic-utf8"),
+                        SourceCardDiagnosticKind::InvalidInput => tr!("source-card-diagnostic-input"),
+                        SourceCardDiagnosticKind::InputCycle => tr!("source-card-diagnostic-cycle"),
+                        SourceCardDiagnosticKind::Incomplete => tr!("source-card-diagnostic-incomplete"),
+                        SourceCardDiagnosticKind::Unsupported => tr!("source-card-raw"),
+                        SourceCardDiagnosticKind::SkippedLatexdiff => tr!("source-card-diagnostic-latexdiff"),
+                        SourceCardDiagnosticKind::Limit => tr!("source-card-diagnostic-limit"),
+                    };
+                    format!("{} · {message}", row.span.path)
+                }));
+            }
+            _ => return,
+        }
+        self.next = page.next;
+    }
+}
+
+impl Workbench {
+    fn open_source_card_details(&mut self, list: SourceCardsList) {
+        let Some(book) = &mut self.source_cards.book else { return };
+        book.details = Some(Details { list, items: Vec::new(), next: None });
+        self.load_source_cards_page(list, 0);
+    }
+
+    fn render_source_card_details(&self, details: &Details, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut rows = v_flex().id("source-card-details-rows").max_h(px(210.)).min_h_0()
+            .overflow_y_scroll().gap_2().text_sm().children(details.items.iter().map(|line| {
+                div().border_b_1().border_color(theme.border).pb_2().child(line.clone())
+            }));
+        if let Some(offset) = details.next {
+            let list = details.list;
+            rows = rows.child(Button::new("source-card-details-more").ghost().label(tr!("source-card-more"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(book) = &mut this.source_cards.book else { return };
+                    if let Some(details) = &mut book.details {
+                        details.next = None;
+                    }
+                    this.load_source_cards_page(list, offset);
+                    cx.notify();
+                })));
+        }
+        let bar = h_flex().gap_1().flex_wrap()
+            .children([
+                ("source-card-details-missing", tr!("source-card-missing-items"), SourceCardsList::Missing),
+                ("source-card-details-blocked", tr!("source-card-blocked-items"), SourceCardsList::Blocked),
+                ("source-card-details-diagnostics", tr!("source-card-diagnostics"), SourceCardsList::Diagnostics),
+            ].map(|(id, label, list)| {
+                Button::new(id).ghost().label(label).selected(details.list == list)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_source_card_details(list);
+                        cx.notify();
+                    }))
+            }))
+            .child(Button::new("source-card-details-close").ghost().label(tr!("source-card-close"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(book) = &mut this.source_cards.book {
+                        book.details = None;
+                    }
+                    cx.notify();
+                })));
+        h_flex().absolute().left_3().right_3().top_2().justify_end()
+            .child(v_flex().id("source-card-details-panel").occlude().w_full().max_w(px(470.)).gap_2()
+                .bg(theme.background).border_1().border_color(theme.border).rounded_lg().shadow_lg().p_2()
+                .child(bar).child(rows))
+            .into_any_element()
+    }
+}
+
+
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+impl Workbench {
+    pub(super) fn source_card_shot_body(&self, row: usize) -> Option<&str> {
+        if !self.source_cards_visible() { return None; }
+        let book = self.source_cards.book.as_ref()?;
+        let row = book.rows.get(row)?;
+        Some(book.bodies.get(&row.key)?.source.text.as_str())
+    }
+
+    pub(super) fn source_card_shot_drafts(&self) -> Option<&[SourceCardDraft]> {
+        Some(&self.source_cards.book.as_ref()?.drafts)
+    }
+
+    pub(super) fn source_card_shot_counts(&self, window: &Window) -> (usize, usize, Option<usize>) {
+        let Some(book) = self.source_cards.book.as_ref() else { return (0, 0, None) };
+        let frame = book.list.frame_stats();
+        let first = frame.first_painted.and_then(|start| {
+            (start..start + frame.painted).find(|index| {
+                window.shot_element_bounds(&format!("source-card-body-{index}")).is_some()
+            })
+        });
+        (book.rows.len(), book.bodies.len(), first)
+    }
+}

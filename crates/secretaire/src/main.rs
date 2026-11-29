@@ -1756,6 +1756,7 @@ async fn serve_workspace(
                 protocol >= fuzukue_proto::AGENT_MANAGEMENT_PROTOCOL,
             ServerEvent::AgentModelCapabilities { .. } => protocol >= fuzukue_proto::AGENT_MODELS_PROTOCOL,
             ServerEvent::TexResolved { .. } | ServerEvent::TexBuild { .. } | ServerEvent::TexForwardLocation { .. } => fuzukue_proto::TEX_EDITOR_PROTOCOL <= protocol,
+            ServerEvent::SourceCardDrafts { .. } => protocol >= fuzukue_proto::SOURCE_CARD_COMMENTS_PROTOCOL,
             ServerEvent::SourceCards { .. } => protocol >= fuzukue_proto::SOURCE_CARDS_PROTOCOL,
             ServerEvent::SourceSaveResult { .. } | ServerEvent::EditorClosed { .. } | ServerEvent::BuildStarted { .. } =>
                 protocol >= fuzukue_proto::EDITOR_PROTOCOL,
@@ -2893,6 +2894,12 @@ async fn serve_workspace(
                 {
                     let (jobs, reply) = (app.source_cards.clone(), reply.clone());
                     tokio::spawn(async move { jobs.read(request, root, generation, list, offset, limit, &reply).await });
+                }
+                Ok(ClientMsg::SourceCardDrafts { request, root, thread, op })
+                    if protocol >= fuzukue_proto::SOURCE_CARD_COMMENTS_PROTOCOL =>
+                {
+                    let (app, reply) = (app.clone(), reply.clone());
+                    tokio::spawn(async move { app.source_card_drafts(request, root, thread, op, reply).await });
                 }
                 Ok(ClientMsg::SaveSource { request, edit }) if protocol >= fuzukue_proto::EDITOR_PROTOCOL => {
                     let guard = app.file_save.clone().lock_owned().await;
@@ -4206,7 +4213,7 @@ async fn handle_from_client(
         ClientMsg::FileInbox { .. } | ClientMsg::SearchDecks { .. } | ClientMsg::Git { .. } | ClientMsg::History { .. } | ClientMsg::BranchReview { .. } | ClientMsg::ApplyComments { .. } | ClientMsg::CompactSession { .. } | ClientMsg::GetThreadArtifacts { .. } | ClientMsg::GetThreadJobs { .. } | ClientMsg::ArchiveThread { .. } | ClientMsg::PinThread { .. }
         | ClientMsg::GetLeanReadingCards { .. } | ClientMsg::LookupSymbol { .. } | ClientMsg::ReviewReports { .. } | ClientMsg::SearchLibrary { .. } | ClientMsg::AddMemo { .. } | ClientMsg::MoveMemo { .. } | ClientMsg::Ledger { .. } | ClientMsg::SaveSource { .. } | ClientMsg::ResolveTex { .. } | ClientMsg::TexForwardSync { .. } | ClientMsg::EditorClosed { .. } | ClientMsg::SaveCard { .. } | ClientMsg::SelectPaper { .. } | ClientMsg::GetPaperPdfMap { .. }
         | ClientMsg::RecordSourceFingerprint { .. } | ClientMsg::GetThreadHistory { .. } | ClientMsg::GetThreadTail { .. } | ClientMsg::GetThreadHistoryFrom { .. } | ClientMsg::GetThreadJob { .. } | ClientMsg::GetThreadJobReport { .. }
-        | ClientMsg::GetThreadToolDetails { .. } | ClientMsg::OpenSourceCards { .. } | ClientMsg::ReadSourceCards { .. }
+        | ClientMsg::GetThreadToolDetails { .. } | ClientMsg::OpenSourceCards { .. } | ClientMsg::ReadSourceCards { .. } | ClientMsg::SourceCardDrafts { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
         | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}

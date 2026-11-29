@@ -16,6 +16,14 @@ pub(super) struct View {
     pub(super) blocked: Vec<SourceCardBlock>,
     pub(super) diagnostics: Vec<SourceCardDiagnostic>,
     pub(super) pending_count: usize,
+    pub(super) initial_additions: bool,
+    pub(super) source_revisions: HashMap<String, SourceRevision>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct SourceRevision {
+    pub(super) bytes: usize,
+    pub(super) hash: [u8; 32],
 }
 
 #[derive(PartialEq, Eq)]
@@ -52,6 +60,7 @@ impl Snapshot {
             generation: delta_from.unwrap_or(0) + 1,
             units: view.units.len(),
             pending_count: view.pending_count,
+            initial_additions: view.initial_additions,
             missing: view.missing.len(),
             blocked: view.blocked.len(),
             diagnostics: view.diagnostics.len(),
@@ -207,6 +216,7 @@ mod tests {
                 key: key.into(), id: Some(key.into()), kind: SourceCardKind::Paragraph,
                 section_path: Vec::new(), statuses: Vec::new(), entry_key: None,
                 content_hash: text.into(), bytes: text.len(),
+                revision: text.into(), first_span: None,
             }),
             body: Arc::new(SourceCardBody { key: key.into(), text: text.into(), spans: Vec::new() }),
         }
@@ -241,6 +251,8 @@ mod tests {
         let text = "a\u{03bb}".repeat(PAGE_PAYLOAD / 2);
         let snapshot = Snapshot::advance(None, View {
             units: vec![unit("large", &text)], missing: vec![], blocked: vec![], diagnostics: vec![], pending_count: 1,
+            initial_additions: false,
+            source_revisions: HashMap::new(),
         }).unwrap();
         assert_eq!(snapshot.page(SourceCardsList::Bodies, 0, 1), Err(Issue::TooLarge));
         let mut reconstructed = String::new();

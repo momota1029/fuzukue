@@ -13,7 +13,7 @@ pub(crate) fn file(deck: &Path) -> PathBuf {
     deck.join(".fuzukue").join("comments.json")
 }
 
-fn checked_file(path: PathBuf) -> Result<PathBuf> {
+pub(crate) fn checked_file(path: PathBuf) -> Result<PathBuf> {
     for (component, directory) in [(path.parent().unwrap(), true), (path.as_path(), false)] {
         match component.symlink_metadata() {
             Ok(metadata) => anyhow::ensure!(

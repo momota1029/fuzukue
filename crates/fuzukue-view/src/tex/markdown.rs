@@ -23,6 +23,15 @@ impl TexMarkdown {
         Self { markdown, spans: Vec::new() }
     }
 
+    /// Show the original source with an exact selection mapping in a code block.
+    pub fn raw_source(tex: &str) -> Self {
+        let fence = fence(tex, '`', 3);
+        let mut display = Self::unmapped(format!("{fence}tex\n"));
+        display.push_mapped(tex, 0..tex.len(), true);
+        display.markdown.push_str(&format!("\n{fence}"));
+        display
+    }
+
     pub(crate) fn push_mapped(&mut self, text: &str, source: Range<usize>, exact: bool) {
         if text.is_empty() {
             return;
@@ -91,6 +100,8 @@ struct Markdown<'a> {
     tex: &'a str,
     output: TexMarkdown,
     prefix: String,
+    manuscript: bool,
+    unreadable: bool,
 }
 
 impl Markdown<'_> {
@@ -176,6 +187,9 @@ impl Markdown<'_> {
                 }
                 Inline::Math(_) => {}
                 Inline::Code(code) => {
+                    if self.manuscript && code.starts_with('\\') && self.tex.get(source.clone()) == Some(code.as_str()) {
+                        self.unreadable = true;
+                    }
                     let fence = fence(code, '`', 1);
                     let pad = if !code.is_empty() && code.trim_matches(' ').is_empty() {
                         ""
@@ -215,6 +229,10 @@ impl Markdown<'_> {
         let source = block.source.clone();
         match &block.value {
             Flow::Paragraph(runs) => self.runs(runs),
+            Flow::Heading { level, title } => {
+                self.write(&format!("{} ", "#".repeat(*level)));
+                self.runs(title);
+            }
             Flow::Math(math) if !math.is_empty() => {
                 self.mapped(&math_markdown(math, true), source, false);
             }
@@ -250,6 +268,10 @@ impl Markdown<'_> {
                     }
                 });
             }
+            Flow::Environment { name, .. } if self.manuscript && !matches!(
+                name.trim_end_matches('*'), "document" | "figure" | "frame" | "proof"
+            ) => self.raw_tex(source),
+            Flow::Environment { body, .. } if self.manuscript => self.blocks(body),
             Flow::Environment { name, body } => {
                 self.runs(&[marker(name, source)]);
                 if !body.is_empty() {
@@ -303,6 +325,23 @@ impl Markdown<'_> {
         }
     }
 
+    fn raw_tex(&mut self, source: Range<usize>) {
+        self.unreadable = true;
+        let raw = &self.tex[source.clone()];
+        let fence = fence(raw, '`', 3);
+        self.write(&format!("{fence}tex\n"));
+        let mut start = source.start;
+        for line in raw.split_inclusive('\n') {
+            let end = start + line.len();
+            self.mapped(line, start..end, true);
+            start = end;
+        }
+        if !raw.ends_with('\n') {
+            self.write("\n");
+        }
+        self.write(&fence);
+    }
+
     fn blockquote(&mut self, surface: Option<&str>, body: impl FnOnce(&mut Self)) {
         let old = self.prefix.len();
         if !self.output.markdown.is_empty() && !self.output.markdown.ends_with('\n') {
@@ -343,11 +382,21 @@ fn fence(value: &str, delimiter: char, minimum: usize) -> String {
 }
 
 pub(super) fn serialize(tex: &str, blocks: &[Block]) -> TexMarkdown {
+    serialize_blocks(tex, blocks, false).0
+}
+
+pub(super) fn serialize_manuscript(tex: &str, blocks: &[Block]) -> (TexMarkdown, bool) {
+    serialize_blocks(tex, blocks, true)
+}
+
+fn serialize_blocks(tex: &str, blocks: &[Block], manuscript: bool) -> (TexMarkdown, bool) {
     let mut markdown = Markdown {
         tex,
         output: TexMarkdown::default(),
         prefix: String::new(),
+        manuscript,
+        unreadable: false,
     };
     markdown.blocks(blocks);
-    markdown.output
+    (markdown.output, markdown.unreadable)
 }

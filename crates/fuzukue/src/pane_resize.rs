@@ -315,7 +315,20 @@ impl Workbench {
         }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
         if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
-            return self.render_tex_editor_columns(row, available, window, cx);
+            if !crate::source_cards::source_cards_available(self.protocol) {
+                return self.render_tex_editor_columns(row, available, window, cx);
+            }
+            self.sync_source_cards(cx);
+            let switch = self.render_source_cards_switch(cx).into_any_element();
+            let editor = if self.source_cards_visible() {
+                self.cancel_hidden_pane_drag(None);
+                let cards = self.render_source_cards(window, cx);
+                self.render_editor_column(cards, true, window, cx).into_any_element()
+            } else {
+                self.render_tex_editor_columns(h_flex().size_full().min_w_0(), available, window, cx).into_any_element()
+            };
+            return row.child(v_flex().size_full().min_w_0().min_h_0().child(switch)
+                .child(div().flex_1().min_h_0().w_full().child(editor)));
         }
         if self.document_view_selected() {
             let source = if self.document_cards_selected() || self.has_tex_material() {
