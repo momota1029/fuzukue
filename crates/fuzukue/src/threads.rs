@@ -966,7 +966,7 @@ impl Workbench {
             .children(activity)
             .children((diary && !show_actions && !busy).then(|| crate::diary::date_label(thread.updated)).flatten()
                 .map(|date| div().px_1().text_xs().text_color(theme.muted_foreground).child(date)))
-            .children((show_actions && !busy && !diary).then_some(close));
+            .children((show_actions && !busy).then_some(close));
         let overlay = !selected && show_actions && !window.last_input_was_touch();
         let (inline, below) = if stacked || overlay || trailing_controls {
             // Keep the name the same width when the hover controls cover its end.

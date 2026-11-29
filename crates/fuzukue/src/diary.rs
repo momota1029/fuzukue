@@ -65,7 +65,13 @@ impl Workbench {
         } else {
             listing.map_or(&[][..], |listing| listing.threads.as_slice())
         };
-        let mut threads: Vec<&ThreadView> = threads.iter().collect();
+        let hidden = if let Some(id) = background {
+            self.workspaces.saved.get(id).map(|saved| &saved.sidebar.hidden_threads)
+        } else {
+            Some(&self.sidebar.hidden_threads)
+        };
+        let mut threads: Vec<&ThreadView> = threads.iter()
+            .filter(|thread| !hidden.is_some_and(|hidden| hidden.contains(&thread.id))).collect();
         threads.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
         let more = self.sidebar.diary_show_more;
         let recent = threads.iter().copied().filter(|thread| !thread.archived);

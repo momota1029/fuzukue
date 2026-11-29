@@ -8495,6 +8495,16 @@ async fn idle_goal_replans_once_for_verification_or_dispatches_independent_work(
             assert_eq!(waiting.goal_status[&session], GoalTail::PendingVerification {
                 reason: "実機で表示を確認".into(),
             });
+            app.hub.set_thread_archived(&session, true)?;
+            let after_archive = chat_waiting::Feed::default().latest(&app, None).unwrap();
+            assert_eq!(after_archive.goal_status.get(&session), waiting.goal_status.get(&session));
+            tokio::time::pause();
+            tokio::time::advance(planner::GOAL_DECISION_DELAY * 3).await;
+            tokio::time::resume();
+            assert!(!app.delegates.has_queued_desk_turn(&session));
+            let trash = crate::trash::Store::new(&app.state_dir);
+            app.hub.trash_thread(&app, &trash, &session)?;
+            assert!(!app.hub.has_thread(&session));
             tokio::time::pause();
             tokio::time::advance(planner::GOAL_DECISION_DELAY * 3).await;
             tokio::time::resume();

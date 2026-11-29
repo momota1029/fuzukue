@@ -203,8 +203,9 @@ impl ChatWaitingState {
     }
 
     fn reason(&self, session: &str) -> Option<TimedWait> {
+        if let Some(reason) = self.threads.get(session) { return *reason; }
         if self.goal_status.contains_key(session) { return None; }
-        self.threads.get(session).copied().unwrap_or(self.workspace)
+        self.workspace
     }
 
     pub(super) fn usage_paused(&self, session: &str) -> bool {
@@ -5422,6 +5423,7 @@ impl Workbench {
             || self.chat_waiting.threads.get(session).is_some_and(Option::is_some)
             || matches!(self.chat_waiting.goal_status.get(session), Some(GoalTail::PendingVerification { .. }))
                 && !self.thread_info.goal_paused_by_user(session)
+                && !self.thread_info.plans.get(session).is_some_and(|(plan, _)| plan.status == fuzukue_proto::PlanStatus::Done)
     }
 
     pub(super) fn thread_working(&self, session: &str) -> bool {

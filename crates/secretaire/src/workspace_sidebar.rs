@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use fuzukue_proto::{GoalProgress, GoalTail, Plan, PlanStatus, ServerEvent, SidebarThreadActivity};
+use fuzukue_proto::{GoalProgress, Plan, PlanStatus, ServerEvent, SidebarThreadActivity};
 use tokio::{sync::{broadcast, mpsc}, task::JoinHandle};
 
 use crate::{App, Workspace};
@@ -135,7 +135,8 @@ async fn sidebar_plans(app: Arc<Workspace>) -> BTreeMap<String, SidebarThreadAct
 fn plan_activity(plan: &Plan, progress: Option<GoalProgress>) -> SidebarThreadActivity {
     SidebarThreadActivity {
         has_plan: true,
-        needs_input: !plan.paused_by_user && (plan.status == PlanStatus::WaitingForUser || plan.verification.is_some()),
+        needs_input: !plan.paused_by_user && (plan.status == PlanStatus::WaitingForUser
+            || plan.status != PlanStatus::Done && plan.verification.is_some()),
         waiting: !plan.paused_by_user && matches!(progress, Some(GoalProgress::Paused { .. })),
         ..Default::default()
     }
@@ -158,11 +159,41 @@ fn activity(
         activity.entry(id).or_default().needs_input = true;
     }
     for (id, status) in &waiting.goal_status {
-        if matches!(status, GoalTail::PendingVerification { .. }) {
+        if !plans.contains_key(id) && matches!(status, fuzukue_proto::GoalTail::PendingVerification { .. }) {
             let state = activity.entry(id.clone()).or_default();
             state.needs_input = true;
             state.waiting = true;
         }
     }
     activity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_verification_is_idle_but_questions_and_pauses_are_not() {
+        let mut plan = Plan {
+            goal: String::new(), done_condition: String::new(), status: PlanStatus::Done,
+            pace: None, done: vec![], next: vec![], rejected: vec![], question: None,
+            verification: Some("Check the result".into()), paused_by_user: false,
+        };
+        let done = plan_activity(&plan, None);
+        assert!(!done.needs_input && !done.waiting);
+        let fixture = crate::test_support::TestDir::new();
+        let app = Workspace::new(fixture.path().to_owned(), String::new(), fixture.path().join("state"), Arc::new(crate::Hub::new()));
+        let mut waiting = fuzukue_proto::ChatWaiting::default();
+        waiting.goal_status.insert("thread".into(), fuzukue_proto::GoalTail::PendingVerification { reason: "Check the result".into() });
+        let plans = BTreeMap::from([("thread".into(), done)]);
+        let state = activity(&app, &waiting, &plans)["thread"];
+        assert!(!state.needs_input && !state.waiting);
+        waiting.threads.insert("thread".into(), Some(fuzukue_proto::ChatWaitReason::QueuedTurn));
+        assert!(activity(&app, &waiting, &plans)["thread"].waiting);
+        assert!(plan_activity(&plan, Some(GoalProgress::Paused { resume_at: None })).waiting);
+        plan.status = PlanStatus::WaitingForUser;
+        assert!(plan_activity(&plan, None).needs_input);
+        plan.status = PlanStatus::Active;
+        assert!(plan_activity(&plan, None).needs_input);
+    }
 }

@@ -30,7 +30,7 @@ impl Waiting {
 
         if self.compacting {
             Some(Compacting)
-        } else if self.turn_running || self.static_goal {
+        } else if self.turn_running {
             None
         } else {
             self.usage
@@ -182,7 +182,7 @@ impl Feed {
                 .into_iter()
                 .filter_map(|(session, waiting)| {
                     let reason = waiting.reason();
-                    (reason != workspace).then_some((session, reason))
+                    (reason != workspace || waiting.static_goal && reason.is_some()).then_some((session, reason))
                 })
                 .collect(),
         };
@@ -237,6 +237,16 @@ mod tests {
         assert_eq!(waiting.reason(), Some(Watch));
         waiting.watch = false;
         assert_eq!(waiting.reason(), None);
+    }
+
+    #[test]
+    fn verification_does_not_hide_independent_waits() {
+        let mut waiting = Waiting { static_goal: true, ..Waiting::default() };
+        assert_eq!(waiting.reason(), None);
+        waiting.queued = true;
+        assert_eq!(waiting.reason(), Some(ChatWaitReason::QueuedTurn));
+        waiting.usage = Some(None);
+        assert_eq!(waiting.reason(), Some(ChatWaitReason::UsagePaused { resume_at: None }));
     }
 
     #[test]

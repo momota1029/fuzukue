@@ -4846,6 +4846,19 @@ mod tests {
                     })?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-busy-planner-fixture").is_none())?);
+                    runner.update(cx, |view, _, cx| {
+                        let (mut plan, _) = view.thread_info.plans["planner-fixture"].clone();
+                        plan.status = fuzukue_proto::PlanStatus::Done;
+                        plan.verification = Some("Check the result".into());
+                        view.on_event(ServerEvent::PlanChanged { session: "planner-fixture".into(), plan, progress: None, parallel_limits: Default::default() }, cx);
+                        let mut waiting = fuzukue_proto::ChatWaiting::default();
+                        waiting.goal_status.insert("planner-fixture".into(), fuzukue_proto::GoalTail::PendingVerification { reason: "Check the result".into() });
+                        view.on_event(ServerEvent::ChatWaiting { waiting: waiting.clone() }, cx);
+                        assert_eq!(view.sidebar_thread_status(None, "planner-fixture", cx), (false, false));
+                        waiting.threads.insert("planner-fixture".into(), Some(fuzukue_proto::ChatWaitReason::QueuedTurn));
+                        view.on_event(ServerEvent::ChatWaiting { waiting }, cx);
+                        assert_eq!(view.sidebar_thread_status(None, "planner-fixture", cx), (false, true));
+                    })?;
                     Ok(())
                 }.await;
                 result.send(outcome).unwrap();
@@ -7991,6 +8004,45 @@ mod tests {
                     })?;
                     runner.frame(cx)?;
                     assert_eq!(order(cx)?, ["b", "a", "c"]);
+                    Ok(())
+                })();
+                result.send(outcome).unwrap();
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn diary_finished_thread_can_be_closed_in_background() {
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                let outcome = (|| -> Result<()> {
+                    let settings = tempfile::tempdir()?;
+                    runner.update(cx, |view, window, cx| {
+                        window.resize(size(px(1480.), px(900.)));
+                        view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
+                        seed_workspace_sidebar(view, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                            id: fuzukue_proto::DIARY_WORKSPACE.into(),
+                            threads: Some(sidebar_fixture_threads(&[("diary-done", "Finished diary")])),
+                            activity: [("diary-done".into(), fuzukue_proto::SidebarThreadActivity {
+                                has_plan: true, ..Default::default()
+                            })].into(),
+                        }, window, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    runner.hover_element(cx, "thread-row-all-diary-done")?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-close-button-diary-done").is_some())?);
+                    runner.click(cx, ClickTarget::Element { id: "thread-close-button-diary-done".into() })?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-diary-done").is_none())?);
                     Ok(())
                 })();
                 result.send(outcome).unwrap();
