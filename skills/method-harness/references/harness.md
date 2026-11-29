@@ -6,24 +6,48 @@ fingerprints, STALE). `scripts/method_reader.py` renders the reader: a main text
 appendices for proofs and for the correspondence between theorems and code. The page assembly
 (translation source, menus, CSS) stays in each project; the harness supplies the parts and checks.
 
+Use `secretaire research-harness method --root DIR` for these commands. Run
+`secretaire research-harness method --help` for the command list.
+
+```text
+init
+list [--kind KIND] [--route R]
+search QUERY [--kind KIND]
+show ID...
+closure ID...
+impact ID...
+graph [--route R]
+new KIND ID --title T [--area A] [--route R] [--decision reuse|variant:<id>|new] [--reason REASON]
+fingerprints
+```
+
+The remaining commands use the Python script alongside this skill. In the
+examples, set `skill` to the skill directory and `project` to the harness root.
+
 ```sh
-m() { python3 <skill>/scripts/method.py --root <project> "$@"; }
-m check [--route R] [--info]     # errors, warnings, and intended forward references of loose routes
-m status                         # counts by kind and status, routes
-m search "word" / m show ID... / m list --route R / m closure ID / m impact ID / m graph --route R
-m new KIND ID --title T --area A [--decision reuse|variant:<id>|new --reason ...]   # stops on a similar card
-m anchor ID [--to X Y] [--all]   # record fingerprints after rereading (a step also records code.fp)
-m run RUN-ID                     # run the card's command and record runs/<id>.json
-m set-status ID reproduced       # refused without a valid run record
+m() { python3 "$skill/scripts/method.py" --root "$project" "$@"; }
+```
+
+```text
+m check [--route R] [--info]
+m status [--route R]
+m anchor ID [--to X Y] [--all]
+m run RUN-ID
+m set-status ID reproduced
 m html --route R [--name N] [--out PATH]
-m reader --route R [--out DIR]   # assemble the ordered translation and appendices
-m fingerprints                   # JSON {card id: fingerprint} for other harnesses (reverse staleness)
+m reader --route R [--out DIR]
 ```
 
 Project layout: `pool/<area>/` (facts), `src/` (sources), `route/<slug>/` (route files, connective
 cards and source maps), `runs/` (run records), `harness.toml`.
 
-Requires Python 3.11+ and PyYAML. Pandoc renders book excerpts. Poppler and Pillow are used when rendering PDF regions, and Pillow is also used to render figure cards. Keep generated pages with the local research materials. `run` executes the selected local run card's command; inspect its source, working directory and inputs before invoking it.
+The `secretaire` commands run without Python. The remaining commands require Python
+3.11+ and PyYAML. Pandoc renders book excerpts. Poppler (`pdftoppm`) and Pillow
+render PDF regions, and figure rendering also uses Pillow. On macOS, Pandoc
+and Poppler can be installed with `brew install pandoc poppler`. The renderer
+checks PATH and the standard Homebrew binary directories. Keep generated pages
+with the local research materials. `run` executes the selected local run card's
+command. Inspect its source, working directory and inputs before invoking it.
 
 ## Build the source-ordered reader
 

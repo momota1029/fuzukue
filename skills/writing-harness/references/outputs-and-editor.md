@@ -2,7 +2,9 @@
 
 Use `scripts/cards.py build --no-pdf` with an existing author-led harness or create one with `init`. The build checks the cards before writing TeX, a card viewer and the reading page. It records input fingerprints so `check` can report `OUTDATED` after edits. Native fuzukue decks use `build_paper` for manuscript production.
 
-For a standalone PDF, configure an explicit local build command if the system has the needed TeX distribution.
+For a standalone PDF, configure a local build command. Install MacTeX on
+macOS to supply `latexmk` and its engines. The preview checks PATH, the
+standard Homebrew binary directories, and `/Library/TeX/texbin`.
 
 ```toml
 [build]

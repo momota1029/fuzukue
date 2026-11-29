@@ -1,4 +1,4 @@
 interface:
   display_name: "Method Harness"
-  short_description: "Read a method paper in paper order with proof and theorem-to-code appendices"
-  default_prompt: "Use $method-harness to check the method cards, the paragraph coverage and the origins of cited statements, and rebuild the reader."
+  short_description: "Query method cards with secretaire and read proofs and code in paper order"
+  default_prompt: "Use $method-harness and the native secretaire research-harness method commands to query the cards. Follow the reader instructions to check paragraph coverage and rebuild the reader."

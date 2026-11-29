@@ -3,6 +3,12 @@
 A harness directory holds the facts of one paper as small cards. The author
 writes the prose; the agent keeps the facts. Git history is the version record.
 
+Use `secretaire research-harness writing [--root DIR]` with `init DIR`, `status`,
+`graph`, `impact ID...`, `terms [FILE] [--assumed PROFILE] [--json]`, and
+`new KIND ID [--title TITLE] [--requires IDS] [--explains IDS]`. These commands
+run without Python. The other commands in this reference use
+`python3 <skill>/scripts/cards.py [--root DIR]` with Python 3.11+ and PyYAML.
+
 ```
 <harness>/
     harness.toml        settings (language, paths, preamble)
@@ -244,8 +250,8 @@ The comment layer in `assets/comment-layer.js` works on any HTML page
 with MathJax 3 or KaTeX (formulas are quoted as their TeX source; "where" is the
 card, a `data-comment-label`, or the nearest heading). Add it to another page,
 for example a reading-proof-review page, with
-`python3 <skill>/scripts/comment_layer.py page.html --lang ja`; the script is
-inlined and a rerun replaces it.
+`secretaire research-harness comment-layer page.html --lang ja`. The command
+inlines the script and replaces previous copies. Use `--out FILE` to write a copy.
 
 ### Card viewer
 

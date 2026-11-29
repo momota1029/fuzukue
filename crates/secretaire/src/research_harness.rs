@@ -55,6 +55,7 @@ const ASSETS: &[(&str, &[u8])] = assets![
     "writing-harness/scripts/cards.py",
     "writing-harness/scripts/comment_layer.py",
     "writing-harness/scripts/exemplar.py",
+    "writing-harness/scripts/external_tools.py",
     "writing-harness/scripts/pipeline.py",
     "writing-harness/scripts/reader.py",
     "writing-harness/scripts/xref.py",
@@ -67,10 +68,10 @@ pub(crate) fn stage(dir: &Path) -> Result<()> {
         fs::write(destination, bytes)?;
     }
     let executable = std::env::current_exe()?;
-    fs::write(
-        dir.join("method-harness/secretaire-path.txt"),
-        executable.to_str().context("Server executable path is not UTF-8")?,
-    )?;
+    let executable = executable.to_str().context("Server executable path is not UTF-8")?;
+    for skill in ["method-harness", "writing-harness"] {
+        fs::write(dir.join(skill).join("secretaire-path.txt"), executable)?;
+    }
     Ok(())
 }
 
@@ -118,11 +119,20 @@ fn book_facts(graph: &Graph) -> Result<BTreeMap<&str, BookFact<'_>>> {
     Ok(facts)
 }
 
+mod native;
+
 pub(crate) fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
-    const USAGE: &str = "Usage: secretaire research-harness export-skills <new-dir> | cards <workspace> <deck>";
     let args: Vec<_> = args.collect();
+    if matches!(args.first().and_then(|value| value.to_str()), Some("method" | "writing" | "comment-layer")) {
+        let status = native::dispatch(&args);
+        if status != 0 {
+            std::process::exit(status);
+        }
+        return Ok(());
+    }
+    let usage = native::USAGE;
     match args.as_slice() {
-        [flag] if flag == OsStr::new("--help") => println!("{USAGE}"),
+        [flag] if flag == OsStr::new("--help") => println!("{usage}"),
         [command, dir] if command == OsStr::new("export-skills") => {
             let dir = Path::new(dir);
             fs::create_dir(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -139,7 +149,7 @@ pub(crate) fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
             }
             serde_json::to_writer(std::io::stdout().lock(), &book_facts(&graph)?)?;
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("{usage}"),
     }
     Ok(())
 }

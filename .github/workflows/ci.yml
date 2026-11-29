@@ -47,9 +47,9 @@ jobs:
         run: |
           unset FUZUKUE_SERVICE FUZUKUE_SELF_UPDATE_READY FUZUKUE_SELF_UPDATE_SOURCE
           cargo test --locked --workspace
-      - name: Install research harness test dependencies
-        run: sudo apt-get update && sudo apt-get install -y pandoc python3-yaml
-      - name: Test the bundled writing and method harnesses
+      - name: Install legacy harness test dependencies
+        run: sudo apt-get update && sudo apt-get install -y pandoc python3-yaml python3-pil poppler-utils
+      - name: Test remaining Python harness commands and cross-harness integration
         env:
           TMPDIR: ${{ runner.temp }}
         run: |
@@ -82,9 +82,13 @@ jobs:
             *"Build secretaire and fuzukue for "*apple-darwin*) ;;
             *) exit 1 ;;
           esac
-      - name: Check the server
+      - name: Test the native research harness commands
         if: ${{ !inputs.build-macos-desktop }}
-        run: cargo check --locked -p secretaire --jobs 2
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          TMPDIR: ${{ runner.temp }}
+        run: cargo test --locked -p secretaire --test research_harness_parity --jobs 2
       - name: Build the server and desktop from the clone
         if: ${{ inputs.build-macos-desktop }}
         env:

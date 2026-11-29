@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import hashlib
 import json
@@ -103,11 +104,26 @@ class BookReferences:
 
 
 @cache
+def external_tools():
+    script = Path(__file__).resolve().parents[2] / "writing-harness" / "scripts" / "external_tools.py"
+    spec = spec_from_file_location("fuzukue_harness_external_tools", script)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tool_command(argv):
+    return external_tools().tool_command(argv, language="ja")
+
+
+@cache
 def book_markdown_html(content: str) -> str:
+    command, env = tool_command([
+        "pandoc", "--from=markdown+tex_math_single_backslash-raw_html-raw_tex-auto_identifiers",
+        "--to=html", "--mathml", "--wrap=none",
+    ])
     rendered = subprocess.run(
-        ["pandoc", "--from=markdown+tex_math_single_backslash-raw_html-raw_tex-auto_identifiers",
-         "--to=html", "--mathml", "--wrap=none"],
-        input=content, encoding="utf-8", capture_output=True, check=True, timeout=30,
+        command, env=env, input=content, encoding="utf-8", capture_output=True, check=True, timeout=30,
     ).stdout
     return re.sub(r"(?:</?a|<img)\b[^>]*>", "", rendered)
 

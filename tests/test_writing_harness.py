@@ -1,5 +1,6 @@
 """Execute the writing-harness cards.py on a fictional paper (no private material)."""
 
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import json
 import os
@@ -9,11 +10,36 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = Path(os.environ.get("FUZUKUE_RESEARCH_SKILLS", ROOT / "skills"))
 CARDS = SKILLS / "writing-harness/scripts/cards.py"
 FIXTURE = ROOT / "tests/fixtures/writing-harness"
+
+
+class ExternalToolsTests(unittest.TestCase):
+    def test_macos_search_and_localized_diagnostics(self):
+        path = CARDS.with_name("external_tools.py")
+        spec = spec_from_file_location("external_tools_test", path)
+        tools = module_from_spec(spec)
+        spec.loader.exec_module(tools)
+        with (mock.patch.object(tools.sys, "platform", "darwin"),
+              mock.patch.object(tools.platform, "machine", return_value="arm64"),
+              mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOMEBREW_PREFIX": "/custom"}, clear=True),
+              mock.patch.object(shutil, "which", return_value="/Library/TeX/texbin/latexmk") as which):
+            command, env = tools.tool_command(["latexmk", "main.tex"])
+            search = os.pathsep.join([
+                "/usr/bin", "/custom/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin",
+            ])
+            self.assertEqual(command, ["/Library/TeX/texbin/latexmk", "main.tex"])
+            self.assertEqual(env["PATH"], search)
+            which.assert_called_with("latexmk", path=search)
+            which.return_value = None
+            with self.assertRaisesRegex(tools.MissingTool, "pdftoppm.*見つかりません.*brew install poppler"):
+                tools.tool_command(["pdftoppm"], language="ja")
+            with self.assertRaisesRegex(tools.MissingTool, "latexmk.*Install MacTeX"):
+                tools.tool_command(["latexmk"])
 
 
 class WritingHarnessTests(unittest.TestCase):

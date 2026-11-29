@@ -1,0 +1,69 @@
+# Method harness CLI strings and card scaffolds.
+init = """
+language = "ja"
+# 私用・ローカル。公開しない。原文は持たず、位置(頁・ファイル・行)と指紋だけを持つ。
+"""
+created = "作成:"
+already = "既にある"
+missing = "無い"
+missing_root = "harness.toml が無い"
+init_hint = "init で作る"
+front_missing = "前書き(---)が読めない"
+front_not_mapping = "前書きが辞書でない"
+duplicate_separator = "と"
+hash_label = "指紋"
+file_label = "ファイル"
+backlinks = "参照される:"
+none = "なし"
+bad_kind = "種類は"
+bad_id = "ID は小文字ケバブ形式"
+similar = "似たカードがある(--decision reuse | variant:<id> | new --reason ... を付ける):"
+matches = "一致"
+reuse = "再利用。何も書かない。route にそのカードを並べる。"
+missing_variant = "variant 先が無い"
+variant_todo = "TODO(何が違うか)"
+missing_reason = "--decision new には --reason が要る"
+glue_route = "つなぎには --route"
+fingerprint_skip = "注意"
+
+[origins]
+original = "原著"
+ai-written = "AI 作成(未照合)"
+ai-standin = "AI 代役"
+reader = "読者"
+
+[kinds.claim]
+sections = ["内容"]
+[kinds.step]
+sections = ["説明"]
+required = ["code", "lang"]
+[kinds.figure]
+sections = ["何を示すか"]
+required = ["page"]
+[kinds.term]
+sections = ["説明"]
+[kinds.api]
+sections = ["説明"]
+required = ["sig"]
+[kinds.run]
+sections = ["内容"]
+required = ["command"]
+[kinds.ask]
+sections = ["問い"]
+[kinds.bridge]
+sections = ["済んだこと", "足りないこと", "次にすること"]
+required = ["between"]
+[kinds.preview]
+sections = ["後で示すこと"]
+required = ["forward"]
+[kinds.recap]
+sections = ["確立したこと"]
+[kinds.entrance]
+sections = ["問いと終点"]
+[kinds.source]
+sections = ["書誌"]
+[kinds.map]
+sections = ["対応"]
+[kinds.finding]
+sections = ["所見"]
+required = ["target"]

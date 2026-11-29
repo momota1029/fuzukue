@@ -312,11 +312,14 @@ fn active_code(section: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn html(input: &str) -> String {
-    if !input.contains('$') || executable("pandoc").is_none() {
+    if !input.contains('$') {
         return escape(input);
     }
+    let Some(pandoc) = executable("pandoc") else {
+        return escape(input);
+    };
     let rendered = (|| -> Result<String> {
-        let mut child = Command::new("pandoc")
+        let mut child = Command::new(pandoc)
             .args(["-f", "latex", "-t", "html", "--mathml"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

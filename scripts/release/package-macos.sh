@@ -53,9 +53,7 @@ for binary in secretaire fuzukue; do
     [[ $(awk '$1 == "minos" { print $2 }' <<< "$build_info") == "$MACOSX_DEPLOYMENT_TARGET" ]]
     if [[ $binary == secretaire ]]; then
         env -u FUZUKUE_SERVICE "$exe" tolab --help
-        "$exe" research-harness export-skills "$stage/research-skills"
-        test -f "$stage/research-skills/writing-harness/scripts/cards.py"
-        test -f "$stage/research-skills/method-harness/scripts/method.py"
+        bash "$root/scripts/release/check-research-harness.sh" "$exe" "$stage/research-harness"
     fi
     archive="$binary-$tag-$platform.tar.gz"
     tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"

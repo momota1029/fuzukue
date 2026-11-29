@@ -1,0 +1,1437 @@
+{
+  "suites": {
+    "method": {
+      "harness.toml": "language = \"ja\"\n",
+      "pool/area/a.md": "---\nid: a\nkind: claim\ntitle: a\nrequires: [b, missing]\nreferences: b\n---\n## Content\nalpha beta\n",
+      "pool/area/b.md": "---\nid: b\nkind: step\ntitle: b\nrequires: [ {card: c}, a, c ]\nvariant_of: a\nstatus: traced\ncode: {src: source, file: code.txt, lines: [1, 2]}\n---\n## Content\nalpha beta\n",
+      "pool/area/c.md": "---\nid: c\nkind: claim\ntitle: c\ngist: 'alpha 日本語'\n---\n## Content\nalpha 日本語\n## Note\nhere\n",
+      "pool/area/f.md": "---\nid: f\nkind: figure\ntitle: f\nimage: figure.txt\npage: 2\nproduced_by: [r]\n---\n## Content\nalpha beta\n",
+      "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [true]\nsrc: source\n---\n## Content\nalpha beta\n",
+      "pool/area/duplicate.md": "---\nid: b\nkind: step\ntitle: b\n---\n## Content\nalpha beta\n",
+      "pool/area/invalid.md": "no header\n",
+      "src/source.md": "---\nid: source\nkind: source\ntitle: source\ncode_root: .\n---\n## Content\nalpha beta\n",
+      "code.txt": "x  \r\ny\r\nz\r\n",
+      "figure.txt": "synthetic\n",
+      "route/a/route.yaml": "includes: [b, b]\nsections:\n- items: [a, {card: b}, a, nowhere]\n",
+      "route/b/route.yaml": "includes: [a]\nsections:\n- items: [c]\n",
+      "route/a/card/q.md": "---\nid: q\nkind: ask\ntitle: q\nanswered_by: [a]\n---\n## Content\nalpha beta\n"
+    },
+    "writing": {
+      "harness.toml": "language = 'en'\nvocab = 'terms.toml'\n[build]\npdf = false\n",
+      "cards/prop/a.md": "---\nid: a\nkind: lemma\ntitle: a\nstatus: drafted\nquestions: ['Resolve this?']\nrequires: [b, b, absent]\n---\n## Statement\nA fact.\n## Proof\nIt follows from a sample.\n",
+      "cards/def/b.md": "---\nid: b\nkind: definition\ntitle: b\nstatus: stated\n---\n## Statement\nA fact.\n## Proof\nIt follows from a sample.\n",
+      "cards/expl/ex.md": "---\nid: ex\nkind: explanation\ntitle: ex\nexplains: [b]\nrequires: [a]\n---\nAn example.\n",
+      "cards/prop/broken.md": "no header\n",
+      "story.md": "[[Standard]] [[TBD]] [[Done]] [[Assumed]]\r\n[[Mystery]] [[Mystery]] `[[ignored]]` [[Alternative]]\n",
+      "clean.md": "[[TBD]] [[Alternative]] [[Assumed]]\n",
+      "terms.toml": "[[term]]\nname = 'Standard'\nstandard = true\nnote = 'common'\n[[term]]\ndraft = 'TBD/Alternative'\nwhere = 'notes'\n[[term]]\nname = 'Canonical'\naliases = ['Done, alias', 'other']\ndecided_name = 'Canonical'\ncard = 'b'\n[[term]]\nname = 'Done, alias'\naliases = ['Done, alias']\ndecided = true\ncard = 'b'\n",
+      "assumed.json": "{\"assumed\":[{\"term\":\"Assumed\"},{\"term\":\"TBD\"},{\"term\":\"\"}]}\n",
+      "templates/lemma.md": "---\nid: {id}\nkind: {kind}\ntitle: '{title}'\nrequires: {requires}\n---\n## Statement\nCustom\n"
+    },
+    "comment": {
+      "in.html": "<!doctype html>\r\n<body>First <!-- comment-layer -->old<!-- comment-layer -->\n文</BODY></html>\n",
+      "wrap.html": "<p>No body</p>\n",
+      "invalid.html": null
+    },
+    "empty": {}
+  },
+  "cases": [
+    {
+      "suite": "empty",
+      "name": "method-init",
+      "argv": [
+        "method",
+        "--root",
+        "nested/deck",
+        "init"
+      ],
+      "files": [
+        "nested/deck/harness.toml"
+      ],
+      "dirs": [
+        "nested/deck/pool",
+        "nested/deck/src",
+        "nested/deck/route",
+        "nested/deck/runs"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "作成: nested/deck\n",
+        "stderr": "",
+        "sha256": {
+          "nested/deck/harness.toml": "f75c9a1fc6f04fef6d86208cfbebcb6fe81c22018c435a44dee6efee882ac2e4"
+        }
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-init-exists",
+      "argv": [
+        "method",
+        "init"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "既にある\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-list",
+      "argv": [
+        "method",
+        "list"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "ask       q                                        stated     q\nclaim     a                                        stated     a\nclaim     c                                        stated     c\nfigure    f                                        stated     f\nrun       r                                        stated     r\nsource    source                                   stated     source\nstep      b                                        traced     b\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-list-kind-route",
+      "argv": [
+        "method",
+        "list",
+        "--kind",
+        "claim",
+        "--route",
+        "a"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "claim     a                                        stated     a\nclaim     c                                        stated     c\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-list-unknown-route",
+      "argv": [
+        "method",
+        "list",
+        "--route",
+        "unknown"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-search",
+      "argv": [
+        "method",
+        "search",
+        "alpha 日本語"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "  3  c  c\n  1  r  r\n  1  f  f\n  1  b  b\n  1  a  a\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-search-kind",
+      "argv": [
+        "method",
+        "search",
+        "alpha",
+        "--kind",
+        "step"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "  1  b  b\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-search-empty",
+      "argv": [
+        "method",
+        "search",
+        "x"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-closure",
+      "argv": [
+        "method",
+        "closure",
+        "nope",
+        "a"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "b\nmissing\nc\na\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-closure-unknown",
+      "argv": [
+        "method",
+        "closure",
+        "unknown"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-impact",
+      "argv": [
+        "method",
+        "impact",
+        "missing",
+        "c"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "b\na\nq\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-impact-empty",
+      "argv": [
+        "method",
+        "impact",
+        "unknown"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-graph",
+      "argv": [
+        "method",
+        "graph"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "a --requires--> b\na --requires--> missing\nb --requires--> c\nb --requires--> a\nb --requires--> c\nb --variant_of--> a\nf --produced_by--> r\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-graph-route",
+      "argv": [
+        "method",
+        "graph",
+        "--route",
+        "a"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "a --requires--> b\na --requires--> missing\nb --requires--> c\nb --requires--> a\nb --requires--> c\nb --variant_of--> a\na --requires--> b\na --requires--> missing\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-graph-unknown-route",
+      "argv": [
+        "method",
+        "graph",
+        "--route",
+        "unknown"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-show",
+      "argv": [
+        "method",
+        "show",
+        "c",
+        "b",
+        "f",
+        "r"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "== c (claim, stated, None) c\n   指紋 c6ee9959  ファイル pool/area/c.md\n   参照される: b(requires), b(requires)\n   route: a, b\n   ## Content\n      alpha 日本語\n   ## Note\n      here\n== b (step, traced, None) b\n   指紋 f43c330c  ファイル pool/area/b.md\n   requires: c, a, c\n   参照される: a(requires), a(references)\n   route: a, b\n   ## Content\n      alpha beta\n== f (figure, stated, None) f\n   指紋 6f379322  ファイル pool/area/f.md\n   produced_by: r\n   route: なし\n   ## Content\n      alpha beta\n== r (run, stated, None) r\n   指紋 e117b020  ファイル pool/area/r.md\n   参照される: f(produced_by)\n   route: なし\n   ## Content\n      alpha beta\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-show-missing",
+      "argv": [
+        "method",
+        "show",
+        "c",
+        "missing"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "== c (claim, stated, None) c\n   指紋 c6ee9959  ファイル pool/area/c.md\n   参照される: b(requires), b(requires)\n   route: a, b\n   ## Content\n      alpha 日本語\n   ## Note\n      here\n",
+        "stderr": "無い: missing\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-parse",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "DUPLICATE-ID b: <ROOT>/pool/area/duplicate.md と <ROOT>/pool/area/b.md\nPARSE invalid: 前書き(---)が読めない\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-invalid-kind",
+      "argv": [
+        "method",
+        "new",
+        "bogus",
+        "x",
+        "--title",
+        "A"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "種類は ['claim', 'step', 'figure', 'term', 'api', 'run', 'ask', 'bridge', 'preview', 'recap', 'entrance', 'source', 'map', 'finding']\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-duplicate",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "a",
+        "--title",
+        "A"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "既にある: a\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-bad-id",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "BAD",
+        "--title",
+        "A"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "ID は小文字ケバブ形式\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-needs-route",
+      "argv": [
+        "method",
+        "new",
+        "ask",
+        "x",
+        "--title",
+        "New"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "つなぎには --route\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-map-needs-route",
+      "argv": [
+        "method",
+        "new",
+        "map",
+        "x",
+        "--title",
+        "New"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "--route\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-bad-variant",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "x",
+        "--title",
+        "New",
+        "--decision",
+        "variant:missing"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "variant 先が無い: missing\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-needs-reason",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "x",
+        "--title",
+        "New",
+        "--decision",
+        "new"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "--decision new には --reason が要る\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-similar",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "x",
+        "--title",
+        "alpha beta"
+      ],
+      "expected": {
+        "status": 2,
+        "stdout": "似たカードがある(--decision reuse | variant:<id> | new --reason ... を付ける):\n  a  a  (一致 2)\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-reuse",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "x",
+        "--title",
+        "alpha beta",
+        "--decision",
+        "reuse"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "再利用。何も書かない。route にそのカードを並べる。\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "empty",
+      "name": "method-missing-root",
+      "argv": [
+        "method",
+        "list"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "harness.toml が無い: <ROOT>(init で作る)\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-missing-arg",
+      "argv": [
+        "method",
+        "show"
+      ],
+      "stderrMode": "usage",
+      "expected": {
+        "status": 2,
+        "stdout": "",
+        "stderr": "usage: method.py show [-h] ids [ids ...]\nmethod.py show: error: the following arguments are required: ids\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"f43c330c\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"e117b020\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-variant",
+      "argv": [
+        "method",
+        "new",
+        "claim",
+        "x",
+        "--title",
+        "New",
+        "--decision",
+        "variant:a",
+        "--area",
+        "any",
+        "--reason",
+        "note"
+      ],
+      "files": [
+        "pool/any/x.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "作成: pool/any/x.md\n",
+        "stderr": "",
+        "sha256": {
+          "pool/any/x.md": "72b8f238cf34f3477cc7839d025917e30d08c394421ccbadd07f4343f9371e00"
+        }
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-glue",
+      "argv": [
+        "method",
+        "new",
+        "bridge",
+        "x",
+        "--title",
+        "New",
+        "--route",
+        "b"
+      ],
+      "files": [
+        "route/b/card/x.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "作成: route/b/card/x.md\n",
+        "stderr": "",
+        "sha256": {
+          "route/b/card/x.md": "bf37a499ea1cba96d4c9ae46f73ce3377c7c09a68daab06b904710884b1909a6"
+        }
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-map",
+      "argv": [
+        "method",
+        "new",
+        "map",
+        "x",
+        "--title",
+        "New",
+        "--route",
+        "b"
+      ],
+      "files": [
+        "route/b/map/x.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "作成: route/b/map/x.md\n",
+        "stderr": "",
+        "sha256": {
+          "route/b/map/x.md": "0ad0ce0d1959ff69a54670a74c37e6f5302f874bbbf141cfe2d8d7375dfe3954"
+        }
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-new-source",
+      "argv": [
+        "method",
+        "new",
+        "source",
+        "x",
+        "--title",
+        "New"
+      ],
+      "files": [
+        "src/x.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "作成: src/x.md\n",
+        "stderr": "",
+        "sha256": {
+          "src/x.md": "a1dc9188ea4e9a18b7642dd690bc37c6f119a41d3ecf5ca5d78173135d6bb11c"
+        }
+      }
+    },
+    {
+      "suite": "empty",
+      "name": "writing-init",
+      "argv": [
+        "writing",
+        "init",
+        "deck"
+      ],
+      "files": [
+        "deck/harness.toml",
+        "deck/story.md",
+        "deck/structure.yaml",
+        "deck/style.toml",
+        "deck/vocab.toml"
+      ],
+      "dirs": [
+        "deck/cards/def",
+        "deck/cards/prop",
+        "deck/cards/expl"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "harness created in <ROOT>/deck\n",
+        "stderr": "",
+        "sha256": {
+          "deck/harness.toml": "c1a722eeb1bd8d1547025ea5e1529dc2f065cb2116efb6c4686fe7ca50971dbc",
+          "deck/story.md": "6cf86242772bab2c3577a95cbe99962a3cef192d2c49317e6cbdc66ba81cc99d",
+          "deck/structure.yaml": "b946a509a20d21aa4d3b2792fa1e5562564341b8ac91676ba8baeb70fbec0dee",
+          "deck/style.toml": "c52410c24faaaf5f53a17d754e4a24544d86b3d4c3394950710f0bade21ff8c8",
+          "deck/vocab.toml": "2a48db9a26757539797e99b4088cd47beb5f954c30dd1bdc131e6761b7aaf271"
+        }
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-init-clash",
+      "argv": [
+        "writing",
+        "init",
+        "."
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "refusing to overwrite in <ROOT>: harness.toml, story.md\n"
+      }
+    },
+    {
+      "suite": "empty",
+      "name": "writing-missing-root",
+      "argv": [
+        "writing",
+        "impact",
+        "a"
+      ],
+      "stderrMode": "writing-prefix",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "no harness.toml here or above; pass --root or run `cards.py init DIR`\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-impact",
+      "argv": [
+        "writing",
+        "impact",
+        "b"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "facts to recheck: a, b, ex\nexplanations to reread: ex\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-impact-unknown",
+      "argv": [
+        "writing",
+        "impact",
+        "unknown"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "unknown card unknown\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-impact-discovery",
+      "argv": [
+        "writing",
+        "impact",
+        "a"
+      ],
+      "cwd": "cards/prop",
+      "expected": {
+        "status": 0,
+        "stdout": "facts to recheck: a, ex\nexplanations to reread: -\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-graph",
+      "argv": [
+        "writing",
+        "graph"
+      ],
+      "yamlFile": "dependencies.yaml",
+      "expected": {
+        "status": 0,
+        "stdout": "2 nodes -> dependencies.yaml\n",
+        "stderr": "",
+        "yaml": {
+          "schema_version": 1,
+          "scope": "All fact cards of the harness.",
+          "coverage": {
+            "status": "partial",
+            "note": "Generated from card requires lists by cards.py graph; edges are as declared in the cards."
+          },
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "lemma",
+              "statement": "A fact.",
+              "source": {
+                "path": "cards/prop/a.md",
+                "locator": "## Statement and ## Proof"
+              },
+              "requires": [
+                "b"
+              ]
+            },
+            {
+              "id": "b",
+              "kind": "definition",
+              "statement": "A fact.",
+              "source": {
+                "path": "cards/def/b.md",
+                "locator": "## Statement and ## Proof"
+              },
+              "requires": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-graph-destination-missing",
+      "argv": [
+        "writing",
+        "graph"
+      ],
+      "overrides": {
+        "harness.toml": "graph = 'nowhere/dependencies.yaml'\n"
+      },
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/nowhere/dependencies.yaml'"
+      },
+      "errorHint": "nowhere/dependencies.yaml"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-status",
+      "argv": [
+        "writing",
+        "status"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "stated      1\ndrafted     1\ngap-free    0\nverified    0\nlean        0\nexplanations 1\noutputs: not built yet (run build)\n\nopen questions:\n  [a] Resolve this?\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-status-stale",
+      "argv": [
+        "writing",
+        "status"
+      ],
+      "overrides": {
+        "paper/.build-stamps/stale.json": "{\"output\":\"read\",\"source\":\"old\"}",
+        "paper/.build-stamps/failed.json": "{\"output\":\"pdf:cards.tex\",\"ok\":false}",
+        "paper/.build-stamps/invalid.json": "{"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "stated      1\ndrafted     1\ngap-free    0\nverified    0\nlean        0\nexplanations 1\noutputs: 2 outdated (run build)\n\nopen questions:\n  [a] Resolve this?\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms",
+      "argv": [
+        "writing",
+        "terms",
+        "--assumed",
+        "assumed.json"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "[unregistered (no definition)]\n  Mystery  (line 2,2)\n[name undecided]\n  Alternative  (line 2)  -- notes\n  TBD  (line 1)  -- notes\n[defined / decided]\n  Done  (line 1)  -- b\n[standard term]\n  Standard  (line 1)  -- common\n[assumed by the corpus (exposition-granularity)]\n  Assumed  (line 1)\n6 terms; 1 unregistered, 2 undecided\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-json",
+      "argv": [
+        "writing",
+        "terms",
+        "--assumed",
+        "assumed.json",
+        "--json"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "{\n \"unregistered\": [\n  {\n   \"term\": \"Mystery\",\n   \"lines\": [\n    2,\n    2\n   ],\n   \"info\": \"\"\n  }\n ],\n \"undecided\": [\n  {\n   \"term\": \"Alternative\",\n   \"lines\": [\n    2\n   ],\n   \"info\": \"notes\"\n  },\n  {\n   \"term\": \"TBD\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"notes\"\n  }\n ],\n \"decided\": [\n  {\n   \"term\": \"Done\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"b\"\n  }\n ],\n \"standard\": [\n  {\n   \"term\": \"Standard\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"common\"\n  }\n ],\n \"assumed\": [\n  {\n   \"term\": \"Assumed\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"\"\n  }\n ]\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-clean",
+      "argv": [
+        "writing",
+        "terms",
+        "clean.md",
+        "--json"
+      ],
+      "overrides": {
+        "harness.toml": "language = 'en'\nvocab = 'terms.toml'\nassumed_profile = 'assumed.json'\n[build]\npdf = false\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n \"unregistered\": [],\n \"undecided\": [\n  {\n   \"term\": \"Alternative\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"notes\"\n  },\n  {\n   \"term\": \"TBD\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"notes\"\n  }\n ],\n \"decided\": [],\n \"standard\": [],\n \"assumed\": [\n  {\n   \"term\": \"Assumed\",\n   \"lines\": [\n    1\n   ],\n   \"info\": \"\"\n  }\n ]\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-missing",
+      "argv": [
+        "writing",
+        "terms",
+        "absent.md"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/absent.md'"
+      },
+      "errorHint": "absent.md"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-missing-profile",
+      "argv": [
+        "writing",
+        "terms",
+        "--assumed",
+        "absent.json"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: [Errno 2] No such file or directory: 'absent.json'"
+      },
+      "errorHint": "absent.json"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-invalid-profile",
+      "argv": [
+        "writing",
+        "terms",
+        "--assumed",
+        "assumed.json"
+      ],
+      "overrides": {
+        "assumed.json": "{"
+      },
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+      },
+      "errorHint": "parse JSON assumed.json"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-terms-invalid-vocab",
+      "argv": [
+        "writing",
+        "terms"
+      ],
+      "overrides": {
+        "terms.toml": "["
+      },
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "tomllib.TOMLDecodeError: Invalid initial character for a key part (at end of document)"
+      },
+      "errorHint": "parse TOML <ROOT>/terms.toml"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-invalid-config",
+      "argv": [
+        "writing",
+        "status"
+      ],
+      "overrides": {
+        "harness.toml": "["
+      },
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "tomllib.TOMLDecodeError: Invalid initial character for a key part (at end of document)"
+      },
+      "errorHint": "parse TOML <ROOT>/harness.toml"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-template",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "fresh",
+        "--title",
+        "Author's claim",
+        "--requires",
+        " b, distant:lemma, "
+      ],
+      "files": [
+        "cards/prop/fresh.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "-> cards/prop/fresh.md (add it to structure.yaml to show it in the paper)\n",
+        "stderr": "",
+        "sha256": {
+          "cards/prop/fresh.md": "6e993c875a7eb62cdbd0174a7fdfca879c5929509886bb2f589607a5e984d69f"
+        }
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-explanation",
+      "argv": [
+        "writing",
+        "new",
+        "explanation",
+        "fresh",
+        "--explains",
+        "a,b",
+        "--requires",
+        "b"
+      ],
+      "files": [
+        "cards/expl/fresh.md"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "-> cards/expl/fresh.md (add it to structure.yaml to show it in the paper)\n",
+        "stderr": "",
+        "sha256": {
+          "cards/expl/fresh.md": "585382295cd24b2d8de890ddeb5d38e53685ac15ed93906470b7f95d54832bd0"
+        }
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-invalid-kind",
+      "argv": [
+        "writing",
+        "new",
+        "bogus",
+        "fresh"
+      ],
+      "stderrMode": "usage",
+      "expected": {
+        "status": 2,
+        "stdout": "",
+        "stderr": "usage: cards.py new [-h] [--title TITLE] [--requires REQUIRES]\n                    [--explains EXPLAINS]\n                    {corollary,definition,explanation,lemma,proposition,remark,theorem}\n                    id\ncards.py new: error: argument kind: invalid choice: 'bogus' (choose from 'corollary', 'definition', 'explanation', 'lemma', 'proposition', 'remark', 'theorem')\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-bad-id",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "Bad"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "bad id 'Bad': lowercase letters, digits and hyphens, starting with a letter\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-duplicate",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "a"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "card a exists\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-duplicate-file",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "broken"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "card broken exists\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-unknown-ref",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "fresh",
+        "--requires",
+        "unknown"
+      ],
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "unknown card unknown\n"
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-unknown-explained",
+      "argv": [
+        "writing",
+        "new",
+        "explanation",
+        "fresh",
+        "--explains",
+        "remote:unknown"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "KeyError: 'remote:unknown'"
+      },
+      "errorHint": "unknown explained card remote:unknown"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-missing-template",
+      "argv": [
+        "writing",
+        "new",
+        "remark",
+        "fresh"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: no template for remark"
+      },
+      "errorHint": "no template for remark"
+    },
+    {
+      "suite": "writing",
+      "name": "writing-new-invalid-template",
+      "argv": [
+        "writing",
+        "new",
+        "lemma",
+        "fresh"
+      ],
+      "overrides": {
+        "templates/lemma.md": "No frontmatter\n"
+      },
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "fresh.md: missing YAML front matter\n"
+      }
+    },
+    {
+      "suite": "comment",
+      "name": "comment-in-place",
+      "argv": [
+        "comment-layer",
+        "in.html",
+        "--lang",
+        "ja"
+      ],
+      "files": [
+        "in.html"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "-> in.html\n",
+        "stderr": "",
+        "sha256": {
+          "in.html": "4b096cadd39e9704c05135f176f9c258168bf3bcb0c011a811477aed75d1a718"
+        }
+      }
+    },
+    {
+      "suite": "comment",
+      "name": "comment-output",
+      "argv": [
+        "comment-layer",
+        "wrap.html",
+        "--out",
+        "copy.html"
+      ],
+      "files": [
+        "wrap.html",
+        "copy.html"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "-> copy.html\n",
+        "stderr": "",
+        "sha256": {
+          "wrap.html": "5612ad9c02026f0c6f757d76697cf81255f11d760989d39503f0b4bebc7d9ad2",
+          "copy.html": "eee1d7b3a813e83c305ffab1b62d89463aae8a2351c0a2225aca155ec8c0143e"
+        }
+      }
+    },
+    {
+      "suite": "comment",
+      "name": "comment-no-lang",
+      "argv": [
+        "comment-layer",
+        "in.html"
+      ],
+      "files": [
+        "in.html"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "-> in.html\n",
+        "stderr": "",
+        "sha256": {
+          "in.html": "50f41d85b192ddadea15093a552441b4ded71219e18ca6f6c92ea270fdc79861"
+        }
+      }
+    },
+    {
+      "suite": "comment",
+      "name": "comment-missing-input",
+      "argv": [
+        "comment-layer",
+        "missing.html"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: [Errno 2] No such file or directory: 'missing.html'"
+      },
+      "errorHint": "read missing.html"
+    },
+    {
+      "suite": "comment",
+      "name": "comment-missing-parent",
+      "argv": [
+        "comment-layer",
+        "in.html",
+        "--out",
+        "absent/new.html"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "FileNotFoundError: [Errno 2] No such file or directory: 'absent/new.html'"
+      },
+      "errorHint": "absent/new.html"
+    },
+    {
+      "suite": "comment",
+      "name": "comment-invalid-utf8",
+      "argv": [
+        "comment-layer",
+        "invalid.html"
+      ],
+      "stderrMode": "exception",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+      },
+      "errorHint": "valid UTF-8"
+    },
+    {
+      "suite": "comment",
+      "name": "comment-missing-arg",
+      "argv": [
+        "comment-layer"
+      ],
+      "stderrMode": "usage",
+      "expected": {
+        "status": 2,
+        "stdout": "",
+        "stderr": "usage: comment_layer.py [-h] [--lang LANG] [--out OUT] page\ncomment_layer.py: error: the following arguments are required: page\n"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-list-explicit-default-root",
+      "argv": [
+        "method",
+        "--root",
+        "",
+        "list"
+      ],
+      "expected": {
+        "status": 0,
+        "stdout": "ask       q                                        stated     q\nclaim     a                                        stated     a\nclaim     c                                        stated     c\nfigure    f                                        stated     f\nrun       r                                        stated     r\nsource    source                                   stated     source\nstep      b                                        traced     b\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "empty",
+      "name": "method-fingerprints-empty",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "overrides": {
+        "harness.toml": ""
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-run-ok",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "runs/r.json": "{\"exit\":0,\"command\":[\"true\"],\"cwd\":\".\",\"stdout_fp\":\"11111111\",\"files\":{}}",
+        "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [\"true\"]\nsrc: source\n---\n## Content\nalpha beta\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"f43c330c\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"f99cdb88\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-run-failed",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "runs/r.json": "{\"exit\":7,\"command\":[\"true\"],\"cwd\":\".\",\"stdout_fp\":\"11111111\",\"files\":{}}",
+        "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [\"true\"]\nsrc: source\n---\n## Content\nalpha beta\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"f43c330c\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"0f51d109\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-run-stale",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "runs/r.json": "{\"exit\":0,\"command\":[\"other\"],\"cwd\":\".\",\"stdout_fp\":\"11111111\",\"files\":{\"日本語\":\"00000000\"}}",
+        "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [\"true\"]\nsrc: source\n---\n## Content\nalpha beta\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"f43c330c\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"e84e3196\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-run-unicode-record",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "runs/r.json": "{\"exit\":0,\"command\":[\"true\"],\"cwd\":\".\",\"stdout_fp\":\"11111111\",\"files\":{\"📗.txt\":\"00000000\",\"日本語\":\"00000000\"}}",
+        "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [\"true\"]\nsrc: source\n---\n## Content\nalpha beta\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"f43c330c\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"58917a28\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-run-invalid-record",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "runs/r.json": "{",
+        "pool/area/r.md": "---\nid: r\nkind: run\ntitle: r\ncommand: [\"true\"]\nsrc: source\n---\n## Content\nalpha beta\n"
+      },
+      "stderrMode": "exception",
+      "errorHint": "parse <ROOT>/runs/r.json",
+      "expected": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+      }
+    },
+    {
+      "suite": "method",
+      "name": "method-fingerprints-step-outside",
+      "argv": [
+        "method",
+        "fingerprints"
+      ],
+      "remove": [
+        "pool/area/duplicate.md",
+        "pool/area/invalid.md"
+      ],
+      "overrides": {
+        "code.txt": "x\n"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "{\n\"a\": \"c73e9b0c\",\n\"b\": \"eb6fab82\",\n\"c\": \"c6ee9959\",\n\"f\": \"6f379322\",\n\"q\": \"3b1fdb65\",\n\"r\": \"e117b020\",\n\"source\": \"456d6284\"\n}\n",
+        "stderr": ""
+      }
+    },
+    {
+      "suite": "writing",
+      "name": "writing-status-current",
+      "argv": [
+        "writing",
+        "status"
+      ],
+      "overrides": {
+        "paper/.build-stamps/current.json": "{\"output\": \"read\", \"source\": \"4989c3a80db6ac96\"}"
+      },
+      "expected": {
+        "status": 0,
+        "stdout": "stated      1\ndrafted     1\ngap-free    0\nverified    0\nlean        0\nexplanations 1\noutputs: up to date\n\nopen questions:\n  [a] Resolve this?\n",
+        "stderr": ""
+      }
+    }
+  ]
+}

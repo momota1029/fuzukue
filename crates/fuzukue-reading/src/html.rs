@@ -13,6 +13,31 @@ use regex::Regex;
 
 use crate::review::Language;
 
+const COMMENT_LAYER: &str =
+    include_str!("../../../skills/writing-harness/assets/comment-layer.js");
+const COMMENT_MARKER: &str = "<!-- comment-layer -->";
+
+/// Inline the writing harness comment layer before the last body close, or at
+/// the end of a fragment. Replace previously inlined copies.
+pub fn inject_comment_layer(html: &str, language: Option<&str>) -> String {
+    let pair = regex::escape(COMMENT_MARKER);
+    let old = Regex::new(&format!("(?s){pair}.*?{pair}")).expect("literal markers");
+    let html = old.replace_all(html, "");
+    let config = language.filter(|value| !value.is_empty()).map_or_else(String::new, |language| {
+        let language = serde_json::to_string(language)
+            .expect("a string can always be serialized")
+            .replace('<', "\\u003c");
+        format!("<script>window.CommentLayer={{\"lang\": {language}}};</script>")
+    });
+    let index = html.as_bytes().windows(7)
+        .rposition(|word| word.eq_ignore_ascii_case(b"</body>"))
+        .unwrap_or(html.len());
+    format!(
+        "{}{COMMENT_MARKER}{config}<script>\n{COMMENT_LAYER}</script>{COMMENT_MARKER}{}",
+        &html[..index], &html[index..]
+    )
+}
+
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")

@@ -21,7 +21,7 @@ mod translation;
 pub mod latex_book;
 pub mod course;
 pub mod reading_sync;
-pub use markdown::section_range;
+pub use markdown::{card_sections, section_range};
 mod style_lint;
 mod term_lint;
 pub mod step_ledger;

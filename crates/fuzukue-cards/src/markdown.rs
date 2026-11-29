@@ -12,16 +12,36 @@ pub struct CardPart {
     pub line: u64,
 }
 
+fn section_heading(line: &str) -> Option<&str> {
+    line.strip_prefix("## ")
+        .map(str::trim_end)
+        .filter(|heading| !heading.is_empty())
+}
+
+/// Level-two card sections in source order, with their raw body text.
+pub fn card_sections(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut offset = 0;
+    let mut open = None;
+    body.split_inclusive('\n')
+        .chain(std::iter::once(""))
+        .filter_map(move |line| {
+            let start = offset;
+            offset += line.len();
+            if !line.is_empty() && section_heading(line).is_none() {
+                return None;
+            }
+            let completed = open.take().map(|(heading, first)| (heading, &body[first..start]));
+            open = section_heading(line).map(|heading| (heading, offset));
+            completed
+        })
+}
+
 pub fn section_range(body: &str, name: &str) -> Option<Range<usize>> {
     let mut start = None;
     let mut completed = None;
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
-        if let Some(heading) = line
-            .strip_prefix("## ")
-            .map(str::trim_end)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(heading) = section_heading(line) {
             if let Some(start) = start.take() {
                 completed = Some(start..offset);
             }

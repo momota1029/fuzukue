@@ -23,7 +23,7 @@ pub(super) struct Original<'a> {
 
 impl<'a> Original<'a> {
     pub(super) fn read(path: &'a Path) -> Result<Self> {
-        let result = command(Command::new("pdftotext").arg("-bbox").arg(path).arg("-"))?;
+        let result = command(external_command("pdftotext", None)?.arg("-bbox").arg(path).arg("-"))?;
         let text = String::from_utf8(result)?;
         let page = Regex::new(r#"(?s)<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>"#)?;
         let word = Regex::new(
@@ -117,7 +117,7 @@ impl<'a> Original<'a> {
             let width = (480.0 * scale).min(page.width * scale - x);
             let prefix = tmp.path().join(&n);
             command(
-                Command::new("pdftoppm")
+                external_command("pdftoppm", None)?
                     .args([
                         "-singlefile",
                         "-r",

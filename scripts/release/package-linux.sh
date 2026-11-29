@@ -19,9 +19,10 @@ mkdir -p -- "$out"
 stage=$(mktemp -d "$out/.linux.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" -p secretaire
+target_dir=$(realpath -m -- "${CARGO_TARGET_DIR:-$stage/target}")
+cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$target_dir" -p secretaire
 RUST_FONTCONFIG_DLOPEN=1 cargo build --locked --release \
-    --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$stage/target"
+    --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$target_dir"
 
 notices=(LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_NOTICES)
 client_notices=(
@@ -34,12 +35,10 @@ for binary in secretaire fuzukue; do
         files+=("${client_notices[@]}")
     fi
     if [[ $binary == secretaire ]]; then
-        env -u FUZUKUE_SERVICE "$stage/target/release/$binary" tolab --help
-        "$stage/target/release/$binary" research-harness export-skills "$stage/research-skills"
-        test -f "$stage/research-skills/writing-harness/scripts/cards.py"
-        test -f "$stage/research-skills/method-harness/scripts/method.py"
+        env -u FUZUKUE_SERVICE "$target_dir/release/$binary" tolab --help
+        bash "$root/scripts/release/check-research-harness.sh" "$target_dir/release/$binary" "$stage/research-harness"
     fi
     archive="$binary-$tag-linux-x86_64.tar.gz"
-    tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"
+    tar -czf "$stage/$archive" -C "$target_dir/release" "$binary" -C "$root" "${files[@]}"
     mv -f -- "$stage/$archive" "$out/$archive"
 done

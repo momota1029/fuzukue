@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
+from book_links import tool_command
+
 
 class SourceImages:
     """Render ordered PDF regions whose coordinates are points from the top left."""
@@ -55,10 +57,11 @@ class SourceImages:
 
         with TemporaryDirectory(prefix="method-source-") as tmp:
             prefix = Path(tmp) / "page"
-            subprocess.run(
-                ["pdftoppm", "-hide-annotations", "-f", str(min(by_page)), "-l", str(max(by_page)),
-                 "-r", str(72 * self.SCALE), "-png", str(pdf), str(prefix)], check=True,
-            )
+            command, env = tool_command([
+                "pdftoppm", "-hide-annotations", "-f", str(min(by_page)), "-l", str(max(by_page)),
+                "-r", str(72 * self.SCALE), "-png", str(pdf), str(prefix),
+            ])
+            subprocess.run(command, env=env, check=True)
             rendered = {int(path.stem.rsplit("-", 1)[1]): path for path in prefix.parent.glob("page-*.png")}
             for page, regions in by_page.items():
                 if page not in rendered:

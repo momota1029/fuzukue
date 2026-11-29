@@ -17,6 +17,8 @@ import sys
 import tempfile
 from datetime import datetime
 
+from external_tools import tool_command
+
 # ---------------------------------------------------------------- source hash and stamps
 
 def source_files(h):
@@ -139,7 +141,8 @@ def build(h, pdf=True, log=print):
         if cmd is None:
             log(f'pdf:{tex}: skipped (set [build] pdf_command in harness.toml)')
             continue
-        r = subprocess.run(cmd, cwd=h.workspace, capture_output=True, encoding='utf-8', errors='replace')
+        command, env = tool_command(cmd, language=h.language, cwd=h.workspace)
+        r = subprocess.run(command, env=env, cwd=h.workspace, capture_output=True, encoding='utf-8', errors='replace')
         tail = (r.stdout + r.stderr).strip().splitlines()[-15:]
         if r.returncode:
             status = 1

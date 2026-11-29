@@ -359,8 +359,8 @@ fn bundled_lab_rules() -> Result<&'static Path> {
                 skill.join("SKILL.md").display()
             ))?;
             fs::write(policy.join("research-harness.md"), harness_text!(
-                "For drafting or reviewing mathematical manuscripts, use paper-writing and paper-structure. Use writing-harness for author-led card previews and method-harness for paper-order reading that links statements, proofs and code. Use the normal fuzukue tools for native deck builds, book sync and literature intake.",
-                "数学原稿の執筆・レビューには paper-writing と paper-structure を使う。著者のカード原稿のプレビューには writing-harness を使い、定理・証明・実装を論文順にたどる読解には method-harness を使う。fuzukue のデッキのビルド、本の同期、文献の入手には既存ツールを使う。",
+                "For mathematical manuscripts, use paper-writing and paper-structure. Use the commands listed by secretaire research-harness --help for native harness operations. Follow writing-harness for author-led previews and method-harness for paper-order reading across statements, proofs and code. Use the normal fuzukue tools for deck builds, book sync and literature intake.",
+                "数学原稿の執筆・レビューには paper-writing と paper-structure を使う。移植済みのハーネス操作は secretaire research-harness --help に従う。著者のカード原稿のプレビューには writing-harness を使い、定理・証明・実装を論文順にたどる読解には method-harness を使う。デッキのビルド、本の同期、文献の入手には既存ツールを使う。",
             ))?;
             Ok(root)
         })().map_err(|e| format!("{e:#}"))

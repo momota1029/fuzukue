@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 
 use anyhow::{ensure, Context, Result};
@@ -592,10 +591,9 @@ pub fn check(project: &Path) -> Result<bool> {
         count += errors;
     }
     let pdf = book.out.join(book.stem(".pdf"));
-    if executable("pdftotext").is_some() {
-        let text = String::from_utf8(command(
-            Command::new("pdftotext").arg("-bbox").arg(&pdf).arg("-"),
-        )?)?;
+    let pdf_to_text = external_command("pdftotext", None);
+    if let Ok(mut pdf_to_text) = pdf_to_text {
+        let text = String::from_utf8(command(pdf_to_text.arg("-bbox").arg(&pdf).arg("-"))?)?;
         let pages = Regex::new(r#"(?s)<page width="([\d.]+)"[^>]*>(.*?)</page>"#)?;
         let spans = Regex::new(r#"\bxMax="([\d.]+)""#)?;
         let mut num_pages = 0;
@@ -610,8 +608,8 @@ pub fn check(project: &Path) -> Result<bool> {
         }
         println!("pages: {num_pages} | spans past right margin: {overflow}");
         count += overflow;
-    } else {
-        println!("pdftotext unavailable: PDF margin check skipped");
+    } else if let Err(error) = pdf_to_text {
+        println!("PDF margin check skipped. {error:#}");
     }
     Ok(count == 0)
 }

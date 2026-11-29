@@ -19,11 +19,12 @@ import re
 import shlex
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 import yaml
 
-from book_links import BookReferences
+from book_links import BookReferences, tool_command
 from claim_readings import ClaimReadings
 from lineage import check_lineage, required as lineage_required
 from passages import check_passages, load_writing_fact, writing_namespaces
@@ -772,16 +773,29 @@ def cmd_graph(root, a):
 MATH_CACHE = {}
 
 
+@cache
+def pandoc_math_command():
+    try:
+        return tool_command(["pandoc", "-f", "markdown+tex_math_dollars", "-t", "html", "--mathml"])
+    except FileNotFoundError as error:
+        print(error, file=sys.stderr)
+        return None
+
+
 def math_html(tex, display):
     key = ("D" if display else "I") + tex
     if key in MATH_CACHE:
         return MATH_CACHE[key]
     src = f"$${tex}$$" if display else f"${tex}$"
-    try:
-        r = subprocess.run(["pandoc", "-f", "markdown+tex_math_dollars", "-t", "html", "--mathml"], input=src, capture_output=True, encoding="utf-8", timeout=30)
-        out = re.sub(r"^<p>|</p>\s*$", "", r.stdout.strip()) if r.returncode == 0 and "<math" in r.stdout else H.escape(src)
-    except Exception:   # noqa: BLE001
-        out = H.escape(src)
+    out = H.escape(src)
+    if resolved := pandoc_math_command():
+        command, env = resolved
+        try:
+            r = subprocess.run(command, env=env, input=src, capture_output=True, encoding="utf-8", timeout=30)
+            if r.returncode == 0 and "<math" in r.stdout:
+                out = re.sub(r"^<p>|</p>\s*$", "", r.stdout.strip())
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
+            pass
     MATH_CACHE[key] = out
     return out
 

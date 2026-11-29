@@ -347,7 +347,7 @@ pub(super) fn compile(dir: &Path, builder: &str) -> Result<()> {
     let times = if builder == "latexmk" { 1 } else { 2 };
     for _ in 0..times {
         command(
-            Command::new(program)
+            external_command(program, Some(dir))?
                 .args(arguments)
                 .current_dir(dir)
                 .env("TEXMFCACHE", &cache),

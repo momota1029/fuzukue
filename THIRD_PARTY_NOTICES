@@ -6,6 +6,8 @@ Research harnesses
   Upstream: https://github.com/momota1029/labo-skills/pull/19
   Contributor: @yoshihito-nakajima
   Included with the contributor's permission.
+  This attribution covers the Python implementation, its bundled assets, and
+  the Rust ports. Module mapping: docs/research-harness-port.md.
 
 Vendored Rust crates
 
