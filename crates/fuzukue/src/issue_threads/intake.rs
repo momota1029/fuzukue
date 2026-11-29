@@ -54,10 +54,10 @@ impl Workbench {
                 ),
             };
             let out = self.out.clone();
-            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, _| {
-                let _ = out.send(ClientMsg::IssueThreads {
-                    action: action.clone(),
-                });
+            menu = menu.item(PopupMenuItem::element(move |_, _| {
+                div().id("thread-intake-action").child(label.clone())
+            }).on_click(move |_, _, _| {
+                let _ = out.send(ClientMsg::IssueThreads { action: action.clone() });
             }));
         }
         menu

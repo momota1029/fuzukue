@@ -1,0 +1,128 @@
+{
+  "steps": [
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "size",
+      "width": 1480,
+      "height": 900
+    },
+    {
+      "action": "theme",
+      "theme": "dark"
+    },
+    {
+      "action": "connect"
+    },
+    {
+      "action": "seed_chat_reply",
+      "text": "[Experiment guide](./guide.md) for the calibration run."
+    },
+    {
+      "action": "wait_element",
+      "id": "chat-message-bubble-0"
+    },
+    {
+      "action": "click_chat_link",
+      "row": 0
+    },
+    {
+      "action": "wait_element",
+      "id": "file-peek-open-editor"
+    },
+    {
+      "action": "screenshot",
+      "name": "conversation-link-preview"
+    },
+    {
+      "action": "click",
+      "id": "file-peek-open-editor"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-markdown-preview"
+    },
+    {
+      "action": "screenshot",
+      "name": "workspace-markdown"
+    },
+    {
+      "action": "click",
+      "id": "workspace-folder"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-sample.png"
+    },
+    {
+      "action": "click",
+      "id": "workspace-flyout-sample.png"
+    },
+    {
+      "action": "wait_element",
+      "id": "source-image"
+    },
+    {
+      "action": "screenshot",
+      "name": "workspace-image"
+    },
+    {
+      "action": "click",
+      "id": "workspace-folder"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-samples"
+    },
+    {
+      "action": "click",
+      "id": "workspace-flyout-samples"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-folder-breadcrumb"
+    },
+    {
+      "action": "screenshot",
+      "name": "workspace-folder"
+    },
+    {
+      "action": "click",
+      "id": "workspace-expand-samples"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-child-samples/experiment.rs"
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-folder-indentation"
+    },
+    {
+      "action": "click",
+      "id": "workspace-folder"
+    },
+    {
+      "action": "wait_element",
+      "id": "workspace-flyout-sample.pdf"
+    },
+    {
+      "action": "click",
+      "id": "workspace-flyout-sample.pdf"
+    },
+    {
+      "action": "wait_element",
+      "id": "pdf-page-image-0"
+    },
+    {
+      "action": "screenshot",
+      "name": "workspace-pdf"
+    }
+  ]
+}

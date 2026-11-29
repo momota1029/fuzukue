@@ -4,15 +4,15 @@
     {"action": "theme", "theme": "light"},
     {"action": "connect"},
     {"action": "key", "key": "Ctrl+O"},
-    {"action": "wait_element", "id": "file-row-experiment.rs"},
+    {"action": "wait_element", "id": "workspace-entry-experiment.rs"},
     {"action": "type", "text": "exper"},
     {"action": "screenshot", "name": "open-file-filter"},
     {"action": "key", "key": "Enter"},
     {"action": "wait_element", "id": "source-editor"},
-    {"action": "wait_element", "id": "source-file-breadcrumb"},
+    {"action": "wait_element", "id": "workspace-editor-composer"},
     {"action": "key", "key": "Ctrl+O"},
     {"action": "type", "text": "/analpy"},
-    {"action": "wait_element", "id": "file-row-analysis.py"},
+    {"action": "wait_element", "id": "workspace-entry-analysis.py"},
     {"action": "screenshot", "name": "open-file-search"}
   ]
 }

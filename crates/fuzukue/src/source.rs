@@ -40,7 +40,7 @@ pub(super) struct SourcePane {
     active: Option<u64>,
     next_id: u64,
     outline_open: bool,
-    pub(super) centered: bool,
+    pub(super) view: SourceView,
     lsp_requests: Rc<lsp::Requests>,
 }
 
@@ -55,12 +55,23 @@ struct SourceTab {
     image: Option<WorkspaceImage>,
     closing: bool,
     return_to_library: bool,
+    peek_only: bool,
     lsp_location: Option<lsp_types::Position>,
     reading: Option<lean::Reading>,
     reading_line: Option<usize>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SourceView {
+    #[default]
+    Legacy,
+    Editor,
+    Peek,
+}
+
 enum SourceOpen {
+    Editor,
+    Peek,
     Focus,
     Preview,
     Background,
@@ -69,6 +80,10 @@ enum SourceOpen {
 enum SourcePreview {
     Text(String, &'static str, Vec<OutlineEntry>),
     Image(Arc<RenderImage>),
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
 }
 
 fn prepare_preview(path: &str, bytes: Vec<u8>) -> Result<SourcePreview, PreviewError> {
@@ -194,7 +209,7 @@ impl SourcePane {
                 let _ = window.drop_image(image.render);
             }
         }
-        self.centered = false;
+        self.view = SourceView::Legacy;
         self.active = None;
     }
 }
@@ -237,6 +252,21 @@ impl SourceDocument {
 }
 
 impl Workbench {
+    pub(super) fn release_source_peek(&mut self, except: Option<&str>, window: &mut Window) {
+        let active = &mut self.source.active;
+        for tab in self.source.tabs.extract_if(.., |tab| tab.peek_only && Some(tab.path.as_str()) != except) {
+            if *active == Some(tab.id) {
+                *active = None;
+            }
+            if let Some(doc) = tab.document {
+                doc.lsp.close();
+            }
+            if let Some(image) = tab.image {
+                let _ = window.drop_image(image.render);
+            }
+        }
+    }
+
     pub(super) fn open_memo_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_source_file(path, None, window, cx);
         if let Some(tab) = self.source.active.and_then(|id| self.source.tab_mut(id)) {
@@ -252,6 +282,39 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.load_source_file(path, lines, SourceOpen::Focus, window, cx);
+    }
+
+    pub(super) fn open_workspace_source(
+        &mut self, path: String, lines: Option<RangeInclusive<usize>>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let mode = if crate::materials::is_tex(&path) { SourceOpen::Focus } else { SourceOpen::Editor };
+        self.load_source_file(path, lines, mode, window, cx);
+    }
+
+    pub(super) fn open_source_peek(
+        &mut self, path: String, lines: Option<RangeInclusive<usize>>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.load_source_file(path, lines, SourceOpen::Peek, window, cx);
+    }
+
+    pub(super) fn source_editor_view(&self) -> bool {
+        self.right == RightPane::Source && self.source.view == SourceView::Editor
+    }
+
+    pub(super) fn file_peek(&self) -> bool {
+        matches!(self.right, RightPane::Source | RightPane::Pdf) && self.source.view == SourceView::Peek
+    }
+
+    pub(super) fn promote_file_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right == RightPane::Pdf {
+            if let Some(path) = self.pdf_path.clone() {
+                self.open_sidebar_material(crate::materials::Material::pdf(&path), window, cx);
+            }
+        } else if let Some(path) = self.source.active_path().map(str::to_owned) {
+            self.open_workspace_source(path, None, window, cx);
+        }
     }
 
     pub(super) fn preview_source_file(
@@ -287,7 +350,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let reveal = !matches!(mode, SourceOpen::Background);
-        let path = if crate::materials::is_tex(&path) {
+        let path = if matches!(mode, SourceOpen::Peek) {
+            self.leave_tex_screen();
+            self.material_navigation_changed();
+            self.pending_paper_open = None;
+            path
+        } else if crate::materials::is_tex(&path) {
             let Some(path) = crate::materials::relative_path(&path) else { return };
             self.remember_tex_material(&path, reveal, cx);
             path
@@ -299,6 +367,13 @@ impl Workbench {
             path
         };
         if reveal {
+            self.release_source_peek(Some(&path), window);
+            self.settings_open = false;
+            self.source.view = match mode {
+                SourceOpen::Editor => SourceView::Editor,
+                SourceOpen::Peek => SourceView::Peek,
+                _ => SourceView::Legacy,
+            };
             self.right = RightPane::Source;
         }
         if let Some(tab) = self
@@ -308,9 +383,12 @@ impl Workbench {
             .find(|tab| tab.path == path && tab.error.is_none())
         {
             let id = tab.id;
+            if !matches!(mode, SourceOpen::Peek) {
+                self.source.tab_mut(id).unwrap().peek_only = false;
+            }
             match mode {
-                SourceOpen::Focus => self.select_source(id, window, cx),
-                SourceOpen::Preview => self.source.active = Some(id),
+                SourceOpen::Focus | SourceOpen::Editor => self.select_source(id, window, cx),
+                SourceOpen::Preview | SourceOpen::Peek => self.source.active = Some(id),
                 SourceOpen::Background => return,
             }
             if lines.is_some() {
@@ -373,13 +451,14 @@ impl Workbench {
             path,
             _load: load,
             _watch: watch,
-            focus_on_load: matches!(mode, SourceOpen::Focus)
+            focus_on_load: matches!(mode, SourceOpen::Focus | SourceOpen::Editor)
                 .then(|| (window.focus_revision(), window.is_window_active())),
             error: None,
             document: None,
             image: None,
             closing: false,
             return_to_library: false,
+            peek_only: matches!(mode, SourceOpen::Peek),
             lsp_location: None,
             reading: None,
             reading_line: None,
@@ -515,6 +594,18 @@ impl Workbench {
         }
     }
 
+    #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn complete_source_image_for_test(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.source.active else { return };
+        if let Some(tab) = self.source.tab_mut(id) {
+            tab._load = Task::ready(());
+            tab.error = None;
+            let image = image::RgbaImage::new(32, 24);
+            tab.image = Some(WorkspaceImage::new(crate::image_render::from_rgba(image)));
+            cx.notify();
+        }
+    }
+
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(super) fn complete_source_load_for_shot(
         &mut self,
@@ -618,7 +709,10 @@ impl Workbench {
     }
 
     pub(super) fn close_source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.source.tabs.iter().find(|tab| Some(tab.id) == self.source.active && tab.return_to_library) {
+        if self.file_peek() {
+            self.release_source_peek(None, window);
+            self.close_right_pane(cx);
+        } else if let Some(tab) = self.source.active_tab().filter(|tab| self.source_editor_view() || tab.return_to_library) {
             self.close_source(tab.id, false, window, cx);
         } else {
             self.close_right_pane(cx);
@@ -646,7 +740,7 @@ impl Workbench {
         let tab = &self.source.tabs[index];
         let active = self.source.active == Some(id);
         let return_to_conversation = self.tex_card_path() == Some(tab.path.as_str())
-            || (active && (self.tex_screen() || (self.right == RightPane::Source && tab.image.is_some())));
+            || (active && (self.tex_screen() || self.source_editor_view() || (self.right == RightPane::Source && tab.image.is_some())));
         let tab = &mut self.source.tabs[index];
         if let Some(doc) = &tab.document {
             if doc.pending.is_some() {
@@ -982,11 +1076,42 @@ impl Workbench {
         self.draft_material_quote(&location, &quote, window, cx);
     }
 
+    pub(super) fn workspace_markdown_selected(&self) -> bool {
+        self.source_editor_view() && self.source.active_path()
+            .is_some_and(|path| fuzukue_view::source_language(path) == "markdown")
+    }
+
+    pub(super) fn render_workspace_markdown(&self, cx: &Context<Self>) -> impl IntoElement {
+        div().id("workspace-markdown-preview").size_full().min_w_0().min_h_0()
+            .overflow_y_scroll()
+            .children(self.source.active_tab().and_then(|tab| {
+                let doc = tab.document.as_ref()?;
+                let text = doc.local_file(cx);
+                Some(self.appearance.style_reading(div().w_full().px_4().py_4()).child(
+                    crate::TextView::markdown(gpui_kit::SharedString::from(format!("workspace-markdown-{}", tab.id)), text)
+                        .markdown_extensions(crate::math::extensions())
+                        .selectable(true)
+                        .on_link_click(self.markdown_link_handler()),
+                ))
+            }))
+    }
+
+    pub(super) fn file_peek_header(&self, path: &str, cx: &Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        h_flex().id("file-peek-header").h_8().min_w_0().flex_none().px_3().gap_2()
+            .border_b_1().border_color(cx.theme().sidebar_border)
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(file_name(path)))
+            .child(Button::new("file-peek-open-editor").ghost().xsmall().compact().flex_none()
+                .label(tr!("editor-open-in-editor"))
+                .on_click(cx.listener(|this, _, window, cx| this.promote_file_peek(window, cx))))
+    }
+
     pub(super) fn render_source_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::pane_resize::PANE_INSET;
         let theme = cx.theme().clone();
         let editable = self.protocol >= EDITOR_PROTOCOL;
         let active = self.source.active_tab();
+        let peek = self.file_peek();
+        let full_area = self.source_editor_view();
         let mut pane = v_flex()
             .id("source-pane")
             .size_full()
@@ -994,8 +1119,18 @@ impl Workbench {
             .min_h_0()
             .overflow_hidden()
             .children(active.map(|tab| {
-                if self.tex_screen() {
+                if peek {
+                    self.file_peek_header(&tab.path, cx)
+                } else if self.tex_screen() {
                     self.render_tex_header(&tab.path, cx)
+                } else if full_area {
+                    let id = tab.id;
+                    h_flex().id("source-pane-header").h_8().min_w_0().flex_none().px_3().gap_1()
+                        .border_b_1().border_color(theme.sidebar_border)
+                        .child(div().flex_1().min_w_0().truncate().text_sm().child(file_name(&tab.path)))
+                        .children(tab.document.as_ref().filter(|doc| doc.dirty).map(|_| editing::dirty_dot(cx)))
+                        .child(crate::sidebar::row_button("close-source", Symbol::X, tr!("editor-close-tab"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_source(id, false, window, cx))))
                 } else {
                     let id = tab.id;
                     h_flex().id("source-pane-header").h_8().min_w_0().flex_none().px(PANE_INSET)
@@ -1007,6 +1142,7 @@ impl Workbench {
             }))
             .capture_key_down(
                 cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                    if this.file_peek() { return; }
                     let mods = ev.keystroke.modifiers;
                     if this.protocol >= LSP_PROTOCOL && ev.keystroke.key == "f12" && !mods.control && !mods.alt && !mods.shift && !mods.platform {
                         window.dispatch_action(Box::new(GoToDefinition), cx);
@@ -1040,7 +1176,9 @@ impl Workbench {
             .on_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, window, cx| {
                 if let Some(tab) = this.source.active_tab() {
                     let id = tab.id;
-                    if tab.closing {
+                    if this.file_peek() {
+                        this.close_source_view(window, cx);
+                    } else if tab.closing {
                         this.source.tab_mut(id).unwrap().closing = false;
                         cx.notify();
                     } else {
@@ -1073,19 +1211,7 @@ impl Workbench {
                     LspStatus::Idle => (tr!("editor-lsp-idle"), theme.muted_foreground),
                 };
                 header.child(div().id("source-lsp-status").whitespace_nowrap().text_xs().text_color(color).child(label))
-            })
-            .when(!self.tex_screen(), |header| header.child(
-                source_button(
-                    "source-dock-toggle",
-                    if self.source.centered { tr!("editor-move-to-right-pane") } else { tr!("editor-move-to-center") },
-                    true,
-                    cx,
-                )
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.source.centered = !this.source.centered;
-                    cx.notify();
-                })),
-            ));
+            });
 
         let header = header
             .child(
@@ -1142,8 +1268,13 @@ impl Workbench {
                 )
             },
         );
-        if !self.tex_screen() {
+        if !self.tex_screen() && !full_area && !peek {
             pane = pane.child(header);
+        }
+        if peek {
+            if let Some(image) = self.render_workspace_image(cx) {
+                return pane.child(div().flex_1().min_h_0().child(image));
+            }
         }
         let Some(doc) = doc else {
             let message = tab.error.map_or_else(
@@ -1158,6 +1289,12 @@ impl Workbench {
                     .child(message),
             );
         };
+
+        if peek {
+            return pane.child(div().id("source-editor").flex_1().min_h_0().w_full().child(
+                editing::surface(&doc.editor, &self.appearance, doc.language, tr!("editor-source-editor"), true),
+            ));
+        }
 
         if tab.closing {
             pane = pane.child(
@@ -1235,7 +1372,7 @@ impl Workbench {
                     )
                     .child(div().text_sm().truncate().child(name.clone())),
             );
-        } else if !self.tex_screen() && self.source.outline_open && !doc.outline.is_empty() {
+        } else if !self.tex_screen() && !full_area && self.source.outline_open && !doc.outline.is_empty() {
             let ready = doc.outline_task.is_none();
             pane = pane.child(
                 v_flex()
@@ -1306,7 +1443,7 @@ impl Workbench {
                     || card.tex.iter().any(|file| path == Path::new(file))
             })
             .collect();
-        if !refs.is_empty() && doc.focus.is_none() {
+        if !full_area && !refs.is_empty() && doc.focus.is_none() {
             pane = pane.child(
                 h_flex()
                     .id("source-refs")

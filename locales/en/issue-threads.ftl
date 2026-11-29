@@ -21,7 +21,6 @@ github-posting = Posting…
 github-reply-posted = Reply posted on GitHub
 github-linked-thread = Open linked thread · { $title }
 github-waiting = GitHub polling paused (rate limit). Retry in { $time }.
-github-unread = GitHub { $count }
 github-batch = GitHub activity ({ $count })
 github-approve-comment = Post this GitHub comment on { $item }?
     { $body }

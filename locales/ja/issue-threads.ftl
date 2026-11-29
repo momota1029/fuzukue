@@ -21,7 +21,6 @@ github-posting = 投稿中…
 github-reply-posted = GitHub に返信を投稿した
 github-linked-thread = 紐づいたスレッドを開く · { $title }
 github-waiting = GitHub のレート制限で監視を休止中。再試行まで { $time }。
-github-unread = GitHub { $count }
 github-batch = GitHub の更新（{ $count } 件）
 github-approve-comment = { $item } に次のコメントを投稿しますか？
     { $body }

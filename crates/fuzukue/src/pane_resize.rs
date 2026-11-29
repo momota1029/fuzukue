@@ -184,7 +184,8 @@ impl Workbench {
                 self.pane_resize.drag.set(None);
             }
             if self.sidebar.mobile_open {
-                return div().size_full().child(div().id("workbench-sidebar").size_full().child(self.render_sidebar(cx)));
+                return div().size_full().child(div().id("workbench-sidebar").size_full()
+                    .child(self.render_sidebar(px(available), window, cx)));
             }
             return self.render_workbench_columns(chat, available, window, cx);
         }
@@ -200,7 +201,7 @@ impl Workbench {
             .size_full()
             .child(
                 div().id("workbench-sidebar").w(px(width)).h_full().flex_none()
-                    .child(self.render_sidebar(cx)),
+                    .child(self.render_sidebar(px(width), window, cx)),
             )
             .child(splitter_space())
             .child(div().flex_1().min_w_0().h_full().child(content))
@@ -252,12 +253,31 @@ impl Workbench {
             return row.child(self.render_library(cx));
         }
         if self.right == RightPane::WorkspaceFolder {
+            self.sync_folder_controls(window, cx);
             self.cancel_hidden_pane_drag(None);
             return row.child(self.render_workspace_folder_screen(cx));
         }
-        if let Some(image) = self.render_workspace_image(cx) {
+        if !self.file_peek() {
+            if let Some(image) = self.render_workspace_image(cx) {
+                self.cancel_hidden_pane_drag(None);
+                return row.child(image);
+            }
+        }
+        if self.workspace_pdf_selected() {
             self.cancel_hidden_pane_drag(None);
-            return row.child(image);
+            return row.child(self.render_pdf_pane(cx));
+        }
+        if self.source_editor_view() {
+            let document = self.render_source_pane(cx).into_any_element();
+            let editor = self.render_editor_column(document, false, window, cx);
+            if self.workspace_markdown_selected() {
+                let preview = self.render_workspace_markdown(cx);
+                return self.split_columns(row, editor, preview, PaneLayout {
+                    kind: SplitKind::RightPane, available, default_width: available * 0.46,
+                }, cx);
+            }
+            self.cancel_hidden_pane_drag(None);
+            return row.child(editor);
         }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
         if self.document_view_selected() {
@@ -300,34 +320,9 @@ impl Workbench {
                     .child(self.render_document_card_pane(window, cx)).into_any_element(),
                 pane_width(0.50),
             ),
-            RightPane::Source if self.source.centered => {
-                let pane = self.render_source_pane(cx).into_any_element();
-                let center = self.render_right_pane_notice(pane, cx);
-                return self.split_columns(
-                    row,
-                    center,
-                    chat.w_full(),
-                    PaneLayout {
-                        kind: SplitKind::SideChat,
-                        available,
-                        default_width: CHAT_MIN,
-                    },
-                    cx,
-                );
-            }
             RightPane::None => {
                 self.cancel_hidden_pane_drag(None);
                 return row.child(chat);
-            }
-            RightPane::Files => {
-                let layout = PaneLayout {
-                    kind: SplitKind::RightPane,
-                    available,
-                    default_width: pane_width(0.65),
-                };
-                let pane = self.render_file_browser(px(self.split_width(layout)), cx);
-                let pane = self.render_right_pane_notice(pane, cx);
-                return self.split_columns(row, chat, pane, layout, cx);
             }
             RightPane::Library => (self.render_library(cx), pane_width(0.65)),
             RightPane::Handoff => (
@@ -393,23 +388,30 @@ impl Workbench {
     }
 
     fn render_tex_column(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let theme = cx.theme().clone();
         let document = if self.document_cards_selected() {
             self.render_document_card_pane(window, cx).text_selection_region(self.reader_selection_scope).into_any_element()
         } else {
             self.render_source_pane(cx).into_any_element()
         };
+        self.render_editor_column(document, true, window, cx)
+    }
+
+    fn render_editor_column(
+        &self, document: AnyElement, tex: bool, window: &mut Window, cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let expanded = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let theme = cx.theme().clone();
         let chat_height = (window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT) * 0.42;
         let composer_height = if expanded { chat_height * 0.56 } else { px(47.) };
         let chat = v_flex().w_full().flex_none().min_h_0()
             .when(expanded, |chat| chat.h(chat_height)
                 .border_t_1().border_color(theme.sidebar_border)
-                .child(div().id("tex-chat-expanded").flex_1().min_h_0().overflow_hidden()
-                    .child(self.render_chat(window, cx))))
-            .child(div().id("tex-composer-viewport").flex_none().max_h(composer_height)
-                .overflow_y_scroll().child(self.render_composer(window, cx)));
-        v_flex().id("tex-editor-column").size_full().min_w_0().min_h_0()
+                .child(div().id(if tex { "tex-chat-expanded" } else { "workspace-editor-chat-expanded" })
+                    .flex_1().min_h_0().overflow_hidden().child(self.render_chat(window, cx))))
+            .child(div().id(if tex { "tex-composer-viewport" } else { "workspace-editor-composer" })
+                .flex_none().max_h(composer_height).overflow_y_scroll().child(self.render_composer(window, cx)));
+        v_flex().id(if tex { "tex-editor-column" } else { "workspace-editor-column" })
+            .size_full().min_w_0().min_h_0()
             .child(div().flex_1().min_h_0().child(document))
             .child(chat)
     }

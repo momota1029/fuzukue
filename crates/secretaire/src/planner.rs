@@ -899,7 +899,7 @@ fn verification_step(question: String) -> PlanStep {
 pub(crate) fn pause_goal(app: &Workspace, session: &str) -> Result<()> {
     let thread = app.plans.get(app, session)?;
     let mut state = thread.state.lock().unwrap();
-    let mut plan = state.plan.clone().filter(|plan| plan.status == PlanStatus::Active)
+    let mut plan = state.plan.clone().filter(|plan| matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser))
         .context(harness_text!("There is no active goal in this thread.", "このスレッドに進行中の目標がない。"))?;
     plan.paused_by_user = true;
     save_plan(app, session, &thread, &mut state, plan)?;

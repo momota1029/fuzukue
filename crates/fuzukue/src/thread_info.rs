@@ -122,9 +122,14 @@ impl BlockerAttention {
 }
 
 impl ThreadInfo {
+    pub(super) fn goal_paused_by_user(&self, session: &str) -> bool {
+        self.plans.get(session).is_some_and(|(plan, _)| plan.paused_by_user)
+    }
+
     pub(super) fn plan_needs_attention(&self, session: &str) -> bool {
-        self.plans.get(session).is_some_and(|(plan, _)| plan.status == PlanStatus::WaitingForUser)
-            || self.blockers.get(session).is_some_and(|blockers| blockers.count(Instant::now()) > 0)
+        !self.goal_paused_by_user(session)
+            && (self.plans.get(session).is_some_and(|(plan, _)| plan.status == PlanStatus::WaitingForUser)
+                || self.blockers.get(session).is_some_and(|blockers| blockers.count(Instant::now()) > 0))
     }
 
     pub(super) fn record_user_prompt(&mut self, session: &str) {
@@ -408,7 +413,8 @@ impl Workbench {
                     .child(question.to_owned())))
             .children(plan.verification.as_ref().map(|verification| v_flex().gap_1()
                 .child(heading(tr!("thread-details-to-verify"))).child(verification.clone())))
-            .children((self.protocol >= fuzukue_proto::GOAL_PAUSE_PROTOCOL && plan.status == PlanStatus::Active).then(|| {
+            .children((self.protocol >= fuzukue_proto::GOAL_PAUSE_PROTOCOL
+                && matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser)).then(|| {
                 let session = self.active.clone();
                 let (command, label) = if plan.paused_by_user {
                     (ClientMsg::ResumeNow { session }, tr!("chat-resume-now"))
@@ -605,11 +611,6 @@ fn pace_label(pace: GoalPace, limits: GoalParallelLimits) -> String {
     }
 }
 
-pub(super) fn active_goal_title(plan: &Plan) -> Option<&str> {
-    let title = plan.goal.trim();
-    (plan.status != PlanStatus::Done && !title.is_empty()).then_some(title)
-}
-
 fn plan_summary_text(plan: &Plan, locale: fuzukue_i18n::Locale) -> (String, &str) {
     let mut args = fuzukue_i18n::FluentArgs::new();
     args.set("title", plan.goal.as_str());
@@ -638,7 +639,6 @@ mod goal_tests {
         let expiry = start + BLOCKER_ATTENTION_AGE;
         let mut blockers = BlockerAttention::default();
 
-        assert_eq!(active_goal_title(&plan), Some("引用を確認する"));
         plan.status = PlanStatus::WaitingForUser;
         plan.question = Some("どの版を使う？".into());
         blockers.update(&plan, start);
@@ -664,7 +664,6 @@ mod goal_tests {
         plan.status = PlanStatus::Done;
         blockers.update(&plan, expiry + ten_minutes);
         assert_eq!(blockers.count(expiry + ten_minutes), 0);
-        assert_eq!(active_goal_title(&plan), None);
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {"action": "size", "width":1280, "height":820},
+    {"action": "locale", "locale": "en"},
+    {"action": "theme", "theme": "light"},
+    {"action": "connect"},
+    {"action": "seed_chat_reply", "text": "[Open the experiment at line 12](./experiment.rs:12)"},
+    {"action": "wait_element", "id": "chat-message-bubble-0"},
+    {"action": "click_chat_link", "row":0},
+    {"action": "wait_element", "id": "file-peek-open-editor"},
+    {"action": "screenshot", "name": "chat-link-file"}
+  ]
+}

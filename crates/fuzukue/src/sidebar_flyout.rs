@@ -5,9 +5,8 @@ use gpui_kit::{
     Bounds, Context, Div, Pixels, ScrollHandle, Size, Stateful, Task, Window,
 };
 
-use crate::{icons::Symbol, sidebar::row_button, Workbench};
+use crate::{icons::Symbol, sidebar::{row_button, TREE_ROW_HEIGHT}, Workbench};
 
-const FLYOUT_ROW: Pixels = px(30.);
 const COLUMN_WIDTH: Pixels = px(288.);
 const MIN_COLUMN_WIDTH: Pixels = px(160.);
 const MAX_HEIGHT: Pixels = px(440.);
@@ -15,7 +14,7 @@ const MAX_HEIGHT: Pixels = px(440.);
 pub(crate) fn flyout_row_height(window: &Window, cx: &Context<Workbench>) -> Pixels {
     let rem = cx.theme().font_size;
     let line = crate::appearance::UI_LINE_HEIGHT.to_pixels((rem * 0.875).into(), rem);
-    FLYOUT_ROW.max(window.pixel_snap(line))
+    TREE_ROW_HEIGHT.max(window.pixel_snap(line))
 }
 
 pub(crate) fn column_height(content_height: Pixels, viewport: Size<Pixels>) -> Pixels {
@@ -80,7 +79,7 @@ impl FlyoutScroll {
         let scroll = self.handle.clone();
         let click_scroll = scroll.clone();
         let task = self.hover.clone();
-        h_flex().absolute().left_1().right_1().h(px(18.)).justify_center()
+        h_flex().absolute().left_1().right_1().h(TREE_ROW_HEIGHT).justify_center()
             .when(direction == Direction::Up, |edge| edge.top_1())
             .when(direction == Direction::Down, |edge| edge.bottom_1())
             .bg(cx.theme().background).occlude()
@@ -89,7 +88,7 @@ impl FlyoutScroll {
                 Direction::Down => tr!("sidebar-more-files"),
             }).w_full().h_full()
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    let y = click_scroll.offset().y + direction.sign() * (height - FLYOUT_ROW);
+                    let y = click_scroll.offset().y + direction.sign() * (height - TREE_ROW_HEIGHT * 2.).max(TREE_ROW_HEIGHT);
                     click_scroll.set_offset(point(px(0.), y.clamp(-click_scroll.max_offset().y, px(0.))));
                     cx.notify();
                 })))

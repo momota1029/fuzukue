@@ -24,7 +24,7 @@ fn desktop_navigation_shortcuts_preserve_drafts_and_find_waiting_threads() {
                         view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                         view.status = crate::ConnectionStatus::Connected;
                         view.out = out.into();
-                        // The workspace snapshot arrives in most-recently-used order.
+                        // The workspace snapshot follows registration order.
                         view.workspaces.entries = ["Beta", "Alpha"].map(|title| WorkspaceInfo {
                             id: title.to_ascii_lowercase(),
                             title: title.into(),
@@ -34,13 +34,13 @@ fn desktop_navigation_shortcuts_preserve_drafts_and_find_waiting_threads() {
                         }).into();
                         view.workspace_selected("alpha".into(), false, window, cx);
                         let threads = [
-                            ("draft", false, false),
-                            ("pinned", true, false),
-                            ("question", false, false),
-                            ("plan", false, false),
-                            ("approval", false, true),
-                        ].map(|(id, pinned, archived)| serde_json::from_value(json!({
-                            "id": id, "title": id, "updated": 0, "pinned": pinned, "archived": archived,
+                            (5, "draft", false, false),
+                            (4, "pinned", true, false),
+                            (3, "question", false, false),
+                            (2, "plan", false, false),
+                            (1, "approval", false, true),
+                        ].map(|(created, id, pinned, archived)| serde_json::from_value(json!({
+                            "id": id, "title": id, "created": created, "updated": 0, "pinned": pinned, "archived": archived,
                         })).unwrap());
                         view.on_event(ServerEvent::Threads { threads: threads.into() }, cx);
                         view.select_thread("draft".into(), cx);

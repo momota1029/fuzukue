@@ -2364,14 +2364,15 @@ impl Workbench {
 
     pub(super) fn chat_markdown(&self, id: SharedString, source: String, chat: &Chat, cx: &gpui_kit::App) -> TextView {
         self.style_chat_markdown(
-            TextView::markdown(id, source).markdown_extensions(chat.markdown.clone()), cx,
+            TextView::markdown(id, source).markdown_extensions(chat.markdown.clone()),
+            self.workspaces.active.clone(), cx,
         )
     }
 
-    fn style_chat_markdown(&self, view: TextView, cx: &gpui_kit::App) -> TextView {
+    fn style_chat_markdown(&self, view: TextView, workspace: Option<String>, cx: &gpui_kit::App) -> TextView {
         self.chat_code_style(view, cx)
             .selection_format(SelectionFormat::PlainWithSourceSelectAll)
-            .on_link_click(self.markdown_link_handler())
+            .on_link_click(self.markdown_link_handler_in(workspace))
     }
 
     fn turn_history_action(
@@ -2398,6 +2399,7 @@ impl Workbench {
         let scroller = chat.scroller.clone();
         let quote_position = chat.quote_position;
         let quote_session = session.clone();
+        let workspace = self.workspaces.active.clone();
         let has_activity = chat.has_activity(self.chat_waiting.reason(&session))
             || self.chat_waiting.has_background_commands(&session);
         let thread = self.threads.iter().find(|thread| thread.id == session);
@@ -2533,10 +2535,11 @@ impl Workbench {
                         extensions.clone()
                     };
                     let entity = entity.clone();
+                    let workspace = workspace.clone();
                     div().w_full().min_w_0().text_base().line_height(UI_LINE_HEIGHT)
                         .child(chat.transcript.markdown(
                             row.id, part, text, extensions, move |view, cx| {
-                                entity.read(cx).style_chat_markdown(view, cx)
+                                entity.read(cx).style_chat_markdown(view, workspace, cx)
                             },
                         ))
                 };
@@ -4941,16 +4944,17 @@ impl Workbench {
         let is_command = self.protocol >= fuzukue_proto::SLASH_COMMAND_PROTOCOL && fuzukue_proto::slash::is_command(&text);
         let compacting = self.chat_waiting.reason(&self.active).is_some_and(|wait| wait.reason == ChatWaitReason::Compacting);
         let turn_running = compacting || (chat.busy && !self.thread_usage_paused(&self.active));
-        let running_job = chat.pending_jobs()
-            .filter(|(_, _, job)| job.started_at_ms.is_some())
-            .min_by_key(|(row, id, _)| (chat.worker_target.as_deref() != Some(*id), *row))
+        let stoppable_job = chat.pending_jobs()
+            .filter(|(_, _, job)| job.started_at_ms.is_some()
+                || self.protocol >= 14 && job.queued_at_ms.is_some())
+            .min_by_key(|(row, id, job)| (chat.worker_target.as_deref() != Some(*id), job.started_at_ms.is_none(), *row))
             .map(|(_, id, job)| (id, delegate_activity_name(job)))
             .or_else(|| self.scoped_worker(&self.active).map(|id| (id, id)));
         let draining = self.safe_close.update_draining().unwrap_or_else(|| {
             self.self_update.status.as_ref().is_some_and(|status| status.wait.is_some())
         });
         let has_content = !text.trim().is_empty() || !chat.attachments.is_empty();
-        let action_state = composer_action(has_content, turn_running || running_job.is_some(), ime, draining);
+        let action_state = composer_action(has_content, turn_running || stoppable_job.is_some(), ime, draining);
         let blocked = chat
             .attachments
             .iter()
@@ -5062,10 +5066,9 @@ impl Workbench {
         let surfaces = ThemeSurfaces::current(cx);
         let (disabled_fill, disabled_icon) = surfaces.composer_disabled(theme.is_dark());
         let (stop_fill, stop_icon) = surfaces.composer_stop(theme.is_dark());
-        let action = match action_state {
-            ComposerAction::Stop => {
+        let stop = || {
                 let interrupt = || ClientMsg::Interrupt { session: self.active.clone() };
-                let (command, label) = match running_job {
+                let (command, label) = match stoppable_job {
                     Some((job, title)) if !turn_running => {
                         let command = if self.protocol >= 14 {
                             ClientMsg::StopWorker { session: self.active.clone(), job: job.to_owned() }
@@ -5088,7 +5091,9 @@ impl Workbench {
                     }))
                     .custom(ButtonCustomVariant::new(cx)
                         .color(stop_fill).foreground(stop_icon).hover(stop_fill).active(stop_fill))
-            }
+        };
+        let action = match action_state {
+            ComposerAction::Stop => stop(),
             ComposerAction::Empty | ComposerAction::Send { .. } => {
                 let empty = action_state == ComposerAction::Empty;
                 let held = matches!(action_state, ComposerAction::Send { held: true, .. });
@@ -5116,10 +5121,13 @@ impl Workbench {
                 }
             }
         };
+        let extra_stop = (matches!(action_state, ComposerAction::Send { .. })
+            && (turn_running || stoppable_job.is_some())).then(&stop);
         if self.document_view_selected() {
             return h_flex().id("tex-chat-bar").w_full().px_3().py_1().gap_2()
                 .border_t_1().border_color(theme.sidebar_border)
                 .child(input)
+                .children(extra_stop.map(|button| button.compact().small()))
                 .child(action.ghost().compact().small())
                 .into_any_element();
         }
@@ -5214,6 +5222,7 @@ impl Workbench {
             )
             .child(
                 composer_footer()
+                    .children(extra_stop.map(|button| button.compact().small()))
                     .pr(COMPOSER_END_PADDING.to_pixels(window.rem_size())
                         + (COMPOSER_ACTION_SIZE - COMPOSER_FOOTER_HEIGHT.to_pixels(window.rem_size())) / 2.)
                     .child(h_flex().max_w_full().justify_end().flex_wrap().gap_1()
@@ -5396,6 +5405,14 @@ impl Workbench {
     pub(super) fn thread_usage_paused(&self, session: &str) -> bool {
         self.chats.get(session).is_some_and(|chat| chat.paused.is_some())
             || self.transcripts.scoped && self.chat_waiting.usage_paused(session)
+    }
+
+    pub(super) fn thread_waiting(&self, session: &str) -> bool {
+        self.thread_usage_paused(session)
+            || self.chats.get(session).is_some_and(|chat| chat.pending_jobs().next().is_some())
+            || self.chat_waiting.threads.get(session).is_some_and(Option::is_some)
+            || self.chat_waiting.goal_status.contains_key(session)
+                && !self.thread_info.goal_paused_by_user(session)
     }
 
     pub(super) fn thread_working(&self, session: &str) -> bool {
@@ -6532,7 +6549,7 @@ mod one_voice_tests {
                 view.protocol = fuzukue_proto::PLAN_PROTOCOL;
                 view.right = crate::RightPane::ThreadTool(crate::thread_info::ThreadTool::Plan);
                 view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
-                    id: session.clone(), title: "Citations".into(), updated: 0,
+                    id: session.clone(), title: "Citations".into(), created: 0, updated: 0,
                     github: Default::default(), untitled: false, archived: false, pinned: false,
                     attached: vec![], auto_attached: vec![], suggestions: vec![], math_macros: vec![],
                     claude_session: None, artifacts: vec![], partner_settings: None,

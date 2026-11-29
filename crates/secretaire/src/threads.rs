@@ -1709,6 +1709,7 @@ impl Thread {
             id: self.front.id.clone(),
             title: self.front.title.clone(),
             untitled: !self.front.titled && self.front.title == "新しいスレッド",
+            created: self.front.created,
             updated: self.front.updated,
             archived: self.front.archived,
             pinned: self.front.pinned,

@@ -274,8 +274,8 @@ fn disconnect_closes_file_browser_without_reverting_a_new_focus() {
 
         view.update(cx, |view, cx| view.open_file_browser(window, cx));
         draw(window, cx);
-        click(window, cx, "chat-input");
-        let focus = composer(view, cx);
+        let focus = view.read(cx).view_focus.clone();
+        focus.focus(window, cx);
         assert!(focus.is_focused(window));
         view.update(cx, |view, cx| view.on_conn(ConnEvent::Disconnected("fixture disconnect".into()), window, cx));
         draw(window, cx);
@@ -305,6 +305,49 @@ fn screenshot_preview_dismissal_restores_the_composer() {
 }
 
 #[test]
+fn markdown_link_resolves_in_the_workspace_that_rendered_it() {
+    use fuzukue_proto::{ResolvedFile, WorkspaceInfo};
+
+    with_workbench(|view, window, cx| {
+        let (out, sent) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            view.out.select_workspace(Some(WORKSPACE.into()));
+            view.workspaces.entries = vec![WorkspaceInfo {
+                id: "other".into(), path: "/srv/other".into(), title: "Other".into(),
+                last_opened: None, running: true,
+            }];
+            view.handle_markdown_link(MarkdownLink::Workspace {
+                workspace: Some("other".into()),
+                destination: "file:///srv/other/notes/design.md#L12".into(),
+            }, window, cx);
+        });
+        assert!(matches!(sent.try_recv().unwrap(), ClientMsg::SwitchWorkspace { id } if id == "other"));
+        assert!(sent.try_recv().is_err());
+
+        view.update(cx, |view, cx| view.workspace_selected("other".into(), false, window, cx));
+        let request = sent.try_iter().find_map(|message| match message {
+            ClientMsg::InWorkspace { id, request } if id == "other" => match *request {
+                ClientMsg::ResolveFile { request, path, .. } if path == "notes/design.md" => Some(request),
+                _ => None,
+            },
+            _ => None,
+        }).expect("resolution must target the workspace that rendered the link");
+
+        let result = || ServerEvent::FileResolved {
+            request, result: Ok(ResolvedFile { absolute: None, deck: None }),
+        };
+        event(view, window, cx, result());
+        assert!(view.read(cx).source.active_path().is_none(), "ignored the reply's workspace");
+
+        view.update(cx, |view, cx| view.on_conn(ConnEvent::Event(Envelope {
+            workspace: Some("other".into()), seq: 0, event: result(),
+        }), window, cx));
+        assert_eq!(view.read(cx).source.active_path(), Some("notes/design.md"));
+    });
+}
+
+#[test]
 fn file_resolution_preserves_focus_moved_after_the_request() {
     use fuzukue_proto::{FileEntry, FileKind, FilePage, ResolvedFile};
 
@@ -330,11 +373,13 @@ fn file_resolution_preserves_focus_moved_after_the_request() {
                 truncated: false,
             }),
         });
-        click(window, cx, "file-browser-open");
+        click(window, cx, "workspace-entry-fixture.rs");
         let request = sent.try_iter().find_map(|msg| match msg {
             ClientMsg::ResolveFile { request, .. } => Some(request),
             _ => None,
         }).unwrap();
+        view.update(cx, |view, cx| view.return_to_sidebar_conversation(cx));
+        draw(window, cx);
         click(window, cx, "chat-input");
         assert!(focus.is_focused(window));
 
@@ -342,10 +387,7 @@ fn file_resolution_preserves_focus_moved_after_the_request() {
             request, result: Ok(ResolvedFile { absolute: None, deck: None }),
         });
         assert!(focus.is_focused(window), "file resolution took focus from the composer");
-        let id = view.read(cx).source.active_id().unwrap();
-        view.update(cx, |view, cx| view.complete_source_load_for_shot(id, "fn fixture() {}", window, cx));
-        draw(window, cx);
-        assert!(focus.is_focused(window), "loading the resolved file took focus from the composer");
+        assert!(view.read(cx).source.active_id().is_none(), "stale resolution opened a file after leaving the folder");
     });
 }
 

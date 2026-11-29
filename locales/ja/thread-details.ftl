@@ -45,7 +45,6 @@ thread-details-goal-waiting = 待ち
 thread-details-goal-verification = 完了（確認待ち）
 thread-details-step-blocked = 確認が必要: { $reason }
 thread-details-pause-goal = 目標を一時停止
-thread-details-goal-marker = 目標あり: { $title }
 thread-details-goal-attention-question = 質問がある
 thread-details-goal-attention-waiting = 入力待ち
 

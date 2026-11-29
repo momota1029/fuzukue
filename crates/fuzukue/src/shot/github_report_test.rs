@@ -309,14 +309,28 @@ fn title_bar_controls_fit_narrow_windows() {
                         let search = bounds(cx, crate::menu_bar::SEARCH_BUTTON)?;
                         let github = bounds(cx, "github-title-button")?;
                         let gear = bounds(cx, crate::menu_bar::SETTINGS_BUTTON)?;
+                        let title = bounds(cx, "workbench-title-bar")?;
+                        let hamburger = bounds(cx, crate::menu_bar::MENU_BUTTON)?;
                         ensure!(
-                            menu.top() >= search.bottom()
+                            menu.top() >= title.top() && menu.bottom() <= title.bottom()
+                                && menu.left() >= hamburger.right() && menu.right() <= search.left()
                                 && search.right() <= github.left()
                                 && github.right() <= gear.left()
                                 && gear.right() <= px(width),
                             "title controls overlap at {width} px (canary: {canary}): \
                              menu {menu:?}, search {search:?}, GitHub {github:?}, gear {gear:?}"
                         );
+                        let file = bounds(cx, "menu-file")?;
+                        runner.update(cx, |_, window, _| {
+                            assert!(window.shot_window_control_area_at(file.center()).is_none());
+                        })?;
+                        runner.click(cx, ClickTarget::Element { id: "menu-file".into() })?;
+                        runner.frame(cx)?;
+                        let item = bounds(cx, "menu-new-thread")?;
+                        assert!(item.top() >= file.bottom());
+                        runner.hover_element(cx, "menu-new-thread")?;
+                        runner.frame(cx)?;
+                        bounds(cx, "menu-new-thread")?;
                         runner.update(cx, |_, window, _| window.remove_window())?;
                     }
                     Ok(())

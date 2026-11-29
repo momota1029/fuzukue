@@ -1,0 +1,159 @@
+{
+  "steps": [
+    {
+      "action": "locale",
+      "locale": "en"
+    },
+    {
+      "action": "size",
+      "width": 1480,
+      "height": 900
+    },
+    {
+      "action": "theme",
+      "theme": "dark"
+    },
+    {
+      "action": "seed_workspace_sidebar"
+    },
+    {
+      "action": "theme",
+      "theme": "dark"
+    },
+    {
+      "action": "drag_from_element",
+      "id": "sidebar-divider",
+      "dx": -65,
+      "dy": 0
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-idle-selected-long-running"
+    },
+    {
+      "action": "drag_from_element",
+      "id": "sidebar-divider",
+      "dx": 65,
+      "dy": 0
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "hover",
+      "id": "thread-row-title-release"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-hover-neutral"
+    },
+    {
+      "action": "hover",
+      "id": "thread-row-title-active-running"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-running-hover"
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "tap",
+      "id": "thread-row-title-idle"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-selected-short-touch"
+    },
+    {
+      "action": "tap",
+      "id": "thread-menu-idle"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-touch-menu"
+    },
+    {
+      "action": "key",
+      "key": "Escape"
+    },
+    {
+      "action": "click",
+      "id": "app-menu"
+    },
+    {
+      "action": "click",
+      "id": "menu-file"
+    },
+    {
+      "action": "screenshot",
+      "name": "title-bar-menu-dropdown"
+    },
+    {
+      "action": "key",
+      "key": "Escape"
+    },
+    {
+      "action": "key",
+      "key": "Escape"
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-before-workspace-switch"
+    },
+    {
+      "action": "click",
+      "id": "thread-row-title-running"
+    },
+    {
+      "action": "acknowledge_fixture_workspace",
+      "id": "bravo"
+    },
+    {
+      "action": "hover",
+      "id": "workbench-content"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-after-workspace-switch"
+    },
+    {
+      "action": "click",
+      "id": "thread-row-title-waiting"
+    },
+    {
+      "action": "seed_sidebar_plan"
+    },
+    {
+      "action": "click",
+      "id": "thread-menu-waiting"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-waiting-archive-disabled"
+    },
+    {
+      "action": "click",
+      "id": "thread-tool-plan"
+    },
+    {
+      "action": "wait_element",
+      "id": "thread-goal-pause"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-waiting-plan-stop"
+    }
+  ]
+}

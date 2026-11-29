@@ -2,7 +2,7 @@ use super::*;
 use fuzukue_proto::{ClientMsg, IssueThreadAction as Action, ThreadView, ISSUE_INTAKE_PROTOCOL};
 
 #[test]
-fn intake_thread_menu_sends_designation_move_and_removal_and_shows_badge() {
+fn intake_title_menu_remains_available_while_sidebar_mark_is_hidden() {
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
@@ -31,10 +31,9 @@ fn intake_thread_menu_sends_designation_move_and_removal_and_shows_badge() {
                         view.select_thread(id.into(), cx);
                     })?;
                     let menu_action = |runner: &Runner, cx: &mut AsyncApp| -> Result<()> {
-                        runner.click(cx, ClickTarget::Element { id: format!("thread-menu-{id}") })?;
+                        runner.click(cx, ClickTarget::Element { id: "menu-thread".into() })?;
                         runner.frame(cx)?;
-                        for _ in 0..4 { runner.key(cx, "down")?; }
-                        runner.key(cx, "enter")
+                        runner.click(cx, ClickTarget::Element { id: "thread-intake-action".into() })
                     };
                     let sent = || messages.try_iter().find_map(|msg| match msg {
                         ClientMsg::IssueThreads { action: action @ (Action::SetIntake { .. } | Action::RemoveIntake { .. }) } =>
@@ -63,7 +62,10 @@ fn intake_thread_menu_sends_designation_move_and_removal_and_shows_badge() {
                     runner.update(cx, |view, _, cx| {
                         view.on_event(ServerEvent::Threads { threads: vec![thread] }, cx);
                     })?;
-                    runner.step(Step::WaitElement { id: format!("github-intake-badge-{id}") }, cx).await?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |_, window, _| {
+                        window.shot_element_bounds(&format!("github-intake-badge-{id}")).is_none()
+                    })?);
                     menu_action(&runner, cx)?;
                     assert!(matches!(sent(), Some(Action::RemoveIntake { session, repo: target })
                         if session == id && target == repo));

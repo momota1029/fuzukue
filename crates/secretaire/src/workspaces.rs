@@ -58,6 +58,8 @@ struct Known {
     title: String,
     last_opened: Option<i64>,
     #[serde(default)]
+    registration_order: u64,
+    #[serde(default)]
     hidden: bool,
 }
 
@@ -214,10 +216,11 @@ impl App {
 
     pub fn list(&self) -> Vec<WorkspaceInfo> {
         let entries = self.entries.lock().unwrap();
-        let mut workspaces: Vec<_> = entries
-            .iter()
-            .filter(|(_, entry)| !entry.known.hidden)
-            .map(|(id, entry)| WorkspaceInfo {
+        let mut visible: Vec<_> = entries.iter().filter(|(_, entry)| !entry.known.hidden).collect();
+        // Older registries have no saved order. Keep their default first and use
+        // the stable workspace ID for ties.
+        visible.sort_by_key(|(id, entry)| (entry.known.registration_order, *id != &self.default, *id));
+        visible.into_iter().map(|(id, entry)| WorkspaceInfo {
                 id: id.clone(),
                 path: entry.known.path.to_string_lossy().into_owned(),
                 title: entry.known.title.clone(),
@@ -227,14 +230,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|ws| ws.hub.has_running_turns()),
             })
-            .collect();
-        workspaces.sort_by(|a, b| {
-            b.last_opened
-                .cmp(&a.last_opened)
-                .then(a.title.cmp(&b.title))
-                .then(a.id.cmp(&b.id))
-        });
-        workspaces
+            .collect()
     }
 
     pub(crate) fn request_destination(&self, id: &str) -> Result<fuzukue_proto::WorkspaceRequestDestination> {
@@ -390,10 +386,12 @@ impl App {
         let id = id_for(&path);
         let mut entries = self.entries.lock().unwrap();
         if !entries.contains_key(&id) {
+            let mut workspace = known(path);
+            workspace.registration_order = next_registration_order(&entries);
             entries.insert(
                 id.clone(),
                 Entry {
-                    known: known(path),
+                    known: workspace,
                     loaded: None,
                 },
             );
@@ -457,6 +455,7 @@ impl App {
             RenameFlags::NOREPLACE,
         )
         .context("ワークスペースを指定した場所に作れない")?;
+        let registration_order = next_registration_order(&entries);
         entries.insert(
             id.clone(),
             Entry {
@@ -464,6 +463,7 @@ impl App {
                     path: target.clone(),
                     title: name.to_owned(),
                     last_opened: None,
+                    registration_order,
                     hidden: false,
                 },
                 loaded: None,
@@ -1033,6 +1033,10 @@ pub fn id_for(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
+fn next_registration_order(entries: &BTreeMap<String, Entry>) -> u64 {
+    entries.values().map(|entry| entry.known.registration_order).max().unwrap_or(0) + 1
+}
+
 fn known(path: PathBuf) -> Known {
     let title = crate::safe_join(&path, &fuzukue_proto::compat::workspace_config(&path).to_string_lossy())
         .ok()
@@ -1056,6 +1060,7 @@ fn known(path: PathBuf) -> Known {
         path,
         title,
         last_opened: None,
+        registration_order: 0,
         hidden: false,
     }
 }

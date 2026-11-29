@@ -98,6 +98,14 @@ fn newly_selected(previous: Option<usize>, next: usize) -> Option<usize> {
 }
 
 impl WorkspaceState {
+    pub(super) fn replace_entries(&mut self, mut entries: Vec<WorkspaceInfo>) {
+        let ranks: std::collections::HashMap<_, _> = self.entries.iter().enumerate()
+            .map(|(index, entry)| (entry.id.as_str(), index)).collect();
+        // Reconnects to older servers may change their sort order on every selection.
+        entries.sort_by_key(|entry| ranks.get(entry.id.as_str()).copied().unwrap_or(usize::MAX));
+        self.entries = entries;
+    }
+
     pub(super) fn current(&self) -> Option<&WorkspaceInfo> {
         self.entries
             .iter()
@@ -123,6 +131,20 @@ impl Workbench {
             if let Some(previous) = self.workspaces.active.clone() {
                 if changed {
                     self.remember_focused_workspace_expansion(&previous);
+                    if self.protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL && self.threads_loaded {
+                        let activity = self.threads.iter().map(|thread| {
+                            let (running, waiting) = self.sidebar_thread_status(None, &thread.id, cx);
+                            (thread.id.clone(), SidebarThreadActivity {
+                                running,
+                                waiting,
+                                has_plan: self.thread_info.plans.contains_key(&thread.id),
+                                ..Default::default()
+                            })
+                        }).collect();
+                        self.workspaces.sidebar_listings.insert(previous.clone(), SidebarListing {
+                            threads: self.threads.clone(), loaded: true, activity, error: None,
+                        });
+                    }
                 }
                 self.suspend_workspace(previous, cx);
             }
@@ -147,6 +169,7 @@ impl Workbench {
         self.close_workspace_browser(window, cx);
         self.workspaces.error = None;
         self.refresh_workspace_git();
+        self.resume_workspace_link(&id, cx);
         if let Some((_, target)) = self
             .workshop
             .pending_navigation
@@ -243,6 +266,7 @@ impl Workbench {
     }
 
     pub(super) fn workspace_error(&mut self, message: String) {
+        self.pending_workspace_link = None;
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
         self.workspaces.pending_new_thread = None;
@@ -323,8 +347,7 @@ impl Workbench {
     ) -> Button {
         let id = workspace.map_or_else(|| "new-thread".to_owned(), |id| format!("workspace-new-thread-{id}"));
         let workspace = workspace.map(str::to_owned);
-        Button::new(id).ghost().xsmall().icon(Symbol::Plus.icon())
-            .tooltip(tr!("menu-new-thread")).accessibility_label(tr!("menu-new-thread"))
+        crate::sidebar::tree_row_button(id, Symbol::Plus, tr!("menu-new-thread"), cx)
             .disabled(self.workspaces.pending)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -991,8 +1014,7 @@ impl Workbench {
             .px_3()
             .gap_2()
             .text_sm()
-            .when(selected, |row| row.bg(theme.accent))
-            .hover(|row| row.bg(theme.accent))
+            .when(selected, |row| row.bg(theme.muted))
             .child(
                 (if entry.directory {
                     Symbol::Folder

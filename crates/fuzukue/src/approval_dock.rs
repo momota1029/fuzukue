@@ -9,7 +9,7 @@ use fuzukue_proto::{
 };
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    div, point, prelude::*, px, Context, FocusHandle, Focusable as _, Role, ScrollHandle, Window,
+    point, prelude::*, px, Context, FocusHandle, Focusable as _, ScrollHandle, Window,
 };
 use serde_json::Value;
 
@@ -464,14 +464,6 @@ impl Workbench {
     pub(super) fn approval_count(&self, thread: &str) -> usize {
         self.approvals.thread(thread).count()
             + self.chats.get(thread).map_or(0, |chat| chat.pending_live_approvals().len())
-    }
-
-    pub(super) fn approval_badge(&self, count: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div().id("thread-approval-badge").role(Role::Group)
-            .aria_label(tr!("approval-dock-pending-badge", count = count))
-            .flex_none().px_1().rounded_md().bg(theme.secondary)
-            .text_color(theme.warning).text_xs().child(count.to_string())
     }
 
     pub(super) fn reveal_approval_dock(&mut self) {

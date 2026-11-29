@@ -39,6 +39,7 @@ mod library;
 mod menu_bar;
 mod settings_file;
 mod materials;
+mod markdown_links;
 mod review_findings;
 mod review_reports;
 mod extensions;
@@ -298,6 +299,8 @@ struct Workbench {
     /// 逆引きや保存の結果の一言
     notice: Option<SharedString>,
     link_tx: futures::channel::mpsc::UnboundedSender<MarkdownLink>,
+    pending_workspace_link: Option<markdown_links::PendingWorkspaceLink>,
+    workspace_link_error: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -330,6 +333,8 @@ struct PaperJump {
 enum MarkdownLink {
     Card(String),
     File(String),
+    Workspace { workspace: Option<String>, destination: String },
+    Directory { path: String, hidden: bool },
 }
 
 fn unix_now() -> i64 {
@@ -370,7 +375,6 @@ enum RightPane {
     /// 計画や研究ノートの Markdown
     Note,
     Source,
-    Files,
     Tests,
     WorkspaceGit,
     WorkspaceFolder,
@@ -660,13 +664,8 @@ impl Workbench {
         let (link_tx, mut link_rx) = futures::channel::mpsc::unbounded::<MarkdownLink>();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(link) = link_rx.next().await {
-                let result = this.update_in(cx, |this, window, cx| match link {
-                    MarkdownLink::Card(id) => this.open_card_link(id, cx),
-                    MarkdownLink::File(target) => {
-                        if let Some((path, lines)) = fuzukue_view::decode_file_link(&target) {
-                            this.open_material_file(path.into_owned(), lines, window, cx);
-                        }
-                    }
+                let result = this.update_in(cx, |this, window, cx| {
+                    this.handle_markdown_link(link, window, cx);
                 });
                 if result.is_err() {
                     break;
@@ -854,6 +853,8 @@ impl Workbench {
             editing: None,
             notice: None,
             link_tx,
+            pending_workspace_link: None,
+            workspace_link_error: None,
         };
         let workbench = cx.entity().downgrade();
         me.read_list.set_item_measurement_readiness(move |index, cx| {
@@ -905,15 +906,24 @@ impl Workbench {
            + Send
            + Sync
            + 'static {
+        self.markdown_link_handler_in(self.workspaces.active.clone())
+    }
+
+    fn markdown_link_handler_in(
+        &self, workspace: Option<String>,
+    ) -> impl Fn(&SharedString, &gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)
+           + Send + Sync + 'static {
         let tx = self.link_tx.clone();
         move |url, _, _, cx| {
             let link = if let Some(id) = url.strip_prefix("fuzukue-card:").or_else(|| url.strip_prefix("labo-card:")) {
                 MarkdownLink::Card(id.to_owned())
             } else if let Some(target) = url.strip_prefix("fuzukue-file:").or_else(|| url.strip_prefix("labo-file:")) {
                 MarkdownLink::File(target.to_owned())
-            } else {
+            } else if markdown_links::is_external(url) {
                 cx.open_url(url);
                 return;
+            } else {
+                MarkdownLink::Workspace { workspace: workspace.clone(), destination: url.to_string() }
             };
             let _ = tx.unbounded_send(link);
         }
@@ -1619,6 +1629,7 @@ impl Workbench {
             ConnEvent::AdvertisedTranscriptCache(cached) => self.advertised_transcript_cache(cached),
             ConnEvent::OwnedServerStopped => self.owned_server_stopped(window, cx),
             ConnEvent::Disconnected(e) => {
+                self.pending_workspace_link = None;
                 self.safe_close.packaged_peer = None;
                 self.approvals.disconnect();
                 self.workspace_requests = Default::default();
@@ -1664,6 +1675,7 @@ impl Workbench {
             }
             ConnEvent::Status(message) => self.status = ConnectionStatus::Detail(message),
             ConnEvent::Reset(http) => {
+                self.pending_workspace_link = None;
                 self.notifications.reset_connection();
                 self.approvals = Default::default();
                 self.question_drafts.clear();
@@ -1778,7 +1790,7 @@ impl Workbench {
                                     self.workspaces.closed.insert(id.clone());
                                 }
                             }
-                            self.workspaces.entries = workspaces;
+                            self.workspaces.replace_entries(workspaces);
                             self.subscribe_workspace_sidebars();
                         }
                         ServerEvent::WorkspaceSidebar { id, threads, activity } => {
@@ -1800,8 +1812,12 @@ impl Workbench {
                             }
                         }
                         ServerEvent::WorkspaceDirectory { request, result } => self.workspace_directory(request, result, window, cx),
+                        ServerEvent::FileList { request, ref result }
+                            if self.workspace_link_listed(request, result, window, cx) => {}
                         ServerEvent::FileList { request, result } => self.on_file_list(request, result),
                         ServerEvent::FileMatches { request, result } => self.on_file_matches(request, result),
+                        ServerEvent::FileResolved { request, ref result }
+                            if self.workspace_link_resolved(request, result, window, cx) => {}
                         ServerEvent::FileResolved { request, result } => self.on_file_resolved(request, result, window, cx),
                         ServerEvent::DocumentCreated { request, result } => self.on_document_created(request, result, window, cx),
                         ServerEvent::WorkspaceCreated { request, result } => self.workspace_created(request, result, window, cx),
@@ -1892,6 +1908,7 @@ impl Workbench {
 
     fn clear_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_scoped_workspace();
+        self.workspace_link_error = None;
         self.dismiss_screenshot_preview(window, cx);
         self.screenshots = Default::default();
         self.reset_workspace_files(window, cx);
@@ -2597,7 +2614,8 @@ impl Render for Workbench {
             .children((!self.settings_open).then(|| self.render_update_notice(cx)).flatten());
         let symbols = self.render_symbol_panel(cx).filter(|_| !self.settings_open);
         let chat_visible = symbols.is_none() && !self.document_view_selected() && !self.settings_open
-            && self.right != RightPane::WorkspaceGit && !self.memos_visible()
+            && !matches!(self.right, RightPane::WorkspaceGit | RightPane::WorkspaceFolder)
+            && !self.source_editor_view() && !self.workspace_pdf_selected() && !self.memos_visible()
             && !self.single_material_pane(window);
         let chat_col = if let Some(panel) = symbols {
             let panel = if self.pane_close_id() == Some("symbol-close") {
@@ -2684,6 +2702,7 @@ impl Render for Workbench {
                 v_flex().size_full()
                     .child(self.render_menu_bar(window, cx))
                     .children(self.render_workspace_request_notice(chat_visible, cx))
+                    .children(self.render_workspace_link_notice(cx))
                     .child(div().id("workbench-content").flex_1().min_h_0().w_full().child(root)),
             )
             .children(self.render_pdf_popup(window, cx))
@@ -2706,8 +2725,6 @@ impl Workbench {
     fn pane_close_id(&self) -> Option<&'static str> {
         Some(if self.settings_open {
             "close-settings"
-        } else if self.right == RightPane::Files {
-            "close-file-browser"
         } else if self.symbol_view_visible() {
             "symbol-close"
         } else if self.reviews_visible() && self.right == RightPane::Read {
@@ -2768,8 +2785,6 @@ impl Workbench {
     fn close_top_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.palette.is_some() {
             self.close_palette(window, cx);
-        } else if self.right == RightPane::Files && !self.settings_open {
-            self.close_file_browser(window, cx);
         } else if self.history.close() {
         } else if self.paper_pdf_visible()
             && (self.paper_pdf.popup.is_some() || self.paper_pdf.selection_comment.is_some())
@@ -2790,6 +2805,8 @@ impl Workbench {
         } else if self.right == RightPane::Exploration {
             self.exploration = Default::default();
             self.right = RightPane::Overview;
+        } else if self.right == RightPane::WorkspaceFolder {
+            self.close_file_browser(window, cx);
         } else if self.right == RightPane::Source {
             self.close_source_view(window, cx);
         } else if self.right == RightPane::WorkspaceGit && self.thread_info.git.close_diff() {
@@ -2877,6 +2894,27 @@ impl Workbench {
 
     fn open_artifact_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.open_pdf(path, window, cx);
+    }
+
+    fn open_conversation_file(
+        &mut self, path: String, lines: Option<std::ops::RangeInclusive<usize>>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if materials::is_pdf(&path) {
+            let Some(path) = materials::relative_path(&path) else { return };
+            self.release_source_peek(None, window);
+            self.leave_tex_screen();
+            self.material_navigation_changed();
+            self.pending_paper_open = None;
+            self.from_pdf = false;
+            self.dismiss_pdf_popup(cx);
+            self.settings_open = false;
+            self.right = RightPane::Pdf;
+            self.source.view = source::SourceView::Peek;
+            self.load_pdf(path, Some(window), cx);
+        } else {
+            self.open_source_peek(path, lines, window, cx);
+        }
     }
 
     fn open_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -2978,10 +3016,12 @@ impl Workbench {
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let empty = self.document_view_selected() && self.tex_pdf_path().is_none();
         let theme = cx.theme().clone();
-        let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted);
+        let peek = self.file_peek();
+        let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted)
+            .children(self.pdf_path.as_deref().filter(|_| peek).map(|path| self.file_peek_header(path, cx)));
         match (&self.pdf, &self.pdf_status) {
             (Some((_, view)), _) if !empty => pane
-                .when(!self.document_view_selected(), |pane| pane.child(self.pane_heading(
+                .when(!self.document_view_selected() && !peek, |pane| pane.child(self.pane_heading(
                     h_flex().min_w_0().gap_2().flex_wrap()
                         .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("material-pdf-hint")))
                         .child(self.render_material_pdf_actions(cx)), cx,
@@ -2990,6 +3030,7 @@ impl Workbench {
                     div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(n)
                 }))
                 .child(div().flex_1().min_h_0().child(view.clone())),
+            (_, status) if peek => pane.children(status.clone().map(|status| div().px(PANE_INSET).py_1().text_sm().child(status))),
             (_, status) => pane.child(self.pane_heading(
                 div().text_sm().text_color(theme.muted_foreground).child(status.clone().filter(|_| !empty)
                     .unwrap_or_else(|| if empty { tr!("material-no-pdf").into() }

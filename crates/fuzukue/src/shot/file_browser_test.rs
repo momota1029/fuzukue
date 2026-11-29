@@ -1,135 +1,82 @@
 use super::*;
-use fuzukue_proto::{Envelope, FileEntry, FileKind, FilePage, FILE_BROWSER_PROTOCOL};
-use gpui_kit::component::Theme;
+use fuzukue_proto::{FileEntry, FileKind, FilePage, FILE_BROWSER_PROTOCOL};
 
 #[test]
-fn file_browser_keeps_folder_labels_visible_at_narrow_widths() {
+fn folder_screen_lists_filters_and_searches_at_desktop_and_narrow_widths() {
     let (result, completed) = std::sync::mpsc::channel();
-    crate::test_app::headless()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            math::init(cx);
-            let (handle, view) = open_workbench_at_size(cx, 1440., 1250.).unwrap();
-            let (out, messages) = std::sync::mpsc::channel();
-            view.update(cx, |view, _| {
-                view.protocol = FILE_BROWSER_PROTOCOL;
-                view.out = out.into();
-            });
-            cx.spawn(async move |cx| {
-                let runner = Runner {
-                    handle,
-                    view,
-                    target: None,
-                    output: PathBuf::new(),
-                    read_only: false,
-                    seen: HashMap::new(),
-                };
-                let outcome = (|| -> Result<()> {
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = async {
+                for width in [1480., 660.] {
+                    let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, width, 850.))?;
+                    let (out, messages) = std::sync::mpsc::channel();
+                    let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                    runner.update(cx, |view, _, _| {
+                        view.protocol = FILE_BROWSER_PROTOCOL;
+                        view.out = out.into();
+                    })?;
                     runner.key(cx, "Ctrl+O")?;
-                    let mut paths = vec![String::new()];
-                    for name in [
-                        "論文",
-                        "下書き",
-                        "章",
-                        "節",
-                        "長いフォルダー名の表示を確認する",
-                    ] {
-                        let dir = paths.last().unwrap();
-                        let ClientMsg::ListFiles {
-                            request,
-                            dir: requested,
-                            ..
-                        } = messages.try_recv()?
-                        else {
-                            bail!("expected a file listing request for {dir:?}");
-                        };
-                        assert_eq!(&requested, dir);
-                        let path = if dir.is_empty() {
-                            name.into()
-                        } else {
-                            format!("{dir}/{name}")
-                        };
-                        let page = FilePage {
-                            entries: vec![FileEntry {
-                                path: path.clone(),
-                                name: name.into(),
-                                kind: FileKind::Directory,
-                                size: 0,
-                                modified_ms: None,
-                            }],
+                    let request = messages.try_iter().find_map(|msg| match msg {
+                        ClientMsg::ListFiles { request, dir, hidden: false } if dir.is_empty() => Some(request),
+                        _ => None,
+                    }).context("root was not requested")?;
+                    let entry = |path: &str, kind| FileEntry {
+                        path: path.into(), name: path.rsplit('/').next().unwrap().into(),
+                        kind, size: 0, modified_ms: None,
+                    };
+                    runner.update(cx, |view, _, cx| {
+                        view.on_file_list(request, Ok(FilePage {
+                            entries: vec![entry("notes", FileKind::Directory), entry("readme.md", FileKind::File)],
                             truncated: false,
-                        };
-                        runner.update(cx, |view, window, cx| {
-                            view.on_conn(
-                                conn::ConnEvent::Event(Envelope {
-                                    seq: 0,
-                                    workspace: None,
-                                    event: ServerEvent::FileList {
-                                        request,
-                                        result: Ok(page),
-                                    },
-                                }),
-                                window,
-                                cx,
-                            );
-                        })?;
-                        runner.frame(cx)?;
-                        runner.click(
-                            cx,
-                            ClickTarget::Element {
-                                id: format!("file-tree-expand-{path}"),
-                            },
-                        )?;
-                        paths.push(path);
-                    }
-
-                    // Keep the saved splitter widths isolated from the user's state.
-                    let settings_dir = tempfile::tempdir()?;
-                    let settings = settings_dir.path().join("settings.toml");
-                    for (width, font_size, stacked, tree_width) in [
-                        (600., 16., false, 208.),
-                        (280., 16., false, 144.),
-                        (280., 24., true, 280.),
-                    ] {
-                        std::fs::write(
-                            settings.with_extension("state.toml"),
-                            format!("right_pane_width = {width}"),
-                        )?;
-                        runner.update(cx, |view, _, cx| {
-                            view.pane_resize =
-                                crate::pane_resize::PaneResize::load(Some(settings.clone()), cx);
-                            Theme::update(cx, |theme| theme.font_size = px(font_size));
-                            cx.notify();
-                        })?;
-                        runner.frame(cx)?;
-                        runner.assert_file_tree_labels(cx, &paths)?;
-                        runner.update(cx, |_, window, _| {
-                            assert_eq!(window.rem_size(), px(font_size));
-                            let tree = window.shot_element_bounds("file-browser-tree").unwrap();
-                            let list = window.shot_element_bounds("file-browser-list").unwrap();
-                            assert!((tree.size.width - px(tree_width)).abs() <= px(1.));
-                            if stacked {
-                                assert!(list.top() >= tree.bottom());
-                                assert!((list.size.width - tree.size.width).abs() <= px(1.));
-                            } else {
-                                assert!((list.left() - tree.right()).abs() <= px(1.));
-                            }
-                            assert!(window.shot_element_bounds("file-row-論文").is_some());
-                        })?;
-                    }
-                    Ok(())
-                })();
-                result.send(outcome).unwrap();
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
+                        }));
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    let visible = |cx: &mut AsyncApp, id: &str| {
+                        runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some())
+                    };
+                    assert!(visible(cx, "workspace-folder-breadcrumb")?);
+                    assert!(visible(cx, "workspace-entry-notes")?);
+                    assert!(visible(cx, "workspace-entry-readme.md")?);
+                    assert!(!visible(cx, "paper-chat-column")?);
+                    assert!(!visible(cx, "file-browser-tree")?);
+                    runner.type_text(cx, "read")?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "workspace-entry-readme.md")?);
+                    assert!(!visible(cx, "workspace-entry-notes")?);
+                    runner.click(cx, ClickTarget::Element { id: "file-search-all".into() })?;
+                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                    let request = messages.try_iter().find_map(|msg| match msg {
+                        ClientMsg::FindFiles { request, query, hidden: false, .. } if query == "read" => Some(request),
+                        _ => None,
+                    }).context("workspace search was not requested")?;
+                    runner.update(cx, |view, _, cx| {
+                        view.on_file_matches(request, Ok(FilePage {
+                            entries: vec![entry("notes/readme.md", FileKind::File)], truncated: false,
+                        }));
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "workspace-entry-notes/readme.md")?);
+                    runner.click(cx, ClickTarget::Element { id: "file-browser-hidden".into() })?;
+                    assert!(messages.try_iter().any(|msg| matches!(msg, ClientMsg::ListFiles { hidden: true, .. })));
+                    runner.click(cx, ClickTarget::Element { id: "close-pane".into() })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "paper-chat-column")?);
+                }
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            let _ = result.send(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
     completed.recv().unwrap().unwrap();
 }
 
 #[test]
-fn sidebar_flyouts_switch_on_hover_and_accept_taps() {
+fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -151,18 +98,9 @@ fn sidebar_flyouts_switch_on_hover_and_accept_taps() {
                     runner.frame(cx)?;
                     runner.update(cx, |_, window, _| window.shot_element_bounds(id))
                 };
-                let tap = |cx: &mut AsyncApp, id: &str| -> Result<()> {
-                    let position = bounds(cx, id)?.context("tap target is missing")?.center();
-                    cx.update_window(runner.handle, |_, window, cx| {
-                        // Deliver a press and release without a preceding hover event.
-                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
-                            position, click_count: 1, ..Default::default()
-                        }), cx);
-                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
-                            position, click_count: 1, ..Default::default()
-                        }), cx);
-                    })?;
-                    Ok(())
+                let tap = |cx: &mut AsyncApp, id: &str| {
+                    runner.frame(cx)?;
+                    runner.tap_element(cx, id)
                 };
                 let list = |cx: &mut AsyncApp, expected: &str, items: &[(&str, FileKind)]| -> Result<()> {
                     let request = messages.try_iter().find_map(|message| match message {
@@ -200,18 +138,29 @@ fn sidebar_flyouts_switch_on_hover_and_accept_taps() {
                 assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
                 hover(cx, "workspace-flyout-A/second.tex")?;
                 cx.background_executor().timer(wait).await;
-                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some(), "crossing into the child canceled the switch");
+                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
 
                 hover(cx, "workspace-flyout-B")?;
                 cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
+                tap(cx, "workspace-flyout-expand-B")?;
                 list(cx, "B", &[("B/chapter.tex", FileKind::File)])?;
                 assert!(bounds(cx, "workspace-flyout-B/chapter.tex")?.is_some());
 
                 tap(cx, "workspace-flyout-expand-C")?;
                 list(cx, "C", &[("C/chapter.tex", FileKind::File)])?;
                 assert!(bounds(cx, "workspace-flyout-C/chapter.tex")?.is_some());
-                runner.key(cx, "Escape")?;
+                tap(cx, "workspace-flyout-C")?;
                 assert!(bounds(cx, "workspace-files-panel")?.is_none());
+                assert!(bounds(cx, "workspace-folder-breadcrumb")?.is_some());
+                assert!(bounds(cx, "workspace-file-C")?.is_some());
+                assert!(bounds(cx, "workspace-entry-C/chapter.tex")?.is_some());
+                let folder_arrow = bounds(cx, "workspace-expand-C")?.unwrap();
+                tap(cx, "workspace-expand-C")?;
+                let child = bounds(cx, "workspace-child-C/chapter.tex")?.unwrap();
+                assert_eq!(child.left(), folder_arrow.center().x);
+                assert!(child.size.height >= crate::sidebar::TREE_ROW_HEIGHT);
+                runner.key(cx, "Escape")?;
 
                 runner.hover_element(cx, "thread-row-title-flyout-thread")?;
                 runner.frame(cx)?;
@@ -225,6 +174,117 @@ fn sidebar_flyouts_switch_on_hover_and_accept_taps() {
                 assert!(bounds(cx, "thread-materials-flyout")?.is_none());
                 assert_eq!(runner.update(cx, |view, _, _| view.active.clone())?, "flyout-thread");
                 Ok(())
+            }.await;
+            let _ = result.send(outcome);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn sidebar_files_and_conversation_peeks_keep_their_layout_at_both_widths() {
+    use crate::materials::Material;
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = async {
+                for width in [1480., 660.] {
+                    let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, width, 900.))?;
+                    let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                    runner.update(cx, |view, _, cx| seed_thread_switch(view, cx))?;
+                    let bounds = |cx: &mut AsyncApp, id: &str| {
+                        runner.update(cx, |_, window, _| window.shot_element_bounds(id))
+                    };
+                    let click = |cx: &mut AsyncApp, id: &str| -> Result<()> {
+                        runner.click(cx, ClickTarget::Element { id: id.into() })?;
+                        runner.frame(cx)
+                    };
+                    for path in ["guide.md", "sample.custom", "diagram.png", "paper.pdf", "paper.tex"] {
+                        let item = if path.ends_with(".pdf") { Material::pdf(path) }
+                            else if path.ends_with(".tex") { Material::tex(path) }
+                            else { Material::File { path: path.into() } };
+                        runner.update(cx, |view, _, _| {
+                            view.link_tx.unbounded_send(crate::MarkdownLink::File(path.into())).unwrap();
+                        })?;
+                        runner.wait_for(cx, "file link creates a peek", 1500, |view, _| view.file_peek()).await?;
+                        if path == "guide.md" {
+                            runner.frame(cx)?;
+                            runner.key(cx, "Escape")?;
+                            assert!(runner.update(cx, |view, _, _| view.source.active_id().is_none())?);
+                            runner.update(cx, |view, _, _| {
+                                view.link_tx.unbounded_send(crate::MarkdownLink::File(path.into())).unwrap();
+                            })?;
+                            runner.wait_for(cx, "reopen a closed peek", 1500, |view, _| view.file_peek()).await?;
+                        }
+                        runner.update(cx, |view, window, cx| {
+                            assert!(!view.has_material_tabs());
+                            if path.ends_with(".png") {
+                                view.complete_source_image_for_test(cx);
+                            } else if !path.ends_with(".pdf") {
+                                view.complete_source_load_for_shot(view.source.active_id().unwrap(), "# Preview\n\nText", window, cx);
+                            }
+                        })?;
+                        runner.frame(cx)?;
+                        assert!(bounds(cx, "paper-chat-column")?.is_some());
+                        assert!(bounds(cx, "file-peek-open-editor")?.is_some());
+                        assert!(bounds(cx, "close-source")?.is_none());
+                        assert!(bounds(cx, "source-outline-toggle")?.is_none());
+                        click(cx, "file-peek-open-editor")?;
+                        assert!(runner.update(cx, |view, _, _| view.has_material_tabs())?);
+                        assert!(bounds(cx, "paper-chat-column")?.is_none());
+                        assert!(bounds(cx, "file-peek-open-editor")?.is_none());
+
+                        runner.update(cx, |view, _, cx| {
+                            view.return_to_sidebar_conversation(cx);
+                            view.sidebar.mobile_open = width < 820.;
+                            cx.notify();
+                        })?;
+                        runner.frame(cx)?;
+                        click(cx, "material-open-0")?;
+                        assert!(bounds(cx, "paper-chat-column")?.is_none());
+
+                        if path.ends_with(".pdf") {
+                            assert!(runner.update(cx, |view, _, _| view.workspace_pdf_selected())?);
+                        } else if path.ends_with(".tex") {
+                            assert!(bounds(cx, "tex-editor-column")?.is_some());
+                        } else if path.ends_with(".png") {
+                            assert!(bounds(cx, "source-image-viewer")?.is_some());
+                        } else {
+                            let editor = bounds(cx, "workspace-editor-column")?.unwrap();
+                            let composer = bounds(cx, "workspace-editor-composer")?.unwrap();
+                            assert_eq!(editor.bottom(), composer.bottom());
+                            assert!(bounds(cx, "source-outline-toggle")?.is_none());
+                            assert!(bounds(cx, "source-save")?.is_none());
+                            if path == "guide.md" {
+                                let preview = bounds(cx, "workspace-markdown-preview")?.unwrap();
+                                assert!(preview.left() >= editor.right());
+                                click(cx, "chat-input")?;
+                                let expanded = bounds(cx, "workspace-editor-chat-expanded")?.unwrap();
+                                assert!(expanded.top() < composer.top());
+                                click(cx, "source-editor")?;
+                                runner.type_text(cx, "Edited")?;
+                                click(cx, "close-source")?;
+                                assert!(bounds(cx, "source-discard")?.is_some());
+                                click(cx, "source-discard")?;
+                                assert!(bounds(cx, "paper-chat-column")?.is_some());
+                                assert!(!runner.update(cx, |view, _, _| view.has_material_tabs())?);
+                            } else {
+                                assert!(bounds(cx, "workspace-markdown-preview")?.is_none());
+                            }
+                        }
+
+                        runner.update(cx, |view, window, cx| {
+                            view.close_material(item, window, cx);
+                            view.return_to_sidebar_conversation(cx);
+                        })?;
+                        runner.frame(cx)?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
             }.await;
             let _ = result.send(outcome);
             cx.update(|cx| cx.quit());

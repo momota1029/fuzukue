@@ -139,6 +139,11 @@ pub fn parse_file_ref(target: &str) -> (&str, Option<RangeInclusive<usize>>) {
     }
 }
 
+/// Decode the path portion of a link after its line suffix has been removed.
+pub fn decode_file_path(path: &str) -> Option<Cow<'_, str>> {
+    percent_decode_str(path).decode_utf8().ok()
+}
+
 /// Decode the destination of a fuzukue-file link. Split off the anchor before
 /// decoding so an encoded '#' in a filename stays part of the path.
 pub fn decode_file_link(target: &str) -> Option<(Cow<'_, str>, Option<RangeInclusive<usize>>)> {
@@ -146,7 +151,7 @@ pub fn decode_file_link(target: &str) -> Option<(Cow<'_, str>, Option<RangeInclu
     if path.is_empty() {
         return None;
     }
-    Some((percent_decode_str(path).decode_utf8().ok()?, lines))
+    Some((decode_file_path(path)?, lines))
 }
 
 /// Remaining whole minutes, rounded up. Both timestamps are Unix seconds.

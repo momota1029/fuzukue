@@ -6,7 +6,7 @@ use gpui_kit::component::{
     menu::DropdownMenu as _,
     tooltip::Tooltip,
 };
-use gpui_kit::{Context, Div, EntityInputHandler as _, Focusable as _, Task, Window, div, prelude::*, px};
+use gpui_kit::{Context, Div, EntityInputHandler as _, Focusable as _, Pixels, Task, Window, div, prelude::*, px};
 use fuzukue_proto::PaperTexEntry;
 use serde::{Deserialize, Serialize};
 
@@ -278,8 +278,8 @@ impl Workbench {
 
     pub(super) fn chat_material_pane(&self) -> bool {
         match self.right {
-            RightPane::Pdf | RightPane::Read | RightPane::Card => true,
-            RightPane::Source => matches!(self.materials.tabs.chat.as_ref(),
+            RightPane::Pdf | RightPane::Read | RightPane::Card => !self.file_peek(),
+            RightPane::Source => !self.file_peek() && matches!(self.materials.tabs.chat.as_ref(),
                 Some(Material::File { path }) if self.source.active_path() == Some(path)),
             _ => false,
         }
@@ -295,6 +295,10 @@ impl Workbench {
 
     pub(super) fn tex_screen(&self) -> bool {
         self.materials.tabs.editing && self.right == RightPane::Source && !self.settings_open
+    }
+
+    pub(super) fn workspace_pdf_selected(&self) -> bool {
+        self.right == RightPane::Pdf && self.source.view == crate::source::SourceView::Editor
     }
 
     pub(super) fn material_pdf_visible(&self) -> bool {
@@ -382,7 +386,11 @@ impl Workbench {
             if self.materials.tabs.editing {
                 self.switch_material_screen(true, window, cx);
             } else if let Some(item) = self.materials.tabs.chat.clone() {
-                self.activate_material(item, window, cx);
+                if matches!(item, Material::File { .. } | Material::Pdf { .. }) {
+                    self.open_sidebar_material(item, window, cx);
+                } else {
+                    self.activate_material(item, window, cx);
+                }
             }
         }
         if !self.active.is_empty() {
@@ -447,6 +455,7 @@ impl Workbench {
                 self.materials.tabs.pdf = Some(item.clone());
             }
             self.right = RightPane::Pdf;
+            self.source.view = crate::source::SourceView::Legacy;
             self.materials.tabs.chat = Some(item);
             self.materials.tabs.editing = false;
             self.materials.narrow_chat = true;
@@ -733,7 +742,7 @@ impl Workbench {
         self.capture_material_positions(cx);
         if let Material::Tex { path } | Material::File { path } = &item {
             if self.source.material_dirty(path) {
-                self.activate_material(item.clone(), window, cx);
+                self.open_sidebar_material(item.clone(), window, cx);
             }
             if self.close_source_path(path, window, cx) {
                 return;
@@ -795,10 +804,6 @@ impl Workbench {
         format!("{} · {location}", tab.title)
     }
 
-    pub(super) fn render_material_tabs(&self, thread: &str, cx: &Context<Self>) -> Div {
-        self.render_workspace_material_tabs(None, thread, cx)
-    }
-
     fn workspace_materials(&self, workspace: Option<&str>) -> Option<(&Materials, &[fuzukue_proto::ThreadView], &str)> {
         if let Some(workspace) = workspace {
             let saved = self.workspaces.saved.get(workspace)?;
@@ -817,7 +822,9 @@ impl Workbench {
         })
     }
 
-    pub(super) fn render_workspace_material_tabs(&self, workspace: Option<&str>, thread: &str, cx: &Context<Self>) -> Div {
+    pub(super) fn render_workspace_material_tabs(
+        &self, workspace: Option<&str>, thread: &str, width: Pixels, window: &Window, cx: &Context<Self>,
+    ) -> Div {
         let Some((materials, threads, active)) = self.workspace_materials(workspace) else { return v_flex() };
         let theme = cx.theme();
         let selection = if self.tex_screen() || self.tex_card_path().is_some() {
@@ -827,9 +834,7 @@ impl Workbench {
         } else {
             None
         };
-        v_flex().relative()
-            .when(!thread.is_empty(), |list| list.ml_7().pl_1()
-                .child(crate::sidebar::tree_trunk(cx)))
+        crate::sidebar::tree_children(!thread.is_empty(), cx)
             .children(materials.tabs.open.iter().enumerate()
                 .filter(|(_, tab)| !tab.preview_only && Self::material_owner(tab, threads, active) == thread)
                 .map(|(index, tab)| {
@@ -845,19 +850,39 @@ impl Workbench {
                     let menu_item = item.clone();
                     let view = cx.weak_entity();
                     let label = Self::material_label(materials, tab);
+                    let indent = if thread.is_empty() { px(0.) } else { crate::sidebar::TREE_CHILD_INDENT };
+                    let dirty_space = if dirty { px(12.) } else { px(0.) };
+                    let inline = selected && self.sidebar_name_width(label.clone().into(), window)
+                        + indent + dirty_space + crate::sidebar::SIDEBAR_ROW_INSET
+                        + window.rem_size() + px(15.) + crate::sidebar::TREE_ROW_HEIGHT * 2. <= width;
                     let tip = format!("{} · {}", tab.title, tab.item.location());
                     let menu_title = tip.clone();
-                    h_flex().id(format!("material-tab-{index}")).relative().min_w_0().pr_1().rounded_sm()
+                    let hover_key = format!("material-{}-{thread}-{index}", workspace.unwrap_or_default());
+                    let actions = selected || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
+                        || self.tree_menu_open(&hover_key);
+                    let track_menu = self.track_tree_menu(hover_key.clone(), cx);
+                    v_flex().id(format!("material-tab-{index}")).relative().min_w_0().rounded_sm()
+                        .when(selected, |row| row.bg(theme.muted))
+                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                            if *hovering { this.sidebar.hovered_tree_row = Some(hover_key.clone()); }
+                            else if this.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) { this.sidebar.hovered_tree_row = None; }
+                            cx.notify();
+                        }))
+                        .child(h_flex().relative().min_w_0().items_stretch()
                         .when(self.workspace_tree_nested() || !thread.is_empty(), |row| row.child(crate::sidebar::tree_branch(cx)))
-                        .when(selected, |row| row.bg(theme.link.opacity(0.14)))
                         .child(h_flex().id(format!("material-open-{index}")).flex_1().min_w_0()
-                            .min_h(crate::sidebar::tree_row_height(selected)).self_stretch().pl_2().gap_2()
+                            .min_h(crate::sidebar::tree_row_height(selected)).self_stretch()
+                            .pl(crate::sidebar::SIDEBAR_ROW_INSET).pr_2().gap_2()
                             .line_height(crate::appearance::UI_LINE_HEIGHT)
-                            .cursor_pointer().text_sm().hover(|row| row.bg(theme.accent))
+                            .cursor_pointer().text_sm()
                             .aria_label(label.clone())
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .when(!self.sidebar_popup_open(), |row| {
+                                row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            })
                             .child(Symbol::FileText.tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.)).flex_none())
-                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(div().flex_1().min_w_0()
+                                .when(selected, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+                                .when(!selected, |name| name.truncate()).child(label))
                             .when(dirty, |row| row.child(crate::source::editing::dirty_dot(cx)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let (session, item) = (session.clone(), item.clone());
@@ -869,19 +894,23 @@ impl Workbench {
                                     this.settings_open = false;
                                     this.open_sidebar_material(item, window, cx);
                                 }, window, cx);
-                            })))
-                        .child(crate::sidebar::row_button(format!("material-menu-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"))
+                            }))))
+                        .children(actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
+                            .when(!selected, |row| row.absolute().right_0().top_0().bg(theme.sidebar))
+                            .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(theme.muted))
+                        .child(crate::sidebar::tree_row_button(format!("material-menu-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                             .dropdown_menu(move |menu, _, _| {
                                 let item = menu_item.clone();
                                 let workspace = menu_workspace.clone();
                                 menu.label(menu_title.clone()).separator()
                                     .item(crate::menu_bar::item(&view, "material-close", tr!("editor-close-tab"), None,
                                     move |this, window, cx| this.close_workspace_material(workspace.clone(), item.clone(), window, cx)))
-                            }))
-                        .child(crate::sidebar::row_button(format!("material-close-{index}"), Symbol::X, tr!("editor-close-tab"))
+                            }).on_open_change(track_menu))
+                        .child(crate::sidebar::tree_row_button(format!("material-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.close_workspace_material(close_workspace.clone(), close.clone(), window, cx);
-                            })))
+                            })))))
                 }))
     }
 
@@ -945,7 +974,16 @@ impl Workbench {
     pub(super) fn open_sidebar_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_tex_screen();
         let card = matches!(item, Material::Card { .. });
-        self.activate_material(item, window, cx);
+        match item {
+            Material::File { path } => self.open_workspace_source(path, None, window, cx),
+            Material::Pdf { path } => {
+                if relative_path(&path).is_some() {
+                    self.open_pdf(path, Some(window), cx);
+                    self.source.view = crate::source::SourceView::Editor;
+                }
+            }
+            item => self.activate_material(item, window, cx),
+        }
         if card {
             self.materials.focused_card = true;
             self.materials.tabs.pdf = None;

@@ -141,12 +141,11 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                         for open in [true, false] {
                             runner.key(cx, "Ctrl+O")?;
                             runner.frame(cx)?;
-                            runner.update(cx, |view, _, _| assert_eq!(view.right == crate::RightPane::Files, open))?;
+                            runner.update(cx, |view, _, _| assert_eq!(view.right == crate::RightPane::WorkspaceFolder, open))?;
                         }
 
                         for (header_id, close_id, content_id, editing) in [
                             ("settings-pane-header", "close-settings", "settings-pane-title", false),
-                            ("file-browser-header", "close-file-browser", "file-browser-breadcrumb", false),
                             ("workbench-pane-header", "close-pane", "card-file-breadcrumb", false),
                             ("workbench-pane-header", "close-pane", "card-file-breadcrumb", true),
                             ("paper-pane-header", "close-paper", "paper-file-breadcrumb", false),
@@ -156,7 +155,6 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                             for escape in [false, true] {
                                 runner.update(cx, |view, window, cx| match close_id {
                                     "close-settings" => view.show_sidebar_settings(false, cx),
-                                    "close-file-browser" => view.open_file_browser(window, cx),
                                     "close-pane" => {
                                         view.select("layout-card".into(), cx);
                                         if editing {

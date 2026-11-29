@@ -1,4 +1,5 @@
 threads-archive = アーカイブ
+threads-archive-busy = アーカイブ（先にスレッドを停止）
 threads-archive-drop-zone = ここにドロップしてアーカイブ
 threads-cancel = キャンセル
 threads-confirm-attach = 「{ $title }」に付ける？

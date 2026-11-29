@@ -1563,6 +1563,10 @@ pub struct SidebarThreadActivity {
     pub needs_input: bool,
 }
 
+fn is_zero_timestamp(timestamp: &i64) -> bool {
+    *timestamp == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadView {
     #[serde(default, skip_serializing_if = "ThreadGitHub::is_default")]
@@ -1575,6 +1579,9 @@ pub struct ThreadView {
     pub title: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untitled: bool,
+    /// Creation time (Unix milliseconds). Older servers omit it.
+    #[serde(default, skip_serializing_if = "is_zero_timestamp")]
+    pub created: i64,
     /// Last activity (Unix milliseconds).
     pub updated: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

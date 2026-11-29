@@ -226,19 +226,15 @@ impl Workbench {
         let menu_bounds = self.app_menu.bounds.clone();
         let button_bounds = self.app_menu.button_bounds.clone();
         let keep_quote = self.has_chat_quote(window, cx);
-        let left = if cfg!(target_os = "macos") { px(80.) } else { px(4.) };
         let groups = h_flex()
             .id("workbench-menu-bar")
             .role(Role::MenuBar)
             .track_focus(&self.app_menu.focus)
             .occlude()
-            .p_1()
+            .h_full()
+            .min_w_0()
             .gap_0p5()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .shadow_md()
+            .overflow_x_scroll()
             .when(keep_quote, |bar| bar.keep_text_selection("keep-menu-quote"))
             .on_prepaint(move |bounds, _, _| menu_bounds.set(bounds))
             .when(open_group.is_none(), |bar| {
@@ -291,27 +287,29 @@ impl Workbench {
                     )
                 }))
             });
-        div().relative()
+        div().id("workbench-title-bar")
             .child(TitleBar::new()
                 .bg(cx.theme().title_bar)
                 .on_close_window(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
                 })
-                .child(h_flex().h_full().flex_1().min_w_0().px_1().justify_between()
-                    // Shield the button from the title bar's native drag hitbox.
-                    .child(div().occlude()
-                        .on_prepaint(move |bounds, _, _| button_bounds.set(bounds))
-                        .when(keep_quote, |button| button.keep_text_selection("keep-title-quote"))
-                        .child(Button::new(MENU_BUTTON)
-                            .ghost().small().compact()
-                            .open(expanded).toggled(expanded)
-                            .icon(Symbol::Menu.icon())
-                            .accessibility_label(tr!("menu-button"))
-                            .tooltip(tr!("menu-button-tooltip"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
-                            }))))
-                    .child(h_flex().h_full().occlude().gap_2()
+                .child(h_flex().h_full().flex_1().w_0().min_w_0().px_1().justify_between()
+                    .child(h_flex().h_full().min_w_0()
+                        // Shield the hamburger and menu groups from the native drag hitbox.
+                        .child(div().flex_none().occlude()
+                            .on_prepaint(move |bounds, _, _| button_bounds.set(bounds))
+                            .when(keep_quote, |button| button.keep_text_selection("keep-title-quote"))
+                            .child(Button::new(MENU_BUTTON)
+                                .ghost().small().compact()
+                                .open(expanded).toggled(expanded)
+                                .icon(Symbol::Menu.icon())
+                                .accessibility_label(tr!("menu-button"))
+                                .tooltip(tr!("menu-button-tooltip"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
+                                }))))
+                        .children(expanded.then_some(groups)))
+                    .child(h_flex().h_full().flex_none().occlude().gap_2()
                         .child(crate::sidebar::row_button(SEARCH_BUTTON, Symbol::Search, tr!("sidebar-search")).size_6()
                             .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -325,9 +323,6 @@ impl Workbench {
                                 this.change_app_menu(MenuInput::Outside, window, cx);
                                 this.toggle_settings(cx);
                             }))))))
-            .children(expanded.then(|| gpui_kit::deferred(gpui_kit::anchored()
-                .position(gpui_kit::point(left, TITLE_BAR_HEIGHT))
-                .child(groups)).with_priority(2)))
     }
 
     fn app_menu_group(&self) -> Option<Menu> {
@@ -480,7 +475,7 @@ impl Workbench {
                     }
                     let thread = self.threads.iter().find(|thread| thread.id == self.active);
                     if let Some(thread) = thread {
-                        let menu = self.thread_menu(menu.separator(), thread, false, view.clone())(window, cx);
+                        let menu = self.thread_menu(menu.separator(), thread, false, view.clone(), cx)(window, cx);
                         return (menu, MenuRows { items: entries.len() + 4, separators: 1 });
                     }
                     return (menu, MenuRows { items: entries.len(), separators: 0 });
@@ -495,7 +490,7 @@ impl Workbench {
                         separators: 0,
                     };
                     return (
-                        self.thread_menu(menu, thread, false, view.clone())(window, cx),
+                        self.thread_menu(menu, thread, false, view.clone(), cx)(window, cx),
                         rows,
                     );
                 }
@@ -687,7 +682,7 @@ impl Workbench {
         ));
         if !self.settings_open && self.right != RightPane::None {
             let label = if self.right == RightPane::Read
-                || (self.right == RightPane::Source && self.source.centered)
+                || self.source_editor_view()
             {
                 tr!("sidebar-back-to-chat")
             } else {

@@ -107,10 +107,9 @@ impl Workbench {
     }
 
 
-    pub(super) fn render_sidebar_memos(&self, cx: &Context<Self>) -> impl IntoElement {
-        use crate::sidebar::{action, row_button};
-        let mut rows = v_flex().relative().min_w_0().ml_4().pl_1()
-            .child(crate::sidebar::tree_trunk(cx));
+    pub(super) fn render_sidebar_memos(&self, width: gpui_kit::Pixels, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        use crate::sidebar::{action, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_ROW_HEIGHT};
+        let mut rows = crate::sidebar::tree_children(true, cx);
         let view = cx.weak_entity();
         let memos = self.sidebar.memo_hits.iter().filter_map(|hit| match &hit.location {
             LibraryLocation::Memo { path, .. } => Some((path.clone(), hit.title.clone())),
@@ -132,18 +131,34 @@ impl Workbench {
             let current = if path.is_empty() { self.memos_visible() } else {
                 self.right == RightPane::Source && self.source.active_path() == Some(path.as_str())
             };
-            rows = rows.child(h_flex().relative().min_w_0().pr_1()
+            let inline = current && self.sidebar_name_width(title.clone().into(), window)
+                + SIDEBAR_ROW_INSET * 2. + px(16.) + SIDEBAR_ICON_GAP + TREE_ROW_HEIGHT * 2. <= width;
+            let hover_key = format!("memo-{path}");
+            let show_actions = current || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
+                || self.tree_menu_open(&hover_key);
+            let track_menu = self.track_tree_menu(hover_key.clone(), cx);
+            rows = rows.child(v_flex().id(format!("memo-row-{index}")).relative().min_w_0().rounded_sm()
+                .when(current, |row| row.bg(cx.theme().muted))
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    if *hovering { this.sidebar.hovered_tree_row = Some(hover_key.clone()); }
+                    else if this.sidebar.hovered_tree_row.as_ref() == Some(&hover_key) { this.sidebar.hovered_tree_row = None; }
+                    cx.notify();
+                }))
+                .child(h_flex().relative().min_w_0().items_stretch()
                 .child(crate::sidebar::tree_branch(cx))
                 .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, cx).flex_1()
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx))))
-                .child(row_button(format!("sidebar-memo-details-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx)))))
+                .children(show_actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
+                    .when(!current, |row| row.absolute().right_0().top_0().bg(cx.theme().sidebar))
+                    .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(cx.theme().muted))
+                .child(tree_row_button(format!("sidebar-memo-details-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                     .dropdown_menu(move |menu, _, _| {
                         let target = path.clone();
                         menu.label(details.clone()).separator()
                             .item(crate::menu_bar::item(&owner, "sidebar-memo-open", tr!("menu-memos"), None,
                             move |this, window, cx| this.open_sidebar_memo(target.clone(), window, cx)))
-                    }))
-                .child(row_button(format!("sidebar-memo-close-{index}"), Symbol::X, tr!("editor-close-tab"))
+                    }).on_open_change(track_menu))
+                .child(tree_row_button(format!("sidebar-memo-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if close.is_empty() && this.memos_visible() {
                             this.close_right_pane(cx);
@@ -153,7 +168,7 @@ impl Workbench {
                         }
                         this.sidebar.closed_memos.insert(close.clone());
                         cx.notify();
-                    }))));
+                    }))))));
         }
         rows
     }

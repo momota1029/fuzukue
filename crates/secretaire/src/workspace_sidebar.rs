@@ -135,8 +135,8 @@ async fn sidebar_plans(app: Arc<Workspace>) -> BTreeMap<String, SidebarThreadAct
 fn plan_activity(plan: &Plan, progress: Option<GoalProgress>) -> SidebarThreadActivity {
     SidebarThreadActivity {
         has_plan: true,
-        needs_input: plan.status == PlanStatus::WaitingForUser || plan.verification.is_some(),
-        waiting: plan.paused_by_user || matches!(progress, Some(GoalProgress::Paused { .. })),
+        needs_input: !plan.paused_by_user && (plan.status == PlanStatus::WaitingForUser || plan.verification.is_some()),
+        waiting: !plan.paused_by_user && matches!(progress, Some(GoalProgress::Paused { .. })),
         ..Default::default()
     }
 }
@@ -158,9 +158,11 @@ fn activity(
         activity.entry(id).or_default().needs_input = true;
     }
     for (id, status) in &waiting.goal_status {
-        let state = activity.entry(id.clone()).or_default();
-        state.needs_input |= matches!(status, GoalTail::PendingVerification { .. });
-        state.waiting = true;
+        if matches!(status, GoalTail::PendingVerification { .. }) {
+            let state = activity.entry(id.clone()).or_default();
+            state.needs_input = true;
+            state.waiting = true;
+        }
     }
     activity
 }

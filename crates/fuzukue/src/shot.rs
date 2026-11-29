@@ -37,6 +37,8 @@ mod workspace_requests_test;
 #[cfg(test)]
 mod file_browser_test;
 #[cfg(test)]
+mod sidebar_interaction_test;
+#[cfg(test)]
 mod github_report_test;
 #[cfg(test)]
 mod pane_resize_test;
@@ -137,8 +139,10 @@ enum Step {
     },
     SeedThreadSwitch,
     SeedWorkspaceSidebar,
+    AcknowledgeFixtureWorkspace { id: String },
     SingleWorkspaceSidebar,
     SeedSidebarPlan,
+    OpenFileLink { target: String },
     SeedChatReply {
         text: String,
         #[serde(default)]
@@ -241,9 +245,11 @@ enum Step {
         x: Option<f32>,
         y: Option<f32>,
     },
+    ClickChatLink { row: usize },
     CtrlClickText { card: String, text: String },
     SelectCardText { card: String, text: String },
     Hover { id: String },
+    Tap { id: String },
     Drag {
         from_x: f32,
         from_y: f32,
@@ -264,7 +270,6 @@ enum Step {
     AssertSidebarWidth {
         width: f32,
     },
-    AssertFileTreeLabels { paths: Vec<String> },
     Type {
         text: String,
     },
@@ -487,7 +492,7 @@ fn seed_composer_context(view: &mut Workbench, cx: &mut Context<Workbench>) {
 fn sidebar_fixture_threads(rows: &[(&str, &str)]) -> Vec<fuzukue_proto::ThreadView> {
     rows.iter().enumerate().map(|(index, (id, title))| {
         serde_json::from_value(serde_json::json!({
-            "id": id, "title": title, "updated": index, "pinned": false,
+            "id": id, "title": title, "created": rows.len() - index, "updated": index, "pinned": false,
         })).unwrap()
     }).collect()
 }
@@ -510,8 +515,8 @@ fn seed_workspace_sidebar(view: &mut Workbench, window: &mut Window, cx: &mut Co
     }).collect();
     sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: true }, window, cx);
     let mut threads = sidebar_fixture_threads(&[
-        ("selected", "Dogfooding the workspace sidebar with a deliberately long thread name"),
-        ("idle", "Documentation for recent desktop changes"),
+        ("selected", "Verify desktop sidebar interactions"),
+        ("idle", "Dogfooding"),
         ("active-running", "Review the output of the desktop verification"),
     ]);
     threads[0].github.intake_repo = Some("fixture/workbench".into());
@@ -1017,10 +1022,34 @@ impl Runner {
                 ensure!(!self.read_only, "workspace sidebar fixture needs an isolated workbench");
                 self.update(cx, seed_workspace_sidebar)?;
             }
+            Step::AcknowledgeFixtureWorkspace { id } => {
+                ensure!(!self.read_only, "workspace sidebar fixture needs an isolated workbench");
+                self.update(cx, |view, window, cx| -> Result<()> {
+                    let listing = view.workspaces.sidebar_listings.get(&id)
+                        .with_context(|| format!("missing fixture workspace {id}"))?;
+                    let threads = listing.threads.clone();
+                    let activity = listing.activity.clone();
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id, replay: true }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+                    let mut waiting = fuzukue_proto::ChatWaiting::default();
+                    for (session, state) in activity {
+                        if state.running {
+                            view.on_event(ServerEvent::TurnActivity { session, running: true }, cx);
+                        } else if state.waiting {
+                            waiting.threads.insert(session, Some(fuzukue_proto::ChatWaitReason::QueuedTurn));
+                        }
+                    }
+                    view.on_event(ServerEvent::ChatWaiting { waiting }, cx);
+                    Ok(())
+                })??;
+            }
             Step::SingleWorkspaceSidebar => self.update(cx, |view, window, cx| {
                 let workspaces = view.workspaces.current().cloned().into_iter().collect();
                 sidebar_fixture_event(view, ServerEvent::Workspaces { workspaces }, window, cx);
             })?,
+            Step::OpenFileLink { target } => self.update(cx, |view, _, _| {
+                view.link_tx.unbounded_send(crate::MarkdownLink::File(target))
+            })??,
             Step::SeedSidebarPlan => {
                 ensure!(!self.read_only, "sidebar plan fixture needs an isolated workbench");
                 self.update(cx, |view, _, cx| seed_sidebar_plan(view, cx))?;
@@ -1056,8 +1085,6 @@ impl Runner {
             Step::OpenThreadMaterials => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
                 ensure!(!id.is_empty(), "no active thread");
-                self.hover_element(cx, &format!("thread-row-all-{id}"))?;
-                self.frame(cx)?;
                 self.click(cx, ClickTarget::Element { id: format!("thread-materials-{id}") })?;
             }
             Step::RenameActiveThread { title } => {
@@ -1072,8 +1099,6 @@ impl Runner {
             Step::OpenThreadMenu => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
                 ensure!(!id.is_empty(), "no active thread");
-                self.hover_element(cx, &format!("thread-row-all-{id}"))?;
-                self.frame(cx)?;
                 self.click(
                     cx,
                     ClickTarget::Element {
@@ -1512,6 +1537,15 @@ impl Runner {
                 };
                 self.click(cx, target)?;
             }
+            Step::ClickChatLink { row } => {
+                let id = format!("chat-message-bubble-{row}");
+                let bounds = self.update(cx, |_, window, _| window.shot_element_bounds(&id))?
+                    .with_context(|| format!("chat message is outside the viewport: {id}"))?;
+                self.click(cx, ClickTarget::Coordinates {
+                    x: (bounds.left() + px(50.)).into(),
+                    y: bounds.center().y.into(),
+                })?;
+            }
             Step::SelectCardText { card, text } => {
                 let (from, to) = self.card_text_points(cx, &card, &text)?;
                 self.drag(cx, from, to)?;
@@ -1580,6 +1614,7 @@ impl Runner {
                 }).await?;
             }
             Step::Hover { id } => self.hover_element(cx, &id)?,
+            Step::Tap { id } => self.tap_element(cx, &id)?,
             Step::Drag {
                 from_x,
                 from_y,
@@ -1617,7 +1652,6 @@ impl Runner {
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
-            Step::AssertFileTreeLabels { paths } => self.assert_file_tree_labels(cx, &paths)?,
             Step::Type { text } => self.type_text(cx, &text)?,
             Step::AssertComposerText { text } => {
                 let actual = self.update(cx, |view, _, cx| view.input.read(cx).value())?;
@@ -1702,21 +1736,6 @@ impl Runner {
         Ok(())
     }
 
-    fn assert_file_tree_labels(&self, cx: &mut AsyncApp, paths: &[String]) -> Result<()> {
-        self.update(cx, |_, window, _| {
-            for path in paths {
-                let label = window
-                    .shot_element_bounds(&format!("file-tree-label-{path}"))
-                    .with_context(|| format!("folder label is not visible for {path:?}"))?;
-                ensure!(
-                    label.size.width >= window.rem_size() * 2.5,
-                    "folder label for {path:?} is only {} wide",
-                    label.size.width
-                );
-            }
-            Ok(())
-        })?
-    }
 
     async fn wait_for(
         &self,
@@ -1868,6 +1887,24 @@ impl Runner {
                 PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
                 cx,
             );
+            Ok(())
+        })?
+    }
+
+    fn tap_element(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            let position = window.shot_element_bounds(id)
+                .with_context(|| format!("element is not visible: {id}"))?
+                .center();
+            for phase in [gpui_kit::TouchPhase::Started, gpui_kit::TouchPhase::Ended] {
+                window.dispatch_event(PlatformInput::Touch(gpui_kit::TouchEvent {
+                    id: gpui_kit::TouchId(1),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }), cx);
+            }
             Ok(())
         })?
     }
@@ -2683,7 +2720,7 @@ mod tests {
                 view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                     id: "descenders".into(),
                     title: "dogfoodingやっていこう · gjpqy".into(),
-                    updated: 0,
+                    created: 0, updated: 0,
                     untitled: false,
                     archived: false,
                     pinned: false,
@@ -4475,7 +4512,7 @@ mod tests {
                         }, cx);
                         view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                             github: ThreadGitHub { links: vec![link.clone()], unread: 2, ..Default::default() },
-                            untitled: false, id: session.clone(), title: "GitHub activity".into(), updated: 0,
+                            untitled: false, id: session.clone(), title: "GitHub activity".into(), created: 0, updated: 0,
                             archived: false, pinned: false, attached: vec![], auto_attached: vec![],
                             suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                             partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
@@ -4591,17 +4628,7 @@ mod tests {
                     runner.key(cx, "Down")?;
                     runner.frame(cx)?;
                     assert_eq!(caret(cx)?, (8, px(0.)));
-                    let pane_width = |cx: &mut AsyncApp| -> Result<_> {
-                        runner.update(cx, |_, window, _| window.shot_element_bounds("source-pane").unwrap().size.width)
-                    };
-                    let docked = pane_width(cx)?;
-                    runner.frame(cx)?;
-                    runner.click(cx, ClickTarget::Element { id: "source-dock-toggle".into() })?;
-                    runner.frame(cx)?;
-                    assert!(pane_width(cx)? > docked);
-                    runner.click(cx, ClickTarget::Element { id: "source-dock-toggle".into() })?;
-                    runner.frame(cx)?;
-                    assert_eq!(pane_width(cx)?, docked);
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("source-dock-toggle").is_none())?);
                     assert_eq!(&*gpui_kit::component::locale(), "ja");
                     Ok(())
                 })();
@@ -4633,7 +4660,7 @@ mod tests {
                         view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
                             github: Default::default(),
                             untitled: false,
-                            id: "planner-fixture".into(), title: "引用の確認".into(), updated: 0,
+                            id: "planner-fixture".into(), title: "引用の確認".into(), created: 0, updated: 0,
                             archived: false, pinned: false, attached: vec![], auto_attached: vec![],
                             suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                             partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
@@ -4654,7 +4681,8 @@ mod tests {
                             parallel_limits: fuzukue_proto::GoalParallelLimits { normal: 3, economy: 1 },
                         }, cx);
                     })?;
-                    runner.step(Step::WaitElement { id: "thread-goal-marker-planner-fixture".into() }, cx).await?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-goal-marker-planner-fixture").is_none())?);
                     assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-button").is_none())?);
                     runner.update(cx, |view, _, cx| {
                         let (mut plan, _) = view.thread_info.plans["planner-fixture"].clone();
@@ -4726,7 +4754,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
-                            id: "thread".into(), title: "スレッド".into(), updated: 0, archived: false, pinned: false,
+                            id: "thread".into(), title: "スレッド".into(), created: 0, updated: 0, archived: false, pinned: false,
                             attached: vec![], math_macros: vec![], artifacts: vec![], claude_session: None, partner_settings: None, agent_overrides: Default::default(),
                     worker_settings: None,
                         }] }, cx);
@@ -6106,7 +6134,7 @@ mod tests {
                         runner.frame(cx)?;
                         assert_eq!(input_bounds(&runner, cx)?, idle_bounds);
                         assert!(runner.update(cx, |_, window, _|
-                            window.shot_element_bounds("stop-prompt").is_none())?);
+                            window.shot_element_bounds("stop-prompt").is_some())?);
                         runner.click(cx, click("send-prompt"))?;
                         assert!(matches!(messages.try_recv()?, ClientMsg::Prompt { session: target, text }
                             if target == session && text == "追加の入力"));
@@ -6166,7 +6194,7 @@ mod tests {
                             runner.wait_for(cx, "activity at the chat tail only", TIMEOUT_MS, |view, window| {
                                 view.chats[&view.active].turn_status().as_deref() == Some(status)
                                     && window.shot_element_bounds("send-prompt").is_some()
-                                    && window.shot_element_bounds("stop-prompt").is_none()
+                                    && window.shot_element_bounds("stop-prompt").is_some()
                                     && view.chat_activity_clock.is_some()
                                     && window.shot_element_bounds("chat-tail-activity-icon")
                                         .zip(window.shot_element_bounds("chat-tail-activity-label"))
@@ -6449,7 +6477,7 @@ mod tests {
                             auto_attached: Vec::new(), suggestions: Vec::new(),
                                 id: "thread-1".into(),
                                 title: "煙テスト".into(),
-                                updated: 0,
+                                created: 0, updated: 0,
                                 archived: false, pinned: false,
                                 attached: vec![],
                                 math_macros: vec![],
@@ -6521,7 +6549,7 @@ mod tests {
                             .into_iter().map(|(id, title)| ThreadView {
                                 github: Default::default(),
                                 untitled: false,
-                                id: id.into(), title: title.into(), updated: 0,
+                                id: id.into(), title: title.into(), created: 0, updated: 0,
                                 archived: false, pinned: false, attached: vec![], auto_attached: vec![],
                                 suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                                 partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
@@ -6771,7 +6799,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
-                    id: session.into(), title: "役の動作確認".into(), updated: 0, archived: false, pinned: false,
+                    id: session.into(), title: "役の動作確認".into(), created: 0, updated: 0, archived: false, pinned: false,
                     attached: vec![], math_macros: vec![], claude_session: None, artifacts: vec![],
                     partner_settings: Some(ChatSettings {
                         model: Some("gpt-6.2-sol".into()), ..Default::default()
@@ -7533,9 +7561,7 @@ mod tests {
                         view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                         view.appearance.isolate_shot_settings(path.clone());
                         view.workspaces.active = Some("test-workspace".into());
-                        let threads = ["a", "b", "c"].map(|id| {
-                            serde_json::from_value(serde_json::json!({"id": id, "title": id, "updated": 0})).unwrap()
-                        }).to_vec();
+                        let threads = sidebar_fixture_threads(&[("a", "a"), ("b", "b"), ("c", "c")]);
                         view.on_event(ServerEvent::Threads { threads }, cx);
                         view.select_thread("b".into(), cx);
                         view.thread_info.plans.insert("a".into(), (fuzukue_proto::Plan {
@@ -7585,7 +7611,9 @@ mod tests {
                     use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
                     let icon = bounds(cx, "thread-row-icon-a")?;
                     let workspace = bounds(cx, "workspace-account")?;
-                    assert!(icon.left() > workspace.left());
+                    let workspace_arrow = bounds(cx, "workspace-disclosure-")?;
+                    assert_eq!(icon.left(), workspace_arrow.center().x);
+                    assert!((icon.center().x - workspace.left()).abs() <= crate::sidebar::TREE_NAME_GAP);
                     assert!(bounds(cx, "new-thread")?.left() >= workspace.right());
                     assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.right() + crate::sidebar::TREE_NAME_GAP);
                     let a = bounds(cx, "thread-row-title-a")?.center();
@@ -7619,11 +7647,11 @@ mod tests {
                     assert!(runner.update(cx, |view, _, cx| !cx.has_active_drag()
                         && view.thread_manual_order().is_empty())?);
 
-                    let row = bounds(cx, "thread-row-all-a")?;
-                    for control in [bounds(cx, "thread-goal-marker-a")?.center(),
-                        bounds(cx, "thread-menu-a")?.center(), row.left_center() + point(px(1.), px(0.))]
-                    {
-                        assert!(!hold(cx, control, archive)?);
+                    for id in ["thread-materials-a", "thread-menu-a", "thread-close-button-a"] {
+                        runner.hover_element(cx, "thread-row-all-a")?;
+                        runner.frame(cx)?;
+                        let control = bounds(cx, id)?.center();
+                        assert!(!hold(cx, control, archive)?, "{id} must leave thread order alone");
                         release(cx, archive)?;
                     }
                     assert!(!messages.try_iter().any(|message| matches!(message, ClientMsg::ArchiveThread { .. })));
@@ -7642,7 +7670,7 @@ mod tests {
                     let saved = settings["sidebar"]["manual_order"]["test-workspace"].as_array().unwrap();
                     assert_eq!(saved.iter().map(|id| id.as_str().unwrap()).collect::<Vec<_>>(), ["b", "a", "c"]);
 
-                    let a = bounds(cx, "thread-row-icon-a")?.center();
+                    let a = bounds(cx, "thread-row-all-a")?.left_center() + point(px(1.), px(0.));
                     assert!(hold(cx, a, a + point(px(20.), px(0.)))?);
                     let archive = bounds(cx, "archived-threads-drop-zone")?.center();
                     release(cx, archive)?;
@@ -7711,12 +7739,29 @@ mod tests {
                         let running = window.shot_element_bounds("thread-row-all-active-running").unwrap();
                         let selected = window.shot_element_bounds("thread-row-all-selected").unwrap();
                         let titled = |id| window.shot_element_bounds(id).unwrap().left();
+                        let workspace_arrow = window.shot_element_bounds("workspace-disclosure-alpha").unwrap();
+                        let thread_arrow = window.shot_element_bounds("thread-documents-toggle-selected").unwrap();
+                        let material = window.shot_element_bounds("material-tab-0").unwrap();
+                        assert_eq!(idle.left(), workspace_arrow.center().x);
+                        assert_eq!(material.left(), thread_arrow.center().x);
                         assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_HEIGHT);
                         assert_eq!(running.size.height, idle.size.height);
                         assert!(selected.size.height > idle.size.height);
                         assert!(idle.bottom() == running.top() || running.bottom() == idle.top());
                         assert_eq!(titled("thread-row-title-idle"), titled("thread-row-title-selected"));
+                        assert!(window.shot_element_bounds("thread-menu-idle").is_none());
+                        let title = window.shot_element_bounds("thread-row-title-selected").unwrap();
+                        let add = window.shot_element_bounds("thread-materials-selected").unwrap();
+                        let menu = window.shot_element_bounds("thread-menu-selected").unwrap();
+                        let close = window.shot_element_bounds("thread-close-button-selected").unwrap();
+                        for target in [add, menu, close] {
+                            assert!(target.size.width >= crate::sidebar::TREE_ROW_HEIGHT);
+                            assert!(target.size.height >= crate::sidebar::TREE_ROW_HEIGHT);
+                            assert!(target.top() >= title.bottom());
+                        }
+                        assert_eq!((add.right(), menu.right(), close.right()), (menu.left(), close.left(), selected.right()));
                     })?;
+                    assert!(!visible(cx, "github-intake-badge-selected")?);
                     click(cx, "workspace-disclosure-bravo")?;
                     assert!(matches!(messages.try_recv()?, ClientMsg::WatchWorkspaceSidebars { ids }
                         if ids == ["bravo", "charlie", "empty"]));
@@ -7739,12 +7784,13 @@ mod tests {
                     })?;
                     runner.frame(cx)?;
                     assert!(visible(cx, "thread-busy-running")?);
-                    runner.hover_element(cx, "thread-close-slot-running")?;
+                    assert!(!visible(cx, "thread-close-button-running")?);
+                    runner.hover_element(cx, "thread-row-all-running")?;
                     runner.frame(cx)?;
-                    assert!(visible(cx, "thread-close-running")?);
+                    assert!(!visible(cx, "thread-close-button-running")?);
                     assert!(visible(cx, "thread-materials-running")?);
                     assert!(visible(cx, "thread-menu-running")?);
-                    assert!(!visible(cx, "thread-busy-running")?);
+                    assert!(visible(cx, "thread-busy-running")?);
                     runner.hover_element(cx, "workspace-bravo")?;
                     runner.frame(cx)?;
                     assert!(visible(cx, "thread-busy-running")?);
@@ -7785,14 +7831,31 @@ mod tests {
                         view.input.update(cx, |input, cx| input.set_value("Working draft", window, cx));
                         view.record_composer_text(cx);
                     })?;
-                    // Tap the visible spinner without first rendering the hovered close icon.
                     assert!(visible(cx, "thread-busy-active-running")?);
+                    assert!(!visible(cx, "thread-close-button-active-running")?);
+                    runner.hover_element(cx, "thread-row-all-active-running")?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-busy-active-running")?);
+                    assert!(!visible(cx, "thread-close-button-active-running")?);
+                    runner.tap_element(cx, "thread-row-title-active-running")?;
+                    runner.frame(cx)?;
+                    assert!(!visible(cx, "thread-close-button-active-running")?);
+                    click(cx, "stop-prompt")?;
+                    assert!(messages.try_iter().any(|message| {
+                        let request = match message {
+                            ClientMsg::InWorkspace { request, .. } => *request,
+                            request => request,
+                        };
+                        matches!(request, ClientMsg::Interrupt { session } if session == "active-running")
+                    }));
+                    runner.update(cx, |view, _, cx| view.on_event(ServerEvent::TurnActivity {
+                        session: "active-running".into(), running: false,
+                    }, cx))?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-close-button-active-running")?);
                     click(cx, "thread-close-button-active-running")?;
                     runner.frame(cx)?;
-                    assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("active-running"))?,
-                        "tapping the busy slot must hide the row");
-                    assert!(runner.update(cx, |view, _, _| view.thread_working("active-running"))?,
-                        "hiding a busy thread must leave the turn running");
+                    assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("active-running"))?);
                     assert!(!messages.try_iter().any(|message| !matches!(message, ClientMsg::WatchWorkspaceSidebars { .. })));
 
                     let editor = runner.update(cx, |view, window, cx| {
@@ -7858,7 +7921,7 @@ mod tests {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
-                id: (*id).to_owned(), title: (*id).to_owned(), updated: index as i64,
+                id: (*id).to_owned(), title: (*id).to_owned(), created: (ids.len() - index) as i64, updated: index as i64,
                 archived: false, pinned: false, attached: vec![], math_macros: vec![], artifacts: vec![], claude_session: None, partner_settings: None, agent_overrides: Default::default(),
                     worker_settings: None,
             }).collect() }
@@ -7898,11 +7961,31 @@ mod tests {
                     })?;
                     while messages.try_recv().is_ok() {}
                     runner.frame(cx)?;
+                    let before = |cx: &mut AsyncApp, first: &str, second: &str| runner.update(cx, |_, window, _| {
+                        window.shot_element_bounds(first).unwrap().top()
+                            < window.shot_element_bounds(second).unwrap().top()
+                    });
+                    assert!(before(cx, "workspace-tree-first", "workspace-tree-second")?);
+                    assert!(before(cx, "thread-row-title-older", "thread-row-title-latest")?);
+                    runner.click(cx, ClickTarget::Element { id: "thread-row-title-latest".into() })?;
+                    runner.update(cx, |view, _, cx| {
+                        let mut rows = view.threads.clone();
+                        rows.reverse();
+                        rows[0].updated += 1000;
+                        view.on_event(ServerEvent::Threads { threads: rows }, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(before(cx, "thread-row-title-older", "thread-row-title-latest")?);
+                    runner.click(cx, ClickTarget::Element { id: "thread-row-title-older".into() })?;
+                    while messages.try_recv().is_ok() {}
                     runner.click(cx, ClickTarget::Element { id: "workspace-second".into() })?;
                     assert!(matches!(messages.try_recv()?, ClientMsg::SwitchWorkspace { id } if id == "second"));
 
                     runner.update(cx, |view, window, cx| {
                         view.workspace_selected("second".into(), true, window, cx);
+                        let mut workspaces = view.workspaces.entries.clone();
+                        workspaces.reverse();
+                        sidebar_fixture_event(view, ServerEvent::Workspaces { workspaces }, window, cx);
                         assert!(view.pdf_path.is_none() && view.pdf_digest.is_none());
                         assert!(view.built_pdfs.is_empty());
                         view.on_conn(crate::conn::ConnEvent::Event(Envelope {
@@ -7915,6 +7998,10 @@ mod tests {
                         assert!(view.built_pdfs.is_empty());
                         view.on_event(threads(&["their-thread"]), cx);
                         assert_eq!(view.active, "their-thread");
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(before(cx, "workspace-tree-first", "workspace-tree-second")?);
+                    runner.update(cx, |view, window, cx| {
                         view.workspace_selected("first".into(), true, window, cx);
                         view.on_event(threads(&["older", "latest"]), cx);
                         assert_eq!(view.active, "older");

@@ -6893,8 +6893,10 @@ async fn switching_workspaces_scopes_chat_builds_and_pdf_maps() -> Result<()> {
     server.abort();
     result??;
 
-    let reopened = crate::App::new(home.path().into(), first_dir, state, String::new(), None)?;
-    assert_eq!(reopened.list().len(), 2);
+    let reopened = crate::App::new(home.path().into(), first_dir.clone(), state, String::new(), None)?;
+    let listed_ids = || reopened.list().into_iter().map(|workspace| workspace.id).collect::<Vec<_>>();
+    let registration_order = vec![crate::workspaces::id_for(&first_dir), second_id.clone()];
+    assert_eq!(listed_ids(), registration_order);
     assert!(reopened.list().iter().all(|w| w.last_opened.is_some()));
     let second = reopened.select(Some(&second_id))?;
     assert!(second.hub.has_thread(&second_thread));

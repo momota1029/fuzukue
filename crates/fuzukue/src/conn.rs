@@ -316,28 +316,6 @@ impl HttpTarget {
         self.local_files.as_ref()
     }
 
-    pub(super) fn download_file(&self, path: &str, destination: &mut impl io::Write) -> Result<(), String> {
-        let agent = ureq::AgentBuilder::new().redirects(0)
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(120)).build();
-        let mut request = agent.get(&format!("{}/file", self.base)).query("path", path);
-        if let Some(id) = &self.workspace {
-            request = request.query("workspace", id);
-        }
-        if let Some(auth) = &self.authorization {
-            request = request.set("Authorization", auth);
-        }
-        let response = request.call().map_err(|error| match error {
-            ureq::Error::Status(413, _) => tr!("file-browser-download-too-large").into(),
-            error => error.to_string(),
-        })?;
-        if !(200..300).contains(&response.status()) {
-            return Err(format!("HTTP {}", response.status()));
-        }
-        io::copy(&mut response.into_reader(), destination).map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
     pub(super) fn fetch_workspace_config(&self) -> Result<Vec<u8>, String> {
         let response = match self.file_response("file", "fuzukue.toml") {
             Err(ureq::Error::Status(404, _)) => self.file_response("file", "labo.toml"),
