@@ -15,6 +15,8 @@
     {"action": "scroll_to_card", "id": "thm-sphere-concentration"},
     {"action": "screenshot", "name": "paper-proof"},
     {"action": "attach_deck", "deck": "papers/obsdiam-spheres"},
+    {"action": "click", "id": "menu-thread"},
+    {"action": "click", "id": "thread-tool-artifacts"},
     {"action": "open_paper", "deck": "papers/obsdiam-spheres", "via": "open-attachment-papers/obsdiam-spheres"},
     {"action": "expand_proofs"},
     {"action": "scroll_to_card", "id": "lem-levy-iff-obsdiam"},

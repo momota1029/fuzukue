@@ -3,7 +3,6 @@ sidebar-close-right-pane = 右を閉じる
 sidebar-connected = 接続済み
 sidebar-edit-paper = 論文編集
 sidebar-edit-collection = カード集を編集
-sidebar-files = ファイル
 sidebar-navigation = 仕事場のナビゲーション作成
 sidebar-no-attachments = 添付ファイルはありません
 sidebar-overview = 概要

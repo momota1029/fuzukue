@@ -1731,7 +1731,13 @@ impl Workbench {
             );
         }
         form = if self.sidebar.server_settings {
-            self.render_server_settings(cx)
+            v_flex().gap_4()
+                .child(self.render_workspace_details(cx))
+                .children(self.self_update.status.as_ref().filter(|status| status.canary).map(|_| {
+                    div().id("self-update-canary-notice").text_sm().text_color(theme.muted_foreground)
+                        .child(tr!("self-update-canary-notice"))
+                }))
+                .child(self.render_server_settings(cx))
         } else {
             form.child(self.render_github_settings(cx))
                 .child(self.render_server_settings(cx))

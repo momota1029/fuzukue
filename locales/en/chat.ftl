@@ -145,13 +145,15 @@ chat-tool-calls = { $calls ->
    *[other] { $calls } tool calls
     }
 chat-undo = { " " }(Undo)
+chat-usage-model = Model: { $model }
+chat-usage-cost = Cost: ${ $cost }
 chat-unknown-model = Unknown model
 chat-unspecified = Unspecified
 chat-up-to-attachments-per-message = Up to { $max_attachments } attachments per message
 chat-unsupported-clipboard-image = This clipboard image format isn’t supported
 chat-usage-turns = Reasoning: { $effort }{ STATUS_SEPARATOR() }{ $turns ->
-    [one] { $turns } turn
-   *[other] { $turns } turns
+    [one] { $turn_count } turn
+   *[other] { $turn_count } turns
     }
 chat-use-defaults = Use defaults
 chat-use-shared-settings = Use shared settings
@@ -305,7 +307,25 @@ chat-compact-unsupported = Compaction requires a saved session and server suppor
 chat-compact-busy = Compaction is unavailable while the session is busy or paused.
 chat-compact-running = Compaction is in progress.
 chat-compact-send-failed = Could not send the compaction request.
-chat-plan-quota = Plan quota
+chat-quota-five-hours = 5 hours
+chat-quota-seven-days = 7 days
+chat-quota-monday = Mon
+chat-quota-tuesday = Tue
+chat-quota-wednesday = Wed
+chat-quota-thursday = Thu
+chat-quota-friday = Fri
+chat-quota-saturday = Sat
+chat-quota-sunday = Sun
+chat-quota-time-weekday = { $time } ({ $weekday })
+chat-quota-resets-at = Resets at { $time }
+chat-quota-no-reset = Reset time unavailable
+chat-quota-no-pace = Pace unavailable
+chat-quota-no-pace-headline = { $quota } needs more usage data for a forecast
+chat-quota-percent = { $percent }% used
+chat-quota-on-track = On track until the next reset at { $time }
+chat-quota-at-limit = Paused. { $quota } has reached its limit
+chat-quota-critical = High risk. { $quota } may run out in { $time }
+chat-quota-caution = Caution. { $quota } may run out in { $time }
 
 upload-git-inbox-path = Inbox attachments cannot be committed: { $path }
 upload-git-inbox-staged = An inbox attachment is already staged. Specify paths outside the inbox.

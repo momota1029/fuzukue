@@ -196,7 +196,5 @@ settings-workspace-update = クライアントの更新
 settings-workspace-update-available = 更新あり
 settings-workspace-update-none = 更新の通知なし
 settings-workspace-unknown = 不明
-settings-workspace-switch = ワークスペースを切り替え…
-settings-workspace-open-server = サーバー設定を開く
 
 settings-save-server-on-close = クライアントを閉じたらサーバーも保存して終了

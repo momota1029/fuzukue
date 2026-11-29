@@ -233,7 +233,7 @@ pub const PAGE_WIDTH: f32 = 820.0;
 /// Vertical gap between page slots (matches the column `gap`).
 const PAGE_GAP: f32 = 10.0;
 /// Top/bottom padding of the page column (matches the column `py`).
-const PAGE_PAD_Y: f32 = 16.0;
+const PAGE_PAD_Y: f32 = 4.0;
 /// Width of the custom vertical scrollbar gutter (px). The thumb floats over the
 /// right edge of the viewport (overlay-style), so it doesn't shift the page column.
 const SCROLLBAR_W: f32 = 16.0;
@@ -934,6 +934,8 @@ impl PdfView {
         let n = prepared.dims.len();
         self.pdf = Some(prepared.doc);
         self.dims = prepared.dims;
+        // Refit using the loaded page dimensions, even if the viewport did not change.
+        self.fit_viewport = (0.0, 0.0);
         self.outline = prepared.toc;
         self.links = prepared.links;
         #[cfg(feature = "forms")]
@@ -1880,6 +1882,12 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Aspect ratio of the current page, when its dimensions are available.
+    pub fn page_aspect_ratio(&self) -> Option<f32> {
+        let (width, height) = *self.dims.get(self.current_page_index())?;
+        (width > 0.0 && height > 0.0).then_some(width / height)
+    }
+
     /// Fit the page column to the viewport width. Sticky: re-fits as the
     /// viewer resizes, until a manual zoom (buttons, ⌘±/⌘0, [`set_zoom`])
     /// takes over. Toggles off if already active.
@@ -2547,7 +2555,7 @@ impl Render for PdfView {
         let header = div()
             .flex_shrink_0()
             .px(px(16.0))
-            .py(px(6.0))
+            .py(px(2.0))
             .border_b_1()
             .border_color(style.border)
             .flex()

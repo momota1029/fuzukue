@@ -12,6 +12,5 @@ threads-reorder = Reorder thread ({ $shortcut })
 threads-restore-from-archive = Restore from archive
 threads-save = Save
 threads-thread-actions = Thread actions
-threads-threads = Threads
 threads-unpin = Unpin
 threads-new-thread = New thread

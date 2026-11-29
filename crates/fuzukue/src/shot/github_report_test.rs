@@ -290,7 +290,7 @@ fn title_bar_controls_fit_narrow_windows() {
                         let github = bounds(cx, "github-title-button")?;
                         let gear = bounds(cx, crate::menu_bar::SETTINGS_BUTTON)?;
                         ensure!(
-                            menu.right() <= search.left()
+                            menu.top() >= search.bottom()
                                 && search.right() <= github.left()
                                 && github.right() <= gear.left()
                                 && gear.right() <= px(width),

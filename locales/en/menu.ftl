@@ -1,3 +1,12 @@
+sidebar-diary = Diary
+sidebar-new-memo = Write a memo
+sidebar-more-files = Scroll for more files
+sidebar-flyout-scroll-up = Scroll up
+sidebar-folder-contents = Folder contents
+sidebar-refresh = Refresh
+sidebar-close-thread = Close thread
+sidebar-close-workspace = Close workspace
+thread-materials-empty = No materials in this thread
 menu-button = Menu
 menu-file = File
 menu-edit = Edit

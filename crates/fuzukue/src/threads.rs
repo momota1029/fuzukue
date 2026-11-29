@@ -188,7 +188,7 @@ impl Workbench {
         let id = target.id.clone();
         let group = ThreadSection::of(target);
         let sidebar_focused = self.sidebar.thread_focus.values().any(|focus| focus.is_focused(window));
-        self.select_thread(id.clone(), cx);
+        self.select_sidebar_thread(id.clone(), window, cx);
         if waiting {
             self.reveal_approval_dock();
         }
@@ -207,6 +207,7 @@ impl Workbench {
     }
 
     pub(super) fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        self.sidebar.hidden_threads.remove(&id);
         if matches!(self.right, super::RightPane::Library | super::RightPane::Handoff | super::RightPane::ResearchIssues | super::RightPane::ResearchIssue(_) | super::RightPane::Exploration) {
             self.close_right_pane(cx);
         }
@@ -222,7 +223,7 @@ impl Workbench {
             .map(|path| if path.is_empty() { "." } else { path })
     }
 
-    pub(super) fn render_thread_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_thread_metadata(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let thread = self
             .threads
             .iter()
@@ -286,34 +287,20 @@ impl Workbench {
             }
         }
 
+        let attachments = !thread.attached.is_empty()
+            || (self.protocol >= 13 && !thread.suggestions.is_empty());
+        attachments.then(|| chips.into_any_element())
+    }
+
+    pub(super) fn render_thread_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let thread = self.threads.iter().find(|thread| thread.id == self.active)?;
         let plan = self.thread_plan_button(cx);
         let github = self.github_chips(thread, cx);
         let watch = self.github_watch_status(cx);
-        let attachments = !thread.attached.is_empty()
-            || (self.protocol >= 13 && !thread.suggestions.is_empty());
-        if plan.is_none() && github.is_none() && watch.is_none() && !attachments {
-            return None;
-        }
-
-        Some(
-            v_flex()
-                .id("thread-header")
-                .flex_none()
-                .px_3()
-                .py_1()
-                .gap_1()
-                .bg(theme.title_bar)
-                .border_b_1()
-                .border_color(theme.title_bar_border)
-                .child(
-                    h_flex().min_w_0().gap_2().flex_wrap()
-                        .children(plan)
-                        .children(attachments.then_some(chips))
-                        .children(github)
-                        .children(watch),
-                )
-                .into_any_element(),
-        )
+        (plan.is_some() || github.is_some() || watch.is_some()).then(|| {
+            h_flex().flex_none().min_w_0().px_3().gap_2().flex_wrap()
+                .children(plan).children(github).children(watch).into_any_element()
+        })
     }
 
     fn thread_attachment_menu(
@@ -491,10 +478,12 @@ impl Workbench {
             .map(|thread| thread.id.as_str())
             .collect();
         let current = threads.iter().copied().filter(|thread| {
-            !thread.archived || needs_input.contains(thread.id.as_str())
+            !self.sidebar.hidden_threads.contains(&thread.id)
+                && (!thread.archived || needs_input.contains(thread.id.as_str()))
         });
         let archived = threads.iter().copied().filter(|thread| {
-            thread.archived && !needs_input.contains(thread.id.as_str())
+            !self.sidebar.hidden_threads.contains(&thread.id)
+                && thread.archived && !needs_input.contains(thread.id.as_str())
         });
         let mut list = v_flex().gap_0p5()
             .children(current.clone().filter(|thread| needs_input.contains(thread.id.as_str()))
@@ -571,7 +560,7 @@ impl Workbench {
 
     fn render_thread(&self, thread: &ThreadView, is_dragged: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let selected = thread.id == self.active;
+        let selected = thread.id == self.active && self.thread_conversation_selected();
         let mark = if self.thread_usage_paused(&thread.id) {
             Symbol::Pause
         } else if self.thread_working(&thread.id) {
@@ -645,6 +634,17 @@ impl Workbench {
         } else {
             mark_icon.into_any_element()
         };
+        let open = !self.sidebar.closed_threads.contains(&id);
+        let toggle = id.clone();
+        let disclosure = h_flex().id("thread-documents-toggle").flex_none().cursor_pointer()
+            .aria_label(tr!("thread-documents"))
+            .child(crate::sidebar::tree_disclosure(open, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.sidebar.closed_threads.remove(&toggle) {
+                    this.sidebar.closed_threads.insert(toggle.clone());
+                }
+                cx.notify();
+            }));
         let content = h_flex()
             .id("thread-select")
             .track_focus(&focus)
@@ -668,7 +668,7 @@ impl Workbench {
             .child(v_flex().min_w_0().flex_1().line_height(UI_LINE_HEIGHT)
                 .child(div().id(SharedString::from(format!("thread-row-title-{id}")))
                     .text_sm().truncate().child(title)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_thread(select_id.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_sidebar_thread(select_id.clone(), window, cx)))
             .on_drag(drag, move |drag, cursor_offset, window, cx| {
                 drag_focus.focus(window, cx);
                 let preview = cx.new(|_| ThreadDragPreview {
@@ -692,7 +692,7 @@ impl Workbench {
                         this.move_thread_with_key(&keyboard_id, key.key == "down", cx);
                     }
                     "enter" | "space" if key.modifiers.number_of_modifiers() == 0 => {
-                        this.select_thread(keyboard_id.clone(), cx);
+                        this.select_sidebar_thread(keyboard_id.clone(), window, cx);
                     }
                     "escape" if this.sidebar.thread_drag.as_ref().is_some_and(|preview| preview.upgrade().is_some())
                         && cx.stop_active_drag(window) => {}
@@ -729,12 +729,6 @@ impl Workbench {
             .xsmall()
             .icon(Symbol::Ellipsis.icon())
             .accessibility_label(tr!("threads-thread-actions"))
-            .when(!selected, |button| {
-                button
-                    .opacity(0.)
-                    .group_hover("thread-row", |d| d.opacity(1.))
-                    .focus_visible(|d| d.opacity(1.))
-            })
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let Some(entity) = view.upgrade() else { return menu };
                 let workbench = entity.read(cx);
@@ -760,6 +754,7 @@ impl Workbench {
                     this.reorder_thread(&drag.id, &drop_id, after, cx);
                 }))
         });
+        let close_id = id.clone();
         v_flex().child(
             sidebar_row()
                 .id(SharedString::from(format!("thread-row-all-{id}")))
@@ -775,12 +770,24 @@ impl Workbench {
                     div().absolute().left_0().top_1().bottom_1().w(px(2.))
                         .rounded_full().bg(theme.link),
                 ))
+                .pr_1()
+                .child(crate::sidebar::tree_branch(cx))
+                .child(disclosure)
                 .child(content)
                 .children(indicators)
                 .children(self.file_browser_supported().then(|| self.thread_documents_button(&id, cx)))
+                .child(self.thread_materials_button(thread, cx))
                 .child(menu)
+                .child(crate::sidebar::row_button(format!("thread-close-{id}"), Symbol::X, tr!("sidebar-close-thread"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.active == close_id {
+                            this.select_sidebar_thread(String::new(), window, cx);
+                        }
+                        this.sidebar.hidden_threads.insert(close_id.clone());
+                        cx.notify();
+                    })))
                 .children(drop_targets),
-        ).child(self.render_material_tabs(&id, cx))
+        ).children(open.then(|| self.render_material_tabs(&id, cx)))
     }
 }
 

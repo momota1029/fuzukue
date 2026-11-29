@@ -3,7 +3,6 @@ sidebar-close-right-pane = Close right pane
 sidebar-connected = Connected
 sidebar-edit-paper = Edit paper
 sidebar-edit-collection = Edit card collection
-sidebar-files = Files
 sidebar-navigation = Workspace navigation
 sidebar-no-attachments = No attachments
 sidebar-overview = Overview

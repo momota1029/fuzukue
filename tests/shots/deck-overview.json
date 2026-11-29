@@ -5,6 +5,8 @@
     {"action": "theme", "theme": "light"},
     {"action": "connect"},
     {"action": "new_thread", "deck": "research/observable-diameter"},
+    {"action": "click", "id": "menu-thread"},
+    {"action": "click", "id": "thread-tool-artifacts"},
     {"action": "click", "id": "open-attachment-research/observable-diameter"},
     {"action": "wait_element", "id": "card-idea-projection"},
     {"action": "screenshot", "name": "deck-overview"},

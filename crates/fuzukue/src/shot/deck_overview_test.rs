@@ -57,6 +57,8 @@ fn deck_overview_opens_attached_cards_and_reports_issue_refresh() {
                     runner.frame(cx)?;
                     runner.click(cx, ClickTarget::Element { id: id.into() })
                 };
+                runner.click_menu(cx, "menu-thread", "thread-tool-artifacts")?;
+                runner.frame(cx)?;
                 click(cx, &format!("open-attachment-{DECK}"))?;
                 let (out, messages) = std::sync::mpsc::channel();
                 runner.update(cx, |view, _, _| {

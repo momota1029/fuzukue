@@ -1,6 +1,7 @@
 //! ワークスペース内のファイルを名前とフォルダーで開く。
 
 mod open;
+mod workspace_tree;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -41,7 +42,7 @@ pub(super) struct Files {
     recent: VecDeque<String>,
     browser: Option<Browser>,
     artifact: Option<(u64, u64, String)>,
-    sidebar_expanded: HashSet<String>,
+    tree: workspace_tree::WorkspaceTree,
     sidebar_opening: Option<(u64, u64, FileEntry)>,
     sidebar_error: Option<String>,
     document: Option<DocumentForm>,
@@ -693,9 +694,10 @@ impl Workbench {
             if generation == self.material_generation() {
                 match result {
                     Ok(resolved) => {
+                        self.close_workspace_file_flyout(cx);
                         self.sidebar.mobile_open = false;
                         match open_target(&entry.path) {
-                            OpenTarget::InApp(_) => self.open_resolved_material(entry.path, resolved, window, cx),
+                            OpenTarget::InApp(_) => self.open_workspace_tree_file(entry.path, resolved, window, cx),
                             OpenTarget::External => self.open_workspace_file_externally(entry.path, entry.name, resolved, cx),
                         }
                     }
@@ -970,80 +972,6 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn refresh_sidebar_folder_list(&mut self) {
-        self.files.listings.remove("");
-        for dir in &self.files.sidebar_expanded {
-            self.files.listings.remove(dir);
-        }
-    }
-
-    pub(super) fn render_workspace_file_tree(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        self.request_file_list("", cx);
-        for dir in self.files.sidebar_expanded.clone() {
-            self.request_file_list(&dir, cx);
-        }
-        v_flex().min_w_0()
-            .children(self.files.sidebar_error.as_ref().map(|error| {
-                div().px_2().text_xs().text_color(cx.theme().danger).child(error.clone())
-            }))
-            .child(self.workspace_folder_contents("", cx))
-    }
-
-    fn workspace_folder_contents(&self, dir: &str, cx: &Context<Self>) -> gpui_kit::Div {
-        let theme = cx.theme();
-        let folder = v_flex().min_w_0().ml_3().gap_0p5();
-        match self.files.listings.get(dir) {
-            Some(Ok(page)) if page.entries.is_empty() => folder.child(
-                div().px_2().py_1().text_xs().text_color(theme.muted_foreground)
-                    .child(tr!("file-browser-empty-folder"))),
-            Some(Ok(page)) => folder.children(page.entries.iter().map(|entry| {
-                let is_dir = entry.kind == FileKind::Directory;
-                let expanded = is_dir && self.files.sidebar_expanded.contains(&entry.path);
-                let target = entry.clone();
-                let selected = (self.right == RightPane::Pdf && self.pdf_path.as_deref() == Some(&entry.path))
-                    || (self.right == RightPane::Source && self.source.active_path() == Some(&entry.path));
-                let icon = if !is_dir { Symbol::FileText } else if expanded { Symbol::ChevronDown } else { Symbol::ChevronRight };
-                v_flex().min_w_0()
-                    .child(Button::new(format!("workspace-file-{}", entry.path)).ghost().small()
-                        .w_full().h_auto().p_0().min_w_0()
-                        .when(selected, |button| button.bg(theme.accent))
-                        .accessibility_label(entry.name.clone()).tooltip(entry.path.clone())
-                        .child(crate::sidebar::sidebar_row().w_full().min_w_0()
-                            .child(crate::sidebar::sidebar_icon(icon.tinted(theme.muted_foreground)))
-                            .child(div().flex_1().min_w_0().truncate().child(entry.name.clone())))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.files.sidebar_error = None;
-                            if target.kind == FileKind::Directory {
-                                if !this.files.sidebar_expanded.remove(&target.path) {
-                                    this.files.sidebar_expanded.insert(target.path.clone());
-                                    this.files.listings.remove(&target.path);
-                                    this.request_file_list(&target.path, cx);
-                                }
-                            } else {
-                                let request = this.files.request();
-                                let lookup_deck = open_target(&target.path) == OpenTarget::InApp(InApp::DeckOrSource);
-                                if this.out.send(ClientMsg::ResolveFile { request, path: target.path.clone(), lookup_deck }).is_ok() {
-                                    this.files.sidebar_opening = Some((request, this.material_generation(), target.clone()));
-                                } else {
-                                    this.files.sidebar_error = Some(tr!("file-browser-disconnected").into());
-                                }
-                            }
-                            cx.notify();
-                        })))
-                    .when(expanded, |row| row.child(self.workspace_folder_contents(&entry.path, cx)))
-            })).children(page.truncated.then(|| {
-                Button::new(format!("workspace-search-files-{dir}")).ghost().small()
-                    .label(tr!("menu-open-file"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sidebar.mobile_open = false;
-                        this.open_file_browser(window, cx);
-                    }))
-            })),
-            Some(Err(error)) => folder.child(div().px_2().text_xs().text_color(theme.danger).child(error.clone())),
-            None => folder.child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground)
-                .child(tr!("file-browser-reading-folders"))),
-        }
-    }
 
     pub(super) fn reset_workspace_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.document.is_some() {
@@ -1059,7 +987,7 @@ impl Workbench {
     ) {
         self.files.listings.clear();
         self.files.pending.clear();
-        self.files.sidebar_expanded.clear();
+        self.close_workspace_file_flyout(cx);
         self.files.sidebar_opening = None;
         if let Some(form) = &mut self.files.document {
             form.request = None;

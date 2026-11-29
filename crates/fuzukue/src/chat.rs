@@ -1,5 +1,9 @@
 //! Chat rows, tool disclosures, and their virtual-list measurements.
 
+mod usage_meter;
+
+use usage_meter::grouped_number;
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -4000,7 +4004,7 @@ impl ContextUsage {
     }
 
     fn label(self) -> String {
-        let display = |tokens: Option<u64>| tokens.map_or_else(|| "—".into(), |n| n.to_string());
+        let display = |tokens: Option<u64>| tokens.map_or_else(|| "—".into(), grouped_number);
         let mut label = tr!("chat-context",
             used = display(self.used),
             limit_label = display(self.limit.filter(|&limit| limit > 0)));
@@ -4122,28 +4126,6 @@ pub(super) fn compaction_pending(state: &str) -> bool {
     matches!(state, "requested" | "queued" | "running")
 }
 
-fn context_quota_line(window: &fuzukue_proto::UsageWindow, now: i64) -> String {
-    let agent = match window.agent.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        name => name,
-    };
-    let reset = window.resets_at;
-    let used = if reset.is_some_and(|at| at <= now) { 0. } else { window.used };
-    let mut line = format!("{agent} {} {:.0}%", window.name, used * 100.);
-    if let Some(at) = reset.filter(|&at| at > now) {
-        let minutes = fuzukue_view::minutes_until(at, now);
-        let time = if minutes > 0 {
-            tr!("workbench-usage-reset", time = crate::remaining_time_text(minutes))
-        } else {
-            tr!("workbench-usage-reset-soon").into()
-        };
-        line.push_str(STATUS_SEPARATOR);
-        line.push_str(&time);
-    }
-    line
-}
-
 fn compact_unavailable(supported: bool, busy: bool, running: bool) -> Option<&'static str> {
     if !supported {
         Some(tr!("chat-compact-unsupported"))
@@ -4154,17 +4136,6 @@ fn compact_unavailable(supported: bool, busy: bool, running: bool) -> Option<&'s
     } else {
         None
     }
-}
-
-fn context_usage_details(groups: &[Vec<String>], color: gpui_kit::Hsla) -> impl IntoElement {
-    v_flex()
-        .id("composer-context-details")
-        .gap_2()
-        .text_xs()
-        .children(groups.iter().map(|lines| {
-            v_flex().gap_0p5().children(lines.iter().map(|line| div().text_color(color).whitespace_normal().child(line.replace(STATUS_SEPARATOR, " · "))))
-        }))
-        .children(groups.is_empty().then_some(tr!("chat-no-usage-data-yet")))
 }
 
 #[derive(Clone)]
@@ -5144,6 +5115,13 @@ impl Workbench {
                 }
             }
         };
+        if self.document_view_selected() {
+            return h_flex().id("tex-chat-bar").w_full().px_3().py_1().gap_2()
+                .border_t_1().border_color(theme.sidebar_border)
+                .child(input)
+                .child(action.ghost().compact().small())
+                .into_any_element();
+        }
         let show_role_target = (12..14).contains(&self.protocol) && worker_running;
         let worker_target = chat.worker_target.as_ref().filter(|_| self.protocol >= 14)
             .and_then(|id| {
@@ -5244,6 +5222,7 @@ impl Workbench {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_attachments(this.active.clone(), paths.paths().to_vec(), cx);
             }))
+            .into_any_element()
     }
 
     fn composer_context_ring(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -5268,32 +5247,37 @@ impl Workbench {
                 other => other,
             };
             let model = if model.is_empty() { tr!("chat-unknown-model") } else { model };
-            let mut summary = tr!("chat-usage-turns", effort = (effort_label(effort.as_deref())).to_string(), turns = turns);
+            let mut summary = tr!("chat-usage-turns",
+                effort = effort_label(effort.as_deref()),
+                turns = turns,
+                turn_count = grouped_number(*turns as u64)
+            );
             if let Some(cost) = cost_usd {
-                summary.push_str(&format!("{STATUS_SEPARATOR}${cost:.2}"));
+                let amount = format!("{cost:.2}");
+                let amount = amount.split_once('.').and_then(|(whole, decimal)| {
+                    Some(format!("{}.{decimal}", grouped_number(whole.parse().ok()?)))
+                }).unwrap_or(amount);
+                summary.push_str(&format!("{STATUS_SEPARATOR}{}", tr!("chat-usage-cost", cost = amount)));
             }
             let context = ContextUsage { used: *context_tokens, limit: *context_window };
             contexts.push(context);
             let mut lines = vec![
-                format!("{backend}{STATUS_SEPARATOR}{model}"),
                 summary,
-                tr!("chat-input-output-tokens", input_tokens = input_tokens.to_string(), output_tokens = output_tokens.to_string()),
-                context.label(),
+                tr!("chat-input-output-tokens", input_tokens = grouped_number(*input_tokens), output_tokens = grouped_number(*output_tokens)),
             ];
             if cache_read_tokens.is_some() || cache_write_tokens.is_some() {
-                let show = |value: &Option<u64>| value.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+                let show = |value: &Option<u64>| value.map_or_else(|| "—".into(), grouped_number);
                 lines.push(tr!("thread-details-input-cache", read = show(cache_read_tokens), written = show(cache_write_tokens)));
             }
             if let Some(breakdown) = context_breakdown {
-                lines.extend(breakdown.iter().map(|(label, tokens)| format!("{label} {tokens}")));
+                lines.extend(breakdown.iter().map(|(label, tokens)| format!("{label} {}", grouped_number(*tokens))));
             }
             if let (Some(used), Some(threshold)) = (context_tokens, auto_compact_threshold) {
-                lines.push(tr!("thread-details-tokens-until-auto-compaction", count = threshold.saturating_sub(*used).to_string()));
+                lines.push(tr!("thread-details-tokens-until-auto-compaction", count = grouped_number(threshold.saturating_sub(*used))));
             }
-            groups.push((backend, lines));
+            groups.push((tr!("chat-usage-model", model = format!("{backend}{STATUS_SEPARATOR}{model}")), lines, context));
         }
-        groups.sort_by_key(|(backend, _)| *backend);
-        let groups: Vec<_> = groups.into_iter().map(|(_, lines)| lines).collect();
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
         // Each backend has its own context window. The ring tracks the fullest one.
         let (tooltip, highest_usage) = context_usage_tooltip(contexts);
         let theme = cx.theme();
@@ -5325,7 +5309,7 @@ impl Workbench {
         let effort = chat.settings.effort.as_deref().map(|effort| effort_label(Some(effort)))
             .unwrap_or(tr!("thread-details-default")).to_owned();
         let now = crate::unix_now();
-        let quota: Vec<_> = self.usage.iter().map(|window| context_quota_line(window, now)).collect();
+        let quota: Vec<_> = self.usage.iter().map(|window| usage_meter::Quota::new(window, now, self.pause_at)).collect();
         Some(
             Popover::new(format!("composer-context-popover-{}", self.active))
                 .anchor(Anchor::BottomRight)
@@ -5341,20 +5325,23 @@ impl Workbench {
                 .content(move |_, window, cx| {
                     let view = view.clone();
                     let session = session.clone();
-                    let color = cx.theme().muted_foreground;
-                    let dimensions = window.viewport_size();
-                    let details = v_flex().gap_2().whitespace_normal()
-                        .children(groups.is_empty().then(|| v_flex().text_xs().text_color(color)
-                            .child(model.clone())
-                            .child(tr!("thread-details-reasoning-effort", effort = effort.as_str()))))
-                        .child(context_usage_details(&groups, color))
-                        .children((!quota.is_empty()).then(|| v_flex().id("context-plan-quota").gap_0p5()
-                            .child(div().text_xs().font_semibold().child(tr!("chat-plan-quota")))
-                            .children(quota.iter().map(|line| status_row(line, color)))));
-                    v_flex().gap_2().max_w(px(360.).min(dimensions.width - px(32.))).whitespace_normal()
-                        .child(div().id("context-usage-scroll").max_h(dimensions.height * 0.55)
-                            .overflow_y_scrollbar().child(details))
-                        .child(Button::new("context-compact").outline().small()
+                     let theme = cx.theme();
+                     let color = theme.muted_foreground;
+                     let divider = theme.border.opacity(0.55);
+                     let dimensions = window.viewport_size();
+                     let width = (dimensions.width - px(48.)).clamp(px(180.), px(520.));
+                     let details = v_flex().min_w_0().gap_3().whitespace_normal()
+                         .children(usage_meter::quota_rows(&quota, width, cx))
+                         .children((!quota.is_empty()).then(|| div().h(px(1.)).flex_none().bg(divider)))
+                         .children(groups.is_empty().then(|| v_flex().text_color(color)
+                             .child(tr!("chat-usage-model", model = model.clone()))
+                             .child(tr!("thread-details-reasoning-effort", effort = effort.as_str()))))
+                         .child(usage_meter::session_groups(&groups, cx));
+                     v_flex().w(width).gap_2().text_sm().whitespace_normal()
+                         .child(div().id("context-usage-scroll").max_h(dimensions.height * 0.64)
+                             .overflow_y_scrollbar().child(details))
+                         .child(div().h(px(1.)).flex_none().bg(divider))
+                         .child(Button::new("context-compact").secondary().small().self_start()
                             .label(tr!("thread-details-compact-session"))
                             .disabled(reason.is_some())
                             .on_click(move |_, _, cx| {
@@ -5365,9 +5352,9 @@ impl Workbench {
                                 });
                             }))
                         .children(reason.filter(|_| compaction.as_ref().is_none_or(|(state, _)| !compaction_pending(state)))
-                            .map(|reason| div().id("context-compact-reason").text_xs().text_color(color).child(reason)))
+                            .map(|reason| div().id("context-compact-reason").text_color(color).child(reason)))
                         .children(compaction.as_ref().map(|(_, message)| {
-                            div().id("context-compact-status").text_xs().text_color(color)
+                            div().id("context-compact-status").text_color(color)
                                 .child(fuzukue_view::truncate(message, 200))
                         }))
                 })
@@ -6269,21 +6256,6 @@ mod one_voice_tests {
     }
 
     #[test]
-    fn context_quota_reflects_expiry_and_missing_reset_time() {
-        let now = 10_000;
-        let mut window = fuzukue_proto::UsageWindow {
-            agent: "codex".into(), name: "5h".into(), used: 0.42,
-            resets_at: Some(now + 600), rejected: false, recent_pace: None,
-        };
-        let line = context_quota_line(&window, now);
-        assert!(line.starts_with("Codex 5h 42%"));
-        assert!(line.contains(STATUS_SEPARATOR));
-        assert_eq!(context_quota_line(&window, now + 600), "Codex 5h 0%");
-        window.resets_at = None;
-        assert_eq!(context_quota_line(&window, now), "Codex 5h 42%");
-    }
-
-    #[test]
     fn context_usage_tooltip_uses_the_fullest_context() {
         let usage = |used, limit| ContextUsage { used: Some(used), limit };
         let first = usage(12_000, Some(200_000));
@@ -6294,7 +6266,7 @@ mod one_voice_tests {
         let (label, percent) = context_usage_tooltip([first, fullest, unknown_limit]);
         assert_eq!((label, percent), (fullest.label(), 80.));
         let (label, percent) = context_usage_tooltip([unknown_limit]);
-        assert!(label.contains("90000 / —") && !label.contains('%'), "{label}");
+        assert!(label.contains("90,000 / —") && !label.contains('%'), "{label}");
         assert_eq!(percent, 0.);
     }
 

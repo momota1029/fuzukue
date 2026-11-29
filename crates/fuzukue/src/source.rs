@@ -4,7 +4,10 @@ pub(super) mod card;
 pub(super) mod editing;
 mod lean;
 mod lsp;
+mod workspace_image;
 mod yulang;
+
+use workspace_image::WorkspaceImage;
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -16,9 +19,9 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
 };
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::Disableable as _;
 use gpui_kit::{
-    div, img, prelude::*, px, Context, Entity, Focusable as _, MouseButton, ObjectFit,
+    div, prelude::*, px, Context, Entity, Focusable as _, MouseButton,
     RenderImage, SharedString, Subscription, Task, Window,
 };
 use fuzukue_proto::{ClientMsg, LspStatus, SourceEdit, SourceRange, SourceSaveOutcome, EDITOR_PROTOCOL, LSP_PROTOCOL};
@@ -55,11 +58,6 @@ struct SourceTab {
     lsp_location: Option<lsp_types::Position>,
     reading: Option<lean::Reading>,
     reading_line: Option<usize>,
-}
-
-struct WorkspaceImage {
-    render: Arc<RenderImage>,
-    actual_size: bool,
 }
 
 enum SourceOpen {
@@ -353,10 +351,7 @@ impl Workbench {
                     }
                     Ok(SourcePreview::Image(render)) => {
                         if let Some(tab) = this.source.tab_mut(id) {
-                            tab.image = Some(WorkspaceImage {
-                                render,
-                                actual_size: false,
-                            });
+                            tab.image = Some(WorkspaceImage::new(render));
                         }
                     }
                     Err(error) => {
@@ -611,6 +606,10 @@ impl Workbench {
         let Some(index) = self.source.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        let tab = &self.source.tabs[index];
+        let active = self.source.active == Some(id);
+        let return_to_conversation = self.tex_card_path() == Some(tab.path.as_str())
+            || (active && (self.tex_screen() || (self.right == RightPane::Source && tab.image.is_some())));
         let tab = &mut self.source.tabs[index];
         if let Some(doc) = &tab.document {
             if doc.pending.is_some() {
@@ -634,7 +633,10 @@ impl Workbench {
         if let Some(image) = tab.image {
             let _ = window.drop_image(image.render);
         }
-        if self.source.active == Some(id) {
+        if return_to_conversation {
+            self.source.active = None;
+            self.return_to_sidebar_conversation(cx);
+        } else if self.source.active == Some(id) {
             if let Some(tab) = self
                 .source
                 .tabs
@@ -655,7 +657,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn save_source(&mut self, overwrite: bool, cx: &mut Context<Self>) {
+    pub(super) fn save_source(&mut self, overwrite: bool, cx: &mut Context<Self>) {
         if self.protocol < EDITOR_PROTOCOL {
             return;
         }
@@ -930,7 +932,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn draft_tex_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn draft_tex_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.source.active_tab() else { return };
         let Some(document) = &tab.document else { return };
         if super::composing(&document.editor, window, cx) {
@@ -947,66 +949,25 @@ impl Workbench {
         use crate::pane_resize::PANE_INSET;
         let theme = cx.theme().clone();
         let editable = self.protocol >= EDITOR_PROTOCOL;
-        let tabs = h_flex()
-            .w_full()
-            .min_w_0()
-            .flex_1()
-            .overflow_x_scrollbar()
-            .id("source-tabs")
-            .children(self.source.tabs.iter().enumerate().map(|(index, tab)| {
-                let id = tab.id;
-                let dirty = tab.document.as_ref().is_some_and(|doc| doc.dirty);
-                let name = Path::new(&tab.path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(&tab.path);
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .when(index > 0, |tab| tab.pl_2())
-                    .pr_1()
-                    .py_1()
-                    .when(Some(id) == self.source.active, |d| d.bg(theme.secondary))
-                    .child(
-                        source_button(format!("source-tab-{id}"), name, true, cx).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.select_source(id, window, cx)
-                            }),
-                        ),
-                    )
-                    .when(dirty, |d| {
-                        d.child(editing::dirty_dot(cx))
-                    })
-                    .child(
-                        Button::new(format!("source-close-{id}")).ghost().xsmall()
-                            .icon(Symbol::X.icon())
-                            .tooltip(tr!("editor-close-tab"))
-                            .accessibility_label(tr!("editor-close-tab"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_source(id, false, window, cx)
-                            })),
-                    )
-            }));
+        let active = self.source.active_tab();
         let mut pane = v_flex()
             .id("source-pane")
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .child(
-                h_flex().id("source-pane-header").h_8().flex_none().min_w_0().px(PANE_INSET)
-                    .gap_2().border_b_1().border_color(theme.sidebar_border)
-                    .when(!self.tex_screen(), |bar| bar.child(tabs))
-                    .when(self.tex_screen(), |bar| bar
-                        .child(div().text_xs().font_bold().flex_1().child(tr!("material-tex")))
-                        .child(source_button("source-draft-location", tr!("material-draft"), false, cx)
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                                this.draft_tex_material(window, cx);
-                            }))))
-                    .children((!self.tex_screen() && self.pane_close_id() == Some("close-source"))
-                        .then(|| self.pane_close_button("close-source", cx))),
-            )
+            .children(active.map(|tab| {
+                if self.tex_screen() {
+                    self.render_tex_header(&tab.path, cx)
+                } else {
+                    let id = tab.id;
+                    h_flex().id("source-pane-header").h_8().min_w_0().flex_none().px(PANE_INSET)
+                        .gap_2().border_b_1().border_color(theme.sidebar_border)
+                        .child(div().flex_1().min_w_0().child(self.render_file_header(&tab.path, "source-file-breadcrumb", cx)))
+                        .child(crate::sidebar::row_button("close-source", Symbol::X, tr!("editor-close-tab"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_source(id, false, window, cx))))
+                }
+            }))
             .capture_key_down(
                 cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                     let mods = ev.keystroke.modifiers;
@@ -1063,13 +1024,6 @@ impl Workbench {
             .gap_2()
             .border_b_1()
             .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .child(self.render_file_header(&tab.path, "source-file-breadcrumb", cx)),
-            )
             .when_some(doc.filter(|doc| {
                 doc.lsp_status != LspStatus::Unavailable
                     || (doc.language == "yulang" && self.protocol >= LSP_PROTOCOL)
@@ -1095,50 +1049,7 @@ impl Workbench {
                     cx.notify();
                 })),
             ));
-        if let Some(image) = &tab.image {
-            let label = if image.actual_size {
-                tr!("editor-image-fit")
-            } else {
-                tr!("editor-image-actual-size")
-            };
-            let header = header.child(
-                Button::new("source-image-zoom")
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(image) = this.source.tab_mut(id).and_then(|tab| tab.image.as_mut()) {
-                            image.actual_size = !image.actual_size;
-                            cx.notify();
-                        }
-                    })),
-            );
-            let size = image.render.size(0);
-            let viewer = div()
-                .id(if image.actual_size { "source-image-scroll" } else { "source-image-fit" })
-                .flex_1()
-                .w_full()
-                .min_h_0()
-                .min_w_0()
-                .p(PANE_INSET)
-                .child(
-                    img(image.render.clone())
-                        .id("source-image")
-                        .object_fit(ObjectFit::Contain)
-                        .when(image.actual_size, |img| {
-                            img.w(px(size.width.0 as f32))
-                                .h(px(size.height.0 as f32))
-                                .flex_none()
-                        })
-                        .when(!image.actual_size, |img| img.size_full()),
-                );
-            let viewer = if image.actual_size {
-                viewer.overflow_scrollbar().into_any_element()
-            } else {
-                viewer.overflow_hidden().into_any_element()
-            };
-            return pane.child(header).child(viewer);
-        }
+
         let header = header
             .child(
                 source_button(
@@ -1194,7 +1105,9 @@ impl Workbench {
                 )
             },
         );
-        pane = pane.child(header);
+        if !self.tex_screen() {
+            pane = pane.child(header);
+        }
         let Some(doc) = doc else {
             let message = tab.error.map_or_else(
                 || tr!("editor-loading"),
@@ -1285,7 +1198,7 @@ impl Workbench {
                     )
                     .child(div().text_sm().truncate().child(name.clone())),
             );
-        } else if self.source.outline_open && !doc.outline.is_empty() {
+        } else if !self.tex_screen() && self.source.outline_open && !doc.outline.is_empty() {
             let ready = doc.outline_task.is_none();
             pane = pane.child(
                 v_flex()

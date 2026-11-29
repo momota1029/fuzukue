@@ -94,15 +94,9 @@ paper-tex-build-interrupted = Connection lost before the build result arrived.
 paper-tex-open-pdf = Open built PDF
 paper-tex-open-log = Open build log
 
-material-chat = Conversation
-material-chat-return = Back to conversation
-material-tex-pdf = TeX × PDF
+material-card-view = Card view
 material-tex = TeX
-material-tex-entry = Manuscript
 material-pdf = PDF
-material-documents = Materials
-material-document = Show material
-material-reopen = Reopen { $title }
 material-browse = Browse files…
 material-open-tex = Open a TeX file from Materials or search.
 material-draft = Draft about this passage

@@ -507,15 +507,25 @@ impl Index {
         }
     }
 
-    fn recent_memos(&self, search: &Search, results: &mut Results) {
-        let mut memos: Vec<_> = self.files.values().flat_map(|entry| {
+    fn list_documents(&self, search: &Search, kind: LibraryKind, results: &mut Results) {
+        let mut documents: Vec<_> = self.files.values().flat_map(|entry| {
             entry.documents.iter()
-                .filter(|doc| doc.location.kind() == LibraryKind::Memo)
+                .filter(|doc| doc.location.kind() == kind
+                    && search.deck.as_ref().is_none_or(|deck| doc.deck.as_ref() == Some(deck)))
                 .map(|doc| (doc, entry.stamps.values().map(|stamp| stamp.modified).max()))
         }).collect();
-        memos.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
-        results.more = memos.len().saturating_sub(search.offset) > search.limit;
-        results.hits = memos.into_iter().skip(search.offset).take(search.limit)
+        if kind == LibraryKind::Memo || matches!(search.sort, LibrarySort::Newest) {
+            documents.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        } else {
+            documents.sort_by(|(a, _), (b, _)| {
+                a.title.cmp(&b.title).then_with(|| match (&a.location, &b.location) {
+                    (LibraryLocation::Card { card: a }, LibraryLocation::Card { card: b }) => a.cmp(b),
+                    _ => std::cmp::Ordering::Equal,
+                })
+            });
+        }
+        results.more = documents.len().saturating_sub(search.offset) > search.limit;
+        results.hits = documents.into_iter().skip(search.offset).take(search.limit)
             .map(|(doc, _)| LibraryHit {
                 title: doc.title.clone(),
                 deck: doc.deck.clone(),
@@ -588,7 +598,9 @@ impl Index {
             if (search.kinds.is_empty() || search.kinds.contains(&LibraryKind::Memo))
                 && search.deck.as_deref().is_none_or(|deck| deck == memos::DECK)
             {
-                self.recent_memos(search, &mut results);
+                self.list_documents(search, LibraryKind::Memo, &mut results);
+            } else if search.kinds == [LibraryKind::Card] && search.deck.is_some() {
+                self.list_documents(search, LibraryKind::Card, &mut results);
             }
             return Ok(results);
         }
@@ -779,6 +791,10 @@ mod tests {
             if card == "todo" && path == "memos/todo/card.md"));
         assert_eq!(search(&index, &hub, "", vec![LibraryKind::Memo, LibraryKind::Card], None).hits.len(), 1);
         assert!(search(&index, &hub, "", vec![LibraryKind::Card], None).hits.is_empty());
+        let attached = search(&index, &hub, "", vec![LibraryKind::Card], Some("paper"));
+        assert!(matches!(&attached.hits[..], [hit] if matches!(
+            &hit.location, LibraryLocation::Card { card } if card == "filed"
+        )));
         assert!(search(&index, &hub, "", vec![LibraryKind::Memo], Some("paper")).hits.is_empty());
         let cards = search(&index, &hub, "hemlock", vec![LibraryKind::Card], None);
         assert_eq!(cards.hits.len(), 1);

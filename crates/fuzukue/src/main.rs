@@ -56,6 +56,7 @@ mod server;
 mod self_update;
 mod screenshot;
 mod sidebar;
+mod sidebar_flyout;
 mod workspace_requests;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 mod shot;
@@ -67,6 +68,7 @@ mod symbols;
 mod threads;
 mod trash;
 mod thread_info;
+mod thread_materials;
 mod todo;
 mod distribution;
 mod tailnet;
@@ -371,6 +373,7 @@ enum RightPane {
     Files,
     Tests,
     WorkspaceGit,
+    WorkspaceFolder,
     ThreadTool(thread_info::ThreadTool),
     Library,
     Extension,
@@ -686,8 +689,14 @@ impl Workbench {
             this.track_reply_draft_edits(event);
         }).detach();
         let composer_focus = input.read(cx).focus_handle(cx);
-        cx.on_focus(&composer_focus, window, |_, window, cx| TextSelection::clear(window, cx)).detach();
-        cx.on_blur(&composer_focus, window, Self::log_composer_blur).detach();
+        cx.on_focus(&composer_focus, window, |_, window, cx| {
+            TextSelection::clear(window, cx);
+            cx.notify();
+        }).detach();
+        cx.on_blur(&composer_focus, window, |this, window, cx| {
+            this.log_composer_blur(window, cx);
+            cx.notify();
+        }).detach();
         cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: true, shift: false } = ev {
                 this.send_prompt(window, cx);
@@ -1792,10 +1801,13 @@ impl Workbench {
                         ServerEvent::LedgerResult { request, view } => self.on_ledger_result(request, view, cx),
                         ServerEvent::LedgerChanged => self.ledger_changed(cx),
                         ServerEvent::LibraryResults { request, hits, more, decks } => {
-                            if request >> 63 == 0 {
-                                self.on_library_results(request, hits, more, decks);
-                            } else if self.palette.is_some() && request == (self.palette_cards.0 | (1 << 63)) {
-                                self.palette_cards.1 = hits;
+                            match request >> 62 {
+                                0 => self.on_library_results(request, hits, more, decks),
+                                1 => self.on_thread_materials(request, hits, more),
+                                2 if self.palette.is_some() && request == (self.palette_cards.0 | (1 << 63)) => {
+                                    self.palette_cards.1 = hits;
+                                }
+                                _ => {}
                             }
                         }
                         ServerEvent::SymbolResults { request, results } => self.on_symbol_results(request, results, window, cx),
@@ -1852,6 +1864,7 @@ impl Workbench {
         self.dismiss_screenshot_preview(window, cx);
         self.screenshots = Default::default();
         self.reset_workspace_files(window, cx);
+        self.reset_workspace_tree();
         self.clear_materials(cx);
         self.source.clear(window);
         self.tests = Default::default();
@@ -2547,12 +2560,12 @@ impl Render for Workbench {
             .flex_1()
             .h_full()
             .min_w_0()
-            .children(self.render_thread_header(cx))
             .children(self.handoff_thread_button(cx))
             .children((!self.settings_open).then(|| self.render_model_setup(false, cx)).flatten())
             .children((!self.settings_open).then(|| self.render_update_notice(cx)).flatten());
         let symbols = self.render_symbol_panel(cx).filter(|_| !self.settings_open);
-        let chat_visible = symbols.is_none() && !self.tex_screen()
+        let chat_visible = symbols.is_none() && !self.document_view_selected() && !self.settings_open
+            && self.right != RightPane::WorkspaceGit && !self.memos_visible()
             && !self.single_material_pane(window);
         let chat_col = if let Some(panel) = symbols {
             let panel = if self.pane_close_id() == Some("symbol-close") {
@@ -2574,6 +2587,7 @@ impl Render for Workbench {
                         .text_sm().text_color(theme.muted_foreground).child(tr!("workbench-loading")))
                     .when(!loading, |pane| pane.child(self.render_chat(window, cx))))
                 .children(self.render_workspace_request_chat(cx))
+                .children(self.render_thread_actions(cx))
                 .child(self.render_chat_footer(window, cx))
                 .children(self.render_approval_dock(window, cx))
                 .child(
@@ -2597,6 +2611,11 @@ impl Render for Workbench {
             .capture_any_mouse_up(cx.listener(|this, event: &gpui_kit::MouseUpEvent, window, cx| {
                 if event.button == MouseButton::Left {
                     this.finish_comment_selection(event.position, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, _, cx| {
+                if this.close_sidebar_menu(cx) {
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
@@ -2639,6 +2658,8 @@ impl Render for Workbench {
             .children(self.render_history(cx))
             .children(self.render_palette(cx))
             .children(self.render_screenshots(window, cx))
+            .children(self.render_workspace_file_flyout(window, cx))
+            .children(self.render_thread_materials_flyout(window, cx))
             .children(self.render_workspace_browser(cx).map(|browser| gpui_kit::deferred(browser).with_priority(10)))
     }
 }
@@ -2723,7 +2744,7 @@ impl Workbench {
         {
             self.dismiss_pdf_popup(cx);
         } else if self.settings_open {
-            self.settings_open = false;
+            self.close_sidebar_settings(cx);
         } else if self.symbol_view_visible() {
             self.symbols.clear();
         } else if self.close_card_file_editor(cx) {
@@ -2870,12 +2891,12 @@ impl Workbench {
                         let style = this.appearance.pdf_style.clone();
                         let name = std::path::PathBuf::from(&path);
                         let view = cx.new(|cx| PdfView::from_bytes(name, bytes, Rc::new(move || style.get()), Rc::new(|| 1.0), cx));
-                        if fit_width {
-                            view.update(cx, |v, cx| {
-                                v.fit_width(cx);
+                        view.update(cx, |v, cx| {
+                            v.fit_page(cx);
+                            if fit_width {
                                 v.set_outline_enabled(!this.paper_pdf_visible(), cx);
-                            });
-                        }
+                            }
+                        });
                         let pdf_path = path.clone();
                         cx.subscribe(&view, move |this, view, ev: &gpui_pdf::PdfEvent, cx| {
                             if this.pdf.as_ref().is_some_and(|(_, active)| active == &view) {
@@ -2923,16 +2944,16 @@ impl Workbench {
     }
 
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let empty = self.tex_screen() && self.tex_pdf_path().is_none();
+        let empty = self.document_view_selected() && self.tex_pdf_path().is_none();
         let theme = cx.theme().clone();
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted);
         match (&self.pdf, &self.pdf_status) {
             (Some((_, view)), _) if !empty => pane
-                .child(self.pane_heading(
+                .when(!self.document_view_selected(), |pane| pane.child(self.pane_heading(
                     h_flex().min_w_0().gap_2().flex_wrap()
                         .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("material-pdf-hint")))
                         .child(self.render_material_pdf_actions(cx)), cx,
-                ).px(PANE_INSET).py_1())
+                ).px(PANE_INSET).py_1()))
                 .children(self.notice.clone().map(|n| {
                     div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(n)
                 }))

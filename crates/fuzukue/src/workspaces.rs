@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::{
@@ -16,16 +16,24 @@ use gpui_kit::{
 };
 use fuzukue_proto::{ClientMsg, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
 
-use crate::sidebar::{sidebar_icon, sidebar_row};
 use crate::{chat::TranscriptPosition, composing, icons::Symbol, Workbench};
+
+#[derive(Clone, Copy)]
+pub(super) enum RowAction {
+    Settings,
+    Files,
+}
 
 #[derive(Default)]
 pub(super) struct WorkspaceState {
     pub active: Option<String>,
     pub entries: Vec<WorkspaceInfo>,
+    pub(super) closed: HashSet<String>,
+    pending_close: Option<String>,
     pub pending: bool,
     pending_draft_inbox: Option<String>,
     pending_new_thread: Option<String>,
+    pending_row_action: Option<(String, RowAction)>,
     last_thread: HashMap<String, String>,
     replay_positions: HashMap<String, TranscriptPosition>,
     browser: Option<Browser>,
@@ -82,6 +90,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(closed) = self.workspaces.pending_close.take() {
+            self.workspaces.closed.insert(closed);
+        }
+        if !replay || self.workspaces.active.as_ref() != Some(&id) {
+            self.workspaces.closed.remove(&id);
+        }
         let previous = self.workspaces.active.replace(id.clone());
         let first = previous.is_none();
         self.http.select_workspace(Some(id.clone()));
@@ -110,6 +124,9 @@ impl Workbench {
         self.close_workspace_browser(window, cx);
         self.workspaces.error = None;
         self.refresh_workspace_git();
+        if let Some((_, action)) = self.workspaces.pending_row_action.take().filter(|(workspace, _)| workspace == &id) {
+            self.run_workspace_row_action(Some(id.clone()), action, window, cx);
+        }
         if let Some((_, target)) = self
             .workshop
             .pending_navigation
@@ -140,6 +157,8 @@ impl Workbench {
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
         self.workspaces.pending_new_thread = None;
+        self.workspaces.pending_row_action = None;
+        self.workspaces.pending_close = None;
         self.workspaces.pending = false;
         self.workspaces.error = Some(message.into());
     }
@@ -191,6 +210,57 @@ impl Workbench {
         }
     }
 
+    pub(super) fn active_workspace_closed(&self) -> bool {
+        self.workspaces.active.as_ref().is_some_and(|id| self.workspaces.closed.contains(id))
+    }
+
+    pub(super) fn close_workspace_row(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let Some(id) = id.or_else(|| self.workspaces.active.clone()) else { return };
+        if self.workspaces.active.as_ref() != Some(&id) {
+            self.workspaces.closed.insert(id);
+        } else if !self.workspaces.pending {
+            if self.source.has_unsaved() {
+                self.workspace_error(tr!("workspace-finish-edits-before-switching").into());
+                cx.notify();
+                return;
+            }
+            if let Some(next) = self.workspaces.entries.iter().find(|entry| entry.id != id && !self.workspaces.closed.contains(&entry.id)) {
+                self.switch_workspace(next.id.clone(), cx);
+                if self.workspaces.pending {
+                    self.workspaces.pending_close = Some(id);
+                }
+            } else {
+                self.workspaces.closed.insert(id);
+                self.close_sidebar_menu(cx);
+                self.close_right_pane(cx);
+                self.settings_open = false;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn workspace_navigation_error(&self) -> Option<SharedString> {
+        self.workspaces.error.clone()
+    }
+
+    pub(super) fn run_workspace_row_action(
+        &mut self, workspace: Option<String>, action: RowAction, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = workspace.filter(|id| Some(id) != self.workspaces.active.as_ref()) {
+            if !self.workspaces.pending {
+                self.switch_workspace(id.clone(), cx);
+                if self.workspaces.pending {
+                    self.workspaces.pending_row_action = Some((id, action));
+                }
+            }
+            return;
+        }
+        match action {
+            RowAction::Settings => self.show_sidebar_settings(true, cx),
+            RowAction::Files => self.toggle_workspace_file_flyout(window, cx),
+        }
+    }
+
     pub(super) fn workspace_new_thread_button(
         &self, workspace: Option<&str>, cx: &Context<Self>,
     ) -> Button {
@@ -217,46 +287,10 @@ impl Workbench {
             }))
     }
 
-    pub(super) fn render_workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        v_flex().min_w_0().gap_1()
-            .children(self.workspaces.entries.iter()
-                .filter(|entry| Some(&entry.id) != self.workspaces.active.as_ref())
-                .map(|entry| {
-                    let id = entry.id.clone();
-                    let remove_id = id.clone();
-                    let label = entry.title.clone();
-                    let status = if entry.running { Some(tr!("workspace-running")) }
-                        else if entry.last_opened.is_none() { Some(tr!("workspace-new")) }
-                        else { None };
-                    let tooltip = [Some(entry.path.as_str()), status].into_iter().flatten().collect::<Vec<_>>().join("\n");
-                    sidebar_row()
-                        .id(SharedString::from(format!("workspace-{id}")))
-                        .rounded_md().text_sm().min_w_0().cursor_pointer()
-                        .hover(|row| row.bg(theme.background))
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
-                        .child(sidebar_icon(Symbol::PanelsTopLeft.tinted(theme.muted_foreground)))
-                        .child(div().flex_1().min_w_0().truncate().child(entry.title.clone()))
-                        .children(workspace_path_hint(entry).map(|path| {
-                            div().max_w(px(60.)).truncate().text_xs().text_color(theme.muted_foreground).child(path.to_owned())
-                        }))
-                        .child(self.workspace_new_thread_button(Some(&id), cx))
-                        .children((self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL).then(|| {
-                            Button::new(format!("workspace-remove-{remove_id}")).ghost().xsmall().icon(Symbol::X.icon())
-                                .tooltip(tr!("trash-workspace-remove")).accessibility_label(tr!("trash-workspace-remove"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.confirm_removal(ClientMsg::RemoveWorkspace { id: remove_id.clone() }, label.clone(), window, cx);
-                                }))
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(id.clone(), cx)))
-                }))
-            .children(self.workspaces.error.clone().filter(|_| self.workspaces.browser.is_none())
-                .map(|error| div().text_xs().text_color(theme.danger).child(error)))
-    }
+
 }
 
-fn workspace_path_hint(entry: &WorkspaceInfo) -> Option<&str> {
+pub(super) fn workspace_path_hint(entry: &WorkspaceInfo) -> Option<&str> {
     entry.path.rsplit('/').next().filter(|tail| *tail != entry.title)
 }
 
@@ -372,6 +406,8 @@ impl Workbench {
             self.workspaces.error = Some(tr!("workspace-disconnected-from-server").into());
         }
         self.workspaces.pending_new_thread = None;
+        self.workspaces.pending_row_action = None;
+        self.workspaces.pending_close = None;
         self.workspaces.pending = false;
     }
 

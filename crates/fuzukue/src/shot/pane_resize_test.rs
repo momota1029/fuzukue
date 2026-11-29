@@ -150,7 +150,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                             ("workbench-pane-header", "close-pane", "card-file-breadcrumb", false),
                             ("workbench-pane-header", "close-pane", "card-file-breadcrumb", true),
                             ("paper-pane-header", "close-paper", "paper-file-breadcrumb", false),
-                            ("source-pane-header", "close-source", "source-tabs", false),
+                            ("source-pane-header", "close-source", "source-file-breadcrumb", false),
                             ("history-pane-header", "history-close", "history-pane-title", false),
                         ] {
                             for escape in [false, true] {
@@ -188,8 +188,15 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                 runner.update(cx, |_, window, _| -> Result<()> {
                                     let bounds = |id: &str| window.shot_element_bounds(id)
                                         .with_context(|| format!("{id} is missing at {width}px ({close_id})"));
-                                    let chat = bounds("paper-chat-column")?;
+                                    let chat = window.shot_element_bounds("paper-chat-column");
+                                    if close_id == "close-settings" {
+                                        ensure!(chat.is_none(), "settings shared the main view with chat");
+                                    } else {
+                                        ensure!(chat.is_some_and(|chat| chat.top() == closed_header_y),
+                                            "{header_id} moved the chat header at {width}px");
+                                    }
                                     let pane = bounds(match close_id {
+                                        "close-settings" => "workbench-main-pane",
                                         "history-close" => "history-panel",
                                         "close-paper" => "paper-centre-column",
                                         _ => "workbench-right-pane",
@@ -197,8 +204,6 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                     let header = bounds(header_id)?;
                                     let close = bounds(close_id)?;
                                     let content = bounds(content_id)?;
-                                    ensure!(chat.top() == closed_header_y,
-                                        "{header_id} moved the chat header at {width}px");
                                     ensure!(header.left() >= pane.left() && header.right() <= pane.right()
                                         && header.top() >= pane.top() && header.bottom() <= pane.bottom(),
                                         "{header_id} extends beyond its pane at {width}px");
@@ -210,7 +215,7 @@ fn pane_headers_keep_close_buttons_inside_their_panes_at_both_widths() {
                                     ensure!(content.top() < close.bottom() && content.bottom() > close.top()
                                         && content.right() <= close.left(),
                                         "{close_id} does not share the content row at {width}px");
-                                    if close_id != "history-close" {
+                                    if let Some(chat) = chat.filter(|_| close_id != "history-close") {
                                         let split = bounds("right-pane-splitter")?;
                                         let divider = bounds("right-pane-divider")?;
                                         ensure!(split.size.width == px(8.) && divider.size.width == px(1.)

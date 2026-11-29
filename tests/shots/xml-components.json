@@ -6,6 +6,8 @@
     {"action": "connect"},
     {"action": "wait_event", "event": "chat_capabilities"},
     {"action": "new_thread", "deck": "research/concentration"},
+    {"action": "click", "id": "menu-thread"},
+    {"action": "click", "id": "thread-tool-artifacts"},
     {"action": "click", "id": "open-attachment-research/concentration"},
     {"action": "click", "id": "tabdeck-concentration"},
     {"action": "wait_element", "id": "review-findings-row-q-product"},

@@ -410,7 +410,7 @@ impl Default for AppearanceSettings {
             paper_line_height: 1.8,
             math_scale: 1.0,
             paper_chat_width: 420.0,
-            sidebar_width: 224.0,
+            sidebar_width: 320.0,
             thread_info_open: false,
             comments_to_side_thread: false,
             screenshot_without_prompt: false,

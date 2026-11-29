@@ -3,7 +3,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _};
 use gpui_kit::{
-    canvas, div, prelude::*, px, AnyElement, Context, Div, FocusHandle, MouseButton,
+    canvas, div, prelude::*, px, AnyElement, Context, Div, FocusHandle, Focusable as _, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, Window,
 };
 use toml::{Table, Value};
@@ -238,10 +238,35 @@ impl Workbench {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground);
+        if self.settings_open {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(div().id("workbench-main-pane").size_full().child(self.render_settings_pane(cx)));
+        }
+        if self.right == RightPane::WorkspaceGit {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(div().id("workbench-main-pane").size_full()
+                .child(self.render_right_pane_notice(self.render_workspace_git_pane(cx), cx)));
+        }
+        if self.memos_visible() {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(self.render_library(cx));
+        }
+        if self.active_workspace_closed() {
+            self.cancel_hidden_pane_drag(None);
+            return row;
+        }
+        if self.right == RightPane::WorkspaceFolder {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(self.render_workspace_folder_screen(cx));
+        }
+        if let Some(image) = self.render_workspace_image(cx) {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(image);
+        }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
-        if self.tex_screen() {
-            let source = if self.has_tex_material() {
-                self.render_source_pane(cx).into_any_element()
+        if self.document_view_selected() {
+            let source = if self.document_cards_selected() || self.has_tex_material() {
+                self.render_tex_column(window, cx).into_any_element()
             } else {
                 div().pt_4().px_4().text_sm().text_color(theme.muted_foreground)
                     .child(tr!("material-open-tex")).into_any_element()
@@ -252,116 +277,113 @@ impl Workbench {
                 return row.child(div().size_full().min_w_0().when(self.materials.narrow_tex,
                     |pane| pane.child(pdf)).when(!self.materials.narrow_tex, |pane| pane.child(source)));
             }
+            let aspect = self.pdf.as_ref().and_then(|(_, view)| view.read(cx).page_aspect_ratio())
+                .unwrap_or(612. / 792.);
+            let page_height = (f32::from(window.viewport_size().height) - 70.).max(50.);
+            let pdf_width = page_height * aspect + 22.;
             return self.split_columns(row, source, pdf, PaneLayout {
-                kind: SplitKind::RightPane, available, default_width: pane_width(0.50),
+                kind: SplitKind::RightPane, available, default_width: pdf_width,
             }, cx);
         }
-        if crate::materials::split_hidden(window) && !self.settings_open && self.chat_material_pane() {
+        if crate::materials::split_hidden(window) && self.chat_material_pane() {
             self.cancel_hidden_pane_drag(None);
             if !self.single_material_pane(window) {
                 return row.child(chat);
             }
             let pane = match self.right {
-                RightPane::Read => self.render_read_pane(window, cx).into_any_element(),
-                RightPane::Card => self.render_card_detail(window, cx).into_any_element(),
+                RightPane::Read | RightPane::Card => self.render_document_card_pane(window, cx).into_any_element(),
                 RightPane::Source => self.render_source_pane(cx).into_any_element(),
                 _ => self.render_pdf_pane(cx).into_any_element(),
             };
             return row.child(div().size_full().child(pane).text_selection_region(self.reader_selection_scope));
         }
         let chat = chat.id("paper-chat-column");
-        let (pane, default_width) = if self.settings_open {
-            (
-                self.render_settings_pane(cx).into_any_element(),
-                pane_width(0.4).clamp(300., 520.),
-            )
-        } else {
-            match self.right {
-                RightPane::Read => (
-                    div().id("paper-centre-column").size_full().min_w_0()
-                        .child(self.render_read_pane(window, cx)).into_any_element(),
-                    pane_width(0.50),
-                ),
-                RightPane::Source if self.source.centered => {
-                    let pane = self.render_source_pane(cx).into_any_element();
-                    let center = self.render_right_pane_notice(pane, cx);
-                    return self.split_columns(
-                        row,
-                        center,
-                        chat.w_full(),
-                        PaneLayout {
-                            kind: SplitKind::SideChat,
-                            available,
-                            default_width: CHAT_MIN,
-                        },
-                        cx,
-                    );
-                }
-                RightPane::None => {
-                    self.cancel_hidden_pane_drag(None);
-                    return row.child(chat);
-                }
-                RightPane::Files => {
-                    let layout = PaneLayout {
-                        kind: SplitKind::RightPane,
+        let (pane, default_width) = match self.right {
+            RightPane::Read => (
+                div().id("paper-centre-column").size_full().min_w_0()
+                    .child(self.render_document_card_pane(window, cx)).into_any_element(),
+                pane_width(0.50),
+            ),
+            RightPane::Source if self.source.centered => {
+                let pane = self.render_source_pane(cx).into_any_element();
+                let center = self.render_right_pane_notice(pane, cx);
+                return self.split_columns(
+                    row,
+                    center,
+                    chat.w_full(),
+                    PaneLayout {
+                        kind: SplitKind::SideChat,
                         available,
-                        default_width: pane_width(0.65),
-                    };
-                    let pane = self.render_file_browser(px(self.split_width(layout)), cx);
-                    let pane = self.render_right_pane_notice(pane, cx);
-                    return self.split_columns(row, chat, pane, layout, cx);
-                }
-                RightPane::Library => (self.render_library(cx), pane_width(0.65)),
-                RightPane::Handoff => (
-                    self.render_handoffs(cx).into_any_element(),
-                    pane_width(0.65),
-                ),
-                RightPane::BranchReview => (
-                    self.render_branch_review(cx).into_any_element(),
-                    pane_width(0.65),
-                ),
-                RightPane::Trash => (self.render_trash(cx).into_any_element(), pane_width(0.65)),
-                RightPane::ResearchIssues | RightPane::ResearchIssue(_) => (
-                    self.render_research_pane(cx).into_any_element(),
-                    pane_width(0.65),
-                ),
-                RightPane::Exploration => (
-                    self.render_exploration(cx).into_any_element(),
-                    pane_width(0.65),
-                ),
-                RightPane::Extension => (
-                    self.render_extension(cx).into_any_element(),
-                    pane_width(0.65),
-                ),
-                RightPane::DeckComments => (
-                    self.render_deck_comments(cx).into_any_element(),
-                    pane_width(0.5),
-                ),
-                RightPane::Overview => (self.render_card_list(cx).into_any_element(), 380.),
-                RightPane::DeckCards => (self.render_deck_cards(cx).into_any_element(), 380.),
-                RightPane::Findings => (self.render_findings(cx).into_any_element(), 520.),
-                RightPane::Inbox => (self.render_inbox(cx).into_any_element(), 360.),
-                RightPane::Card => (self.render_card_detail(window, cx).into_any_element(), pane_width(0.50).min(520.)),
-                RightPane::Pdf => (
-                    self.render_pdf_pane(cx).into_any_element(),
-                    pane_width(0.45),
-                ),
-                RightPane::Issue(n) => (self.render_issue_detail(n, cx).into_any_element(), 520.),
-                RightPane::Note => (
-                    self.render_note_pane(cx).into_any_element(),
-                    pane_width(0.45),
-                ),
-                RightPane::Source => (
-                    self.render_source_pane(cx).into_any_element(),
-                    pane_width(0.45),
-                ),
-                RightPane::WorkspaceGit => (self.render_workspace_git_pane(cx), pane_width(0.45)),
-                RightPane::ThreadTool(tool) => (self.render_thread_tool(tool, cx), pane_width(0.45)),
-                RightPane::Tests => (
-                    self.render_tests_pane(cx).into_any_element(),
-                    pane_width(0.45),
-                ),
+                        default_width: CHAT_MIN,
+                    },
+                    cx,
+                );
             }
+            RightPane::None => {
+                self.cancel_hidden_pane_drag(None);
+                return row.child(chat);
+            }
+            RightPane::Files => {
+                let layout = PaneLayout {
+                    kind: SplitKind::RightPane,
+                    available,
+                    default_width: pane_width(0.65),
+                };
+                let pane = self.render_file_browser(px(self.split_width(layout)), cx);
+                let pane = self.render_right_pane_notice(pane, cx);
+                return self.split_columns(row, chat, pane, layout, cx);
+            }
+            RightPane::Library => (self.render_library(cx), pane_width(0.65)),
+            RightPane::Handoff => (
+                self.render_handoffs(cx).into_any_element(),
+                pane_width(0.65),
+            ),
+            RightPane::BranchReview => (
+                self.render_branch_review(cx).into_any_element(),
+                pane_width(0.65),
+            ),
+            RightPane::Trash => (self.render_trash(cx).into_any_element(), pane_width(0.65)),
+            RightPane::ResearchIssues | RightPane::ResearchIssue(_) => (
+                self.render_research_pane(cx).into_any_element(),
+                pane_width(0.65),
+            ),
+            RightPane::Exploration => (
+                self.render_exploration(cx).into_any_element(),
+                pane_width(0.65),
+            ),
+            RightPane::Extension => (
+                self.render_extension(cx).into_any_element(),
+                pane_width(0.65),
+            ),
+            RightPane::DeckComments => (
+                self.render_deck_comments(cx).into_any_element(),
+                pane_width(0.5),
+            ),
+            RightPane::Overview => (self.render_card_list(cx).into_any_element(), 380.),
+            RightPane::DeckCards => (self.render_deck_cards(cx).into_any_element(), 380.),
+            RightPane::Findings => (self.render_findings(cx).into_any_element(), 520.),
+            RightPane::Inbox => (self.render_inbox(cx).into_any_element(), 360.),
+            RightPane::Card => (self.render_document_card_pane(window, cx).into_any_element(), pane_width(0.50).min(520.)),
+            RightPane::Pdf => (
+                self.render_pdf_pane(cx).into_any_element(),
+                pane_width(0.45),
+            ),
+            RightPane::Issue(n) => (self.render_issue_detail(n, cx).into_any_element(), 520.),
+            RightPane::Note => (
+                self.render_note_pane(cx).into_any_element(),
+                pane_width(0.45),
+            ),
+            RightPane::Source => (
+                self.render_source_pane(cx).into_any_element(),
+                pane_width(0.45),
+            ),
+            RightPane::WorkspaceGit => unreachable!("workspace Git is a main view"),
+            RightPane::WorkspaceFolder => unreachable!("the folder screen fills the work area"),
+            RightPane::ThreadTool(tool) => (self.render_thread_tool(tool, cx), pane_width(0.45)),
+            RightPane::Tests => (
+                self.render_tests_pane(cx).into_any_element(),
+                pane_width(0.45),
+            ),
         };
 
         let pane = self.render_right_pane_notice(pane, cx);
@@ -372,6 +394,28 @@ impl Workbench {
             default_width,
         };
         self.split_columns(row, chat, pane, layout, cx)
+    }
+
+    fn render_tex_column(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let expanded = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let theme = cx.theme().clone();
+        let document = if self.document_cards_selected() {
+            self.render_document_card_pane(window, cx).text_selection_region(self.reader_selection_scope).into_any_element()
+        } else {
+            self.render_source_pane(cx).into_any_element()
+        };
+        let chat_height = (window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT) * 0.42;
+        let composer_height = if expanded { chat_height * 0.56 } else { px(47.) };
+        let chat = v_flex().w_full().flex_none().min_h_0()
+            .when(expanded, |chat| chat.h(chat_height)
+                .border_t_1().border_color(theme.sidebar_border)
+                .child(div().id("tex-chat-expanded").flex_1().min_h_0().overflow_hidden()
+                    .child(self.render_chat(window, cx))))
+            .child(div().id("tex-composer-viewport").flex_none().max_h(composer_height)
+                .overflow_y_scroll().child(self.render_composer(window, cx)));
+        v_flex().id("tex-editor-column").size_full().min_w_0().min_h_0()
+            .child(div().flex_1().min_h_0().child(document))
+            .child(chat)
     }
 
     fn render_right_pane_notice(&self, pane: AnyElement, cx: &Context<Self>) -> AnyElement {

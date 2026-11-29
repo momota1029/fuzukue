@@ -96,6 +96,7 @@ enum Step {
     ModelSetupFixture,
     DistributionPreview,
     UsagePreview,
+    UsageMeterPreview { forecast: UsageMeterForecast },
     ClientDownloadPreview { resuming: bool },
     ClientRollbackPreview,
     GitHubReportPreview,
@@ -150,6 +151,8 @@ enum Step {
         title: String,
     },
     OpenThreadMenu,
+    OpenThreadMaterials,
+    RenameActiveThread { title: String },
     HoverThread { title: String },
     WaitThreadPinned { title: String },
     WaitThreadArchived {
@@ -206,6 +209,14 @@ enum Step {
     },
     /// ペインのスクロール位置を標準エラーに出す。
     LogScroll,
+    WheelAt {
+        id: String,
+        pixels: f32,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        zoom: bool,
+    },
     ScrollToCard {
         id: String,
     },
@@ -365,6 +376,59 @@ fn open_workbench_at_size(cx: &mut App, width: f32, height: f32) -> Result<(AnyW
             workbench
         })
     })
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UsageMeterForecast {
+    OnTrack,
+    Caution,
+    Critical,
+    NoPace,
+}
+
+fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut Context<Workbench>) {
+    use fuzukue_proto::{ChatSettings, UsagePace, UsageWindow};
+
+    let session = String::from("usage-meter-fixture");
+    view.switch_session(session.clone(), cx);
+    let model = "gpt-6.2-sol";
+    view.on_event(ServerEvent::ChatSettingsChanged {
+        session: session.clone(),
+        settings: ChatSettings { model: Some(model.into()), ..Default::default() },
+    }, cx);
+    view.on_event(ServerEvent::CodexPartner {
+        session: session.clone(), thread_id: Some("usage-preview-codex".into()),
+    }, cx);
+    view.on_event(ServerEvent::SessionStats {
+        session, agent: "codex".into(), model: model.into(), effort: Some("high".into()),
+        context_tokens: Some(146_300), context_window: Some(200_000),
+        input_tokens: 192_735, output_tokens: 14_100, thinking_tokens: None,
+        cost_usd: Some(1.23), cache_read_tokens: Some(125_000), cache_write_tokens: Some(3_000),
+        context_breakdown: None, auto_compact_threshold: None, mcp_tools: None,
+        connected: Some(true), turns: 12,
+    }, cx);
+    let now = crate::unix_now();
+    let window = |agent: &str, name: &str, used, reset_in, rate| UsageWindow {
+        agent: agent.into(), name: name.into(), used, resets_at: Some(now + reset_in),
+        rejected: false,
+        recent_pace: (!matches!(forecast, UsageMeterForecast::NoPace)).then_some(UsagePace {
+            observed_at: now, used_per_hour: rate,
+        }),
+    };
+    let (used, rate) = match forecast {
+        UsageMeterForecast::Caution => (0.78, 1.4),
+        UsageMeterForecast::Critical => (0.78, 4.),
+        _ => (0.23, 0.12),
+    };
+    view.on_event(ServerEvent::Usage {
+        windows: vec![
+            window("claude", "5h", used, 900, rate),
+            window("claude", "7d", 0.54, 122_400, 0.006),
+            window("codex", "7d", 0.57, 172_800, 0.004),
+        ],
+        pause_at: 0.95,
+    }, cx);
 }
 
 struct Runner {
@@ -580,6 +644,10 @@ impl Runner {
                 self.update(cx, |view, _, cx| {
                     view.add_attachments(view.active.clone(), vec![folder], cx);
                 })?;
+            }
+            Step::UsageMeterPreview { forecast } => {
+                ensure!(!self.read_only, "usage meter preview needs an isolated fixture");
+                self.update(cx, |view, _, cx| seed_usage_meter(view, forecast, cx))?;
             }
             Step::UsagePreview => {
                 ensure!(!self.read_only, "usage preview needs an isolated fixture");
@@ -808,9 +876,9 @@ impl Runner {
             }
             Step::OpenWorkspace { path, path_tail } => {
                 ensure!(!self.read_only, "open_workspace needs an isolated fixture");
-                self.click(cx, ClickTarget::Element { id: "workspace-account".into() })?;
+                self.click(cx, ClickTarget::Element { id: "menu-file".into() })?;
                 self.frame(cx)?;
-                self.click(cx, ClickTarget::Element { id: "open-workspace".into() })?;
+                self.click(cx, ClickTarget::Element { id: "menu-open-workspace".into() })?;
                 self.wait_for(cx, "workspace browser home", TIMEOUT_MS, |view, _| view.browsed_workspace_path() == Some("~")).await?;
                 // The path is fixture data. Fill it without depending on keyboard focus,
                 // then exercise the chooser's Go and Open buttons.
@@ -882,6 +950,20 @@ impl Runner {
                     ensure!(thread.title == title, "active thread is {:?}, expected {title:?}", thread.title);
                     Ok::<_, anyhow::Error>(())
                 })??;
+            }
+            Step::OpenThreadMaterials => {
+                let id = self.update(cx, |view, _, _| view.active.clone())?;
+                ensure!(!id.is_empty(), "no active thread");
+                self.click(cx, ClickTarget::Element { id: format!("thread-materials-{id}") })?;
+            }
+            Step::RenameActiveThread { title } => {
+                ensure!(!self.read_only, "renaming needs an isolated fixture");
+                self.update(cx, |view, _, _| view.out.send(fuzukue_proto::ClientMsg::RenameThread {
+                    id: view.active.clone(), title: title.clone(),
+                }))??;
+                self.wait_for(cx, "renamed thread", TIMEOUT_MS, |view, _| {
+                    view.threads.iter().any(|thread| thread.id == view.active && thread.title == title)
+                }).await?;
             }
             Step::OpenThreadMenu => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
@@ -1010,11 +1092,10 @@ impl Runner {
                     let bounds = |id: &str| window.shot_element_bounds(id)
                         .with_context(|| format!("element is not visible: {id}"));
                     let content_top = bounds("workbench-content")?.top();
-                    ensure!((bounds("paper-chat-column")?.top() - content_top).abs() <= px(1.),
-                        "a row above the chat column takes up workbench space");
-                    bounds("chat-input")?;
                     if open {
-                        let pane = bounds("workbench-right-pane")?;
+                        let pane = bounds("workbench-main-pane")?;
+                        ensure!(window.shot_element_bounds("paper-chat-column").is_none(),
+                            "Git shared the main view with chat");
                         let close = bounds("close-pane")?;
                         ensure!((pane.top() - content_top).abs() <= px(1.),
                             "a row above the tool pane takes up workbench space");
@@ -1022,7 +1103,10 @@ impl Runner {
                             && close.left() >= pane.left() && close.right() <= pane.right(),
                             "the close button lies outside the tool pane");
                     } else {
-                        ensure!(window.shot_element_bounds("workbench-right-pane").is_none()
+                        ensure!((bounds("paper-chat-column")?.top() - content_top).abs() <= px(1.),
+                            "a row above chat takes up workbench space");
+                        bounds("chat-input")?;
+                        ensure!(window.shot_element_bounds("workbench-main-pane").is_none()
                             && window.shot_element_bounds("close-pane").is_none(),
                             "the tool pane or its close button is still visible");
                     }
@@ -1246,6 +1330,20 @@ impl Runner {
                     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
                     window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }), cx);
                 })?;
+            }
+            Step::WheelAt { id, pixels, shift, zoom } => {
+                use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent};
+                cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+                    let position = window.shot_element_bounds(&id)
+                        .with_context(|| format!("element is not visible: {id}"))?.center();
+                    let mut modifiers = if zoom { Modifiers::secondary_key(cx) } else { Modifiers::default() };
+                    modifiers.shift = shift;
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                    window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                        position, modifiers, delta: ScrollDelta::Pixels(point(px(0.), px(pixels))), ..Default::default()
+                    }), cx);
+                    Ok(())
+                })??;
             }
             Step::LogScroll => {
                 self.update(cx, |view, _, _| {
@@ -1990,7 +2088,7 @@ mod tests {
                     // The in-process headless window has a fixed platform size.
                     // Opening the real side pane exercises a narrower list viewport.
                     runner.update(cx, |view, _, cx| {
-                        view.settings_open = true;
+                        view.right = RightPane::Overview;
                         cx.notify();
                     })?;
                     runner.frame(cx)?;
@@ -2513,11 +2611,7 @@ mod tests {
                             for id in ["thread-row-title-descenders", "workspace-account"] {
                                 let bounds = window.shot_element_bounds(id)
                                     .with_context(|| format!("element is not visible: {id}"))?;
-                                let required = line_height(0.875) + if id == "workspace-account" {
-                                    line_height(0.75)
-                                } else {
-                                    px(0.)
-                                };
+                                let required = line_height(0.875);
                                 ensure!(bounds.size.height >= required,
                                     "{id} at {font_size}px needs {required}, got {}", bounds.size.height);
                             }
@@ -3994,7 +4088,7 @@ mod tests {
     }
 
     #[test]
-    fn source_pane_loads_with_tabs_outline_and_a_full_height_editor() {
+    fn source_pane_loads_with_a_header_outline_and_full_height_editor() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
@@ -4027,8 +4121,8 @@ mod tests {
                             (
                                 window.shot_element_bounds("workbench"),
                                 window.shot_element_bounds("source-pane"),
-                                window.shot_element_bounds("source-tabs"),
-                                window.shot_element_bounds("source-tab-1"),
+                                window.shot_element_bounds("source-pane-header"),
+                                window.shot_element_bounds("source-file-breadcrumb"),
                                 window.shot_element_bounds("source-outline"),
                                 window.shot_element_bounds("source-editor"),
                             )
@@ -7168,26 +7262,17 @@ mod tests {
                     runner.click_menu(cx, "menu-help", "tool-settings")?;
                     assert!(runner.update(cx, |view, _, _| view.settings_open)?);
                     click(cx, "close-settings")?;
-                    click(cx, "workspace-account")?;
+                    click(cx, "workspace-settings")?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |view, window, _| {
-                        !view.settings_open && window.shot_element_bounds("workspace-account-menu").is_some()
+                        view.settings_open && view.sidebar.server_settings
+                            && window.shot_element_bounds("workspace-account-menu").is_some()
                     })?);
-                    runner.key(cx, "escape")?;
-                    runner.frame(cx)?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("workspace-account-menu").is_none())?);
-                    click(cx, "workspace-account")?;
-                    click(cx, crate::menu_bar::SEARCH_BUTTON)?;
-                    runner.frame(cx)?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("workspace-account-menu").is_none())?);
-                    runner.key(cx, "escape")?;
-                    click(cx, "workspace-account")?;
-                    click(cx, "account-server")?;
-                    assert!(runner.update(cx, |view, _, _| view.settings_open && view.sidebar.server_settings)?);
                     assert!(matches!(messages.try_recv()?, ClientMsg::SelfUpdateStatus));
-                    click(cx, "close-settings")?;
-                    click(cx, "workspace-account")?;
-                    click(cx, "open-workspace")?;
+                    runner.key(cx, "escape")?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("workspace-account-menu").is_none())?);
+                    runner.click_menu(cx, "menu-file", "menu-open-workspace")?;
                     directory(cx, "~", false)?;
                     runner.frame(cx)?;
                     runner.key(cx, "down")?;

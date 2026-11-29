@@ -113,6 +113,8 @@ fn question_card_wraps_preserves_drafts_and_supports_keyboard_submission() {
                         view.switch_session("questions".into(), cx);
                     })?;
                     settings(&runner, cx, true)?;
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("question-other-input-2").is_none())?);
+                    settings(&runner, cx, false)?;
                     runner.step(wait("question-other-input-2"), cx).await?;
                     runner.step(click("question-other-input-2"), cx).await?;
                     runner.key(cx, "Enter")?;

@@ -234,6 +234,7 @@ pub(super) struct PdfPopup {
 impl Workbench {
     pub(super) fn paper_pdf_visible(&self) -> bool {
         self.right == RightPane::Read
+            && !self.document_cards_selected()
             && !self.settings_open
             && !self.reviews_visible()
             && self.paper_pdf.decks.get(&self.deck).copied()
@@ -445,8 +446,12 @@ impl Workbench {
                 self.paper_pdf.quote = None;
                 self.highlight_pdf_popup(cx);
                 self.ensure_standalone_pdf_map(path, cx);
+                cx.notify();
             }
-            PdfEvent::ReadingPositionChanged => self.capture_material_positions(cx),
+            PdfEvent::ReadingPositionChanged => {
+                self.capture_material_positions(cx);
+                cx.notify();
+            }
             PdfEvent::PageClicked { page, x, y, secondary: false, click_count: 1, .. }
                 if self.material_pdf_visible() =>
             {

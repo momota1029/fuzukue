@@ -1242,7 +1242,9 @@ impl Workbench {
             .size_full()
             .min_w_0()
             .overflow_hidden();
-        let pane = if let Some((_, path)) = breadcrumb {
+        let pane = if self.document_cards_selected() {
+            pane
+        } else if let Some((_, path)) = breadcrumb {
             pane.child(
                 h_flex().id("paper-pane-header").px(PANE_INSET).pt_1().gap_2()
                     .child(div().flex_1().min_w_0().child(self.render_file_header(path, "paper-file-breadcrumb", cx)))

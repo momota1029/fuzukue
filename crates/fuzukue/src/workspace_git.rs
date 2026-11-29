@@ -200,6 +200,10 @@ impl Workbench {
     }
 
     pub(super) fn open_workspace_git(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.git_open = true;
+        self.sidebar.workspace_collapsed = false;
+        self.sidebar.mobile_open = false;
+        self.material_navigation_changed();
         self.settings_open = false;
         self.right = RightPane::WorkspaceGit;
         self.thread_info.git.close_diff();

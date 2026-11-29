@@ -554,8 +554,8 @@ impl Runner {
                 "card scroll range changed"
             );
             ensure!(
-                (current.thumb.size.height - initial.thumb.size.height).abs() < px(1.),
-                "thumb resized"
+                (current.thumb.size.height - initial.thumb.size.height).abs() <= px(1.),
+                "thumb resized beyond pixel rounding"
             );
             ensure!(
                 (current.thumb.top() - initial.thumb.top() - movement).abs() < px(2.),

@@ -185,7 +185,7 @@ impl MenuState {
 
 pub(super) struct MenuBar {
     state: MenuState,
-    popup: Option<(Entity<PopupMenu>, Subscription)>,
+    popup: Option<(Entity<PopupMenu>, FocusHandle, Subscription)>,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -211,7 +211,7 @@ impl MenuBar {
             || self
                 .popup
                 .as_ref()
-                .is_some_and(|(popup, _)| popup.focus_handle(cx).contains_focused(window, cx))
+                .is_some_and(|(_, focus, _)| focus.contains_focused(window, cx))
     }
 }
 
@@ -223,151 +223,106 @@ impl Workbench {
         let open_group = state.dropdown();
         let menu_bounds = self.app_menu.bounds.clone();
         let keep_quote = self.has_chat_quote(window, cx);
-        TitleBar::new()
-            .bg(cx.theme().title_bar)
-            .on_close_window(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
+        let left = if cfg!(target_os = "macos") { px(80.) } else { px(4.) };
+        let groups = h_flex()
+            .id("workbench-menu-bar")
+            .role(Role::MenuBar)
+            .track_focus(&self.app_menu.focus)
+            .occlude()
+            .p_1()
+            .gap_0p5()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .shadow_md()
+            .when(keep_quote, |bar| bar.keep_text_selection("keep-menu-quote"))
+            .on_prepaint(move |bounds, _, _| menu_bounds.set(bounds))
+            .when(open_group.is_none(), |bar| {
+                bar.on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                    let point = window.mouse_position();
+                    if point.y >= TITLE_BAR_HEIGHT || point.x < left || point.x > left + px(36.) {
+                        this.change_app_menu(MenuInput::Outside, window, cx);
+                    }
+                }))
             })
-            .child(
-                // The title bar will not shrink below its content, which would push
-                // the last controls out of a narrow window. A zero base width lets
-                // the menu scroll instead.
-                h_flex()
-                    .h_full()
-                    .flex_1()
-                    .w_0()
-                    .min_w_0()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .id("workbench-menu-bar")
-                            .role(Role::MenuBar)
-                            .track_focus(&self.app_menu.focus)
-                            .occlude()
-                            .h_full()
-                            .min_w_0()
-                            .gap_0p5()
-                            .overflow_x_scroll()
-                            .when(keep_quote, |bar| bar.keep_text_selection("keep-menu-quote"))
-                            .on_prepaint(move |bounds, _, _| menu_bounds.set(bounds))
-                            .when(expanded && open_group.is_none(), |bar| {
-                                bar.on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                                    this.change_app_menu(MenuInput::Outside, window, cx);
-                                }))
-                            })
-                            .child(
-                                Button::new(MENU_BUTTON)
-                                    .ghost()
-                                    .small()
-                                    .compact()
-                                    .open(expanded)
-                                    .toggled(expanded)
-                                    .icon(Symbol::Menu.icon())
-                                    .accessibility_label(tr!("menu-button"))
-                                    .tooltip(tr!("menu-button-tooltip"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.change_app_menu(
-                                            MenuInput::Toggle { from_button: true },
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .when_some(self.app_menu_group(), |bar, selected| {
-                                bar.children(Menu::ALL.map(|group| {
-                                    let id = group.id();
-                                    Popup::new(
-                                        ("title-bar-menu-group", group as usize),
-                                        Button::new(id)
-                                            .ghost()
-                                            .small()
-                                            .compact()
-                                            .role(Role::MenuItem)
-                                            .label(tr!(id))
-                                            .open(selected == group)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                // A mouse move can open the menu before the click
-                                                // arrives. Use the dropdown shown in this frame.
-                                                this.change_app_menu(state.click(group), window, cx);
-                                            }))
-                                            .on_hover(cx.listener(move |this, &hovered, window, cx| {
-                                                if hovered {
-                                                    this.change_app_menu(
-                                                        MenuInput::Hover(group),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
-                                    )
-                                    .offset(MENU_OFFSET)
-                                    .when(
-                                        open_group == Some(group),
-                                        |trigger| {
-                                            let (popup, _) =
-                                                self.app_menu.popup.as_ref().expect("open dropdown");
-                                            if keep_quote && group == Menu::Edit {
-                                                trigger.content(div().relative().child(popup.clone())
-                                                    .keep_text_selection("keep-edit-menu-quote"))
-                                            } else {
-                                                trigger.content(popup.clone())
-                                            }
-                                        },
-                                    )
-                                }))
-                            }),
+            .when_some(self.app_menu_group(), |bar, selected| {
+                bar.children(Menu::ALL.map(|group| {
+                    let id = group.id();
+                    Popup::new(
+                        ("title-bar-menu-group", group as usize),
+                        Button::new(id)
+                            .ghost()
+                            .small()
+                            .compact()
+                            .role(Role::MenuItem)
+                            .label(tr!(id))
+                            .open(selected == group)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // A mouse move can open the menu before the click
+                                // arrives. Use the dropdown shown in this frame.
+                                this.change_app_menu(state.click(group), window, cx);
+                            }))
+                            .on_hover(cx.listener(move |this, &hovered, window, cx| {
+                                if hovered {
+                                    this.change_app_menu(
+                                        MenuInput::Hover(group),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
                     )
-                    .child(self.render_material_modes(window, cx))
+                    .offset(MENU_OFFSET)
                     .when(
-                        self.self_update
-                            .status
-                            .as_ref()
-                            .is_some_and(|status| status.canary),
-                        |bar| {
-                            bar.child(
-                                crate::chat::chat_activity::status_row(
-                                    tr!("self-update-canary-notice"), cx.theme().muted_foreground,
-                                )
-                                    .id("self-update-canary-notice")
-                                    .overflow_hidden()
-                                    .text_sm(),
-                            )
+                        open_group == Some(group),
+                        |trigger| {
+                            let (popup, _, _) =
+                                self.app_menu.popup.as_ref().expect("open dropdown");
+                            if keep_quote && group == Menu::Edit {
+                                trigger.content(div().relative().child(popup.clone())
+                                    .keep_text_selection("keep-edit-menu-quote"))
+                            } else {
+                                trigger.content(popup.clone())
+                            }
                         },
                     )
-                    .child(
-                        h_flex().occlude().h_full().flex_none().pr_1().gap_2()
-                            .child(
-                                Button::new(SEARCH_BUTTON)
-                                    .ghost()
-                                    .small()
-                                    .compact()
-                                    .toggled(self.palette.is_some())
-                                    .icon(Symbol::Search.icon())
-                                    .accessibility_label(tr!("sidebar-search"))
-                                    .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.change_app_menu(MenuInput::Outside, window, cx);
-                                        this.close_sidebar_menu(cx);
-                                        this.open_palette(window, cx);
-                                    })),
-                            )
-                            .child(self.render_github_title_button(cx))
-                            .child(
-                            Button::new(SETTINGS_BUTTON)
-                                .ghost()
-                                .small()
-                                .compact()
-                                .toggled(self.settings_open)
-                                .icon(Symbol::Settings.icon())
-                                .accessibility_label(tr!("settings-title"))
-                                .tooltip(tr!("settings-title"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.change_app_menu(MenuInput::Outside, window, cx);
-                                    this.toggle_settings(cx);
-                                })),
-                        ),
-                    )
-            )
+                }))
+            });
+        div().relative()
+            .child(TitleBar::new()
+                .bg(cx.theme().title_bar)
+                .on_close_window(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
+                })
+                .child(h_flex().h_full().flex_1().min_w_0().px_1().justify_between()
+                    .child(div().when(keep_quote, |button| button.keep_text_selection("keep-title-quote"))
+                        .child(Button::new(MENU_BUTTON)
+                        .ghost().small().compact()
+                        .open(expanded).toggled(expanded)
+                        .icon(Symbol::Menu.icon())
+                        .accessibility_label(tr!("menu-button"))
+                        .tooltip(tr!("menu-button-tooltip"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
+                        }))))
+                    .child(h_flex().h_full().occlude().gap_2()
+                        .child(crate::sidebar::row_button(SEARCH_BUTTON, Symbol::Search, tr!("sidebar-search")).size_6()
+                            .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.change_app_menu(MenuInput::Outside, window, cx);
+                                this.close_sidebar_menu(cx);
+                                this.open_palette(window, cx);
+                            })))
+                        .child(self.render_github_title_button(cx))
+                        .child(crate::sidebar::row_button(SETTINGS_BUTTON, Symbol::Settings, tr!("settings-title")).size_6()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.change_app_menu(MenuInput::Outside, window, cx);
+                                this.toggle_settings(cx);
+                            }))))))
+            .children(expanded.then(|| gpui_kit::deferred(gpui_kit::anchored()
+                .position(gpui_kit::point(left, TITLE_BAR_HEIGHT))
+                .child(groups)).with_priority(2)))
     }
 
     fn app_menu_group(&self) -> Option<Menu> {
@@ -435,7 +390,8 @@ impl Workbench {
                         |height| window.pixel_snap(height),
                     ))
                 });
-                popup.focus_handle(cx).focus(window, cx);
+                let focus = popup.focus_handle(cx);
+                focus.focus(window, cx);
                 let subscription =
                     cx.subscribe_in(&popup, window, |this, _, _: &DismissEvent, window, cx| {
                         // PopupMenu treats a press on a title-bar trigger as outside.
@@ -450,7 +406,7 @@ impl Workbench {
                             this.change_app_menu(MenuInput::Outside, window, cx);
                         }
                     });
-                (popup, subscription)
+                (popup, focus, subscription)
             });
         }
         if next == MenuState::Collapsed {
@@ -506,6 +462,27 @@ impl Workbench {
                 (menu.min_w(min_width), self.view_menu(view))
             }
             Menu::Thread => {
+                if !self.sidebar.hidden_threads.is_empty() {
+                    let mut entries: Vec<_> = self.threads.iter()
+                        .filter(|thread| self.sidebar.hidden_threads.contains(&thread.id))
+                        .map(|thread| (thread.id.clone(), crate::thread_title(thread).to_owned()))
+                        .collect();
+                    entries.sort_by(|a, b| a.1.cmp(&b.1));
+                    let menu = entries.iter().fold(menu, |menu, (id, title)| {
+                        let session = id.clone();
+                        menu.item(item(view, format!("reopen-thread-{id}"), title.clone(), None,
+                            move |this, window, cx| this.select_sidebar_thread(session.clone(), window, cx)))
+                    });
+                    if self.active.is_empty() {
+                        return (menu, MenuRows { items: entries.len(), separators: 0 });
+                    }
+                    let thread = self.threads.iter().find(|thread| thread.id == self.active);
+                    if let Some(thread) = thread {
+                        let menu = self.thread_menu(menu.separator(), thread, false, view.clone())(window, cx);
+                        return (menu, MenuRows { items: entries.len() + 4, separators: 1 });
+                    }
+                    return (menu, MenuRows { items: entries.len(), separators: 0 });
+                }
                 if let Some(thread) = self.threads.iter().find(|thread| thread.id == self.active) {
                     // The title-bar version of thread_menu has rename and attach,
                     // plus link and archive when supported by the server.
@@ -605,6 +582,13 @@ impl Workbench {
             );
         }
         items.extend([
+            item(view, "menu-sidebar", tr!("sidebar-navigation"), None, |this, _, cx| {
+                this.sidebar.mobile_open = !this.sidebar.mobile_open;
+                cx.notify();
+            }),
+            item(view, "menu-narrow-preview", if self.materials.narrow_tex { tr!("material-tex") } else { tr!("material-pdf") },
+                None, |this, _, cx| this.narrow_tex_preview(cx))
+                .disabled(!self.document_view_selected()),
             item(view, "tool-memos", tr!("menu-memos"), None, |this, window, cx| {
                 this.show_memos(window, cx);
             }).disabled(self.protocol < fuzukue_proto::MEMOS_PROTOCOL),
@@ -670,6 +654,22 @@ impl Workbench {
                 None,
                 move |this, window, cx| this.open_extension(id.clone(), window, cx),
             ));
+        }
+        if self.tex_screen() {
+            items.extend([
+                item(view, "menu-save-tex", tr!("editor-save"), None, |this, _, cx| {
+                    this.save_source(false, cx);
+                }),
+                item(view, "menu-quote-tex", tr!("material-draft"), None, |this, window, cx| {
+                    this.draft_tex_material(window, cx);
+                }),
+            ]);
+            if let Some((deck, entry)) = self.tex_build_entry() {
+                let busy = self.paper_jobs.contains_key(&(deck.clone(), None));
+                items.push(item(view, "menu-build-tex", tr!("paper-build-pdf"), None, move |this, _, _| {
+                    let _ = this.out.send(ClientMsg::BuildPaper { deck: deck.clone(), entry: Some(entry.clone()) });
+                }).disabled(busy));
+            }
         }
         items.push(item(
             view,

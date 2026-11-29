@@ -91,15 +91,9 @@ paper-tex-build-interrupted = 組版結果を受け取る前に接続が切れ�
 paper-tex-open-pdf = 組版した PDF を開く
 paper-tex-open-log = 組版ログを開く
 
-material-chat = 会話
-material-chat-return = 会話に戻る
-material-tex-pdf = TeX × PDF
+material-card-view = カード表示
 material-tex = TeX
-material-tex-entry = 原稿
 material-pdf = PDF
-material-documents = 資料
-material-document = 資料を見る
-material-reopen = { $title } を開き直す
 material-browse = ファイルを開く…
 material-open-tex = 資料メニューか検索から TeX ファイルを開きます。
 material-draft = この箇所について話す

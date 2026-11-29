@@ -196,7 +196,5 @@ settings-workspace-update = Client update
 settings-workspace-update-available = Update available
 settings-workspace-update-none = No update notice
 settings-workspace-unknown = Unknown
-settings-workspace-switch = Switch workspace…
-settings-workspace-open-server = Open server settings
 
 settings-save-server-on-close = Save and stop the server when closing the client

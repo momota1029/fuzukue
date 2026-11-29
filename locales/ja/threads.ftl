@@ -12,6 +12,5 @@ threads-reorder = スレッドを並べ替える（{ $shortcut }）
 threads-restore-from-archive = アーカイブから戻す
 threads-save = 保存
 threads-thread-actions = スレッドの操作
-threads-threads = スレッド
 threads-unpin = ピン留めを外す
 threads-new-thread = 新しいスレッド

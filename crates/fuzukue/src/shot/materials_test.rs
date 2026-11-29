@@ -183,9 +183,13 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 runner.update(cx, |view, window, cx| view.open_source_file(TEX.into(), Some(2..=2), window, cx))?;
                 runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
                 assert!(runner.update(cx, |view, window, _| view.tex_screen()
-                    && window.shot_element_bounds("chat-input").is_none())?);
+                    && window.shot_element_bounds("tex-chat-bar").is_some())?);
                 wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
-                click(&mut runner, cx, "material-chat-screen").await?;
+                runner.update(cx, |view, window, cx| {
+                    view.select_sidebar_thread("observations".into(), window, cx);
+                    view.activate_material(crate::materials::Material::pdf(MAIN_PDF), window, cx);
+                })?;
+                wait_pdf(&mut runner, cx, MAIN_PDF, 1).await?;
                 assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, draft);
 
                 runner.update(cx, |view, _, cx| view.select_thread("planning".into(), cx))?;
@@ -217,14 +221,15 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 assert_eq!(runner.update(cx, |view, _, cx| view.input.read(cx).value().to_string())?, draft);
                 assert!(runner.update(cx, |view, window, _| view.material_pdf_loaded(OTHER_PDF)
                     && window.shot_element_bounds("workbench-sidebar").is_none()
-                    && window.shot_element_bounds("thread-header-title").is_some())?);
-                click(&mut runner, cx, "material-tex-screen").await?;
+                    && window.shot_element_bounds("thread-header-title").is_none())?);
+                runner.update(cx, |view, window, cx| view.activate_material(crate::materials::Material::tex(TEX), window, cx))?;
                 runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
                 assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).map(|(line, _)| line))?, Some(1));
 
                 let (out, sent) = mpsc::channel();
                 runner.update(cx, |view, _, _| view.out = out.into())?;
-                click(&mut runner, cx, "sidebar-mobile-toggle").await?;
+                runner.click_menu(cx, "menu-view", "menu-sidebar")?;
+                runner.frame(cx)?;
                 click(&mut runner, cx, "thread-documents-planning").await?;
                 click(&mut runner, cx, "thread-new-document").await?;
                 click(&mut runner, cx, "document-name").await?;
@@ -282,18 +287,25 @@ fn manuscript_entries_pair_sources_and_send_the_selected_build() {
                     })).unwrap();
                     view.on_event(ServerEvent::Workspace { tabs: vec![tab], deck: BOOK.into() }, cx);
                 })?;
-                click(&mut runner, cx, "material-tex-screen").await?;
-                click(&mut runner, cx, "manuscript-entries").await?;
-                runner.step(Step::Key { key: "down".into() }, cx).await?;
-                runner.step(Step::Key { key: "enter".into() }, cx).await?;
+                runner.update(cx, |view, window, cx| view.open_source_file(TEX.into(), None, window, cx))?;
                 wait_pdf(&mut runner, cx, MAIN_PDF, 0).await?;
+                click(&mut runner, cx, "tex-card-toggle").await?;
+                assert!(runner.update(cx, |view, window, _| view.document_cards_selected()
+                    && window.shot_element_bounds("tex-chat-bar").is_some()
+                    && view.tex_pdf_path() == Some(MAIN_PDF))?);
+                click(&mut runner, cx, "tex-card-toggle").await?;
+                runner.step(Step::WaitElement { id: "source-editor".into() }, cx).await?;
                 runner.update(cx, |view, window, cx| view.open_source_file(OTHER_TEX.into(), None, window, cx))?;
                 wait_pdf(&mut runner, cx, OTHER_PDF, 0).await?;
-                click(&mut runner, cx, "build-manuscript-entry").await?;
+                runner.click_menu(cx, "menu-view", "menu-build-tex")?;
                 assert!(sent.try_iter().any(|message| matches!(
                     message, ClientMsg::BuildPaper { deck, entry: Some(entry) }
                         if deck == BOOK && entry == "appendix.tex"
                 )));
+                click(&mut runner, cx, "tex-document-close").await?;
+                assert!(runner.update(cx, |view, window, _| view.right == RightPane::None
+                    && !view.source.has_open_path(OTHER_TEX)
+                    && window.shot_element_bounds("paper-chat-column").is_some())?);
                 Ok(())
             }.await;
             let _ = result.send(outcome);

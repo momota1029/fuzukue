@@ -147,7 +147,9 @@ impl Workbench {
     }
 
     pub(super) fn request_thread_artifacts(&self) {
-        if self.right == RightPane::ThreadTool(ThreadTool::Artifacts) && !self.active.is_empty() {
+        if self.right == RightPane::ThreadTool(ThreadTool::Artifacts)
+            && self.threads.iter().any(|thread| thread.id == self.active && !thread.artifacts.is_empty())
+        {
             let _ = self.out.send(ClientMsg::GetThreadArtifacts {
                 session: self.active.clone(),
             });
@@ -307,7 +309,9 @@ impl Workbench {
         [
             (ThreadTool::Partner, self.protocol >= 6, "thread-tool-partner"),
             (ThreadTool::Agents, self.protocol >= 14, "thread-tool-agents"),
-            (ThreadTool::Artifacts, self.protocol >= 6 && !thread.artifacts.is_empty(), "thread-tool-artifacts"),
+            (ThreadTool::Artifacts, self.protocol >= 6 && (
+                !thread.artifacts.is_empty() || !thread.attached.is_empty() || !thread.suggestions.is_empty()
+            ), "thread-tool-artifacts"),
             (ThreadTool::Folders, self.protocol >= fuzukue_proto::FOLDER_GRANTS_PROTOCOL, "thread-tool-folders"),
             (ThreadTool::GitHubPolicy, self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL, "thread-tool-github-policy"),
         ]
@@ -587,6 +591,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let detail = self.thread_info.artifacts.get(&thread.id);
         v_flex().gap_1().items_start()
+            .children(self.render_thread_metadata(cx))
             .children(thread.artifacts.iter().enumerate().map(|(index, path)| {
             let artifact =
                 detail.and_then(|items| items.iter().find(|item| &item.path == path));

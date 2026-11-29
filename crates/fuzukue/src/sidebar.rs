@@ -2,10 +2,11 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
 use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
-use gpui_kit::base::{Popover, StyledExt as _};
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    menu::DropdownMenu as _,
     scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Sizable as _,
 };
@@ -15,7 +16,7 @@ use gpui_kit::{
 };
 use toml::{Table, Value};
 
-use crate::{appearance::UI_LINE_HEIGHT, icons::Symbol, threads::ThreadDragPreview, wire_deck, RightPane, Workbench};
+use crate::{icons::Symbol, threads::ThreadDragPreview, wire_deck, RightPane, Workbench};
 
 pub(super) const SIDEBAR_ROW_INSET: Pixels = px(12.);
 pub(super) const SIDEBAR_ICON_GAP: Pixels = px(8.);
@@ -30,15 +31,42 @@ pub(super) fn sidebar_row() -> Div {
         .min_h(SIDEBAR_ROW_MIN_HEIGHT)
 }
 
+pub(super) fn row_button(id: impl Into<ElementId>, icon: Symbol, label: &'static str) -> Button {
+    Button::new(id).ghost().xsmall().compact().icon(icon.icon())
+        .tooltip(label).accessibility_label(label)
+}
+
+pub(super) fn tree_branch(cx: &Context<Workbench>) -> Div {
+    div().absolute().left(px(-4.)).top(px(16.)).w(px(6.)).h(px(1.)).bg(cx.theme().sidebar_border)
+}
+
+pub(super) fn tree_trunk(cx: &Context<Workbench>) -> Div {
+    div().absolute().left_0().top_0().bottom(px(16.)).w(px(1.)).bg(cx.theme().sidebar_border)
+}
+
+pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
+    sidebar_icon((if open { Symbol::ChevronDown } else { Symbol::ChevronRight })
+        .tinted(cx.theme().muted_foreground).size(px(12.)))
+}
+
 pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
     h_flex().size(SIDEBAR_ICON_SIZE).flex_none().justify_center().child(icon)
 }
 
 #[derive(Default)]
 pub(super) struct Sidebar {
-    workspace_popover_open: bool,
     pub server_settings: bool,
-    show_files: bool,
+    pub(super) workspace_collapsed: bool,
+    pub(super) diary_collapsed: bool,
+    pub(super) closed_threads: HashSet<String>,
+    pub(super) hidden_threads: HashSet<String>,
+    pub(super) thread_materials: Option<crate::thread_materials::ThreadMaterials>,
+    pub(super) material_search: u64,
+    pub(super) memo_hits: Vec<fuzukue_proto::LibraryHit>,
+    pub(super) closed_memos: HashSet<String>,
+    pub(super) git_open: bool,
+    workspace_settings_open: bool,
+    global_previous: Option<(bool, bool)>,
     pub(super) mobile_open: bool,
     preferences: SidebarPreferences,
     pub(super) thread_focus: HashMap<String, FocusHandle>,
@@ -171,7 +199,7 @@ pub(super) fn section_header(
         .child(label)
 }
 
-fn action(
+pub(super) fn action(
     id: impl Into<ElementId>,
     icon: Symbol,
     label: impl Into<SharedString>,
@@ -301,15 +329,24 @@ impl Workbench {
     }
 
     pub(super) fn close_sidebar_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let was_open = std::mem::take(&mut self.sidebar.workspace_popover_open);
-        if was_open {
-            cx.notify();
-        }
-        was_open
+        let thread = self.sidebar.thread_materials.take().is_some();
+        if thread { cx.notify(); }
+        self.close_workspace_file_flyout(cx) || thread
     }
 
     pub(super) fn show_sidebar_settings(&mut self, server: bool, cx: &mut Context<Self>) {
-        self.sidebar.workspace_popover_open = false;
+        self.close_sidebar_menu(cx);
+        if server {
+            self.sidebar.global_previous = None;
+            self.sidebar.workspace_collapsed = false;
+            self.sidebar.workspace_settings_open = true;
+        } else if !self.settings_open || self.sidebar.server_settings {
+            self.sidebar.global_previous = Some((
+                self.settings_open && self.sidebar.server_settings,
+                self.sidebar.mobile_open,
+            ));
+        }
+        self.sidebar.mobile_open = false;
         self.sidebar.server_settings = server;
         self.agent_management.tab = Default::default();
         self.settings_open = true;
@@ -323,14 +360,21 @@ impl Workbench {
     }
 
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        if self.settings_open {
-            self.settings_open = false;
-            self.trash_error = None;
-            self.close_sidebar_menu(cx);
-            cx.notify();
+        if self.settings_open && !self.sidebar.server_settings {
+            self.close_sidebar_settings(cx);
         } else {
             self.show_sidebar_settings(false, cx);
         }
+    }
+
+    pub(super) fn close_sidebar_settings(&mut self, cx: &mut Context<Self>) {
+        let (workspace, mobile) = self.sidebar.global_previous.take().unwrap_or_default();
+        self.settings_open = workspace;
+        self.sidebar.server_settings = workspace;
+        self.sidebar.mobile_open = mobile;
+        self.trash_error = None;
+        self.close_sidebar_menu(cx);
+        cx.notify();
     }
 
     pub(super) fn collection_edit_target(&self) -> Option<&str> {
@@ -349,56 +393,177 @@ impl Workbench {
         self.load_sidebar_preferences();
         let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();
         self.sidebar.thread_focus.retain(|id, _| thread_ids.contains(id.as_str()));
+        self.sidebar.closed_threads.retain(|id| thread_ids.contains(id.as_str()));
         for thread in &self.threads {
             self.sidebar.thread_focus.entry(thread.id.clone())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let theme = cx.theme().clone();
-        let files = self.file_browser_supported() && self.sidebar.show_files;
-
+        let diary_open = !self.sidebar.diary_collapsed;
+        let memos = self.protocol >= fuzukue_proto::MEMOS_PROTOCOL;
+        let active = self.workspaces.current();
+        let mut tree = v_flex().min_w_0().gap_1()
+            .child(h_flex().gap_1().pr_1()
+                .child(section_header("sidebar-diary", tr!("sidebar-diary"), diary_open, cx)
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar.diary_collapsed = !this.sidebar.diary_collapsed;
+                        cx.notify();
+                    })))
+                .child(row_button("sidebar-new-memo", Symbol::Plus, tr!("sidebar-new-memo"))
+                    .disabled(!memos)
+                    .on_click(cx.listener(|this, _, window, cx| this.compose_memo(window, cx))))
+                .child(row_button("sidebar-memo-settings", Symbol::Settings, tr!("menu-memos"))
+                    .disabled(!memos)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_memos(window, cx)))))
+            .children((diary_open && memos).then(|| self.render_sidebar_memos(cx)))
+            .child(div().my_2().mx_2().border_t_1().border_color(theme.sidebar_border))
+            .when(!self.active_workspace_closed(), |tree| tree.child(self.workspace_tree_row(active, true, cx)));
+        if !self.active_workspace_closed() && !self.sidebar.workspace_collapsed {
+            let children = v_flex().relative().min_w_0().ml_4().pl_1()
+                .child(tree_trunk(cx))
+                .children(self.sidebar.git_open.then(|| self.render_workspace_tool(false, cx)))
+                .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(true, cx)))
+                .when(self.protocol >= 4, |list| list.child(self.render_threads(cx)))
+                .child(self.render_material_tabs("", cx))
+                .child(self.render_open_workspace_folders(cx));
+            tree = tree.child(children);
+        }
+        for workspace in self.workspaces.entries.iter().filter(|entry| {
+            Some(&entry.id) != self.workspaces.active.as_ref() && !self.workspaces.closed.contains(&entry.id)
+        }) {
+            tree = tree.child(div().mt_2().child(self.workspace_tree_row(Some(workspace), false, cx)));
+        }
+        tree = tree.children(self.workspace_navigation_error().map(|error| {
+            div().px_2().text_xs().text_color(theme.danger).child(error)
+        }));
         v_flex()
             .id("workspace-sidebar")
             .size_full()
             .min_w_0()
             .bg(theme.sidebar)
             .p_2()
-            .gap_2()
-            .when(self.file_browser_supported(), |sidebar| sidebar.child(
-                h_flex().gap_1()
-                    .child(crate::pill("sidebar-threads", tr!("threads-threads"), !files, cx)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar.show_files = false;
-                            cx.notify();
-                        })))
-                    .child(crate::pill("sidebar-files", tr!("sidebar-files"), files, cx)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar.show_files = true;
-                            this.refresh_sidebar_folder_list();
-                            cx.notify();
-                        }))),
-            ))
             .child(div().id("workspace-navigation").flex_1().min_h_0().w_full().overflow_y_scrollbar()
-                .child(v_flex().min_w_0().gap_1()
-                    .child(h_flex().min_w_0().gap_1()
-                        .child(div().flex_1().min_w_0().child(self.render_sidebar_workspace(cx)))
-                        .children((self.protocol >= 4).then(|| self.workspace_new_thread_button(None, cx))))
-                    .when(files, |list| list.child(self.render_workspace_file_tree(cx)))
-                    .when(!files && self.protocol >= 4, |list| {
-                        list.child(div().ml_3().child(self.render_threads(cx)))
-                    })
-                    .when(!files && self.protocol >= 11, |list| {
-                        list.child(self.render_workspace_tabs(cx))
-                    }),
-                ))
+                .child(tree))
     }
 
-    fn render_sidebar_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+    fn workspace_tree_row(&self, workspace: Option<&WorkspaceInfo>, active: bool, cx: &Context<Self>) -> Div {
+        let id = workspace.map(|entry| entry.id.clone());
+        let title = workspace.map(|entry| entry.title.as_str())
+            .or(self.workspace_title.as_deref()).unwrap_or(tr!("sidebar-server-connection"));
+        let select = id.clone();
+        let settings = id.clone();
+        let close = id.clone();
+        let open = active && !self.sidebar.workspace_collapsed;
+        let details = workspace.map(|workspace| {
+            let status = if workspace.running { Some(tr!("workspace-running")) }
+                else if workspace.last_opened.is_none() { Some(tr!("workspace-new")) }
+                else { None };
+            [Some(workspace.path.as_str()), status].into_iter().flatten().collect::<Vec<_>>().join("\n")
+        });
+        h_flex().min_w_0().pr_1().gap_1()
+            .child(h_flex().id(if active { "workspace-account".to_owned() } else {
+                format!("workspace-{}", id.as_deref().unwrap_or_default())
+            }).flex_1().min_w_0().h_8().px_2().gap_1().rounded_sm().cursor_pointer()
+                .hover(|row| row.bg(cx.theme().accent))
+                .when_some(details, |row, details| row.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
+                }))
+                .child(tree_disclosure(open, cx))
+                .child(div().min_w_0().truncate().text_sm().font_semibold().child(title.to_owned()))
+                .when_some(workspace.and_then(crate::workspaces::workspace_path_hint), |row, hint| {
+                    row.aria_description(hint.to_owned())
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if active {
+                        this.sidebar.workspace_collapsed = !this.sidebar.workspace_collapsed;
+                        this.close_sidebar_menu(cx);
+                        cx.notify();
+                    } else if let Some(id) = &select {
+                        this.switch_workspace(id.clone(), cx);
+                    }
+                })))
+            .children((self.protocol >= 4).then(|| {
+                self.workspace_new_thread_button(if active { None } else { id.as_deref() }, cx)
+            }))
+            .child(row_button(if active { "workspace-settings".into() } else {
+                format!("workspace-settings-{}", id.as_deref().unwrap_or_default())
+            }, Symbol::Settings, tr!("settings-workspace-details"))
+                .disabled(self.workspaces.pending)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_workspace_row_action(settings.clone(), crate::workspaces::RowAction::Settings, window, cx);
+                })))
+            .children(self.file_browser_supported().then(|| self.workspace_folder_button(id, active, cx)))
+            .children(close.is_some().then(|| row_button(if active { "workspace-close".into() } else {
+                format!("workspace-close-{}", close.as_deref().unwrap_or_default())
+            }, Symbol::X, tr!("sidebar-close-workspace"))
+                .disabled(self.workspaces.pending)
+                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_row(close.clone(), cx)))))
+    }
+
+    fn render_workspace_tool(&self, settings: bool, cx: &Context<Self>) -> Div {
+        let (id, title, icon, selected) = if settings {
+            ("workspace-settings-item", tr!("settings-title"), Symbol::Settings, self.settings_open && self.sidebar.server_settings)
+        } else {
+            ("workspace-git-item", "Git", Symbol::GitBranch, !self.settings_open && self.right == RightPane::WorkspaceGit)
+        };
+        let view = cx.weak_entity();
+        let branch = (!settings).then(|| self.thread_info.git.branch_indicator()).flatten();
+        h_flex().relative().min_w_0().pr_1().rounded_sm().when(selected, |row| row.bg(cx.theme().accent))
+            .child(tree_branch(cx))
+            .child(action(id, icon, title, selected, cx).flex_1().pr_0()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if settings { this.show_sidebar_settings(true, cx); }
+                    else { this.open_workspace_git(cx); }
+                })))
+            .child(row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                    if !settings {
+                        if let Some(branch) = &branch { menu = menu.label(branch.clone()).separator(); }
+                        menu = menu.item(crate::menu_bar::item(&view, "workspace-git-refresh",
+                            tr!("sidebar-refresh"), None, |this, _, _| this.refresh_workspace_git()));
+                    }
+                    menu.item(crate::menu_bar::item(&view, "workspace-tool-close", tr!("editor-close-tab"),
+                        None, move |this, _, cx| this.close_workspace_tool(settings, cx)))
+                }))
+            .child(row_button(format!("{id}-close"), Symbol::X, tr!("editor-close-tab"))
+                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(settings, cx))))
+    }
+
+    fn close_workspace_tool(&mut self, settings: bool, cx: &mut Context<Self>) {
+        if settings {
+            self.sidebar.workspace_settings_open = false;
+            if let Some((workspace, _)) = &mut self.sidebar.global_previous {
+                *workspace = false;
+            }
+            if self.sidebar.server_settings {
+                self.settings_open = false;
+            }
+        } else {
+            self.sidebar.git_open = false;
+            if self.right == RightPane::WorkspaceGit {
+                self.close_right_pane(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_workspace_tree(&mut self) {
+        self.sidebar.workspace_collapsed = false;
+        self.sidebar.closed_threads.clear();
+        self.sidebar.hidden_threads.clear();
+        self.sidebar.thread_materials = None;
+        self.sidebar.memo_hits.clear();
+        self.sidebar.closed_memos.clear();
+        self.sidebar.git_open = false;
+        self.sidebar.workspace_settings_open = false;
+        self.sidebar.global_previous = None;
+    }
+
+    pub(super) fn render_workspace_details(&self, cx: &Context<Self>) -> impl IntoElement {
         let workspace = self.workspaces.current();
-        let title = workspace
-            .map(|workspace| workspace.title.as_str())
-            .or(self.workspace_title.as_deref())
-            .unwrap_or(tr!("sidebar-server-connection"));
+        let title = workspace.map(|entry| entry.title.as_str())
+            .or(self.workspace_title.as_deref()).unwrap_or(tr!("sidebar-server-connection"));
         let status = match self.status {
             super::ConnectionStatus::Connected => tr!("sidebar-connected"),
             super::ConnectionStatus::ServerSwap => tr!("self-update-notice"),
@@ -406,130 +571,22 @@ impl Workbench {
             super::ConnectionStatus::Switching => tr!("settings-switching-connection"),
             _ => tr!("sidebar-waiting-for-a-connection"),
         };
-        let branch = self.thread_info.git.branch_indicator();
-        let summary = branch.map_or_else(
-            || status.to_owned(),
-            |branch| format!("{status} · {branch}"),
+        let details = workspace_details(
+            crate::i18n::current(), workspace, title, self.thread_info.git.status.as_ref(),
+            &self.http.url(), status,
+            self.self_update.status.as_ref().map(|status| status.build_id.as_str()),
+            (matches!(self.status, super::ConnectionStatus::Connected)
+                && self.protocol >= fuzukue_proto::DISTRIBUTION_PROTOCOL
+                && crate::updater::platform().is_some())
+                .then_some(self.distribution.manifest.is_some()),
         );
-        let popover = Popover::new("workspace-connection-popover")
-            .anchor(Anchor::BottomLeft)
-            .offset(px(4.))
-            .flex_none()
-            .w_full()
-            .open(self.sidebar.workspace_popover_open)
-            .trigger(
-                Button::new("workspace-account")
-                    .ghost()
-                    .w_full()
-                    .h_auto()
-                    .p_0()
-                    .rounded_md()
-                    .accessibility_label(format!("{title} · {summary}"))
-                    .tooltip(tr!("settings-workspace-details"))
-                    .child(
-                        sidebar_row()
-                            .w_full()
-                            .min_w_0()
-                            .child(sidebar_icon(Symbol::PanelsTopLeft.tinted(theme.foreground)))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(UI_LINE_HEIGHT)
-                                    .child(div().text_sm().truncate().child(title.to_owned()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .truncate()
-                                            .text_color(theme.muted_foreground)
-                                            .child(summary),
-                                    ),
-                            )
-                            .child(
-                                Symbol::ChevronDown
-                                    .tinted(theme.muted_foreground)
-                                    .size(px(13.))
-                                    .flex_none(),
-                            ),
-                    ),
-            )
-            .on_open_change(cx.listener(|this, &open, _, cx| {
-                this.sidebar.workspace_popover_open = open;
-                cx.notify();
-            }));
-
-        popover.when(self.sidebar.workspace_popover_open, |popover| {
-            let connected = matches!(self.status, super::ConnectionStatus::Connected);
-            let details = workspace_details(
-                crate::i18n::current(),
-                workspace,
-                title,
-                self.thread_info.git.status.as_ref(),
-                &self.http.url(),
-                status,
-                self.self_update
-                    .status
-                    .as_ref()
-                    .map(|status| status.build_id.as_str()),
-                (connected
-                    && self.protocol >= fuzukue_proto::DISTRIBUTION_PROTOCOL
-                    && crate::updater::platform().is_some())
-                    .then_some(self.distribution.manifest.is_some()),
-            );
-            let content = self.render_workspace_details(details, cx);
-            popover.content(move |_, window, _| {
-                let size = window.viewport_size();
-                content
-                    .w(px(300.).min(size.width - px(16.)))
-                    .max_h(size.height * 0.75)
-                    .overflow_y_scrollbar()
-                    .id("workspace-account-menu")
-            })
-        })
-    }
-
-    fn render_workspace_details(
-        &self,
-        details: WorkspaceDetails,
-        cx: &Context<Self>,
-    ) -> Div {
-        let theme = cx.theme().clone();
-        v_flex()
-            .p_2()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_lg()
-            .child(div().px_2().text_sm().font_semibold().child(details.title))
-            .child(
-                v_flex().gap_1().px_2().children(details.rows.map(|(label, value)| {
-                    v_flex()
-                        .text_xs()
-                        .child(div().text_color(theme.muted_foreground).child(label))
-                        .child(crate::chat::chat_activity::status_row(&value, theme.muted_foreground))
-                })),
-            )
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
-                    .pt_1()
-                    .when(self.protocol >= 11, |actions| {
-                        actions.child(
-                            workspace_action("open-workspace", Symbol::Folder, tr!("settings-workspace-switch"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_sidebar_menu(cx);
-                                    this.open_workspace_browser("~", window, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        workspace_action("account-server", Symbol::Server, tr!("settings-workspace-open-server"))
-                            .on_click(cx.listener(|this, _, _, cx| this.show_sidebar_settings(true, cx))),
-                    ),
-            )
+        v_flex().id("workspace-account-menu").gap_2()
+            .child(div().text_sm().font_semibold().child(details.title))
+            .child(h_flex().items_start().gap_3().flex_wrap().children(details.rows.map(|(label, value)| {
+                v_flex().min_w_0().max_w(px(300.)).text_sm()
+                    .child(div().text_color(cx.theme().muted_foreground).child(label))
+                    .child(crate::chat::chat_activity::status_row(&value, cx.theme().foreground))
+            })))
     }
 
     pub(super) fn render_inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -591,17 +648,8 @@ impl Workbench {
     }
 }
 
-fn workspace_action(id: &'static str, icon: Symbol, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .w_full()
-        .accessibility_label(label)
-        .child(h_flex().w_full().gap_2().child(icon.icon().small()).child(label))
-}
-
 #[cfg(test)]
-mod workspace_popover_tests {
+mod workspace_details_tests {
     use super::*;
     use fuzukue_proto::GitFile;
     use gpui_kit::{AlignItems, JustifyContent};

@@ -22,7 +22,7 @@ use fuzukue_proto::{
     REVIEW_REPORTS_PROTOCOL,
 };
 
-use super::{pill, RightPane, Workbench};
+use super::{pill, RightPane, Symbol, Workbench};
 
 const KINDS: [LibraryKind; 7] = [
     LibraryKind::Reference,
@@ -106,6 +106,76 @@ impl Workbench {
         self.open_library(window, cx);
     }
 
+
+    pub(super) fn render_sidebar_memos(&self, cx: &Context<Self>) -> impl IntoElement {
+        use crate::sidebar::{action, row_button};
+        let mut rows = v_flex().relative().min_w_0().ml_4().pl_1()
+            .child(crate::sidebar::tree_trunk(cx));
+        let view = cx.weak_entity();
+        let memos = self.sidebar.memo_hits.iter().filter_map(|hit| match &hit.location {
+            LibraryLocation::Memo { path, .. } => Some((path.clone(), hit.title.clone())),
+            _ => None,
+        });
+        let entries: Vec<_> = if self.sidebar.memo_hits.is_empty() {
+            vec![(String::new(), tr!("library-memo").into())]
+        } else {
+            memos.collect()
+        };
+        for (index, (path, title)) in entries.into_iter().enumerate() {
+            if self.sidebar.closed_memos.contains(&path) {
+                continue;
+            }
+            let open = path.clone();
+            let close = path.clone();
+            let owner = view.clone();
+            let details = title.clone();
+            let current = if path.is_empty() { self.memos_visible() } else {
+                self.right == RightPane::Source && self.source.active_path() == Some(path.as_str())
+            };
+            rows = rows.child(h_flex().relative().min_w_0().pr_1()
+                .child(crate::sidebar::tree_branch(cx))
+                .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, cx).flex_1()
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx))))
+                .child(row_button(format!("sidebar-memo-details-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"))
+                    .dropdown_menu(move |menu, _, _| {
+                        let target = path.clone();
+                        menu.label(details.clone()).separator()
+                            .item(crate::menu_bar::item(&owner, "sidebar-memo-open", tr!("menu-memos"), None,
+                            move |this, window, cx| this.open_sidebar_memo(target.clone(), window, cx)))
+                    }))
+                .child(row_button(format!("sidebar-memo-close-{index}"), Symbol::X, tr!("editor-close-tab"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if close.is_empty() && this.memos_visible() {
+                            this.close_right_pane(cx);
+                        } else if !close.is_empty() {
+                            this.close_source_path(&close, window, cx);
+                            if this.source.has_open_path(&close) { return; }
+                        }
+                        this.sidebar.closed_memos.insert(close.clone());
+                        cx.notify();
+                    }))));
+        }
+        rows
+    }
+
+    fn open_sidebar_memo(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.mobile_open = false;
+        self.settings_open = false;
+        if path.is_empty() { self.show_memos(window, cx); }
+        else { self.open_memo_file(path, window, cx); }
+    }
+
+    pub(super) fn memos_visible(&self) -> bool {
+        !self.settings_open && self.right == RightPane::Library && self.library.kinds == [LibraryKind::Memo]
+    }
+
+    pub(super) fn compose_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_memos(window, cx);
+        if let Some(input) = &self.library.memo_input {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    }
+
     pub(super) fn show_memos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.library.kinds = vec![LibraryKind::Memo];
         self.library.query.clear();
@@ -114,6 +184,7 @@ impl Workbench {
         if let Some(input) = &self.library.input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.sidebar.closed_memos.clear();
         self.open_library(window, cx);
     }
 
@@ -225,6 +296,9 @@ impl Workbench {
         let pane = &mut self.library;
         if pane.request == request {
             pane.hits.extend(hits);
+            if pane.kinds == [LibraryKind::Memo] && pane.query.is_empty() && pane.deck.is_none() {
+                self.sidebar.memo_hits = pane.hits.clone();
+            }
             pane.more = more;
             pane.decks = decks;
             pane.pending = false;
@@ -386,7 +460,6 @@ impl Workbench {
                     input.update(cx, |input, cx| input.set_value("", window, cx));
                 }
                 self.library.query.clear();
-                self.library.kinds.clear();
                 self.library.deck = None;
             }
         }
