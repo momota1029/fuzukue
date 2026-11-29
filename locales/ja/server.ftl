@@ -80,4 +80,65 @@ server-parallel-start-delay = 次の作業の開始間隔を確保中（{ $runni
    *[full] 全力
     }）
 
+server-job-wait-soft-cap = 同時実行数が通常上限に達したため待機中（実行中 { $running } 件、上限 { $limit } 件{ $unknown ->
+    [true] 、変更予定のパスが不明
+   *[false] { "" }
+    }）。
+server-job-wait-hard-cap = 同時実行数が最大上限に達したため待機中（実行中 { $running } 件、上限 { $limit } 件）。
+server-job-wait-overlap = 変更予定のパス（{ $path }）が重複しているため、「{ $title }」の終了まで待機中。
+server-job-wait-overlap-unknown = 「{ $title }」の変更予定のパスが不明なため、その作業の終了まで待機中。
+server-job-wait-load = このコンピューターの負荷が高いため待機中（現在の CPU 負荷 { $load }、上限 { $limit }）。
+server-job-wait-memory = このコンピューターの空きメモリが不足しているため待機中（現在 { $available } MiB、必要 { $minimum } MiB）。
+server-job-wait-draining = サーバー更新のため、新規作業の開始を保留中。
+server-job-wait-usage-pause = { $backend ->
+    [goal] 目標の使用量により一時停止中
+   *[backend] { $backend } の使用量により一時停止中
+    }
+server-job-wait-usage-resume = { server-job-wait-usage-pause }（再開 { $reset }）。
+server-job-wait-backend = { $backend } の起動を待機中。
+server-job-wait-earlier = 「{ $title }」が先に開始するまで待機中。
+server-job-wait-slots = 作業枠が空くまで待機中。
+server-job-wait-goal-paused = 目標が一時停止中。
+server-job-wait-storage = 保存済みの依頼を開始できるまで待機中。
+
+server-canary-github-unavailable = 試運転からは GitHub を操作できない。
+server-canary-action-unavailable = この操作は試運転中には使えない。
+server-canary-report-unavailable = 試運転からは不具合を送信できない
+server-canary-git-remote-unavailable = 試運転からは Git のリモート操作ができない。
+server-update-confirm-action = 利用者の了承を得てから confirm=true で実行してください。
+server-git-checkout-changed = この依頼は{ $requested }で出されたが、現在のチェックアウトは{ $current }。何も変更していない。{ $requested }に戻して、もう一度依頼してください。
+server-update-or-shutdown-busy = サーバーの更新または停止のため、操作を受け付けられない。稼働に戻ってからやり直してください。
+server-canary-single-listen-address = 試運転には待ち受けアドレスが一つ必要
+server-canary-loopback-listen-address = 試運転は 127.0.0.1 で待ち受ける
+server-canary-ended-after-restart = サーバーが再起動したため、試運転は終了した。{ "\u000A" }
+server-update-procfs-required = 実行中のサーバーの保存には Linux の procfs が必要
+server-canary-server-shutting-down = サーバーの終了処理が進んでいる
+server-canary-swap-in-progress = サーバーの入れ替え中
+server-canary-source-required = 自己更新のソースを設定してください
+server-canary-positive-duration-required = canary_minutes には正の分数を指定してください
+server-canary-isolation-linux-required = 試運転のファイル隔離には Linux が必要
+server-canary-update-in-progress = サーバーの更新が進んでいる
+server-canary-running-not-found = 稼働中の試運転が見つからない
+server-canary-ended = 試運転は終了した
+server-canary-promotion-in-progress = 試運転を昇格中
+server-canary-source-not-found = 自己更新のソースが見つからない
+server-canary-source-changed = 試運転を作ったあとに更新元のブランチまたはコミットが変わった（候補 { $commit }、現在 { $head }）。試運転を作り直してください
+server-canary-stopped = 試運転を終了した。{ "\u000A" }
+server-canary-connect-url = 試運転につなぐ URL は ws://{ $addr }/ws。{ "\u000A" }
+server-canary-temp-removed = 試運転の一時ディレクトリを 1 件削除した。{ "\u000A" }
+server-canary-stopped-with-server = サーバーの終了に合わせて試運転を終了した。{ "\u000A" }
+server-canary-swap-cancelled = 入れ替えを中止した。{ "\u000A" }
+server-canary-process-stopped = 試運転のサーバーを 1 件停止した。{ "\u000A" }
+server-canary-windows-skipped = 試運転では Windows クライアントの事前ビルドと配布を省く。{ "\u000A" }
+server-canary-project-independent-required = canary_project には本番と更新元から独立したディレクトリを指定してください
+server-canary-project-required = canary_project にディレクトリを指定してください
+server-canary-discarded-at-expiry = 制限時間に達したので、試運転を自動で破棄した。{ "\u000A" }
+server-canary-process-exited = 試運転のサーバーが終了した ({ $status })
+server-canary-expired = 試運転の制限時間に達した
+server-canary-promoting-candidate = 試運転で使った候補を本番へ昇格する。{ "\u000A" }
+server-canary-exited-before-health-check = ヘルスチェックの前に試運転のサーバーが終了した ({ $status })
+server-canary-health-check-timed-out = 試運転のヘルスチェックが時間内に通らなかった
+server-canary-free-port-not-found = 試運転用の空きポートが見つからない
+server-canary-landlock-required = 試運転のファイル隔離には Landlock ABI 3 以降が必要
+
 server-git-agent-guidance = 変更を示すときは git_status と git_diff を使う。利用者から頼まれたときや合意した変更が完了したときは、作業の区切りごとに要点が伝わるメッセージを書いて git_commit する。プッシュは利用者から頼まれたときだけ git_push で行う。ブランチの取り込みはターンの権限設定に従う。「全て許可」以外では、対象ブランチと後片付けの指定を利用者に確認してから merge_branch を呼び出す。

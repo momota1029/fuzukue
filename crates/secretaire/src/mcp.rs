@@ -2490,10 +2490,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let update = registry.self_update.get().context("self-update unavailable")?;
             if matches!(action, Action::Start | Action::Canary | Action::Promote) {
                 ensure!(requester.is_some(), "Self-update request could not be verified against the current turn");
-                ensure!(confirm || allow_all && matches!(action, Action::Canary), harness_text!(
-                    "Ask the user and set confirm=true for this update action.",
-                    "利用者の了承を得てから confirm=true で実行してねぇ。",
-                ));
+                ensure!(confirm || allow_all && matches!(action, Action::Canary), crate::l10n::cli_text("server-update-confirm-action"));
             }
             let recipient = || crate::self_update::Recipient::new(app, session);
             match action {

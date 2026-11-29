@@ -28,7 +28,7 @@ async fn output_with_timeout(
     mut command: Command, project: &Path, args: &[&str], limit: Duration,
 ) -> Result<std::process::Output> {
     if crate::canary() {
-        bail!(harness_text!("GitHub actions are unavailable in the canary.", "試運転からは GitHub を操作できないよ。"));
+        bail!(crate::l10n::cli_text("server-canary-github-unavailable"));
     }
     command.args(args).current_dir(project);
     tokio::time::timeout(limit, crate::cancellation::command_output(command)).await

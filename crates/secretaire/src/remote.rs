@@ -173,12 +173,12 @@ impl Config {
     pub async fn listeners(&self, canary: bool) -> Result<Vec<Listener>> {
         if canary {
             let [name] = self.listen.as_slice() else {
-                bail!("試運転には待ち受けアドレスが一つ必要だよ");
+                bail!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-single-listen-address"));
             };
             let addr: SocketAddr = name.parse()?;
             ensure!(
                 addr.ip() == std::net::Ipv4Addr::LOCALHOST,
-                "試運転は 127.0.0.1 で待ち受けるよ"
+                fuzukue_i18n::Locale::JAPANESE.text("server-canary-loopback-listen-address")
             );
         }
         let mut listeners = Vec::new();

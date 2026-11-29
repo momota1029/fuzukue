@@ -360,7 +360,7 @@ mod tests {
             name: "delegate".into(),
             input: serde_json::json!({
                 "model": "claude-sonnet-4-6",
-                "waiting_localized": reason.localized().unwrap(),
+                "waiting_localized": reason.localized(),
             }),
         };
         for (locale, expected) in [

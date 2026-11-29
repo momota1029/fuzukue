@@ -80,4 +80,62 @@ server-parallel-start-delay = Waiting between job starts ({ $running } of { $lim
    *[full] full
     })
 
+server-job-wait-soft-cap = soft cap reached ({ $running }/{ $limit } running{ $unknown ->
+    [true] { "; write set unknown" }
+   *[false] { "" }
+    })
+server-job-wait-hard-cap = hard cap reached ({ $running }/{ $limit } running)
+server-job-wait-overlap = waiting for { $title } (overlapping { $path })
+server-job-wait-overlap-unknown = waiting for { $title } (its write set is unknown)
+server-job-wait-load = CPU load { $load }/{ $limit }
+server-job-wait-memory = available memory { $available } MiB (minimum { $minimum } MiB)
+server-job-wait-draining = server update is draining
+server-job-wait-usage-pause = { $backend } usage pause
+server-job-wait-usage-resume = { server-job-wait-usage-pause } (resumes { $reset })
+server-job-wait-backend = { $backend } backend is initializing
+server-job-wait-earlier = waiting for { $title } to start first
+server-job-wait-slots = waiting for worker slots to be released
+server-job-wait-goal-paused = the goal is paused
+server-job-wait-storage = waiting to claim the saved assignment
+
+server-canary-github-unavailable = GitHub actions are unavailable in the canary.
+server-canary-action-unavailable = This action is unavailable in the canary.
+server-canary-report-unavailable = Bug reports cannot be sent from the canary.
+server-canary-git-remote-unavailable = Git remote actions are unavailable in the canary.
+server-update-confirm-action = Ask the user and set confirm=true for this update action.
+server-git-checkout-changed = The request was made on { $requested }, but the checkout is now on { $current }. Nothing was changed. Check out { $requested } and request it again.
+server-update-or-shutdown-busy = A server update or shutdown is in progress. Try again once it finishes.
+server-canary-single-listen-address = The canary requires one listen address.
+server-canary-loopback-listen-address = The canary listens on 127.0.0.1.
+server-canary-ended-after-restart = The canary ended because the server restarted.{ "\u000A" }
+server-update-procfs-required = Saving the running server requires Linux procfs.
+server-canary-server-shutting-down = The server is shutting down.
+server-canary-swap-in-progress = The server is being replaced.
+server-canary-source-required = Set the self-update source.
+server-canary-positive-duration-required = Specify a positive number of minutes for canary_minutes.
+server-canary-isolation-linux-required = Canary file isolation requires Linux.
+server-canary-update-in-progress = A server update is in progress.
+server-canary-running-not-found = A running canary could not be found.
+server-canary-ended = The canary has ended.
+server-canary-promotion-in-progress = The canary is being promoted.
+server-canary-source-not-found = The self-update source could not be found.
+server-canary-source-changed = The source branch or commit changed after the canary was created (candidate { $commit }, current { $head }). Create a new canary.
+server-canary-stopped = The canary was stopped.{ "\u000A" }
+server-canary-connect-url = Connect to the canary at ws://{ $addr }/ws.{ "\u000A" }
+server-canary-temp-removed = Removed one canary temporary directory.{ "\u000A" }
+server-canary-stopped-with-server = Stopped the canary during server shutdown.{ "\u000A" }
+server-canary-swap-cancelled = The server replacement was cancelled.{ "\u000A" }
+server-canary-process-stopped = Stopped one canary server.{ "\u000A" }
+server-canary-windows-skipped = The canary skips prebuilding and distributing the Windows client.{ "\u000A" }
+server-canary-project-independent-required = Set canary_project to a directory separate from the live workspace and update source.
+server-canary-project-required = Specify a directory for canary_project.
+server-canary-discarded-at-expiry = The canary was discarded automatically at the time limit.{ "\u000A" }
+server-canary-process-exited = The canary server exited ({ $status }).
+server-canary-expired = The canary reached its time limit.
+server-canary-promoting-candidate = Promoting the canary candidate to production.{ "\u000A" }
+server-canary-exited-before-health-check = The canary server exited before the health check ({ $status }).
+server-canary-health-check-timed-out = The canary health check did not pass in time.
+server-canary-free-port-not-found = No free port for the canary was found.
+server-canary-landlock-required = Canary file isolation requires Landlock ABI 3 or later.
+
 server-git-agent-guidance = Use git_status and git_diff to show changes. When the user asks for a commit or the agreed changes are complete, use git_commit at meaningful checkpoints with messages that capture the changes. Use git_push only when the user asks. Follow the current turn's permission instructions for branch merges. Outside Allow All, ask the user to approve the branch and cleanup choice before calling merge_branch.

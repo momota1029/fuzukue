@@ -285,7 +285,7 @@ impl Workers {
     }
 
     pub(crate) fn list_jobs(&self, filter: JobFilter, thread: Option<&str>, limit: usize) -> (serde_json::Value, String) {
-        self.jobs.list(filter, thread, limit, jobs::now())
+        self.jobs.list(filter, thread, limit, jobs::now(), crate::l10n::harness_locale())
     }
 
     pub(crate) fn job_status(&self, app: &App, job: &str, view: JobView) -> Result<serde_json::Value> {
@@ -972,9 +972,8 @@ async fn launch_assignment(
     let publish = move |app: &App, session: &str, job: &str, selection: &AgentSelection,
                         routing: &TierDecision, started_at_ms, waiting: Option<&WaitReason>| {
         let model = selection.model.clone().unwrap_or_else(|| format!("{} 既定", selection.backend.label()));
-        let localized = waiting.and_then(WaitReason::localized);
-        let waiting = localized.as_ref().map(|message| crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, message))
-            .or_else(|| waiting.map(WaitReason::message));
+        let localized = waiting.map(WaitReason::localized);
+        let waiting = localized.as_ref().map(|message| crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, message));
         let mut input = json!(DelegateJob { agent: name.clone(), title: title.clone(), display: display.clone(),
             model, started_at_ms, queued_at_ms: Some(queued_at),
             selection: Some(selection.clone()), routing: Some(routing.clone()), touches: globs.clone(), waiting,

@@ -335,7 +335,7 @@ impl Update {
             if status.active && !service_swap::pending(&self.root) {
                 if let Some(canary) = &mut status.canary_status {
                     canary.state = fuzukue_proto::SelfUpdateCanaryState::Failed;
-                    append_log(&mut canary.log, "サーバーが再起動したため、試運転は終了したよ。\n");
+                    append_log(&mut canary.log, fuzukue_i18n::Locale::JAPANESE.text("server-canary-ended-after-restart"));
                 }
                 fail(status, "previous server handoff did not finish".into());
             }
@@ -1460,7 +1460,7 @@ impl Update {
 
     #[cfg(not(target_os = "linux"))]
     fn snapshot_current(&self) -> Result<PathBuf> {
-        bail!("実行中のサーバーの保存には Linux の procfs が必要だよ");
+        bail!(fuzukue_i18n::Locale::JAPANESE.text("server-update-procfs-required"));
     }
 
     #[cfg(target_os = "linux")]

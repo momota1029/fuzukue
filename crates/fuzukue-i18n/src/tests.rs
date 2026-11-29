@@ -119,6 +119,51 @@ impl<'ast> Visit<'ast> for Literals {
     }
 }
 
+// Check sentence endings for conversational particles after familiar verb and copula forms.
+// The catalog currently needs no per-message exceptions.
+fn conversational_ending(text: &str) -> bool {
+    const ENDINGS: &[&str] = &[
+        "\u{3060}\u{3088}", "\u{308b}\u{3088}", "\u{3046}\u{3088}", "\u{304f}\u{3088}",
+        "\u{3059}\u{3088}", "\u{305f}\u{3088}", "\u{306a}\u{3044}\u{3088}",
+        "\u{3066}\u{306d}", "\u{3060}\u{306d}", "\u{3088}\u{306d}", "\u{308b}\u{306d}",
+        "\u{3057}\u{305f}\u{306d}", "\u{3067}\u{3059}\u{306d}", "\u{307e}\u{3059}\u{306d}",
+        "\u{304b}\u{306a}\u{3041}",
+    ];
+    text.split(['\u{3002}', '\u{ff01}', '\u{ff1f}', '!', '?', '\n'])
+        .any(|sentence| {
+            let sentence = sentence.trim().trim_end_matches([
+                '\u{301c}', '\u{ff5e}', '\u{30fc}', '\u{3047}', '\u{3049}',
+                '\u{300d}', '\u{300f}',
+            ]);
+            ENDINGS.iter().any(|ending| sentence.ends_with(ending))
+        })
+}
+
+fn assert_neutral_pattern(pattern: &ast::Pattern<&str>, key: &str) {
+    for element in &pattern.elements {
+        match element {
+            ast::PatternElement::TextElement { value } => {
+                assert!(!conversational_ending(value), "ja {key}: conversational ending");
+            }
+            ast::PatternElement::Placeable {
+                expression: ast::Expression::Select { variants, .. },
+            } => {
+                for variant in variants {
+                    assert_neutral_pattern(&variant.value, key);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn conversational_ending_check() {
+    assert!(conversational_ending("\u{4f7f}\u{3046}\u{3088}\u{3002}\u{6b21}\u{306e}\u{6587}"));
+    assert!(conversational_ending("\u{958b}\u{3044}\u{3066}\u{306d}"));
+    assert!(!conversational_ending("\u{5fc5}\u{8981}\u{3002}\u{958b}\u{3044}\u{3066}\u{304f}\u{3060}\u{3055}\u{3044}\u{3002}"));
+}
+
 #[test]
 fn catalogs_parse_and_match_code_and_each_other() {
     let mut reference = None;
@@ -131,6 +176,9 @@ fn catalogs_parse_and_match_code_and_each_other() {
             for entry in resource.body {
                 if let ast::Entry::Message(message) = entry {
                     let key = message.id.name;
+                    if tag == "ja" {
+                        assert_neutral_pattern(message.value.as_ref().expect("message needs a value"), key);
+                    }
                     assert!(
                         patterns
                             .insert(key, message.value.expect("message needs a value"))
@@ -175,7 +223,10 @@ fn catalogs_parse_and_match_code_and_each_other() {
             let bundle = &locale.catalog().bundle;
             let value = bundle.get_message(key).unwrap().value().unwrap();
             let mut errors = Vec::new();
-            bundle.format_pattern(value, Some(&args), &mut errors);
+            let rendered = bundle.format_pattern(value, Some(&args), &mut errors);
+            if locale.tag() == "ja" {
+                assert!(!conversational_ending(&rendered), "ja {key}: conversational ending");
+            }
             assert!(errors.is_empty(), "{} {key}: {errors:?}", locale.tag());
         }
     }

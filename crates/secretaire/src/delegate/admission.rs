@@ -252,158 +252,113 @@ fn utc(time: Option<i64>) -> Option<String> {
 impl WaitReason {
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::SoftCap {
-                running,
-                limit,
-                unknown_write_set,
-            } => {
-                let suffix = if *unknown_write_set {
-                    harness_text!("; write set unknown", "・変更予定のパスが不明")
-                } else {
-                    ""
-                };
-                harness_format!(
-                    "soft cap reached ({running}/{limit} running{suffix})",
-                    "同時実行の通常上限（{running}/{limit} 件実行中{suffix}）"
-                )
-            }
-            Self::HardCap { running, limit } => harness_format!(
-                "hard cap reached ({running}/{limit} running)",
-                "同時実行の最大上限（{running}/{limit} 件実行中）"
-            ),
-            Self::Overlap {
-                title,
-                path: Some(path),
-                ..
-            } => harness_format!(
-                "waiting for {title} (overlapping {path})",
-                "{title} の終了待ち（変更予定が重複: {path}）"
-            ),
-            Self::Overlap {
-                title, path: None, ..
-            } => harness_format!(
-                "waiting for {title} (its write set is unknown)",
-                "{title} の終了待ち（その作業の変更予定が不明）"
-            ),
-            Self::Load { load, limit } => harness_format!(
-                "CPU load {load:.2}/{limit:.2}",
-                "CPU 負荷 {load:.2}/{limit:.2}"
-            ),
-            Self::Memory {
-                available_kib,
-                minimum_kib,
-            } => harness_format!(
-                "available memory {} MiB (minimum {} MiB)",
-                "空きメモリ {} MiB（下限 {} MiB）",
-                available_kib / 1024,
-                minimum_kib / 1024
-            ),
-            Self::Draining => harness_text!(
-                "server update is draining",
-                "サーバー更新のため新規開始を保留中"
-            )
-            .into(),
-            Self::UsagePause { backend, resume_at } => {
-                let label = backend
-                    .map(|backend| backend.label())
-                    .unwrap_or(harness_text!("goal", "目標"));
-                let message =
-                    harness_format!("{label} usage pause", "{label} の使用量による一時停止");
-                match utc(*resume_at) {
-                    Some(reset) => harness_format!("{message} (resumes {reset})", "{message}（再開 {reset}）"),
-                    None => message,
-                }
-            }
             Self::UsageHold { backend, resume_at } => {
-                let label = backend.label();
-                let message = harness_format!(
-                    "held: {label} usage is projected to run out before reset",
-                    "{label} の使用量がリセット前に尽きる見込みのため保留"
+                let mut message = format!(
+                    "held: {} usage is projected to run out before reset",
+                    backend.label()
                 );
-                match utc(*resume_at) {
-                    Some(reset) => harness_format!(
-                        "{message} (resets {reset}; starts sooner if the pace eases)",
-                        "{message}（リセット {reset}。消費が緩めば先に開始する）"
-                    ),
-                    None => message,
+                if let Some(reset) = utc(*resume_at) {
+                    message.push_str(&format!(" (resets {reset}; starts sooner if the pace eases)"));
                 }
+                message
             }
             Self::UsageParallel { backend, running, limit } => {
-                let label = backend.label();
-                harness_format!(
-                    "{label} usage is tight ({running}/{limit} running)",
-                    "{label} の使用量に余裕がないため並行数を制限中（{running}/{limit} 件実行中）"
-                )
+                format!("{} usage is tight ({running}/{limit} running)", backend.label())
             }
-            Self::BackendBusy { backend } => {
-                let label = backend.label();
-                harness_format!("{label} backend is initializing", "{label} の起動待ち")
+            Self::PlannerPace { running, limit, delay_ms, .. } => {
+                if delay_ms.is_some() {
+                    format!("goal pacing between starts ({running}/{limit} running)")
+                } else {
+                    format!("goal pacing limit reached ({running}/{limit} running)")
+                }
             }
-            Self::PlannerPace {
-                running,
-                limit,
-                delay_ms: Some(_), ..
-            } => format!("goal pacing between starts ({running}/{limit} running)"),
-            Self::PlannerPace {
-                running,
-                limit,
-                delay_ms: None, ..
-            } => format!("goal pacing limit reached ({running}/{limit} running)"),
-            Self::Earlier { title, .. } => {
-                harness_format!("waiting for {title} to start first", "{title} の開始待ち")
-            }
-            Self::SlotsHeld => harness_text!(
-                "waiting for worker slots to be released",
-                "作業枠の解放待ち"
-            )
-            .into(),
-            Self::GoalPaused => harness_text!("the goal is paused", "目標が一時停止中").into(),
-            Self::QueueStorage => harness_text!(
-                "waiting to claim the saved assignment",
-                "保存済みの依頼を開始できるまで待機"
-            )
-            .into(),
+            _ => crate::l10n::render(fuzukue_i18n::Locale::supported("en").unwrap(), &self.localized()),
         }
     }
 
-    pub(crate) fn localized(&self) -> Option<LocalizedMessage> {
+    pub(crate) fn localized(&self) -> LocalizedMessage {
         match self {
-            Self::UsageHold { backend, resume_at } => {
-                return Some(LocalizedMessage::new(
-                    "server-usage-hold",
-                    [
-                        ("backend", backend.label().into()),
-                        ("reset", utc(*resume_at).unwrap_or_else(|| "—".into())),
-                    ],
-                ))
+            Self::SoftCap { running, limit, unknown_write_set } => LocalizedMessage::new(
+                "server-job-wait-soft-cap",
+                [
+                    ("running", running.to_string()),
+                    ("limit", limit.to_string()),
+                    ("unknown", unknown_write_set.to_string()),
+                ],
+            ),
+            Self::HardCap { running, limit } => LocalizedMessage::new(
+                "server-job-wait-hard-cap",
+                [("running", running.to_string()), ("limit", limit.to_string())],
+            ),
+            Self::Overlap { title, path: Some(path), .. } => LocalizedMessage::new(
+                "server-job-wait-overlap",
+                [("title", title.clone()), ("path", path.clone())],
+            ),
+            Self::Overlap { title, path: None, .. } => LocalizedMessage::new(
+                "server-job-wait-overlap-unknown",
+                [("title", title.clone())],
+            ),
+            Self::Load { load, limit } => LocalizedMessage::new(
+                "server-job-wait-load",
+                [("load", format!("{load:.2}")), ("limit", format!("{limit:.2}"))],
+            ),
+            Self::Memory { available_kib, minimum_kib } => LocalizedMessage::new(
+                "server-job-wait-memory",
+                [
+                    ("available", (available_kib / 1024).to_string()),
+                    ("minimum", (minimum_kib / 1024).to_string()),
+                ],
+            ),
+            Self::Draining => LocalizedMessage::new("server-job-wait-draining", []),
+            Self::UsagePause { backend, resume_at } => {
+                let backend = backend.map(|backend| backend.label()).unwrap_or("goal").into();
+                match utc(*resume_at) {
+                    Some(reset) => LocalizedMessage::new(
+                        "server-job-wait-usage-resume",
+                        [("backend", backend), ("reset", reset)],
+                    ),
+                    None => LocalizedMessage::new("server-job-wait-usage-pause", [("backend", backend)]),
+                }
             }
-            Self::UsageParallel { backend, running, limit } => {
-                return Some(LocalizedMessage::new(
-                    "server-usage-parallel",
-                    [
-                        ("backend", backend.label().into()),
-                        ("running", running.to_string()),
-                        ("limit", limit.to_string()),
-                    ],
-                ))
-            }
-            _ => {}
+            Self::UsageHold { backend, resume_at } => LocalizedMessage::new(
+                "server-usage-hold",
+                [
+                    ("backend", backend.label().into()),
+                    ("reset", utc(*resume_at).unwrap_or_else(|| "—".into())),
+                ],
+            ),
+            Self::UsageParallel { backend, running, limit } => LocalizedMessage::new(
+                "server-usage-parallel",
+                [
+                    ("backend", backend.label().into()),
+                    ("running", running.to_string()),
+                    ("limit", limit.to_string()),
+                ],
+            ),
+            Self::BackendBusy { backend } => LocalizedMessage::new(
+                "server-job-wait-backend",
+                [("backend", backend.label().into())],
+            ),
+            Self::PlannerPace { pace, running, limit, delay_ms } => LocalizedMessage::new(
+                if delay_ms.is_some() { "server-parallel-start-delay" } else { "server-parallel-limit" },
+                [
+                    ("setting", match pace {
+                        GoalPace::Full => "full",
+                        GoalPace::Normal => "normal",
+                        GoalPace::Economy => "economy",
+                    }.into()),
+                    ("running", running.to_string()),
+                    ("limit", limit.to_string()),
+                ],
+            ),
+            Self::Earlier { title, .. } => LocalizedMessage::new(
+                "server-job-wait-earlier",
+                [("title", title.clone())],
+            ),
+            Self::SlotsHeld => LocalizedMessage::new("server-job-wait-slots", []),
+            Self::GoalPaused => LocalizedMessage::new("server-job-wait-goal-paused", []),
+            Self::QueueStorage => LocalizedMessage::new("server-job-wait-storage", []),
         }
-        let Self::PlannerPace { pace, running, limit, delay_ms } = self else {
-            return None;
-        };
-        Some(LocalizedMessage::new(
-            if delay_ms.is_some() { "server-parallel-start-delay" } else { "server-parallel-limit" },
-            [
-                ("setting", match pace {
-                    GoalPace::Full => "full",
-                    GoalPace::Normal => "normal",
-                    GoalPace::Economy => "economy",
-                }.into()),
-                ("running", running.to_string()),
-                ("limit", limit.to_string()),
-            ],
-        ))
     }
 
     pub(crate) fn same_decision(&self, previous: &Self) -> bool {

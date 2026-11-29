@@ -51,7 +51,7 @@ impl Control {
     pub(super) fn ensure_open(&self) -> Result<()> {
         ensure!(
             !self.closing.load(Ordering::Acquire),
-            "サーバーの終了処理が進んでいるよ"
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-server-shutting-down")
         );
         Ok(())
     }
@@ -80,16 +80,16 @@ impl Update {
         self.canary.ensure_open()?;
         ensure!(
             !self.trial_pending() && !*self.swapping.borrow(),
-            "サーバーの入れ替え中だよ"
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-swap-in-progress")
         );
-        ensure!(self.source.is_some(), "自己更新のソースを設定してねぇ");
+        ensure!(self.source.is_some(), fuzukue_i18n::Locale::JAPANESE.text("server-canary-source-required"));
         ensure!(
             self.config.canary_minutes > 0,
-            "canary_minutes には正の分数を指定してねぇ"
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-positive-duration-required")
         );
         ensure!(
             cfg!(target_os = "linux"),
-            "試運転のファイル隔離には Linux が必要だよ"
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-isolation-linux-required")
         );
 
         self.check_planned(&app, requester)?;
@@ -98,7 +98,7 @@ impl Update {
             .run
             .clone()
             .try_lock_owned()
-            .context("サーバーの更新が進んでいるよ")?;
+            .context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-update-in-progress"))?;
         self.check_planned(&app, requester)?;
         let lock = self.lock_builds()?;
         self.report_result(&app)?;
@@ -134,16 +134,16 @@ impl Update {
         self.canary.ensure_open()?;
         ensure!(
             self.canary_phase() == Some(Phase::Running),
-            "稼働中の試運転が見つからないよ"
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-running-not-found")
         );
         self.check_planned(app, requester.as_ref())?;
-        let job = self.canary.job().context("試運転は終了したよ")?;
+        let job = self.canary.job().context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-ended"))?;
         let (result_tx, result) = oneshot::channel();
         job.promote
             .send(Promotion { recipient, requester, reply: result_tx })
             .await
-            .context("試運転は終了したよ")?;
-        result.await.context("試運転は終了したよ")?
+            .context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-ended"))?;
+        result.await.context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-ended"))?
     }
 
     pub(crate) async fn discard_canary(&self) -> Result<()> {
@@ -163,7 +163,7 @@ impl Update {
         if let Some(job) = self.canary.job() {
             ensure!(
                 shutdown || self.canary_phase() != Some(Phase::Promoting),
-                "試運転を昇格中だよ"
+                fuzukue_i18n::Locale::JAPANESE.text("server-canary-promotion-in-progress")
             );
             job.stop.send_replace(true);
             // The run lock is released after the process group exits and its state is removed.
@@ -196,12 +196,12 @@ impl Update {
         let source = self
             .source
             .as_deref()
-            .context("自己更新のソースが見つからないよ")?;
+            .context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-source-not-found"))?;
         let head = git(source, &["rev-parse", "--verify", "HEAD"]).await?;
         let branch = git(source, &["symbolic-ref", "--short", "HEAD"]).await.ok();
         ensure!(
             head == commit && branch.as_deref() == Some(self.config.branch.as_str()),
-            "試運転を作ったあとに更新元のブランチまたはコミットが変わったよ（候補 {commit}、現在 {head}）。試運転を作り直してねぇ"
+            crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "server-canary-source-changed", &[("commit", commit.to_string()), ("head", head.to_string())])
         );
         Ok(())
     }
@@ -273,7 +273,7 @@ impl Update {
         let result: Result<End> = async {
             let built = tokio::select! {
                 biased;
-                _ = wait_for_stop(stop) => return Ok(End::Discarded("試運転を終了したよ。\n")),
+                _ = wait_for_stop(stop) => return Ok(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-stopped"))),
                 result = self.build_canary(dir.path(), build) => result?,
             };
             let (checkout, commit, binary, project) = built;
@@ -295,11 +295,11 @@ impl Update {
             pid_file.context("試運転の PID を記録できない")?;
             tokio::select! {
                 biased;
-                _ = wait_for_stop(stop) => return Ok(End::Discarded("試運転を終了したよ。\n")),
+                _ = wait_for_stop(stop) => return Ok(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-stopped"))),
                 result = candidate.wait_healthy(&commit, HEALTH_TIMEOUT, network.probe.clone()) => result?,
             }
             self.read_canary_log(candidate);
-            self.canary_log(&format!("試運転につなぐ URL は ws://{addr}/ws だよ。\n"));
+            self.canary_log(&crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "server-canary-connect-url", &[("addr", addr.to_string())]));
             self.canary_status(|status| status.state = Phase::Running);
             self.save_canary_status();
             let requester = match self.await_promotion(app, candidate, stop, &mut promote, expires, &commit).await? {
@@ -312,7 +312,7 @@ impl Update {
             let build_state = checkout.path().join(".windows-build");
             tokio::select! {
                 biased;
-                _ = wait_for_stop(stop) => Ok(End::Discarded("試運転を終了したよ。\n")),
+                _ = wait_for_stop(stop) => Ok(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-stopped"))),
                 result = async {
                     self.prebuild(checkout.path(), &build_state, self.config.prebuild()).await?;
                     self.check_canary_commit(&commit).await?;
@@ -328,7 +328,7 @@ impl Update {
         let stopped = self.stop_candidate(&mut runtime).await;
         let removed = dir.close();
         if removed.is_ok() {
-            self.canary_log("試運転の一時ディレクトリを 1 件削除したよ。\n");
+            self.canary_log(fuzukue_i18n::Locale::JAPANESE.text("server-canary-temp-removed"));
         }
         stopped?;
         removed.context("試運転の一時ディレクトリを削除できない")?;
@@ -338,9 +338,9 @@ impl Update {
             End::Promote { binary, commit, registration, requester } => {
                 tokio::select! {
                     biased;
-                    _ = wait_for_stop(stop) => Ok(End::Discarded("サーバーの終了に合わせて試運転を終了したよ。\n")),
+                    _ = wait_for_stop(stop) => Ok(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-stopped-with-server"))),
                     result = self.swap(app, &binary, lock.try_clone()?, false, Some(&commit), registration, requester.as_ref()) => match result? {
-                        super::SwapOutcome::Cancelled => Ok(End::Discarded("入れ替えを中止したよ。\n")),
+                        super::SwapOutcome::Cancelled => Ok(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-swap-cancelled"))),
                         super::SwapOutcome::Launched => Ok(End::Swapping),
                     }
                 }
@@ -354,7 +354,7 @@ impl Update {
             let result = candidate.stop().await;
             self.read_canary_log(&mut candidate);
             result.context("試運転のプロセスを停止できない")?;
-            self.canary_log("試運転のサーバーを 1 件停止したよ。\n");
+            self.canary_log(fuzukue_i18n::Locale::JAPANESE.text("server-canary-process-stopped"));
         }
         Ok(())
     }
@@ -367,11 +367,11 @@ impl Update {
         let source = self
             .source
             .as_deref()
-            .context("自己更新のソースが見つからないよ")?;
+            .context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-source-not-found"))?;
         let (checkout, commit) = self.prepare_checkout(source).await?;
         self.log(
             Step::Publish,
-            "試運転では Windows クライアントの事前ビルドと配布を省くよ。\n",
+            fuzukue_i18n::Locale::JAPANESE.text("server-canary-windows-skipped"),
         );
         self.step(Step::Publish, State::Skipped);
         let binary = self
@@ -390,12 +390,12 @@ impl Update {
                 for real in [&self.project, &source.canonicalize()?, &self.root] {
                     ensure!(
                         !real.starts_with(&project) && !project.starts_with(real),
-                        "canary_project には本番と更新元から独立したディレクトリを指定してねぇ"
+                        fuzukue_i18n::Locale::JAPANESE.text("server-canary-project-independent-required")
                     );
                 }
                 ensure!(
                     project.is_dir(),
-                    "canary_project にディレクトリを指定してねぇ"
+                    fuzukue_i18n::Locale::JAPANESE.text("server-canary-project-required")
                 );
                 project
             }
@@ -425,9 +425,9 @@ impl Update {
         loop {
             tokio::select! {
                 biased;
-                _ = wait_for_stop(stop) => return Ok(ControlFlow::Break(End::Discarded("試運転を終了したよ。\n"))),
-                _ = tokio::time::sleep_until(expires) => return Ok(ControlFlow::Break(End::Discarded("制限時間に達したので、試運転を自動で破棄したよ。\n"))),
-                result = candidate.child.wait() => bail!("試運転のサーバーが終了したよ ({})", result?),
+                _ = wait_for_stop(stop) => return Ok(ControlFlow::Break(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-stopped")))),
+                _ = tokio::time::sleep_until(expires) => return Ok(ControlFlow::Break(End::Discarded(fuzukue_i18n::Locale::JAPANESE.text("server-canary-discarded-at-expiry")))),
+                result = candidate.child.wait() => bail!(crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "server-canary-process-exited", &[("status", (result?).to_string())])),
                 _ = tick.tick() => self.read_canary_log(candidate),
                 Some(Promotion { recipient, requester, reply }) = promote.recv() => {
                     if let Err(error) = self.check_canary_commit(commit).await {
@@ -440,7 +440,7 @@ impl Update {
                         continue;
                     }
                     if Instant::now() >= expires {
-                        let _ = reply.send(Err(anyhow::anyhow!("試運転の制限時間に達したよ")));
+                        let _ = reply.send(Err(anyhow::anyhow!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-expired"))));
                         continue;
                     }
                     if let Err(error) = self.check_planned(app, requester.as_ref()) {
@@ -450,7 +450,7 @@ impl Update {
                     let mut status = self.status.borrow().clone();
                     let canary = status.canary_status.as_mut().unwrap();
                     canary.state = Phase::Promoting;
-                    append_log(&mut canary.log, "試運転で使った候補を本番へ昇格するよ。\n");
+                    append_log(&mut canary.log, fuzukue_i18n::Locale::JAPANESE.text("server-canary-promoting-candidate"));
                     status.error = None;
                     if let Err(error) = self.begin_result(status, recipient, false) {
                         let _ = reply.send(Err(error));
@@ -562,8 +562,8 @@ impl Runtime {
             }
         };
         tokio::select! {
-            result = self.child.wait() => bail!("ヘルスチェックの前に試運転のサーバーが終了したよ ({})", result?),
-            result = tokio::time::timeout(timeout, probe) => result.context("試運転のヘルスチェックが時間内に通らなかったよ")?,
+            result = self.child.wait() => bail!(crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "server-canary-exited-before-health-check", &[("status", (result?).to_string())])),
+            result = tokio::time::timeout(timeout, probe) => result.context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-health-check-timed-out"))?,
         }
     }
 
@@ -608,7 +608,7 @@ fn find_port(
             Err(error) => return Err(error).context("試運転のポートを調べられない"),
         }
     }
-    bail!("試運転用の空きポートが見つからないよ")
+    bail!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-free-port-not-found"))
 }
 
 fn canary_config(config: &str, addr: SocketAddr) -> Result<String> {

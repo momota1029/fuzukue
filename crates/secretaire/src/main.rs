@@ -2371,10 +2371,7 @@ async fn serve_workspace(
                     }
                 }
                 Ok(ref msg) if canary() && canary_disables(msg) => {
-                    let _ = reply.send(ServerEvent::Error { message: harness_text!(
-                        "This action is unavailable in the canary.",
-                        "この操作は試運転中には使えないよ。",
-                    ).into() });
+                    let _ = reply.send(ServerEvent::Error { message: crate::l10n::cli_text("server-canary-action-unavailable").into() });
                 }
                 Ok(msg @ (ClientMsg::SelfUpdateStatus | ClientMsg::StartSelfUpdate | ClientMsg::RollbackServer)) => {
                     if let Some(update) = update.filter(|_| protocol >= fuzukue_proto::SELF_UPDATE_PROTOCOL) {
@@ -2399,7 +2396,7 @@ async fn serve_workspace(
                         session: session.filter(|id| app.hub.has_thread(id)),
                     };
                     let result = if canary() && matches!(destination, fuzukue_proto::ScreenshotDestination::Dogfood) {
-                        Err(anyhow::anyhow!("試運転からは不具合を送信できないよ"))
+                        Err(anyhow::anyhow!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-report-unavailable")))
                     } else {
                         screenshots::save(app.clone(), destination, data, note, context).await
                     };
@@ -3049,7 +3046,7 @@ async fn serve_workspace(
                 Ok(ClientMsg::Git { id, request }) if protocol >= 12 => {
                     if canary() && matches!(request, fuzukue_proto::GitRequest::Push { .. } | fuzukue_proto::GitRequest::Pull { .. }) {
                         let _ = reply.send(ServerEvent::GitResult { id, outcome: fuzukue_proto::GitOutcome::Error {
-                            message: harness_text!("Git remote actions are unavailable in the canary.", "試運転からは Git のリモート操作ができないよ。").into(),
+                            message: crate::l10n::cli_text("server-canary-git-remote-unavailable").into(),
                         }});
                     } else if matches!(request, fuzukue_proto::GitRequest::Push { .. } | fuzukue_proto::GitRequest::Pull { .. }) {
                         // The reader must remain available for the user's Resolve message.

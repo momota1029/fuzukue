@@ -691,6 +691,7 @@ impl Inventory {
         thread: Option<&str>,
         limit: usize,
         now: i64,
+        locale: fuzukue_i18n::Locale,
     ) -> (Value, String) {
         let records = self.records.lock().unwrap();
         let mut rows = records
@@ -708,10 +709,18 @@ impl Inventory {
         for (_, _, record) in rows.into_iter().take(limit) {
             let job = record.lock().unwrap();
             let mut row = job.summary(now, true);
-            if let Some(message) = job.wait.as_ref().and_then(WaitReason::localized) {
-                let locale = if crate::harness::japanese() { "ja" } else { "en" };
-                row["wait_reason"] = crate::l10n::render(fuzukue_i18n::Locale::supported(locale).unwrap(), &message).into();
-            }
+            let waiting = job.wait.as_ref().map(|reason| {
+                let message = reason.localized();
+                let english = fuzukue_i18n::Locale::supported("en").unwrap();
+                let english_wait = crate::l10n::render(english, &message);
+                let display = if locale == english {
+                    english_wait.clone()
+                } else {
+                    crate::l10n::render(locale, &message)
+                };
+                row["wait_reason"] = english_wait.into();
+                display
+            });
             let note = if row["stalled?"] == true {
                 "stalled?"
             } else if row["quiet"] == true {
@@ -719,8 +728,8 @@ impl Inventory {
             } else {
                 ""
             };
-            let activity = row["wait_reason"]
-                .as_str()
+            let activity = waiting
+                .as_deref()
                 .or_else(|| row["last_activity"].as_str())
                 .unwrap_or("—");
             let mut note = if note.is_empty() {
@@ -887,7 +896,7 @@ mod tests {
         failed.start_error = Some("spawn failed".into());
         inventory.insert(failed);
 
-        let (rows, table) = inventory.list(Filter::Active, None, 30, now);
+        let (rows, table) = inventory.list(Filter::Active, None, 30, now, fuzukue_i18n::Locale::JAPANESE);
         assert_eq!(rows["total"], 2);
         assert!(table.contains("stalled?") && table.contains("quiet"));
         assert!(table.contains("WAIT OR ACTIVITY | TOOL CALLS"));
@@ -941,7 +950,7 @@ mod tests {
             (Filter::Failed, None, 30, 1, 1),
             (Filter::All, None, 2, 4, 2),
         ] {
-            let (result, _) = inventory.list(filter, thread, limit, now);
+            let (result, _) = inventory.list(filter, thread, limit, now, fuzukue_i18n::Locale::JAPANESE);
             assert_eq!(result["total"], total);
             assert_eq!(result["jobs"].as_array().unwrap().len(), shown);
         }
@@ -969,6 +978,24 @@ mod tests {
     }
 
     #[test]
+    fn list_localizes_display_without_changing_structured_wait() {
+        let now = 1_000;
+        let mut queued = job("01234567a", "Test", "thread", now - 100);
+        let reason = WaitReason::Load { load: 33.29, limit: 30.0 };
+        let locale = fuzukue_i18n::Locale::JAPANESE;
+        let localized = crate::l10n::render(locale, &reason.localized());
+        queued.wait = Some(reason);
+        let inventory = Inventory::default();
+        inventory.insert(queued);
+
+        let (rows, table) = inventory.list(Filter::Active, None, 30, now, locale);
+        assert_eq!(rows["jobs"][0]["wait_reason"], "CPU load 33.29/30.00");
+        assert_ne!(localized, "CPU load 33.29/30.00");
+        assert!(localized.contains("33.29") && localized.contains("30.00"));
+        assert!(table.lines().last().unwrap().contains(&localized));
+    }
+
+    #[test]
     fn compact_status_and_list_keep_relevant_fields_within_limits() -> Result<()> {
         let now = 1_000;
         let mut job = job("01234567a", "Test", "thread", now - 100);
@@ -993,7 +1020,7 @@ mod tests {
         });
         let inventory = Inventory::default();
         let record = inventory.insert(job);
-        let (list, _) = inventory.list(Filter::All, None, 30, now);
+        let (list, _) = inventory.list(Filter::All, None, 30, now, fuzukue_i18n::Locale::JAPANESE);
         assert_eq!(list["jobs"][0]["changed_file_count"], 10);
         assert_eq!(list["jobs"][0]["changed_files"], json!(changed_files[5..13]));
         let full = inventory.status("01234567", now, View::Full)?;

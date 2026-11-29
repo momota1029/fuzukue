@@ -23,10 +23,7 @@ const LIMIT: Duration = Duration::from_secs(180);
 const PREFIX: &str = "mutation:";
 
 fn update_busy() -> &'static str {
-    harness_text!(
-        "A server update or shutdown is in progress. Try again once it finishes.",
-        "サーバーの更新または停止のため、操作を受け付けられない。稼働に戻ってからやり直してね。",
-    )
+    crate::l10n::cli_text("server-update-or-shutdown-busy")
 }
 
 #[derive(Default)]

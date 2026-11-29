@@ -30,7 +30,7 @@ pub(super) fn configure(cmd: &mut Command, dir: &Path, project: &Path) -> Result
     };
     ensure!(
         abi >= 3,
-        "試運転のファイル隔離には Landlock ABI 3 以降が必要だよ"
+        fuzukue_i18n::Locale::JAPANESE.text("server-canary-landlock-required")
     );
 
     // WRITE_FILE, REMOVE_*, MAKE_*, REFER, and TRUNCATE.

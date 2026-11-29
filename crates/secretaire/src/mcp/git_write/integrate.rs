@@ -793,10 +793,9 @@ impl Checkout {
         ensure!(
             self == current,
             "{}",
-            harness_format!(
-                "The request was made on {requested}, but the checkout is now on {current}. Nothing was changed. Check out {requested} and request it again.",
-                "この依頼は{requested}で出されたが、現在のチェックアウトは{current}。何も変更していない。{requested}に戻して、もう一度依頼してね。",
-                requested = self.describe(), current = current.describe()
+            crate::l10n::cli_format(
+                "server-git-checkout-changed",
+                &[("requested", self.describe()), ("current", current.describe())],
             )
         );
         Ok(())
