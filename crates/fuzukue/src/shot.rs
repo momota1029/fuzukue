@@ -7332,6 +7332,12 @@ mod tests {
                         assert_eq!(view.pdf.as_ref().unwrap().1, previous);
                     })?;
                     runner.frame(cx)?;
+                    runner.update(cx, |_, window, _| {
+                        for id in ["tex-error-0", "tex-build-log"] {
+                            let bounds = window.shot_element_bounds(id).unwrap();
+                            assert!(bounds.size.width >= px(32.) && bounds.size.height >= px(32.));
+                        }
+                    })?;
                     runner.step(Step::Click { id: Some("tex-error-0".into()), x: None, y: None }, cx).await?;
                     assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).unwrap().0)?, 1);
                     runner.update(cx, |view, _, cx| {
@@ -7385,6 +7391,13 @@ mod tests {
                         view.protocol = fuzukue_proto::TEX_EDITOR_PROTOCOL;
                         view.open_workspace_source(path.into(), None, window, cx);
                         view.complete_source_load_for_shot(view.source.active_id().unwrap(), source, window, cx);
+                    })?;
+                    narrow.frame(cx)?;
+                    narrow.update(cx, |_, window, _| {
+                        for id in ["tex-editor-source", "tex-editor-pdf"] {
+                            let bounds = window.shot_element_bounds(id).unwrap();
+                            assert!(bounds.size.width >= px(32.) && bounds.size.height >= px(32.));
+                        }
                     })?;
                     narrow.step(Step::Click { id: Some("tex-editor-pdf".into()), x: None, y: None }, cx).await?;
                     assert!(narrow.update(cx, |view, _, _| view.materials.narrow_tex)?);

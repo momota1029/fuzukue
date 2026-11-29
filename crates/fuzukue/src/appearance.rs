@@ -1164,7 +1164,8 @@ impl Workbench {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let selected = self.appearance.settings.theme.preset;
-        let previews = ThemePreset::ALL.map(|preset| {
+        // Build previews one at a time to keep the array of GPUI buttons off the stack.
+        let previews = ThemePreset::ALL.into_iter().map(|preset| {
             let (id, label) = match preset {
                 ThemePreset::Classic => ("theme-preset-classic", tr!("settings-theme-classic")),
                 ThemePreset::Parchment => ("theme-preset-parchment", tr!("settings-theme-parchment")),

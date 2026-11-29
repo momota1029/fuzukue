@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use fuzukue_proto::{ClientMsg, TEX_EDITOR_PROTOCOL, TexBuildStatus, TexDocument};
-use gpui_kit::{Context, IntoElement, SharedString, Window, div, prelude::*};
+use gpui_kit::{Context, IntoElement, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::Sizable as _;
@@ -101,18 +101,24 @@ impl Workbench {
 
     pub(super) fn render_tex_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pdf = self.materials.narrow_tex;
-        h_flex().flex_none().px_2().gap_1()
+        let switch = h_flex().flex_none().p_1().gap_1().rounded_md().bg(cx.theme().muted)
+            .children([
+                ("tex-editor-source", tr!("material-tex"), false),
+                ("tex-editor-pdf", tr!("material-pdf"), true),
+            ].into_iter().map(|(id, label, show_pdf)| {
+                let selected = pdf == show_pdf;
+                Button::new(id).label(label).h(px(32.)).min_w(px(48.))
+                    .ghost()
+                    .when(selected, |button| button.primary())
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.materials.narrow_tex = show_pdf;
+                        cx.notify();
+                    }))
+            }));
+        h_flex().flex_none().px_2().py_1()
             .border_b_1().border_color(cx.theme().sidebar_border)
-            .child(Button::new("tex-editor-source").ghost().xsmall().label(tr!("material-tex"))
-                .selected(!pdf).on_click(cx.listener(|this, _, _, cx| {
-                    this.materials.narrow_tex = false;
-                    cx.notify();
-                })))
-            .child(Button::new("tex-editor-pdf").ghost().xsmall().label(tr!("material-pdf"))
-                .selected(pdf).on_click(cx.listener(|this, _, _, cx| {
-                    this.materials.narrow_tex = true;
-                    cx.notify();
-                })))
+            .child(switch)
     }
 
     pub(super) fn tex_build_status(&self) -> Option<&TexBuildStatus> {
@@ -138,7 +144,7 @@ impl Workbench {
             for (index, document) in resolution.roots.iter().enumerate() {
                 let (path, root) = (path.to_owned(), document.root.clone());
                 panel = panel.child(Button::new(SharedString::from(format!("tex-root-{index}")))
-                    .ghost().xsmall().label(root.clone())
+                    .ghost().h(px(32.)).min_w(px(32.)).label(root.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.resolve_tex_source(path.clone(), Some(root.clone()));
                         cx.notify();
@@ -157,14 +163,18 @@ impl Workbench {
                 for (index, diagnostic) in diagnostics.iter().enumerate() {
                     let (target, line) = (diagnostic.path.clone(), diagnostic.line);
                     let label = format!("{}:{} · {}", target, line, diagnostic.message);
-                    panel = panel.child(div().id(SharedString::from(format!("tex-error-{index}")))
-                        .truncate().cursor_pointer().text_color(theme.link).child(label)
+                    panel = panel.child(h_flex().id(SharedString::from(format!("tex-error-{index}")))
+                        .h(px(32.)).min_w(px(32.)).px_2().rounded_md()
+                        .cursor_pointer().text_color(theme.link)
+                        .hover(|row| row.bg(theme.muted))
+                        .child(div().min_w_0().truncate().child(label))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_tex_related_source(target.clone(), Some(line..=line), window, cx);
                         })));
                 }
                 if let Some(path) = log.clone() {
-                    panel = panel.child(Button::new("tex-build-log").ghost().xsmall().label(tr!("tex-editor-log"))
+                    panel = panel.child(Button::new("tex-build-log")
+                        .secondary().h(px(32.)).min_w(px(32.)).self_start().label(tr!("tex-editor-log"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_workspace_source(path.clone(), None, window, cx);
                         })));

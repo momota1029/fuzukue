@@ -2973,6 +2973,7 @@ impl Workbench {
                         let name = std::path::PathBuf::from(&path);
                         let view = cx.new(|cx| PdfView::from_bytes(name, bytes, Rc::new(move || style.get()), Rc::new(|| 1.0), cx));
                         view.update(cx, |v, cx| {
+                            v.set_page_count_label(|count| tr!("material-pdf-page-count", count = count), cx);
                             v.fit_page(cx);
                             if fit_width {
                                 v.set_outline_enabled(!this.paper_pdf_visible(), cx);

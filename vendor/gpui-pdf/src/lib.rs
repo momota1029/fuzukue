@@ -632,6 +632,7 @@ pub struct PdfView {
     path: PathBuf,
     style: PdfStyleFn,
     quality: PdfQualityFn,
+    page_count_label: fn(usize) -> String,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
     pdf: Option<Arc<Document>>,
@@ -780,6 +781,12 @@ impl PdfView {
         Self::open(path, None, style, quality, cx)
     }
 
+    /// Format the page count in the header using the host's current locale.
+    pub fn set_page_count_label(&mut self, format: fn(usize) -> String, cx: &mut Context<Self>) {
+        self.page_count_label = format;
+        cx.notify();
+    }
+
     /// Create a viewer for a PDF already in memory. The path supplies its display name.
     pub fn from_bytes(
         path: PathBuf,
@@ -847,6 +854,7 @@ impl PdfView {
             path,
             style,
             quality,
+            page_count_label: |total| format!("{total} pages"),
             pdf: None,
             bytes: None,
             replacement: 0,
@@ -2565,11 +2573,11 @@ impl Render for PdfView {
             .text_size(px(12.0))
             .text_color(style.header_fg)
             .children(toc_toggle)
-            .child(format!("📄 {name}"))
+            .child(name)
             .child(
                 div()
                     .text_color(style.header_muted)
-                    .child(format!("· {total} pages")),
+                    .child(format!("· {}", (self.page_count_label)(total))),
             )
             .child(div().flex_1())
             .child(

@@ -101,6 +101,11 @@ material-browse = Browse files…
 material-open-tex = Open a TeX file from Materials or search.
 material-draft = Draft about this passage
 material-pdf-location = { $name }, page { $page }
+material-pdf-page-count =
+    { $count ->
+        [one] { $count } page
+       *[other] { $count } pages
+    }
 material-pdf-hint = Click a location or select text.
 material-locate = Open corresponding passage
 material-no-source = A corresponding source location could not be found.

@@ -98,6 +98,7 @@ material-browse = ファイルを開く…
 material-open-tex = 資料メニューか検索から TeX ファイルを開きます。
 material-draft = この箇所について話す
 material-pdf-location = { $name }（{ $page } ページ）
+material-pdf-page-count = { $count } ページ
 material-pdf-hint = 位置をクリック、または文字を選択。
 material-locate = 対応箇所を開く
 material-no-source = 対応する原稿の位置が見つかりませんでした。
