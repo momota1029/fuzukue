@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::Pixels;
 
 #[test]
 fn sidebar_controls_fit_and_menus_stay_open_for_mouse_and_touch() {
@@ -32,8 +33,16 @@ fn sidebar_controls_fit_and_menus_stay_open_for_mouse_and_touch() {
                 runner.frame(cx)?;
                 assert!(bounds(cx, menu)?.center().y < bounds(cx, wide)?.bottom());
 
+                let idle_row = bounds(cx, "thread-row-all-idle")?;
+                let idle_name = bounds(cx, "thread-row-title-idle")?;
+                let idle_icon = bounds(cx, "thread-row-icon-idle")?;
+                let name_offset = idle_name.origin - idle_row.origin;
+                let icon_offset = idle_icon.origin - idle_row.origin;
                 runner.hover_element(cx, "thread-row-title-idle")?;
                 runner.frame(cx)?;
+                let hovered_row = bounds(cx, "thread-row-all-idle")?;
+                assert_eq!(bounds(cx, "thread-row-title-idle")?.origin - hovered_row.origin, name_offset);
+                assert_eq!(bounds(cx, "thread-row-icon-idle")?.origin - hovered_row.origin, icon_offset);
                 click(cx, "thread-menu-idle")?;
                 runner.frame(cx)?;
                 runner.hover_element(cx, "thread-rename")?;
@@ -47,6 +56,9 @@ fn sidebar_controls_fit_and_menus_stay_open_for_mouse_and_touch() {
 
                 runner.tap_element(cx, "thread-row-title-idle")?;
                 runner.frame(cx)?;
+                let selected_row = bounds(cx, "thread-row-all-idle")?;
+                assert_eq!(bounds(cx, "thread-row-title-idle")?.origin - selected_row.origin, name_offset);
+                assert_eq!(bounds(cx, "thread-row-icon-idle")?.origin - selected_row.origin, icon_offset);
                 assert!(bounds(cx, "thread-menu-idle")?.center().y < bounds(cx, "thread-row-title-idle")?.bottom());
                 runner.tap_element(cx, "thread-menu-idle")?;
                 runner.frame(cx)?;
@@ -366,17 +378,37 @@ fn wrapped_thread_controls_share_the_last_line_only_when_the_title_fits() {
                     match step {
                         Step::Size { .. } => {}
                         Step::Screenshot { name } if name.starts_with("sidebar-wrap-") => {
+                            let offsets = |cx: &mut AsyncApp| runner.update(cx, |_, window, _| {
+                                sidebar_row_offsets(window, "thread-row-all-selected", "thread-row-title-selected")
+                            })?;
+                            runner.update(cx, |view, window, cx| view.select_sidebar_thread("idle".into(), window, cx))?;
                             runner.frame(cx)?;
+                            let unselected = offsets(cx)?;
+                            runner.update(cx, |view, window, cx| view.select_sidebar_thread("selected".into(), window, cx))?;
+                            runner.frame(cx)?;
+                            unselected.assert_matches(offsets(cx)?, &name);
                             runner.update(cx, |_, window, _| -> Result<()> {
                                 let get = |id| window.shot_element_bounds(id).with_context(|| format!("missing element {id}"));
                                 let controls = get("thread-row-controls-selected")?;
                                 let title = get("thread-row-title-selected")?;
+                                let row = get("thread-row-all-selected")?;
+                                let idle_title = get("thread-row-title-idle")?;
+                                let idle_row = get("thread-row-all-idle")?;
+                                assert_eq!(title.top() - row.top(), idle_title.top() - idle_row.top(), "first line moved in {name}");
+                                assert_eq!(title.size.height, idle_title.size.height * 2., "title height in {name}");
+                                let disclosure = get("thread-documents-toggle-selected")?;
+                                let idle_glyph = get("thread-row-icon-idle")?;
+                                assert_eq!(disclosure.center().y - row.top(), idle_glyph.center().y - idle_row.top(), "glyph moved in {name}");
                                 let button = get("thread-menu-selected")?;
                                 let shared = window.shot_element_bounds("thread-title-last-line");
                                 assert_eq!(shared.is_some(), name.ends_with("-shared"), "{name}");
                                 assert!(button.size.height >= px(32.) && button.size.width >= px(32.));
                                 if let Some(line) = shared {
-                                    assert!(controls.top() >= line.top() && controls.bottom() <= line.bottom());
+                                    let first = get("thread-title-first-line")?;
+                                    assert_eq!(line.top() - first.top(), idle_title.size.height, "line spacing in {name}");
+                                    assert_eq!(line.size.height, idle_title.size.height, "last line height in {name}");
+                                    assert_eq!(controls.center().y, line.center().y, "controls in {name}");
+                                    assert!(controls.top() >= row.top() && controls.bottom() <= row.bottom());
                                 } else {
                                     assert!(controls.top() >= title.bottom());
                                 }
@@ -432,37 +464,8 @@ fn archive_is_a_divider_at_thread_depth_and_waiting_threads_can_stop() {
                     assert_eq!(header.left(), thread.left());
                     assert_eq!(header.bottom(), thread.top());
                 }
-                let check_alignment = |cx: &mut AsyncApp| -> Result<()> {
-                    let row = bounds(cx, "thread-row-all-idle")?.context("missing idle row")?;
-                    let name_x = row.left() + crate::sidebar::SIDEBAR_ROW_INSET
-                        + px(16.) + crate::sidebar::SIDEBAR_ICON_GAP;
-                    for id in ["thread-row-title-idle", "thread-row-title-selected", "thread-row-title-archived-wait", "archived-threads-label", "workspace-git-item-name", "workspace-settings-item-name"] {
-                        assert_eq!(bounds(cx, id)?.with_context(|| format!("missing {id}"))?.left(), name_x, "{id}");
-                    }
-                    for id in ["workspace-git-item-glyph", "workspace-settings-item-glyph"] {
-                        assert_eq!(bounds(cx, id)?.with_context(|| format!("missing {id}"))?.left(), row.left() + crate::sidebar::SIDEBAR_ROW_INSET, "{id}");
-                    }
-                    let memo = bounds(cx, "memo-row-0")?.context("missing memo row")?;
-                    assert_eq!(bounds(cx, "sidebar-memo-0-glyph")?.context("missing memo glyph")?.left(), memo.left() + crate::sidebar::SIDEBAR_ROW_INSET);
-                    assert_eq!(bounds(cx, "sidebar-memo-0-name")?.context("missing memo name")?.left(), memo.left() + name_x - row.left());
-                    let material = bounds(cx, "material-tab-0")?.context("missing material row")?;
-                    assert_eq!(bounds(cx, "material-glyph-0")?.context("missing material glyph")?.left(), material.left() + crate::sidebar::SIDEBAR_ROW_INSET);
-                    assert_eq!(bounds(cx, "material-name-0")?.context("missing material name")?.left(), material.left() + name_x - row.left());
-                    let arrow = bounds(cx, "thread-documents-toggle-selected")?.context("missing disclosure")?;
-                    let icon = bounds(cx, "thread-row-icon-idle")?.context("missing icon")?;
-                    assert_eq!(arrow.left(), icon.left());
-                    assert_eq!(arrow.left(), row.left());
-                    Ok(())
-                };
-                check_alignment(cx)?;
-                for id in ["workspace-git-item", "workspace-settings-item", "sidebar-memo-0"] {
-                    click(cx, id)?;
-                    runner.frame(cx)?;
-                    check_alignment(cx)?;
-                }
                 click(cx, "thread-row-title-archived-wait")?;
                 runner.frame(cx)?;
-                check_alignment(cx)?;
                 assert_eq!(runner.update(cx, |view, _, _| view.active.clone())?, "archived-wait");
                 assert!(bounds(cx, "thread-close-button-archived-wait")?.is_none());
                 click(cx, "stop-prompt")?;
@@ -474,6 +477,392 @@ fn archive_is_a_divider_at_thread_depth_and_waiting_threads_can_stop() {
                 runner.update(cx, |view, _, cx| view.on_event(ServerEvent::ChatWaiting { waiting: ChatWaiting::default() }, cx))?;
                 runner.frame(cx)?;
                 assert!(bounds(cx, "thread-close-button-archived-wait")?.is_some());
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[derive(Debug)]
+struct SidebarRowOffsets {
+    name_x: Pixels,
+    first_glyph: (f32, f32),
+    leading_glyph: (f32, f32),
+}
+
+fn sidebar_row_offsets(window: &Window, row_id: &str, name_id: &str) -> Result<SidebarRowOffsets> {
+    let bounds = |id| window.shot_element_bounds(id)
+        .with_context(|| format!("missing sidebar element {id}"));
+    let scale = window.scale_factor();
+    let row = bounds(row_id)?;
+    let name = bounds(name_id)?;
+    let name_x = name.left() - row.left();
+    let row = row.scale(scale);
+    let name = name.scale(scale);
+    let sprites = || window.painted_glyphs().map(|(glyph, _)| glyph);
+    let leading = sprites().find(|glyph| {
+        glyph.center().x >= row.left() && glyph.right() <= name.left()
+            && glyph.top() >= row.top() && glyph.bottom() <= row.bottom()
+    }).with_context(|| format!("no leading glyph in {row_id}"))?;
+    let first_pitch = row.top().0 + f32::from(crate::sidebar::TREE_ROW_PITCH) * scale;
+    let first = sprites().filter(|glyph| {
+        glyph.center().x >= name.left() && glyph.center().x <= name.right()
+            && glyph.top() >= row.top() && glyph.center().y.0 < first_pitch
+    }).min_by(|a, b| a.left().0.total_cmp(&b.left().0).then(a.top().0.total_cmp(&b.top().0)))
+        .with_context(|| format!("no first-line text in {row_id}"))?;
+    Ok(SidebarRowOffsets {
+        name_x,
+        first_glyph: (first.left().0 - row.left().0, first.top().0 - row.top().0),
+        leading_glyph: (leading.center().x.0 - row.left().0, leading.center().y.0 - row.top().0),
+    })
+}
+
+impl SidebarRowOffsets {
+    fn assert_matches(&self, actual: Self, row: &str) {
+        assert_eq!(actual.name_x, self.name_x, "name inset in {row}");
+        // Rasterized glyphs can snap to the next device pixel when the row origin moves.
+        for (expected, actual) in [
+            (self.first_glyph, actual.first_glyph),
+            (self.leading_glyph, actual.leading_glyph),
+        ] {
+            assert!((expected.0 - actual.0).abs() <= 1. && (expected.1 - actual.1).abs() <= 1.,
+                "glyph moved in {row}: expected {expected:?}, got {actual:?}");
+        }
+    }
+}
+
+fn assert_sidebar_sibling_columns(
+    window: &Window,
+    theme: &gpui_kit::component::Theme,
+    rows: &[(&str, &str)],
+    selected: &[&str],
+) -> Result<()> {
+    use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
+
+    let scale = window.scale_factor();
+    let name_offset = SIDEBAR_ROW_INSET + px(16.) + SIDEBAR_ICON_GAP;
+    let bounds = |id| window.shot_element_bounds(id)
+        .with_context(|| format!("missing sidebar element {id}"));
+    let quads = window.painted_quads();
+    let mut columns = None;
+    for &(row_id, name_id) in rows {
+        let row = bounds(row_id)?;
+        let name_x = bounds(name_id)?.left();
+        assert_eq!(name_x - row.left(), name_offset, "name inset in {row_id}");
+        let row = row.scale(scale);
+        let painted_name_x = f32::from(name_x) * scale;
+        // SVGs and text share the sprite list. Only the leading icon or arrow
+        // is painted wholly inside the row to the left of its label.
+        let mut sprites = window.painted_glyphs().filter(|(glyph, _)| {
+            glyph.center().x >= row.left() && glyph.right().0 <= painted_name_x
+                && glyph.top() >= row.top() && glyph.bottom() <= row.bottom()
+        });
+        let (glyph, _) = sprites.next().with_context(|| format!("no painted glyph in {row_id}"))?;
+        assert!(sprites.next().is_none(), "multiple leading glyphs in {row_id}");
+
+        let center_x = glyph.center().x.0;
+        let (sibling_x, sibling_name_x) = *columns.get_or_insert((center_x, name_x));
+        assert_eq!(name_x, sibling_name_x, "{name_id}");
+        // A 15 px SVG and an even-sized SVG can snap half a device pixel apart.
+        assert!((center_x - sibling_x).abs() <= 0.5, "glyph center in {row_id}: {center_x} vs {sibling_x}");
+        assert!((center_x - row.left().0 - 20. * scale).abs() <= 0.5, "glyph inset in {row_id}");
+        assert!(painted_name_x - glyph.right().0 <= 9. * scale, "name gap in {row_id}");
+
+        let elbow = quads.iter().find(|quad| {
+            let tick = quad.bounds;
+            quad.background.as_solid() == Some(theme.sidebar_border.opacity(0.55))
+                && tick.left().0 < row.left().0 && tick.right().0 > row.left().0
+                && tick.top() >= row.top() && tick.bottom() <= row.bottom()
+        }).with_context(|| format!("no painted elbow in {row_id}"))?.bounds;
+        assert!(glyph.left().0 - elbow.right().0 >= 3. * scale, "elbow gap in {row_id}");
+
+        let selection = quads.iter().find(|quad| {
+            let background = quad.bounds;
+            quad.background.as_solid() == Some(theme.muted)
+                && background.top() == row.top() && background.bottom() == row.bottom()
+                && background.left() >= row.left() && background.left() < glyph.left()
+                && background.right() > glyph.right()
+        });
+        assert_eq!(selection.is_some(), selected.contains(&row_id), "selection in {row_id}");
+        if let Some(selection) = selection {
+            assert!(selection.bounds.left() >= elbow.right(), "selection overlaps guide in {row_id}");
+            assert!(glyph.left().0 - selection.bounds.left().0 >= 3. * scale, "selection padding in {row_id}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
+    use fuzukue_proto::{FileEntry, FileKind, LibraryHit, LibraryLocation, WorkspaceInfo};
+    use gpui_kit::component::ActiveTheme as _;
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1280., 1100.).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner {
+                handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+            };
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                let (out, _messages) = std::sync::mpsc::channel();
+                runner.update(cx, |view, _, _| {
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    view.out = out.into();
+                    view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                    view.status = crate::ConnectionStatus::Connected;
+                    view.workspaces.entries = [
+                        ("alpha", "Alpha workspace notes"), ("bravo", "Bravo workspace notes"),
+                    ].into_iter().map(|(id, title)| WorkspaceInfo {
+                        id: id.into(),
+                        title: title.into(),
+                        path: format!("/fixture/{id}"),
+                        last_opened: Some(0),
+                        running: false,
+                    }).collect();
+                })?;
+
+                let workspace_rows = [
+                    ("workspace-git-item-row", "workspace-git-item-name"),
+                    ("workspace-settings-item-row", "workspace-settings-item-name"),
+                    ("thread-row-all-plain", "thread-row-title-plain"),
+                    ("thread-row-all-docs", "thread-row-title-docs"),
+                    ("material-tab-0", "material-name-0"),
+                    ("workspace-folder-row-folder", "workspace-folder-name-folder"),
+                    ("workspace-folder-row-empty", "workspace-folder-name-empty"),
+                    ("archived-threads-toggle", "archived-threads-label"),
+                    ("tool-library-row", "tool-library-name"),
+                    ("thread-row-all-archived", "thread-row-title-archived"),
+                ];
+                let folder_children = [
+                    ("workspace-child-folder/nested", "workspace-child-name-folder/nested"),
+                    ("workspace-child-folder/note.md", "workspace-child-name-folder/note.md"),
+                ];
+                let thread_children = [
+                    ("material-tab-1", "material-name-1"),
+                    ("material-tab-2", "material-name-2"),
+                ];
+                let diary_children = [("memo-row-0", "sidebar-memo-0-name")];
+                let click = |cx: &mut AsyncApp, id: &str| {
+                    runner.click(cx, ClickTarget::Element { id: id.into() })?;
+                    runner.frame(cx)
+                };
+
+                for (workspace, other) in [("alpha", "bravo"), ("bravo", "alpha")] {
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: workspace.into(), replay: false }, window, cx);
+                        view.remember_workspace_expansion(workspace.into(), true);
+                        view.remember_workspace_expansion(other.into(), false);
+                        let mut threads = sidebar_fixture_threads(&[
+                            ("plain", "Plain thread"), ("docs", "Thread with files"),
+                            ("archived", "Archived thread"),
+                        ]);
+                        threads[2].archived = true;
+                        sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+                        view.open_workspace_git(cx);
+                        view.sidebar.destinations.insert(crate::sidebar::ViewDestination::Library);
+                        view.show_sidebar_settings(true, cx);
+                        let entry = |path: &str, kind| FileEntry {
+                            path: path.into(),
+                            name: path.rsplit('/').next().unwrap().into(),
+                            kind,
+                            size: 0,
+                            modified_ms: None,
+                            document: None,
+                        };
+                        let folder = FileEntry {
+                            name: "Folder with a detailed description of the workspace documents and the reviewed draft".into(),
+                            ..entry("folder", FileKind::Directory)
+                        };
+                        view.files.add_sidebar_folder_fixture(folder, vec![
+                            entry("folder/nested", FileKind::Directory),
+                            entry("folder/note.md", FileKind::File),
+                        ]);
+                        view.files.add_sidebar_folder_fixture(entry("empty", FileKind::Directory), vec![]);
+                        let workspace_file = crate::materials::Material::File {
+                            path: "Workspace notes on the draft, its references, and the decisions recorded during the review.md".into(),
+                        };
+                        view.open_sidebar_material(workspace_file.clone(), window, cx);
+                        view.mark_workspace_material(&workspace_file, cx);
+                        view.select_sidebar_thread("docs".into(), window, cx);
+                        view.open_material_file("first.md".into(), None, window, cx);
+                        view.open_material_file("second.md".into(), None, window, cx);
+                        view.select_sidebar_thread("plain".into(), window, cx);
+                    })?;
+                    runner.update(cx, |view, _, cx| {
+                        view.appearance.remember_sidebar_width(400.)?;
+                        cx.notify();
+                        Ok::<_, anyhow::Error>(())
+                    })??;
+                    runner.frame(cx)?;
+                    click(cx, "archived-threads-toggle")?;
+
+                    let headers = [
+                        ("sidebar-diary-row", "sidebar-diary-name"),
+                        ("workspace-alpha-header", "workspace-alpha-name"),
+                        ("workspace-bravo-header", "workspace-bravo-name"),
+                    ];
+                    let rows = [workspace_rows.as_slice(), &folder_children, &thread_children, &diary_children, &headers];
+                    let measure = |cx: &mut AsyncApp, row, name| {
+                        runner.update(cx, |_, window, _| sidebar_row_offsets(window, row, name))?
+                    };
+                    let mut initial = HashMap::new();
+                    for (row, name) in rows.into_iter().flatten().copied() {
+                        initial.insert(row, measure(cx, row, name)?);
+                        runner.hover_element(cx, name)?;
+                        runner.frame(cx)?;
+                        initial[row].assert_matches(measure(cx, row, name)?, row);
+                    }
+                    for (toggle, row, name) in [
+                        ("sidebar-diary", headers[0].0, headers[0].1),
+                        ("workspace-disclosure-alpha", headers[1].0, headers[1].1),
+                    ] {
+                        for _ in 0..2 {
+                            click(cx, toggle)?;
+                            initial[row].assert_matches(measure(cx, row, name)?, row);
+                        }
+                    }
+                    for status in [true, false] {
+                        runner.update(cx, |view, _, cx| {
+                            view.workspaces.entries.iter_mut().for_each(|entry| entry.running = status);
+                            view.on_event(ServerEvent::TurnActivity { session: "plain".into(), running: status }, cx);
+                            cx.notify();
+                        })?;
+                        runner.frame(cx)?;
+                        for (row, name) in [headers[1], headers[2], workspace_rows[2]] {
+                            initial[row].assert_matches(measure(cx, row, name)?, row);
+                        }
+                    }
+                    for width in [245., 400.] {
+                        runner.update(cx, |view, _, cx| {
+                            view.appearance.remember_sidebar_width(width)?;
+                            cx.notify();
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                        runner.frame(cx)?;
+                        for (row, name) in [headers[1], headers[2]] {
+                            initial[row].assert_matches(measure(cx, row, name)?, row);
+                        }
+                        runner.update(cx, |_, window, _| -> Result<()> {
+                            let id = format!("workspace-{workspace}-header");
+                            let header = window.shot_element_bounds(&id).context("missing workspace header")?;
+                            assert_eq!(header.size.height > crate::sidebar::TREE_ROW_PITCH, width < 400.,
+                                "stacking in {id} at width {width}");
+                            Ok(())
+                        })??;
+                    }
+                    let mut waiting = fuzukue_proto::ChatWaiting::default();
+                    waiting.threads.insert("plain".into(), Some(fuzukue_proto::ChatWaitReason::QueuedTurn));
+                    runner.update(cx, |view, _, cx| view.on_event(ServerEvent::ChatWaiting { waiting }, cx))?;
+                    runner.frame(cx)?;
+                    initial[workspace_rows[2].0].assert_matches(measure(cx, workspace_rows[2].0, workspace_rows[2].1)?, workspace_rows[2].0);
+                    runner.update(cx, |view, _, cx| view.on_event(ServerEvent::ChatWaiting { waiting: Default::default() }, cx))?;
+
+                    // Every selectable row takes a turn with the selection. The
+                    // archive divider and folder shortcuts are navigation controls.
+                    for (target, selected) in [
+                        ("sidebar-memo-0", "memo-row-0"),
+                        ("workspace-git-item", "workspace-git-item-row"),
+                        ("workspace-settings-item", "workspace-settings-item-row"),
+                        ("tool-library", "tool-library-row"),
+                        ("thread-row-title-plain", "thread-row-all-plain"),
+                        ("thread-row-title-docs", "thread-row-all-docs"),
+                        ("workspace-file-folder", "workspace-folder-row-folder"),
+                        ("workspace-file-empty", "workspace-folder-row-empty"),
+                        ("material-open-0", "material-tab-0"),
+                        ("material-open-1", "material-tab-1"),
+                        ("material-open-2", "material-tab-2"),
+                        ("thread-row-title-archived", "thread-row-all-archived"),
+                    ] {
+                        click(cx, target)?;
+                        runner.update(cx, |_, window, cx| -> Result<()> {
+                            let theme = cx.theme();
+                            // Memos are a filtered view of the same Library pane.
+                            let selected_rows = if matches!(selected, "memo-row-0" | "tool-library-row") {
+                                &["memo-row-0", "tool-library-row"][..]
+                            } else {
+                                std::slice::from_ref(&selected)
+                            };
+                            for rows in [workspace_rows.as_slice(), &folder_children, &thread_children, &diary_children] {
+                                assert_sidebar_sibling_columns(window, theme, rows, selected_rows)
+                                    .with_context(|| format!("workspace {workspace}, selected {selected}"))?;
+                            }
+                            Ok(())
+                        })??;
+                        for (row, name) in rows.into_iter().flatten().copied() {
+                            initial[row].assert_matches(measure(cx, row, name)?, row);
+                        }
+                    }
+
+                    click(cx, "thread-row-title-docs")?;
+                    click(cx, "thread-documents-toggle-docs")?;
+                    click(cx, "workspace-expand-folder")?;
+                    click(cx, "archived-threads-toggle")?;
+                    runner.update(cx, |_, window, cx| {
+                        assert_sidebar_sibling_columns(window, cx.theme(), &workspace_rows[..9], &["thread-row-all-docs"])
+                    })??;
+                    for &(row, name) in &workspace_rows[..9] {
+                        initial[row].assert_matches(measure(cx, row, name)?, row);
+                    }
+                    click(cx, "thread-documents-toggle-docs")?;
+                    click(cx, "workspace-expand-folder")?;
+                    click(cx, "archived-threads-toggle")?;
+
+                    runner.update(cx, |view, _, cx| {
+                        view.sidebar.memo_hits = vec![LibraryHit {
+                            title: "Notes from the review of the manuscript, references, and the changes to the next draft".into(),
+                            location: LibraryLocation::Memo { card: "fixture-memo".into(), path: "memos/fixture/card.md".into() },
+                            deck: Some("memos".into()),
+                            snippet: String::new(),
+                            highlights: vec![],
+                            score: 0.,
+                            updated: 0,
+                        }];
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    let (row, name) = diary_children[0];
+                    let memo = measure(cx, row, name)?;
+                    click(cx, "sidebar-memo-0")?;
+                    memo.assert_matches(measure(cx, row, name)?, row);
+                    runner.update(cx, |view, _, cx| {
+                        view.sidebar.memo_hits.clear();
+                        cx.notify();
+                    })?;
+
+                    // Render the same rows from the saved workspace state.
+                    runner.update(cx, |view, window, cx| {
+                        view.workspace_selected(other.into(), false, window, cx);
+                        view.remember_workspace_expansion(other.into(), false);
+                        view.remember_workspace_expansion(workspace.into(), true);
+                    })?;
+                    runner.frame(cx)?;
+                    for (row, name) in [headers[1], headers[2]] {
+                        initial[row].assert_matches(measure(cx, row, name)?, row);
+                    }
+                    let archive = format!("archived-threads-toggle-{workspace}");
+                    let mut saved_rows = workspace_rows;
+                    saved_rows[7].0 = &archive;
+                    for ((row, name), (initial_row, _)) in saved_rows.into_iter().zip(workspace_rows) {
+                        initial[initial_row].assert_matches(measure(cx, row, name)?, row);
+                    }
+                    for (row, name) in folder_children.into_iter().chain(thread_children) {
+                        initial[row].assert_matches(measure(cx, row, name)?, row);
+                    }
+                    runner.update(cx, |_, window, cx| {
+                        for rows in [saved_rows.as_slice(), &folder_children, &thread_children] {
+                            assert_sidebar_sibling_columns(window, cx.theme(), rows, &[])
+                                .with_context(|| format!("inactive workspace {workspace}"))?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })??;
+                }
                 Ok(())
             })();
             result.send(outcome).unwrap();

@@ -790,7 +790,7 @@ impl Workbench {
         let title_lines = match trailing {
             Some((first, last)) => v_flex().id(name_id).min_w_0().flex_1().text_sm().line_height(UI_LINE_HEIGHT)
                 .child(div().id("thread-title-first-line").whitespace_nowrap().child(first))
-                .child(h_flex().id("thread-title-last-line").h(TREE_ROW_HEIGHT)
+                .child(h_flex().id("thread-title-last-line")
                     .pr(controls_width + TREE_NAME_GAP).whitespace_nowrap().child(last)).into_any_element(),
             None => div().id(name_id).text_sm()
                 .when(selected, |name| name.whitespace_normal())
@@ -811,6 +811,7 @@ impl Workbench {
             .flex_1()
             .self_stretch()
             .min_w_0()
+            .items_start()
             .gap(TREE_NAME_GAP)
             .when(has_documents, |content| content.pl(TREE_NAME_GAP))
             .pr_1()
@@ -821,14 +822,17 @@ impl Workbench {
             } else {
                 "Ctrl+Shift+↑/↓"
             }))
-            .children((!has_documents).then(|| sidebar_icon(mark_icon).w(TREE_ROW_HEIGHT)
+            .children((!has_documents).then(|| crate::sidebar::tree_first_line().child(
+                sidebar_icon(mark_icon).w(TREE_ROW_HEIGHT)
                     .mr(crate::sidebar::TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
                     .pl(SIDEBAR_ROW_INSET * 2. - px(16.))
                     .id(format!("thread-row-icon-{id}"))
-                .when(needs_input, |icon| icon.tooltip(|window, cx| {
-                    Tooltip::new(tr!("threads-needs-response")).build(window, cx)
-                }))))
-            .child(v_flex().min_w_0().flex_1().py(crate::sidebar::TREE_ROW_PADDING).line_height(UI_LINE_HEIGHT).child(title_lines))
+                    .when(needs_input, |icon| icon.tooltip(|window, cx| {
+                        Tooltip::new(tr!("threads-needs-response")).build(window, cx)
+                    })),
+            )))
+            .child(v_flex().min_w_0().flex_1().py(crate::sidebar::tree_text_padding(window))
+                .line_height(UI_LINE_HEIGHT).child(title_lines))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let id = select_id.clone();
                 this.navigate_workspace(select_workspace.clone(), move |this, window, cx| {
@@ -959,8 +963,9 @@ impl Workbench {
         let (inline, below) = if stacked || overlay || trailing_controls {
             // Keep the name the same width when the hover controls cover its end.
             let spacer = overlay.then(|| div().flex_none().w(idle_status_width));
-            let controls = right.when(overlay, |row| row.absolute().right_0().top_0()
+            let controls = right.when(overlay, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING)
                 .bg(theme.sidebar).occlude())
+                // The row's bottom padding places the hit targets around the last line's center.
                 .when(trailing_controls, |row| row.absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING).occlude());
             (spacer.map(IntoElement::into_any_element), Some(controls))
         } else {

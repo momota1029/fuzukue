@@ -146,11 +146,11 @@ impl Workbench {
                 }))
                 .child(h_flex().relative().min_w_0().items_stretch()
                 .child(crate::sidebar::tree_branch(cx))
-                .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, cx).bg(gpui_kit::transparent_black()).flex_1()
+                .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, Some(window), cx).bg(gpui_kit::transparent_black()).flex_1()
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx)))))
                 .children(show_actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
-                    .when(!current, |row| row.absolute().right_0().top_0().bg(cx.theme().sidebar))
-                    .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(cx.theme().muted))
+                    .when(!current, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(cx.theme().sidebar))
+                    .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(cx.theme().muted))
                 .child(tree_row_button(format!("sidebar-memo-details-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                     .dropdown_menu(move |menu, _, _| {
                         let target = path.clone();

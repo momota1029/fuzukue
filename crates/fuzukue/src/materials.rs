@@ -945,16 +945,19 @@ impl Workbench {
                             .min_h(crate::sidebar::TREE_ROW_PITCH).self_stretch()
                             .pl(crate::sidebar::SIDEBAR_ROW_INSET).pr_2().gap_2()
                             .line_height(crate::appearance::UI_LINE_HEIGHT)
-                            .cursor_pointer().text_sm()
+                            .cursor_pointer().text_sm().items_start()
                             .aria_label(label.clone())
                             .when(!self.sidebar_popup_open(), |row| {
                                 row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             })
-                            .child(crate::sidebar::sidebar_icon(Symbol::FileText.tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.))).id(format!("material-glyph-{index}")))
-                            .child(div().id(format!("material-name-{index}")).flex_1().min_w_0()
-                                .when(selected, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+                            .child(crate::sidebar::tree_first_line().child(
+                                crate::sidebar::sidebar_icon(Symbol::FileText
+                                    .tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.)))
+                                    .id(format!("material-glyph-{index}"))))
+                            .child(div().id(format!("material-name-{index}")).flex_1().min_w_0().py(crate::sidebar::tree_text_padding(window))
+                                .when(selected, |name| name.whitespace_normal())
                                 .when(!selected, |name| name.truncate()).child(label))
-                            .when(dirty, |row| row.child(crate::source::editing::dirty_dot(cx)))
+                            .when(dirty, |row| row.child(crate::sidebar::tree_first_line().child(crate::source::editing::dirty_dot(cx))))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let (session, item) = (session.clone(), item.clone());
                                 this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
@@ -967,8 +970,8 @@ impl Workbench {
                                 }, window, cx);
                             }))))
                         .children(actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
-                            .when(!selected, |row| row.absolute().right_0().top_0().bg(theme.sidebar))
-                            .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(theme.muted))
+                            .when(!selected, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(theme.sidebar))
+                            .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(theme.muted))
                         .child(crate::sidebar::tree_row_button(format!("material-menu-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                             .dropdown_menu(move |menu, _, _| {
                                 let item = menu_item.clone();

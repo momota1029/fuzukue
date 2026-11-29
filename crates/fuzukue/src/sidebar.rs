@@ -31,6 +31,17 @@ pub(super) const TREE_NAME_GAP: Pixels = px(4.);
 pub(super) const TREE_ROW_PADDING: Pixels = px(3.);
 pub(super) const TREE_ROW_PITCH: Pixels = px(38.);
 
+// Keep the first text line centered in the single-line pitch as rows grow.
+pub(super) fn tree_text_padding(window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let line = crate::appearance::UI_LINE_HEIGHT.to_pixels((rem * 0.875).into(), rem).round();
+    ((TREE_ROW_PITCH - line) / 2.).max(px(0.))
+}
+
+pub(super) fn tree_first_line() -> Div {
+    h_flex().h(TREE_ROW_PITCH).self_start().flex_none()
+}
+
 pub(super) fn sidebar_row() -> Div {
     h_flex()
         .px(SIDEBAR_ROW_INSET)
@@ -96,7 +107,7 @@ pub(super) fn tree_selection(nested: bool, color: gpui_kit::Hsla) -> Stateful<Di
 }
 
 pub(super) fn tree_branch(cx: &Context<Workbench>) -> Stateful<Div> {
-    div().id("tree-branch").absolute().left(px(-1.)).top(gpui_kit::relative(0.5)).w(TREE_ELBOW_END + px(1.)).h(px(1.))
+    div().id("tree-branch").absolute().left(px(-1.)).top(TREE_ROW_PITCH / 2.).w(TREE_ELBOW_END + px(1.)).h(px(1.))
         .bg(cx.theme().sidebar_border.opacity(0.55))
 }
 
@@ -116,7 +127,7 @@ pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
 }
 
 pub(super) fn tree_disclosure_slot(open: bool, cx: &Context<Workbench>) -> Div {
-    h_flex().w(TREE_ROW_HEIGHT).min_h(TREE_ROW_HEIGHT).self_stretch().flex_none().justify_center()
+    tree_first_line().w(TREE_ROW_HEIGHT).justify_center()
         .mr(TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
         .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
         .child(tree_disclosure(open, cx))
@@ -331,7 +342,7 @@ pub(super) fn section_header(
         .text_color(theme.muted_foreground)
         .cursor_pointer()
         .child(tree_disclosure_slot(open, cx))
-        .child(label)
+        .child(div().id(format!("{id}-name")).child(label))
 }
 
 pub(super) fn action(
@@ -339,6 +350,7 @@ pub(super) fn action(
     icon: Symbol,
     label: impl Into<SharedString>,
     active: bool,
+    window: Option<&Window>,
     cx: &Context<Workbench>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
@@ -354,10 +366,14 @@ pub(super) fn action(
         .rounded_md()
         .text_sm().line_height(crate::appearance::UI_LINE_HEIGHT)
         .cursor_pointer()
+        .when_some(window, |row, _| row.items_start())
         .when(active, |row| row.bg(theme.muted))
-        .child(sidebar_icon(icon.tinted(theme.muted_foreground)).id(format!("{element_name}-glyph")))
+        .child(tree_first_line().child(
+            sidebar_icon(icon.tinted(theme.muted_foreground)).id(format!("{element_name}-glyph")),
+        ))
         .child(div().id(format!("{element_name}-name")).flex_1().min_w_0()
-            .when(active, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+            .when_some(window, |name, window| name.py(tree_text_padding(window)))
+            .when(active, |name| name.whitespace_normal())
             .when(!active, |name| name.truncate()).child(label.into()))
 }
 
@@ -811,11 +827,11 @@ impl Workbench {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_workspace_expansion(toggle.clone(), cx)))))
             .child(h_flex().id(if active { "workspace-account".to_owned() } else {
                 format!("workspace-{}", id.as_deref().unwrap_or_default())
-            }).flex_1().min_w_0().min_h(TREE_ROW_HEIGHT).self_stretch().pr_2().gap_1().rounded_sm()
+            }).flex_1().min_w_0().min_h(TREE_ROW_HEIGHT).self_stretch().pr_2().gap_1().rounded_sm().items_start()
                 .when(!self.workspace_tree_nested(), |row| row.pl(px(6.)))
                 .when(disclosure, |row| row.pl_1())
                 .when(self.workspace_tree_nested() && !disclosure, |row| row.child(
-                    h_flex().w(TREE_LEADING_WIDTH).flex_none().justify_center()
+                    tree_first_line().w(TREE_LEADING_WIDTH).justify_center()
                         .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
                         .child(Symbol::Folder.tinted(cx.theme().muted_foreground).size(px(12.)))))
                 .when(!active, |row| row.cursor_pointer())
@@ -824,8 +840,8 @@ impl Workbench {
                         gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
                     }))
                 })
-                .child(div().min_w_0().text_sm().font_semibold()
-                    .when(active, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+                .child(div().id(format!("{hover_key}-name")).min_w_0().text_sm().font_semibold().py(tree_text_padding(window))
+                    .when(active, |name| name.whitespace_normal())
                     .when(!active, |name| name.truncate())
                     .line_height(crate::appearance::UI_LINE_HEIGHT).child(title.to_owned()))
                 .when_some(workspace.and_then(crate::workspaces::workspace_path_hint), |row, hint| {
@@ -838,7 +854,7 @@ impl Workbench {
                         }
                     }
                 })))
-            .children(running.then(|| h_flex().size(TREE_ROW_HEIGHT).justify_center().flex_none()
+            .children(running.then(|| tree_first_line().w(TREE_ROW_HEIGHT).justify_center()
                 .child(crate::chat::activity_spinner("workspace-running", theme.muted_foreground))))
             .children(inline);
         v_flex().id(format!("{hover_key}-header")).relative().min_w_0()
@@ -925,7 +941,7 @@ impl Workbench {
             }))
             .child(h_flex().relative().min_w_0().items_stretch()
             .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
-            .child(action(id, icon, title, selected, cx).bg(gpui_kit::transparent_black()).flex_1().pr_0()
+            .child(action(id, icon, title, selected, Some(window), cx).bg(gpui_kit::transparent_black()).flex_1().pr_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
                         match tool {
@@ -935,8 +951,8 @@ impl Workbench {
                     }, window, cx);
                 }))))
             .children(actions.then(|| h_flex().justify_end().min_h(TREE_ROW_HEIGHT)
-                .when(!selected, |row| row.absolute().right_0().top_0().bg(cx.theme().sidebar))
-                .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(cx.theme().muted))
+                .when(!selected, |row| row.absolute().right_0().top(TREE_ROW_PADDING).bg(cx.theme().sidebar))
+                .when(inline, |row| row.absolute().right_0().top(TREE_ROW_PADDING).occlude().bg(cx.theme().muted))
             .child(tree_row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                     if active_git {
@@ -1061,6 +1077,7 @@ impl Workbench {
                     Symbol::FileText,
                     path.rsplit('/').next().unwrap_or(path).to_owned(),
                     false,
+                    None,
                     cx,
                 )
                 .child(

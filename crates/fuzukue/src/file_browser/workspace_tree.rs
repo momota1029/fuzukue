@@ -51,6 +51,18 @@ impl Files {
     pub(crate) fn has_sidebar_folders(&self) -> bool {
         !self.tree.folders.is_empty()
     }
+
+    #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn add_sidebar_folder_fixture(&mut self, folder: FileEntry, children: Vec<FileEntry>) {
+        if !children.is_empty() {
+            self.tree.expanded.insert(folder.path.clone());
+        }
+        self.listings.insert(folder.path.clone(), Ok(fuzukue_proto::FilePage {
+            entries: children,
+            truncated: false,
+        }));
+        self.tree.folders.push(folder);
+    }
 }
 
 impl Workbench {
@@ -424,19 +436,21 @@ impl Workbench {
                     }))))
                 .child(h_flex().id(format!("workspace-file-{path}")).flex_1().min_w_0().self_stretch()
                     .pl(if disclosable { TREE_NAME_GAP } else { SIDEBAR_ROW_INSET }).pr_2().gap(crate::sidebar::SIDEBAR_ICON_GAP)
-                    .cursor_pointer()
+                    .items_start().cursor_pointer()
                     .aria_label(entry.name.clone())
-                    .children((!disclosable).then(|| sidebar_icon(Symbol::Folder.tinted(theme.muted_foreground).size(px(15.))).id(format!("workspace-folder-glyph-{path}"))))
-                    .child(div().id(format!("workspace-folder-name-{path}")).min_w_0().text_sm()
-                        .when(selected, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+                    .children((!disclosable).then(|| crate::sidebar::tree_first_line().child(
+                        sidebar_icon(Symbol::Folder.tinted(theme.muted_foreground).size(px(15.)))
+                            .id(format!("workspace-folder-glyph-{path}")))))
+                    .child(div().id(format!("workspace-folder-name-{path}")).min_w_0().text_sm().py(crate::sidebar::tree_text_padding(window))
+                        .when(selected, |name| name.whitespace_normal())
                         .when(!selected, |name| name.truncate()).child(entry.name.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let path = view_path.clone();
                         this.navigate_workspace(view_workspace.clone(), move |this, _, cx| this.open_folder_overview(path, cx), window, cx);
                     }))))
                 .children(actions.then(|| h_flex().justify_end().min_h(TREE_ROW_HEIGHT)
-                    .when(!selected, |row| row.absolute().right_0().top_0().bg(theme.sidebar))
-                    .when(inline, |row| row.absolute().right_0().top(px(3.)).occlude().bg(theme.muted))
+                    .when(!selected, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(theme.sidebar))
+                    .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(theme.muted))
                 .child(tree_row_button(format!("workspace-folder-menu-{path}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                     .dropdown_menu(move |menu, _, _| {
                         let (target, workspace) = (menu_path.clone(), menu_workspace.clone());
