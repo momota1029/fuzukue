@@ -3,7 +3,7 @@ use gpui_kit::{
     div, px, prelude::*, Context, Div, Focusable, IntoElement, Pixels, Window,
     component::{h_flex, v_flex, ActiveTheme as _, Disableable as _},
 };
-use crate::sidebar::{action, section_header, tree_branch, tree_children, tree_row_button, tree_selection, TREE_CHILD_INDENT};
+use crate::sidebar::{action, section_header, tree_row_button, tree_selection, TreeGuide, TREE_CHILD_INDENT};
 use crate::{RightPane, Symbol, Workbench};
 
 const RECENT_THREADS: usize = 5;
@@ -79,8 +79,9 @@ impl Workbench {
         let show_archive = more && archived.clone().next().is_some();
         let show_control = threads.len() > RECENT_THREADS || archived.clone().next().is_some();
         let count = if more { threads.len() } else { RECENT_THREADS };
-        let mut list = tree_children(true, cx)
-            .children(recent.take(count).map(|thread| self.render_thread(background, thread, false, width, window, cx)))
+        let guide = TreeGuide::default();
+        let mut list = guide.children(true, cx)
+            .children(recent.take(count).map(|thread| self.render_thread(background, thread, false, width, window, cx, &guide)))
             .children(show_control.then(|| action("diary-more", if more { Symbol::ChevronUp } else { Symbol::ChevronDown },
                 if more { tr!("diary-show-less") } else { tr!("diary-show-more") }, false, Some(window), cx)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -90,14 +91,14 @@ impl Workbench {
         if show_archive {
             list = list.child(div().px_2().pt_1().text_xs().text_color(cx.theme().muted_foreground)
                 .child(tr!("diary-archive")))
-                .children(archived.map(|thread| self.render_thread(background, thread, false, width, window, cx)));
+                .children(archived.map(|thread| self.render_thread(background, thread, false, width, window, cx, &guide)));
         }
         list.children(listing.and_then(|listing| listing.error.as_ref()).map(|error| {
             div().px_2().text_xs().text_color(cx.theme().danger).child(error.clone())
         }))
         .child(div().id("diary-memos-row").relative().min_w_0()
             .children(self.memos_visible().then(|| tree_selection(true, cx.theme().muted)))
-            .child(tree_branch(cx))
+            .child(guide.branch())
             .child(action("diary-memos", Symbol::FileText, tr!("diary-memos"), false, Some(window), cx)
                 .relative().on_click(cx.listener(|this, _, window, cx| this.show_memos(window, cx)))))
     }

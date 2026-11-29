@@ -811,9 +811,9 @@ impl Workbench {
 
     pub(super) fn close_source_material(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let item = if is_tex(path) { Material::tex(path) } else { Material::File { path: path.into() } };
-        let selected = self.materials.tabs.tex.as_ref() == Some(&item);
+        let selected = self.tex_screen() && self.materials.tabs.tex.as_ref() == Some(&item);
         self.materials.close(&item);
-        if selected && self.materials.tabs.editing {
+        if selected {
             self.switch_material_screen(true, window, cx);
         }
         self.schedule_material_save(cx);
@@ -833,15 +833,17 @@ impl Workbench {
         }
         let editing = self.tex_screen();
         let displayed = if editing { &self.materials.tabs.pdf } else { &self.materials.tabs.chat };
-        let selected = displayed.as_ref() == Some(&item);
+        let selected = (editing || self.chat_material_pane()) && displayed.as_ref() == Some(&item);
         let closing_card = selected && self.document_cards_selected();
-        self.material_navigation_changed();
+        if selected {
+            self.material_navigation_changed();
+        }
         self.materials.close(&item);
         if closing_card {
             self.return_to_sidebar_conversation(cx);
         } else if selected {
             let next = if editing { &self.materials.tabs.pdf } else { &self.materials.tabs.chat };
-            if let Some(next) = next.clone() {
+            if let Some(next) = next.clone().filter(|_| !self.settings_open) {
                 self.activate_material(next, window, cx);
             } else if !editing {
                 self.close_right_pane(cx);
@@ -906,6 +908,7 @@ impl Workbench {
 
     pub(super) fn render_workspace_material_tabs(
         &self, workspace: Option<&str>, thread: &str, width: Pixels, window: &Window, cx: &Context<Self>,
+        guide: &crate::sidebar::TreeGuide,
     ) -> Div {
         let Some((materials, threads, active)) = self.workspace_materials(workspace) else { return v_flex() };
         let theme = cx.theme();
@@ -919,7 +922,7 @@ impl Workbench {
         } else {
             None
         };
-        crate::sidebar::tree_children(!thread.is_empty(), cx)
+        guide.children(!thread.is_empty(), cx)
             .children(materials.tabs.open.iter().enumerate()
                 .filter(|(_, tab)| !tab.preview_only && Self::material_owner(tab, threads, active) == thread)
                 .filter_map(|(index, tab)| {
@@ -960,7 +963,7 @@ impl Workbench {
                             cx.notify();
                         }))
                         .child(h_flex().relative().min_w_0().items_stretch()
-                        .when(self.workspace_tree_nested() || !thread.is_empty(), |row| row.child(crate::sidebar::tree_branch(cx)))
+                        .when(self.workspace_tree_nested() || !thread.is_empty(), |row| row.child(guide.branch()))
                         .child(h_flex().id(format!("material-open-{index}")).flex_1().min_w_0()
                             .min_h(crate::sidebar::TREE_ROW_PITCH).self_stretch()
                             .pl(crate::sidebar::SIDEBAR_ROW_INSET).pr_2().gap_2()
@@ -1016,7 +1019,8 @@ impl Workbench {
                 cx.notify();
             } else {
                 self.capture_material_positions(cx);
-                let selected = self.materials.tabs.chat.as_ref().is_some_and(|item| keys.contains(item));
+                let selected = self.chat_material_pane()
+                    && self.materials.tabs.chat.as_ref().is_some_and(|item| keys.contains(item));
                 for key in keys { self.materials.close(&key); }
                 if selected { self.return_to_sidebar_conversation(cx); }
                 self.schedule_material_save(cx);

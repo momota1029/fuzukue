@@ -17,7 +17,7 @@ use fuzukue_proto::{ClientCommand, ClientMsg, TabView, ThreadGroup as ThreadSect
 use gpui_kit::component::WindowExt as _;
 
 use crate::menu_bar::{menu_item, MenuEntry};
-use crate::sidebar::{sidebar_icon, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_NAME_GAP, TREE_ROW_HEIGHT};
+use crate::sidebar::{sidebar_icon, tree_row_button, TreeGuide, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_NAME_GAP, TREE_ROW_HEIGHT};
 use crate::{appearance::UI_LINE_HEIGHT, icons::Symbol, wire_deck, Workbench};
 
 // The intake data stays available while its sidebar presentation is redesigned.
@@ -525,6 +525,7 @@ impl Workbench {
     pub(super) fn render_workspace_threads(
         &self, background: Option<&str>, threads: &[ThreadView], row_width: Pixels,
         items: impl IntoIterator<Item = AnyElement>, window: &Window, cx: &mut Context<Self>,
+        guide: &TreeGuide,
     ) -> impl IntoElement {
         let workspace = background.or(self.workspaces.active.as_deref());
         let threads = apply_thread_order(threads, self.workspace_thread_order(workspace));
@@ -550,7 +551,7 @@ impl Workbench {
         let mut list = v_flex()
             .children(current.clone().filter(|thread| thread.pinned)
                 .chain(current.filter(|thread| !thread.pinned))
-                .map(|thread| self.render_thread(background, thread, is_dragged(thread), row_width, window, cx)))
+                .map(|thread| self.render_thread(background, thread, is_dragged(thread), row_width, window, cx, guide)))
             .children(items);
         let archive = archive_section(
             archived.clone().next().is_some(),
@@ -568,7 +569,7 @@ impl Workbench {
                 h_flex().id(id).relative().min_h(crate::sidebar::TREE_ROW_PITCH)
                     .gap(TREE_NAME_GAP).cursor_pointer().aria_expanded(open)
                     .text_sm().line_height(UI_LINE_HEIGHT).text_color(cx.theme().muted_foreground)
-                    .when(self.workspace_tree_nested(), |row| row.child(crate::sidebar::tree_branch(cx)))
+                    .when(self.workspace_tree_nested(), |row| row.child(guide.branch()))
                     .child(crate::sidebar::tree_disclosure_slot(open, cx).id("archived-threads-arrow"))
                     .child(div().id("archived-threads-label").child(tr!("threads-archive")))
                     .child(div().id("archived-threads-rule").ml_1().flex_1().h(px(1.)).bg(cx.theme().sidebar_border))
@@ -597,7 +598,7 @@ impl Workbench {
                     }
                 }));
             list = list.child(target).when(open, |list| list.children(archived.map(|thread| {
-                self.render_thread(background, thread, is_dragged(thread), row_width, window, cx)
+                self.render_thread(background, thread, is_dragged(thread), row_width, window, cx, guide)
             })));
         }
         list
@@ -696,7 +697,7 @@ impl Workbench {
 
     pub(super) fn render_thread(
         &self, background: Option<&str>, thread: &ThreadView, is_dragged: bool,
-        row_width: Pixels, window: &Window, cx: &mut Context<Self>,
+        row_width: Pixels, window: &Window, cx: &mut Context<Self>, guide: &TreeGuide,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let diary = background.or(self.workspaces.active.as_deref()) == Some(fuzukue_proto::DIARY_WORKSPACE);
@@ -1006,13 +1007,16 @@ impl Workbench {
                     cx.notify();
                 }))
                 .child(h_flex().relative().min_h(crate::sidebar::TREE_ROW_PITCH).min_w_0().items_stretch()
-                    .when(nested, |row| row.child(crate::sidebar::tree_branch(cx)))
+                    .when(nested, |row| row.child(guide.branch()))
                     .children(has_documents.then_some(disclosure))
                     .child(content)
                     .children(inline))
                 .children(below)
                 .when(background.is_none() && cx.has_active_drag(), |row| row.children(drop_targets)),
-        ).children((has_documents && open).then(|| self.render_workspace_material_tabs(background, &id, row_width, window, cx)))
+        ).children((has_documents && open).then(|| {
+            let materials_guide = TreeGuide::default();
+            self.render_workspace_material_tabs(background, &id, row_width, window, cx, &materials_guide)
+        }))
     }
 }
 

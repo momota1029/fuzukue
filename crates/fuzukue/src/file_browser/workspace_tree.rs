@@ -4,8 +4,7 @@ use super::*;
 use crate::{
     materials::Material,
     sidebar::{
-        row_button, sidebar_icon, tree_branch, tree_children, tree_disclosure_slot, tree_row_button,
-        ViewDestination, SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
+        row_button, sidebar_icon, tree_disclosure_slot, tree_row_button, TreeGuide, ViewDestination, SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
     },
     sidebar_flyout::{child_column, column_height, flyout_row_height, root_column, FlyoutScroll},
 };
@@ -430,25 +429,27 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn render_open_workspace_folders(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> Div {
+    pub(crate) fn render_open_workspace_folders(
+        &self, width: Pixels, window: &Window, cx: &Context<Self>, guide: &TreeGuide,
+    ) -> Div {
         v_flex().min_w_0()
-            .children(self.files.tree.folders.iter().map(|entry| self.render_workspace_folder(None, &self.files, entry, width, window, cx)))
+            .children(self.files.tree.folders.iter().map(|entry| self.render_workspace_folder(None, &self.files, entry, width, window, cx, guide)))
             .children(self.files.sidebar_error.as_ref().filter(|_| self.files.tree.flyout.is_none()).map(|error| {
                 div().px_2().text_xs().text_color(cx.theme().danger).child(error.clone())
             }))
     }
 
     pub(crate) fn render_saved_workspace_folders(
-        &self, workspace: &str, width: Pixels, window: &Window, cx: &Context<Self>,
+        &self, workspace: &str, width: Pixels, window: &Window, cx: &Context<Self>, guide: &TreeGuide,
     ) -> Div {
         v_flex().min_w_0().children(self.workspaces.saved.get(workspace).into_iter().flat_map(|saved| {
-            saved.files.tree.folders.iter().map(|entry| self.render_workspace_folder(Some(workspace), &saved.files, entry, width, window, cx))
+            saved.files.tree.folders.iter().map(|entry| self.render_workspace_folder(Some(workspace), &saved.files, entry, width, window, cx, guide))
         }))
     }
 
     fn render_workspace_folder(
         &self, workspace: Option<&str>, files: &Files, entry: &FileEntry, width: Pixels,
-        window: &Window, cx: &Context<Self>,
+        window: &Window, cx: &Context<Self>, guide: &TreeGuide,
     ) -> Div {
         let path = entry.path.clone();
         let toggle_path = path.clone();
@@ -482,7 +483,7 @@ impl Workbench {
                 }))
                 .child(h_flex().relative().min_w_0().min_h(TREE_ROW_PITCH).items_stretch()
                 .line_height(crate::appearance::UI_LINE_HEIGHT).rounded_sm()
-                .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
+                .when(self.workspace_tree_nested(), |row| row.child(guide.branch()))
                 .children(disclosable.then(|| tree_disclosure_slot(expanded, cx)
                     .id(format!("workspace-expand-{path}")).cursor_pointer()
                     .aria_label(tr!("sidebar-folder-contents")).aria_expanded(expanded)
@@ -523,6 +524,7 @@ impl Workbench {
                     })))
                 .child(tree_row_button(format!("workspace-folder-close-{path}"), Symbol::X, tr!("editor-close-tab"), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         if let Some(saved) = close_workspace.as_ref().and_then(|id| this.workspaces.saved.get_mut(id)) {
                             saved.files.tree.remove_folder(&close_path);
                             cx.notify();
@@ -530,8 +532,9 @@ impl Workbench {
                             this.close_workspace_folder(&close_path, cx);
                         }
                     }))))))
-            .when(expanded, |folder| folder.child(
-                tree_children(true, cx)
+            .when(expanded, |folder| {
+                let children_guide = TreeGuide::default();
+                folder.child(children_guide.children(true, cx)
                     .children(files.listings.get(&entry.path).and_then(|page| page.as_ref().ok())
                         .into_iter().flat_map(|page| &page.entries).map(|child| {
                             let child = child.clone();
@@ -540,15 +543,15 @@ impl Workbench {
                             h_flex().id(format!("workspace-child-{}", child.path)).relative().min_h(TREE_ROW_PITCH)
                                 .line_height(crate::appearance::UI_LINE_HEIGHT).pl(SIDEBAR_ROW_INSET).gap(crate::sidebar::SIDEBAR_ICON_GAP).min_w_0()
                                 .cursor_pointer()
-                                .child(tree_branch(cx))
+                                .child(children_guide.branch())
                                 .child(sidebar_icon(icon.tinted(theme.muted_foreground).size(px(15.))).id(format!("workspace-child-glyph-{}", child.path)))
                                 .child(div().id(format!("workspace-child-name-{}", child.path)).text_sm().truncate().min_w_0().child(child.name.clone()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let child = child.clone();
                                     this.navigate_workspace(workspace.clone(), move |this, _, cx| this.open_overview_entry(child, cx), window, cx);
                                 }))
-                        })),
-            ))
+                        })))
+            })
     }
 
     pub(super) fn refresh_open_folder_lists(&mut self, cx: &mut Context<Self>) {

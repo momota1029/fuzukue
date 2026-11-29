@@ -751,8 +751,9 @@ impl Workbench {
         };
         let tab = &self.source.tabs[index];
         let active = self.source.active == Some(id);
+        let visible = self.right == RightPane::Source && !self.settings_open;
         let return_to_conversation = self.tex_card_path() == Some(tab.path.as_str())
-            || (active && (self.tex_screen() || self.source_editor_view() || (self.right == RightPane::Source && tab.image.is_some())));
+            || (active && visible && (self.tex_screen() || self.source_editor_view() || tab.image.is_some()));
         let tab = &mut self.source.tabs[index];
         if let Some(doc) = &tab.document {
             if doc.pending.is_some() {
@@ -779,19 +780,15 @@ impl Workbench {
         if return_to_conversation {
             self.source.active = None;
             self.return_to_sidebar_conversation(cx);
-        } else if self.source.active == Some(id) {
-            if let Some(tab) = self
-                .source
-                .tabs
-                .get(index)
-                .or_else(|| self.source.tabs.last())
-            {
-                self.select_source(tab.id, window, cx);
-            } else {
-                self.source.active = None;
+        } else if active {
+            let next = self.source.tabs.get(index).or_else(|| self.source.tabs.last()).map(|tab| tab.id);
+            self.source.active = next;
+            if let Some(next) = next.filter(|_| visible) {
+                self.select_source(next, window, cx);
+            } else if next.is_none() && self.right == RightPane::Source {
                 self.close_right_pane(cx);
             }
-            if tab.return_to_library && matches!(self.right, RightPane::Source | RightPane::None) {
+            if visible && tab.return_to_library && matches!(self.right, RightPane::Source | RightPane::None) {
                 self.right = RightPane::Library;
                 self.reset_library_search(false, cx);
             }

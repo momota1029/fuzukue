@@ -2,6 +2,83 @@ use super::*;
 use gpui_kit::Pixels;
 
 #[test]
+fn inactive_sidebar_close_buttons_preserve_active_view() {
+    use crate::sidebar::ViewDestination;
+    use fuzukue_proto::{FileEntry, FileKind};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1480., 900.).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner {
+                handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+            };
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                runner.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    seed_workspace_sidebar(view, window, cx);
+                    view.sidebar.destinations.extend([ViewDestination::Library, ViewDestination::Trash]);
+                    view.files.add_sidebar_folder_fixture(FileEntry {
+                        path: "notes".into(),
+                        name: "Notes".into(),
+                        kind: FileKind::Directory,
+                        size: 0,
+                        modified_ms: None,
+                        document: None,
+                    }, vec![]);
+                    view.remember_pdf_material("fixture.pdf", cx);
+                    ViewDestination::Overview.open(view, window, cx);
+                })?;
+                runner.frame(cx)?;
+
+                let close_inactive = |cx: &mut AsyncApp, row: &str, button: &str| -> Result<()> {
+                    runner.hover_element(cx, row)?;
+                    runner.frame(cx)?;
+                    runner.hover_element(cx, button)?;
+                    runner.frame(cx)?;
+                    runner.click(cx, ClickTarget::Element { id: button.into() })?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |view, window, _| -> Result<()> {
+                        ensure!(window.shot_element_bounds(row).is_none(),
+                            "{row} remained after clicking {button}");
+                        ensure!(view.active == "selected" && !view.settings_open && view.right == RightPane::Overview,
+                            "closing {row} changed the active view");
+                        Ok(())
+                    })?
+                };
+
+                for (row, button) in [
+                    ("workspace-settings-item-row", "workspace-settings-item-close"),
+                    ("workspace-git-item-row", "workspace-git-item-close"),
+                    ("tool-library-row", "tool-library-close"),
+                    ("tool-trash-row", "tool-trash-close"),
+                    ("material-tab-1", "material-close-1"),
+                    ("material-tab-0", "material-close-0"),
+                    ("workspace-folder-row-notes", "workspace-folder-close-notes"),
+                    ("thread-row-all-idle", "thread-close-button-idle"),
+                ] {
+                    close_inactive(cx, row, button)?;
+                }
+
+                // Older servers show memo rows in the sidebar.
+                runner.update(cx, |view, _, cx| {
+                    view.protocol = fuzukue_proto::DIARY_PROTOCOL - 1;
+                    cx.notify();
+                })?;
+                runner.frame(cx)?;
+                close_inactive(cx, "memo-row-0", "sidebar-memo-close-0")
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
 fn hovered_thread_controls_remain_clickable() {
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -825,7 +902,8 @@ fn assert_sidebar_sibling_columns(
         let elbow = quads.iter().find(|quad| {
             let tick = quad.bounds;
             quad.background.as_solid() == Some(theme.sidebar_border.opacity(0.55))
-                && tick.left().0 < row.left().0 && tick.right().0 > row.left().0
+                && tick.left().0 >= row.left().0 && tick.right().0 <= glyph.left().0
+                && tick.size.height.0 == scale
                 && tick.top() >= row.top() && tick.bottom() <= row.bottom()
         }).with_context(|| format!("no painted elbow in {row_id}"))?.bounds;
         assert!(glyph.left().0 - elbow.right().0 >= 3. * scale, "elbow gap in {row_id}");

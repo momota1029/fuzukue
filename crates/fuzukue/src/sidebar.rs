@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
 use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
@@ -11,8 +11,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::*, px, Anchor, Bounds, Context, Div, ElementId, Entity, FocusHandle, Pixels,
-    SharedString, Stateful, WeakEntity, Window,
+    canvas, div, fill, point, prelude::*, px, size, Anchor, Bounds, Context, Div, ElementId,
+    Entity, FocusHandle, PathBuilder, Pixels, SharedString, Stateful, WeakEntity, Window,
 };
 use toml::{Table, Value};
 
@@ -118,18 +118,51 @@ pub(super) fn tree_selection(nested: bool, color: gpui_kit::Hsla) -> Stateful<Di
         .left(if nested { TREE_ELBOW_END } else { px(0.) }).rounded_md().bg(color)
 }
 
-pub(super) fn tree_branch(cx: &Context<Workbench>) -> Stateful<Div> {
-    div().id("tree-branch").absolute().left(px(-1.)).top(TREE_ROW_PITCH / 2.).w(TREE_ELBOW_END + px(1.)).h(px(1.))
-        .bg(cx.theme().sidebar_border.opacity(0.55))
-}
+#[derive(Clone, Default)]
+pub(super) struct TreeGuide(Rc<RefCell<Vec<Pixels>>>);
 
-pub(super) fn tree_children(nested: bool, cx: &Context<Workbench>) -> Div {
-    v_flex().relative().min_w_0().when(nested, |list| {
-        list.ml(TREE_CHILD_INDENT).child(
-            div().absolute().left(px(-1.)).top_0().bottom(TREE_ROW_PITCH / 2.).w(px(1.))
-                .bg(cx.theme().sidebar_border.opacity(0.55)),
-        )
-    })
+impl TreeGuide {
+    pub(super) fn branch(&self) -> Stateful<Div> {
+        let rows = self.clone();
+        div().id("tree-branch").absolute().left_0().top(TREE_ROW_PITCH / 2.).w(TREE_ELBOW_END).h(px(1.))
+            .on_prepaint(move |bounds, _, _| rows.0.borrow_mut().push(bounds.top()))
+    }
+
+    pub(super) fn children(&self, nested: bool, cx: &Context<Workbench>) -> Div {
+        let color = cx.theme().sidebar_border.opacity(0.55);
+        v_flex().relative().min_w_0().when(nested, |list| {
+            let clear = self.clone();
+            let guide = self.clone();
+            list.ml(TREE_CHILD_INDENT).child(canvas(
+                move |_, _, _| clear.0.borrow_mut().clear(),
+                move |bounds, _, window, _| {
+                    // Each row's first line registers its branch during prepaint.
+                    // An expanded last row can extend below that branch.
+                    let rows = guide.0.borrow();
+                    let Some((&last, middle)) = rows.split_last() else { return };
+                    let left = bounds.left() + px(1.);
+                    let right = left + TREE_ELBOW_END;
+                    let spine_x = left - px(0.5);
+                    let bend_x = left + px(3.);
+                    let center = last + px(0.5);
+
+                    let mut spine = PathBuilder::stroke(px(1.));
+                    spine.move_to(point(spine_x, bounds.top()));
+                    spine.line_to(point(spine_x, center - (bend_x - spine_x)));
+                    spine.curve_to(point(bend_x, center), point(spine_x, center));
+                    if let Ok(spine) = spine.build() {
+                        window.paint_path(spine, color);
+                    }
+                    // Horizontal strokes start at the spine's edge, so the
+                    // translucent guide is painted once at each junction.
+                    for &y in middle {
+                        window.paint_quad(fill(Bounds::new(point(left, y), size(right - left, px(1.))), color));
+                    }
+                    window.paint_quad(fill(Bounds::new(point(bend_x, last), size(right - bend_x, px(1.))), color));
+                },
+            ).absolute().left(px(-1.)).top_0().bottom_0().w(TREE_ELBOW_END + px(1.)))
+        })
+    }
 }
 
 pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
@@ -878,44 +911,47 @@ impl Workbench {
     }
 
     fn render_active_workspace(&self, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+        let guide = TreeGuide::default();
         let items = [
-            self.render_workspace_material_tabs(None, "", row_width, window, cx).into_any_element(),
-            self.render_open_workspace_folders(row_width, window, cx).into_any_element(),
+            self.render_workspace_material_tabs(None, "", row_width, window, cx, &guide).into_any_element(),
+            self.render_open_workspace_folders(row_width, window, cx, &guide).into_any_element(),
         ];
-        let list = tree_children(self.workspace_tree_nested(), cx)
+        let list = guide.children(self.workspace_tree_nested(), cx)
             .children(ViewDestination::WORKSPACE_MENU.into_iter()
                 .filter(|destination| self.sidebar.destinations.contains(destination))
-                .map(|destination| self.render_workspace_tool(None, WorkspaceTool::View(destination), row_width, window, cx)))
+                .map(|destination| self.render_workspace_tool(None, WorkspaceTool::View(destination), row_width, window, cx, &guide)))
             .children(self.sidebar.workspace_settings_open.then(||
-                self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx)));
+                self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx, &guide)));
         if self.protocol >= 4 {
-            list.child(self.render_workspace_threads(None, self.active_sidebar_threads(), row_width, items, window, cx))
+            list.child(self.render_workspace_threads(None, self.active_sidebar_threads(), row_width, items, window, cx, &guide))
         } else {
             list.children(items)
         }
     }
 
     fn render_background_workspace(&self, id: &str, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+        let guide = TreeGuide::default();
         let saved = self.workspaces.saved.get(id);
         let listing = self.workspaces.sidebar_listings.get(id);
         let items = listing.and_then(|listing| listing.error.as_ref()).map(|message| {
             div().px_2().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element()
         }).into_iter().chain([
-            self.render_workspace_material_tabs(Some(id), "", row_width, window, cx).into_any_element(),
-            self.render_saved_workspace_folders(id, row_width, window, cx).into_any_element(),
+            self.render_workspace_material_tabs(Some(id), "", row_width, window, cx, &guide).into_any_element(),
+            self.render_saved_workspace_folders(id, row_width, window, cx, &guide).into_any_element(),
         ]);
-        tree_children(self.workspace_tree_nested(), cx)
+        guide.children(self.workspace_tree_nested(), cx)
             .children(ViewDestination::WORKSPACE_MENU.into_iter()
                 .filter(|destination| saved.is_some_and(|saved| saved.sidebar.destinations.contains(destination)))
-                .map(|destination| self.render_workspace_tool(Some(id), WorkspaceTool::View(destination), row_width, window, cx)))
+                .map(|destination| self.render_workspace_tool(Some(id), WorkspaceTool::View(destination), row_width, window, cx, &guide)))
             .children(saved.filter(|saved| saved.sidebar.settings_open)
-                .map(|_| self.render_workspace_tool(Some(id), WorkspaceTool::Settings, row_width, window, cx)))
+                .map(|_| self.render_workspace_tool(Some(id), WorkspaceTool::Settings, row_width, window, cx, &guide)))
             .child(self.render_workspace_threads(Some(id),
-                listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx))
+                listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx, &guide))
     }
 
     fn render_workspace_tool(
         &self, workspace: Option<&str>, tool: WorkspaceTool, width: Pixels, window: &Window, cx: &Context<Self>,
+        guide: &TreeGuide,
     ) -> impl IntoElement {
         let (id, title, icon, selected) = match tool {
             WorkspaceTool::Settings => ("workspace-settings-item", tr!("settings-title"), Symbol::Settings,
@@ -948,7 +984,7 @@ impl Workbench {
                 cx.notify();
             }))
             .child(h_flex().relative().min_w_0().items_stretch()
-            .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
+            .when(self.workspace_tree_nested(), |row| row.child(guide.branch()))
             .child(action(id, icon, title, selected, Some(window), cx).bg(gpui_kit::transparent_black()).flex_1().pr_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
@@ -971,7 +1007,10 @@ impl Workbench {
                         None, move |this, _, cx| this.close_workspace_tool(workspace.as_deref(), tool, cx)))
                 }).on_open_change(track_menu)))
             .child(tree_row_button(format!("{id}-close"), Symbol::X, tr!("editor-close-tab"), cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(close_workspace.as_deref(), tool, cx))))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_workspace_tool(close_workspace.as_deref(), tool, cx);
+                })))))
     }
 
     fn close_workspace_tool(&mut self, workspace: Option<&str>, tool: WorkspaceTool, cx: &mut Context<Self>) {

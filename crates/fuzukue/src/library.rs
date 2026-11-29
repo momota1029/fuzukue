@@ -109,7 +109,8 @@ impl Workbench {
 
     pub(super) fn render_sidebar_memos(&self, width: gpui_kit::Pixels, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         use crate::sidebar::{action, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_ROW_HEIGHT};
-        let mut rows = crate::sidebar::tree_children(true, cx);
+        let guide = crate::sidebar::TreeGuide::default();
+        let mut rows = guide.children(true, cx);
         let memos = self.sidebar.memo_hits.iter().filter_map(|hit| match &hit.location {
             LibraryLocation::Memo { path, .. } => Some((path.clone(), hit.title.clone())),
             _ => None,
@@ -142,7 +143,7 @@ impl Workbench {
                     cx.notify();
                 }))
                 .child(h_flex().relative().min_w_0().items_stretch()
-                .child(crate::sidebar::tree_branch(cx))
+                .child(guide.branch())
                 .child(action(format!("sidebar-memo-{index}"), Symbol::FileText, title, current, Some(window), cx).bg(gpui_kit::transparent_black()).flex_1()
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(open.clone(), window, cx)))))
                 .children(show_actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
@@ -152,6 +153,7 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(details.clone(), window, cx))))
                 .child(tree_row_button(format!("sidebar-memo-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
                         if close.is_empty() && this.memos_visible() {
                             this.close_right_pane(cx);
                         } else if !close.is_empty() {
