@@ -3,11 +3,9 @@
 A harness directory holds the facts of one paper as small cards. The author
 writes the prose; the agent keeps the facts. Git history is the version record.
 
-Use `secretaire research-harness writing [--root DIR]` with `init DIR`, `status`,
-`graph`, `impact ID...`, `terms [FILE] [--assumed PROFILE] [--json]`, and
-`new KIND ID [--title TITLE] [--requires IDS] [--explains IDS]`. These commands
-run without Python. The other commands in this reference use
-`python3 <skill>/scripts/cards.py [--root DIR]` with Python 3.11+ and PyYAML.
+Run `secretaire research-harness writing` from your harness, or put `--root DIR`
+before the subcommand. Writing checks and previews run without Python. A configured
+PDF build can still call Python explicitly.
 
 ```
 <harness>/
@@ -200,7 +198,7 @@ proves a theorem (a tool of the main proof), and the last result of a section
 that a theorem uses; citations in remarks do not count as uses. It also reports a display line whose
 `\text{}` parts hold more than four words (`DISPLAYTEXT`): a display keeps
 formulas and a short qualifier such as "for a.e. $t\in(0,T)$", and a condition
-in words goes into the sentence. `cards.py load` lists, for every proof, its length, displays, named symbols
+in words goes into the sentence. `secretaire research-harness writing load` lists, for every proof, its length, displays, named symbols
 with their uses, the theorems it invokes, whether it opens by naming an object
 (`NAMEFIRST`), symbols used at most once besides their definition (`ONCESYMBOL`)
 and symbols named two or more sentences before they are needed (`NAMEAHEAD`),
@@ -213,24 +211,26 @@ position of the proof, so the lemmas may sit between the two.
 
 ## Commands
 
-Run `scripts/cards.py` of this skill from inside the harness or with `--root`.
+Use these subcommands after `secretaire research-harness writing [--root DIR]`.
 
 ```
-python3 <skill>/scripts/cards.py init writing/<paper>/harness
-python3 <skill>/scripts/cards.py check [--json]
-python3 <skill>/scripts/cards.py status
-python3 <skill>/scripts/cards.py graph          # knowledge-dependencies schema v1
-python3 <skill>/scripts/cards.py render [--sections N] [--out NAME]
-python3 <skill>/scripts/cards.py html
-python3 <skill>/scripts/cards.py read           # reading page: paper order, large type, comments
-python3 <skill>/scripts/cards.py impact ID...
-python3 <skill>/scripts/cards.py anchor ID
-python3 <skill>/scripts/cards.py terms [FILE] [--assumed profile.json] [--json]
-python3 <skill>/scripts/cards.py build [--no-pdf]   # check + render + PDF + html + read
-python3 <skill>/scripts/cards.py new KIND ID [--title T] [--requires A,B] [--explains X,Y]
+init writing/<paper>/harness
+check [--json]
+build [--no-pdf]
+render [--sections N] [--out NAME]
+read
+anchor ID
+load [--json]
+html
+exemplar [FILES...] [-n N] [--min COUNT]
+status
+graph
+impact ID...
+terms [FILE] [--assumed profile.json] [--json]
+new KIND ID [--title T] [--requires A,B] [--explains X,Y]
 ```
 
-See [preview builds](outputs-and-editor.md) for the `OUTDATED` warning.md).
+See [preview builds](outputs-and-editor.md) for the `OUTDATED` warning.
 
 `graph` writes `dependencies.yaml` with workspace-relative paths. Use fuzukue's card tools
 to check native deck dependencies. `render` writes `paper/cards.tex`. The preamble is

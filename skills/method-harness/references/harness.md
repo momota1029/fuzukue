@@ -1,7 +1,7 @@
 # The method harness: cards, checks and the reader
 
-`scripts/method.py` keeps a method paper as cards: claims, code steps, figures, runs and the
-connective cards of each reading route. It uses the ideas of `book-harness` (a shared pool, routes,
+The method harness keeps a paper as cards for claims, code steps, figures, runs and the
+connections in each reading route. It uses the ideas of `book-harness` (a shared pool, routes,
 fingerprints, STALE). `scripts/method_reader.py` renders the reader: a main text in paper order and the
 appendices for proofs and for the correspondence between theorems and code. The page assembly
 (translation source, menus, CSS) stays in each project; the harness supplies the parts and checks.
@@ -11,6 +11,12 @@ Use `secretaire research-harness method --root DIR` for these commands. Run
 
 ```text
 init
+check [--route R] [--info]
+status [--route R]
+anchor ID [--to X Y] [--all]
+set-status ID STATUS
+run RUN-ID
+html --route R [--name N] [--out PATH]
 list [--kind KIND] [--route R]
 search QUERY [--kind KIND]
 show ID...
@@ -21,21 +27,12 @@ new KIND ID --title T [--area A] [--route R] [--decision reuse|variant:<id>|new]
 fingerprints
 ```
 
-The remaining commands use the Python script alongside this skill. In the
-examples, set `skill` to the skill directory and `project` to the harness root.
+The full reading edition still uses the bundled Python reader. It requires
+Python 3.11+ with PyYAML and uses Pillow for PDF region images. Set `skill` to
+the skill directory and `project` to the harness root.
 
 ```sh
-m() { python3 "$skill/scripts/method.py" --root "$project" "$@"; }
-```
-
-```text
-m check [--route R] [--info]
-m status [--route R]
-m anchor ID [--to X Y] [--all]
-m run RUN-ID
-m set-status ID reproduced
-m html --route R [--name N] [--out PATH]
-m reader --route R [--out DIR]
+python3 "$skill/scripts/method.py" --root "$project" reader --route R --out DIR
 ```
 
 Project layout: `pool/<area>/` (facts), `src/` (sources), `route/<slug>/` (route files, connective

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{bail, ensure, Context, Result};
-use fuzukue_cards::{parse_card, split_frontmatter, Card};
+use fuzukue_cards::{legacy_harness_yaml, legacy_yaml_repr as yaml_repr, split_frontmatter};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -16,6 +16,17 @@ use sha2::{Digest, Sha256};
 
 use super::{create, files, hash, normalize_space, portable_path, read, reachable, resolve, Args, Spec};
 use crate::research_harness::ASSETS;
+
+mod anchor;
+mod build;
+mod check;
+mod html;
+mod load;
+mod paper;
+mod render;
+mod structure;
+mod style;
+mod xref;
 
 const FACTS: &[&str] = &["definition", "theorem", "proposition", "lemma", "corollary", "remark"];
 const STATUSES: &[&str] = &["stated", "drafted", "gap-free", "verified", "lean"];
@@ -54,6 +65,47 @@ impl Harness {
             .filter(|value| !value.is_empty()).unwrap_or(default))
     }
 
+    fn setting<'a>(&'a self, name: &str, default: &'a str) -> &'a str {
+        self.cfg.get(name).and_then(toml::Value::as_str).unwrap_or(default)
+    }
+
+    fn language(&self) -> &str {
+        self.setting("language", "en")
+    }
+
+    fn title<'a>(&'a self, structure: Option<&'a structure::Structure>, default: &'a str) -> &'a str {
+        structure.map(|structure| structure.title.as_str()).filter(|title| !title.is_empty())
+            .or_else(|| self.cfg.get("title").and_then(toml::Value::as_str).filter(|title| !title.is_empty()))
+            .unwrap_or(default)
+    }
+
+    fn publish(&self, path: &Path, output: &str, text: &str, source: &str) -> Result<()> {
+        fs::create_dir_all(path.parent().context("output has no parent directory")?)?;
+        fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+        self.write_stamp(output, source, None)?;
+        println!("-> {}", self.relative(path)?);
+        Ok(())
+    }
+
+    fn write_stamp(&self, output: &str, source: &str, ok: Option<bool>) -> Result<()> {
+        #[derive(Serialize)]
+        struct Stamp<'a> {
+            output: &'a str,
+            source: &'a str,
+            time: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ok: Option<bool>,
+        }
+        let directory = self.path("paper_dir", "paper").join(".build-stamps");
+        fs::create_dir_all(&directory)?;
+        let path = directory.join(format!("{}.json", hash(output)));
+        let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+        let time = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        serde_json::to_writer(&mut temporary, &Stamp { output, source, time, ok })?;
+        temporary.persist(&path).with_context(|| format!("write {}", path.display()))?;
+        Ok(())
+    }
+
     fn card_files(&self) -> Result<Vec<PathBuf>> {
         files(&self.path("cards_dir", "cards"), "*/*.md")
     }
@@ -63,17 +115,45 @@ impl Harness {
         Ok(portable_path(path.strip_prefix(&self.workspace).unwrap_or(&path)))
     }
 
-    fn cards(&self) -> Result<Vec<WritingCard>> {
+    fn cards(&self) -> Result<(Vec<WritingCard>, Vec<String>)> {
         let mut seen = HashSet::new();
         let mut cards = Vec::new();
+        let mut errors = Vec::new();
         for path in self.card_files()? {
-            if let Ok(card) = WritingCard::parse(&self.root, &path, &read(&path).unwrap_or_default()) {
-                if ID.is_match(&card.card.id) && seen.insert(card.card.id.clone()) {
-                    cards.push(card);
+            let card = match read(&path).and_then(|text| WritingCard::parse(&path, &text)) {
+                Ok(card) => card,
+                Err(error) => {
+                    errors.push(error.to_string());
+                    continue;
+                }
+            };
+            let id = &card.id;
+            if !ID.is_match(id) {
+                errors.push(format!("{}: bad or missing id", self.relative(&path)?));
+                continue;
+            }
+            if !seen.insert(id.clone()) {
+                errors.push(format!("{}: duplicate id {id}", self.relative(&path)?));
+                continue;
+            }
+            if path.file_stem().is_none_or(|stem| stem != id.as_str()) {
+                errors.push(format!("{}: file name differs from id {id}", self.relative(&path)?));
+            }
+            cards.push(card);
+        }
+        Ok((cards, errors))
+    }
+
+    fn stamps(&self) -> Result<BTreeMap<String, Json>> {
+        let mut stamps = BTreeMap::new();
+        for path in files(&self.path("paper_dir", "paper").join(".build-stamps"), "*.json")? {
+            if let Some(stamp) = read(&path).ok().and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
+                if let Some(output) = stamp["output"].as_str() {
+                    stamps.insert(output.to_owned(), stamp);
                 }
             }
         }
-        Ok(cards)
+        Ok(stamps)
     }
 
     fn source_hash(&self) -> Result<String> {
@@ -99,44 +179,136 @@ impl Harness {
     }
 }
 
+fn locale(language: &str) -> &'static toml::Table {
+    static LOCALES: LazyLock<BTreeMap<String, toml::Table>> = LazyLock::new(|| {
+        toml::from_str(include_str!("../../../../../skills/writing-harness/assets/native.toml"))
+            .expect("bundled writing harness locale")
+    });
+    &LOCALES[if language == "ja" { "ja" } else { "en" }]
+}
+
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     toml::from_str(&read(path)?).with_context(|| format!("parse TOML {}", path.display()))
 }
 
-struct WritingCard {
-    card: Card,
+pub(super) struct WritingCard {
+    pub(super) id: String,
+    pub(super) kind: String,
+    path: PathBuf,
+    body: String,
+    sections: HashMap<String, String>,
     meta: Mapping,
 }
 
+pub(super) fn frontmatter(text: &str) -> Option<(&str, &str)> {
+    static FRONT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)\A---\n(.*?)\n---\n?(.*)\z").unwrap());
+    let parts = FRONT.captures(text)?;
+    Some((parts.get(1)?.as_str(), parts.get(2)?.as_str()))
+}
+
 impl WritingCard {
-    fn parse(root: &Path, path: &Path, text: &str) -> Result<Self> {
+    fn parse(path: &Path, text: &str) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let (front, _) = split_frontmatter(text)
-            .with_context(|| format!("{name}: missing YAML front matter"))?;
-        let meta = match serde_yaml::from_str(front)? {
+        let (front, body) = frontmatter(text).with_context(|| format!("{name}: missing YAML front matter"))?;
+        let value = legacy_harness_yaml(front)?;
+        let meta = match value {
             Yaml::Mapping(meta) => meta,
-            Yaml::Null => Mapping::new(),
+            value if !truthy(&value) => Mapping::new(),
             _ => bail!("{name}: front matter is not a mapping"),
         };
-        let card = parse_card(root, path, text)?;
-        Ok(Self { card, meta })
+        let body = body.to_owned();
+        let mut sections = HashMap::<String, String>::new();
+        let mut current = None;
+        for line in body.split_inclusive('\n') {
+            if let Some(heading) = line.strip_prefix("## ").map(str::trim_end).filter(|s| !s.is_empty()) {
+                current = Some(heading);
+                sections.insert(heading.to_owned(), String::new());
+            } else if let Some(section) = current {
+                sections.get_mut(section).unwrap().push_str(line);
+            }
+        }
+        let id = meta.get("id").and_then(Yaml::as_str).unwrap_or_default().to_owned();
+        let kind = meta.get("kind").and_then(Yaml::as_str).unwrap_or_default().to_owned();
+        Ok(Self { id, kind, path: path.to_path_buf(), body, sections, meta })
+    }
+
+    pub(super) fn get(&self, field: &str) -> &Yaml {
+        self.meta.get(field).unwrap_or(&Yaml::Null)
+    }
+
+    fn text<'a>(&'a self, field: &str, default: &'a str) -> &'a str {
+        self.get(field).as_str().filter(|text| !text.is_empty()).unwrap_or(default)
     }
 
     fn declared(&self, field: &str) -> impl Iterator<Item = &str> {
-        self.meta.get(field).and_then(Yaml::as_sequence).into_iter().flatten().filter_map(Yaml::as_str)
+        self.get(field).as_sequence().into_iter().flatten().filter_map(Yaml::as_str)
     }
 
-    fn fingerprint(&self) -> String {
-        let statement = self.card.statement.as_ref().map_or("", |part| &part.text);
-        let proof = self.card.proof.as_ref().map_or("", |part| &part.text);
-        hash(normalize_space(&format!("{statement}\n{proof}")))[..8].to_owned()
+    pub(super) fn is_fact(&self) -> bool {
+        FACTS.contains(&self.kind.as_str())
+    }
+
+    fn is_proposition(&self) -> bool {
+        matches!(self.kind.as_str(), "theorem" | "proposition" | "lemma" | "corollary")
+    }
+
+    fn label(&self) -> String {
+        self.get("label").as_str().filter(|label| !label.is_empty())
+            .map_or_else(|| format!("card:{}", self.id), str::to_owned)
+    }
+
+    pub(super) fn section(&self, name: &str) -> &str {
+        self.sections.get(name).map_or("", |text| text.trim())
+    }
+
+    pub(super) fn fingerprint(&self) -> String {
+        hash(normalize_space(&format!("{}\n{}", self.section("Statement"), self.section("Proof"))))[..8].to_owned()
+    }
+}
+
+fn yaml_display(value: &Yaml) -> String {
+    match value {
+        Yaml::Null => "None".to_owned(),
+        Yaml::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
+        Yaml::String(value) => value.clone(),
+        Yaml::Number(value) => value.to_string(),
+        _ => yaml_repr(value),
+    }
+}
+
+fn truthy(value: &Yaml) -> bool {
+    match value {
+        Yaml::Null => false,
+        Yaml::Bool(value) => *value,
+        Yaml::Number(value) => value.as_f64() != Some(0.0),
+        Yaml::String(value) => !value.is_empty(),
+        Yaml::Sequence(value) => !value.is_empty(),
+        Yaml::Mapping(value) => !value.is_empty(),
+        Yaml::Tagged(value) => truthy(&value.value),
+    }
+}
+
+pub(super) fn load_fact(root: &Path, id: &str) -> Result<Option<WritingCard>> {
+    let harness = Harness::load(Some(root))?;
+    let matches = files(&harness.path("cards_dir", "cards"), &format!("*/{id}.md"))?;
+    if let [path] = matches.as_slice() {
+        Ok(Some(WritingCard::parse(path, &read(path)?)?))
+    } else {
+        Ok(None)
     }
 }
 
 pub(super) fn spec(command: &str) -> Option<Spec> {
     Some(match command {
         "init" => Spec::new("DIR", 1, 1, &[], &[]),
-        "graph" | "status" => Spec::new("", 0, 0, &[], &[]),
+        "check" => Spec::new("[--json]", 0, 0, &[], &["--json"]),
+        "render" => Spec::new("[--sections N] [--out NAME]", 0, 0, &["--sections", "--out"], &[]),
+        "build" => Spec::new("[--no-pdf]", 0, 0, &[], &["--no-pdf"]),
+        "anchor" => Spec::new("ID", 1, 1, &[], &[]),
+        "load" => Spec::new("[--json]", 0, 0, &[], &["--json"]),
+        "exemplar" => Spec::new("[FILES...] [-n N] [--min COUNT]", 0, usize::MAX, &["-n", "--min"], &[]),
+        "graph" | "status" | "read" | "html" => Spec::new("", 0, 0, &[], &[]),
         "impact" => Spec::new("ID...", 1, usize::MAX, &[], &[]),
         "terms" => Spec::new("[FILE] [--assumed PROFILE] [--json]", 0, 1, &["--assumed"], &["--json"]),
         "new" => Spec::new("KIND ID [--title TITLE] [--requires IDS] [--explains IDS]",
@@ -159,8 +331,31 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
     if command == "terms" {
         return terms(&h, args);
     }
-    let cards = h.cards()?;
+    let sections = match args.get("--sections").map(str::parse::<i64>).transpose() {
+        Ok(sections) => sections,
+        Err(_) => {
+            eprintln!("--sections requires an integer");
+            return Ok(2);
+        }
+    };
+    let source = if matches!(command, "build" | "render" | "read" | "html") {
+        h.source_hash()?
+    } else {
+        String::new()
+    };
+    let (cards, errors) = h.cards()?;
     match command {
+        "check" => return check::command(&h, &cards, errors, args.flags.contains("--json")),
+        "render" => render::render(
+            &h, &cards, &structure::Structure::load(&h)?.context("no structure.yaml")?,
+            args.get("--out").unwrap_or("cards.tex"), sections, &source,
+        )?,
+        "build" => return build::build(&h, &cards, errors, args.flags.contains("--no-pdf"), &source),
+        "read" => html::reader(&h, &cards, &structure::Structure::load(&h)?.context("no structure.yaml")?, &source)?,
+        "html" => html::viewer(&h, &cards, errors, structure::Structure::load(&h)?.as_ref(), &source)?,
+        "anchor" => anchor::anchor(&h, &cards, args.pos[0])?,
+        "load" => load::command(&cards, args.flags.contains("--json"))?,
+        "exemplar" => return style::compare(&h, &cards, args),
         "status" => status(&h, &cards)?,
         "graph" => graph(&h, &cards)?,
         "impact" => impact(&cards, &args.pos)?,
@@ -191,25 +386,16 @@ fn init(dest: &Path) -> Result<()> {
 fn status(h: &Harness, cards: &[WritingCard]) -> Result<()> {
     for status in STATUSES {
         let count = cards.iter().filter(|entry| {
-            FACTS.contains(&entry.card.kind.as_str()) && &entry.card.status == status
+            entry.is_fact() && entry.get("status").as_str() == Some(status)
         }).count();
         println!("{status:9} {count:3}");
     }
-    let explanations = cards.iter().filter(|entry| entry.card.kind == "explanation").count();
+    let explanations = cards.iter().filter(|entry| entry.kind == "explanation").count();
     println!("explanations {explanations}");
-    let mut stamps = BTreeMap::new();
-    for path in files(&h.path("paper_dir", "paper").join(".build-stamps"), "*.json")? {
-        if let Some(stamp) = read(&path).ok().and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
-            if let Some(output) = stamp["output"].as_str() {
-                stamps.insert(output.to_owned(), stamp);
-            }
-        }
-    }
-    if stamps.is_empty() {
+    if h.stamps()?.is_empty() {
         println!("outputs: not built yet (run build)");
     } else {
-        let source = h.source_hash()?;
-        let stale = stamps.values().filter(|stamp| stamp["ok"] == false || stamp["source"] != source).count();
+        let stale = check::outdated(h)?.len();
         if stale == 0 {
             println!("outputs: up to date");
         } else {
@@ -217,7 +403,7 @@ fn status(h: &Harness, cards: &[WritingCard]) -> Result<()> {
         }
     }
     let mut questions = cards.iter().flat_map(|entry| entry.declared("questions")
-        .map(|question| (entry.card.id.as_str(), question))).peekable();
+        .map(|question| (entry.id.as_str(), question))).peekable();
     if questions.peek().is_some() {
         println!("\nopen questions:");
         for (id, question) in questions {
@@ -257,11 +443,10 @@ struct Source {
 }
 
 fn graph(h: &Harness, cards: &[WritingCard]) -> Result<()> {
-    let cards = cards.iter().map(|entry| (entry.card.id.as_str(), entry)).collect::<BTreeMap<_, _>>();
+    let cards = cards.iter().map(|entry| (entry.id.as_str(), entry)).collect::<BTreeMap<_, _>>();
     let mut nodes = Vec::new();
-    for (id, entry) in &cards {
-        let card = &entry.card;
-        if !FACTS.contains(&card.kind.as_str()) {
+    for (id, card) in &cards {
+        if !card.is_fact() {
             continue;
         }
         let kind = match card.kind.as_str() {
@@ -269,17 +454,17 @@ fn graph(h: &Harness, cards: &[WritingCard]) -> Result<()> {
             "lemma" => "lemma",
             _ => "theorem",
         };
-        let statement = card.statement.as_ref().map(|part| normalize_space(&part.text))
-            .filter(|text| !text.is_empty()).unwrap_or_else(|| id.to_string());
+        let statement = normalize_space(card.section("Statement"));
+        let statement = if statement.is_empty() { id.to_string() } else { statement };
         nodes.push(Node {
             id,
             kind,
             statement,
             source: Source {
-                path: h.relative(&h.root.join(&card.path))?,
+                path: h.relative(&card.path)?,
                 locator: "## Statement and ## Proof",
             },
-            requires: entry.declared("requires").filter(|target| cards.contains_key(target)).collect(),
+            requires: card.declared("requires").filter(|target| cards.contains_key(target)).collect(),
         });
     }
     let export = Export {
@@ -298,21 +483,21 @@ fn graph(h: &Harness, cards: &[WritingCard]) -> Result<()> {
 }
 
 fn impact(cards: &[WritingCard], ids: &[&str]) -> Result<()> {
-    let present = cards.iter().map(|entry| entry.card.id.as_str()).collect::<HashSet<_>>();
+    let present = cards.iter().map(|entry| entry.id.as_str()).collect::<HashSet<_>>();
     for id in ids {
         ensure!(present.contains(id), "unknown card {id}");
     }
     let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
     for entry in cards {
         for id in entry.declared("requires") {
-            reverse.entry(id).or_default().push(&entry.card.id);
+            reverse.entry(id).or_default().push(&entry.id);
         }
     }
     let facts = reachable(ids.iter().copied(), |id| reverse.get(id).cloned().unwrap_or_default(), true)
         .into_iter().collect::<BTreeSet<_>>();
-    let explanations = cards.iter().filter(|entry| entry.card.kind == "explanation"
+    let explanations = cards.iter().filter(|entry| entry.kind == "explanation"
         && entry.declared("explains").any(|id| facts.contains(id)))
-        .map(|entry| entry.card.id.as_str()).collect::<BTreeSet<_>>();
+        .map(|entry| entry.id.as_str()).collect::<BTreeSet<_>>();
     println!("facts to recheck: {}", facts.into_iter().collect::<Vec<_>>().join(", "));
     let explanations = explanations.into_iter().collect::<Vec<_>>().join(", ");
     println!("explanations to reread: {}", if explanations.is_empty() { "-" } else { &explanations });
@@ -332,7 +517,7 @@ fn new_card(h: &Harness, cards: &[WritingCard], args: &Args<'_>) -> Result<()> {
     let (kind, id) = (args.pos[0], args.pos[1]);
     let directory = kind_dir(kind).expect("validated kind");
     ensure!(ID.is_match(id), "bad id '{id}': lowercase letters, digits and hyphens, starting with a letter");
-    let cards = cards.iter().map(|entry| (entry.card.id.as_str(), entry)).collect::<HashMap<_, _>>();
+    let cards = cards.iter().map(|entry| (entry.id.as_str(), entry)).collect::<HashMap<_, _>>();
     ensure!(!cards.contains_key(id) && !h.card_files()?.iter().any(|path| path.file_stem().is_some_and(|stem| stem == id)),
         "card {id} exists");
 

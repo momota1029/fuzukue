@@ -1,0 +1,46 @@
+# Strings used by the standalone native writing preview.
+[en]
+preamble = '''
+% !TeX program = pdflatex
+\documentclass[11pt]{amsart}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+'''
+toc = "Contents"
+smaller = "Smaller text"
+larger = "Larger text"
+narrower = "Shorter lines"
+wider = "Longer lines"
+theme = "Light/dark"
+comments = "Comments"
+copy = "Copy to clipboard"
+proof = "Proof"
+appendix = "Appendix"
+
+[ja]
+preamble = '''
+% !TeX program = uplatex
+\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{enumitem}
+\usepackage[dvipdfmx,hidelinks]{hyperref}
+'''
+toc = "目次"
+smaller = "文字を小さく"
+larger = "文字を大きく"
+narrower = "行を短く"
+wider = "行を長く"
+theme = "明暗"
+comments = "コメント"
+copy = "クリップボードにコピー"
+proof = "証明"
+appendix = "付録"
+of_proof = "の証明"
+join_step = "の"
+
+[ja.kinds]
+theorem = "定理"
+proposition = "命題"
+lemma = "補題"
+corollary = "系"

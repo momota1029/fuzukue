@@ -642,7 +642,7 @@
         "stderr": "",
         "sha256": {
           "deck/harness.toml": "c1a722eeb1bd8d1547025ea5e1529dc2f065cb2116efb6c4686fe7ca50971dbc",
-          "deck/story.md": "6cf86242772bab2c3577a95cbe99962a3cef192d2c49317e6cbdc66ba81cc99d",
+          "deck/story.md": "8d6dd94cb77c9adf79bdaa45660cc29f24b19b0dc6b52d4a31934635d8f7573f",
           "deck/structure.yaml": "b946a509a20d21aa4d3b2792fa1e5562564341b8ac91676ba8baeb70fbec0dee",
           "deck/style.toml": "c52410c24faaaf5f53a17d754e4a24544d86b3d4c3394950710f0bade21ff8c8",
           "deck/vocab.toml": "2a48db9a26757539797e99b4088cd47beb5f954c30dd1bdc131e6761b7aaf271"

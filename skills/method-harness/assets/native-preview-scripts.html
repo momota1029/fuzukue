@@ -1,0 +1,21 @@
+<script>
+(function(){const b=document.body;function set(m){b.dataset.mode=m;document.querySelectorAll('header.top button[data-m]').forEach(x=>x.classList.toggle('on',x.dataset.m===m))}
+document.querySelectorAll('header.top button[data-m]').forEach(x=>x.onclick=()=>set(x.dataset.m));set('read');
+function locateLine(){const element=document.getElementById(location.hash.slice(1));
+ if(!element?.classList.contains('code-line'))return;
+ set('dig');element.scrollIntoView()}
+addEventListener('hashchange',locateLine);locateLine()})();
+</script><script>window.CommentLayer={lang:"ja"};</script><script>
+%COMMENT_LAYER%</script><script>
+(function(){'use strict';
+ document.querySelectorAll('math').forEach(function(m){m.classList.add('katex');if(m.getAttribute('display')==='block')m.classList.add('katex-display')});
+ let timer;function selected(){clearTimeout(timer);timer=setTimeout(function(){const s=getSelection();if(!s||!s.rangeCount||s.isCollapsed){const a=document.getElementById('cl-add');if(a)a.style.display='none';return}
+  let n=s.anchorNode.nodeType===1?s.anchorNode:s.anchorNode.parentElement;if(!n||n.closest('#cl-box,#cl-bar,header.top,input,textarea'))return;n.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}))},250)}
+ document.addEventListener('selectionchange',selected);document.addEventListener('touchend',selected,{passive:true});
+ const bar=document.getElementById('cl-bar');if(!bar)return;const b=document.createElement('button');b.textContent='コメントを書き出す';
+ b.onclick=function(){let cs=[];try{cs=JSON.parse(sessionStorage.getItem('comments:'+location.pathname)||'[]')}catch(e){}
+  if(!cs.length){alert('コメントはまだありません。文章を選んで追加してください。');return}
+  const t=cs.map(function(c){return c.where+'\\n「'+c.quote+'」\\n→ '+(c.text||'(コメントなし)')}).join('\\n\\n');
+  const u=URL.createObjectURL(new Blob([t+'\\n'],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='method-comments.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},60000)};
+ bar.appendChild(b)})();
+</script>

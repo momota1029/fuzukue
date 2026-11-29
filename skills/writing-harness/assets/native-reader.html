@@ -1,0 +1,68 @@
+<!doctype html><html lang="%LANG%"><head><meta charset="utf-8"><title>%TITLE%</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+MathJax = {tex: {inlineMath: [['$','$'],['\\(','\\)']], displayMath: [['\\[','\\]'],['$$','$$']],
+  processEnvironments: true, tags: 'ams', macros: %MACROS%},
+  options: {skipHtmlTags: ['script','noscript','style','textarea','code']},
+  startup: {pageReady() { return MathJax.startup.defaultPageReady().then(() => {
+    for (const it of MathJax.startup.document.math) {
+      const m = it.math, root = it.typesetRoot; if (!root) continue;
+      root.dataset.tex = !it.display ? '$' + m + '$' : (m.startsWith('\\begin') ? m : '\\[' + m + '\\]');
+    }});}}};
+</script>
+<script defer src="%MATHJAX%"></script>
+<style>
+:root{--fs:%SIZE%px;--w:%WIDTH%em;--bg:#fbfaf7;--fg:#1d1d1f;--muted:#76736d;--rule:#e2ddd3;--box:#f3f0e8;--accent:#8a5a00;--link:#1f5fa8;--hl:#fff1b8}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#1b1b1d;--fg:#e8e6e1;--muted:#9a968e;--rule:#3a3936;--box:#25242a;--accent:#e0b060;--link:#8ab4f8;--hl:#5a4a10}}
+:root[data-theme="dark"]{--bg:#1b1b1d;--fg:#e8e6e1;--muted:#9a968e;--rule:#3a3936;--box:#25242a;--accent:#e0b060;--link:#8ab4f8;--hl:#5a4a10}
+html{background:var(--bg)}
+body{margin:0;color:var(--fg);background:var(--bg);font-family:"Noto Serif","Source Serif 4","Georgia","Times New Roman","Hiragino Mincho ProN","Yu Mincho","Noto Serif JP","Noto Serif CJK JP",serif;font-size:var(--fs);line-height:1.95}
+main{max-width:var(--w);margin:0 auto;padding:4.5em 1em 40vh}
+h1{font-size:1.5em;line-height:1.5;margin:.5em 0 1.5em}
+h2{font-size:1.2em;margin:2.5em 0 1em;padding-bottom:.2em;border-bottom:1px solid var(--rule)}
+p{margin:.55em 0}
+a{color:var(--link);text-decoration:none} a:hover{text-decoration:underline}
+.card{margin:1.6em 0;padding:.6em 1em;border-left:4px solid var(--rule);background:var(--box);border-radius:4px}
+.card:target{outline:2px solid var(--accent)}
+.k-theorem,.k-proposition,.k-corollary{border-left-color:var(--accent)}
+.card header{font-weight:bold;margin-bottom:.2em}
+.kname{margin-right:.3em}
+.cid{float:right;font:12px/1.6 ui-monospace,monospace;color:var(--muted);font-weight:normal;user-select:none}
+.proof summary{cursor:pointer;color:var(--muted);font-size:.9em}
+.proof[open] summary{margin-bottom:.4em}
+.proof{margin-top:.5em}
+.prose{margin:1.2em 0}
+.cite{color:var(--muted);font-size:.9em}
+ol,ul{padding-left:1.4em}
+mjx-container[display="true"]{overflow-x:auto;overflow-y:hidden}
+li.lab{list-style:none}
+#bar{position:fixed;top:0;left:0;right:0;z-index:5;display:flex;gap:.4em;align-items:center;padding:.4em .8em;background:var(--bg);border-bottom:1px solid var(--rule);font:14px system-ui,sans-serif}
+#bar button{font:13px system-ui,sans-serif;padding:.2em .6em;border:1px solid var(--rule);background:var(--box);color:var(--fg);border-radius:4px;cursor:pointer}
+#bar .sp{flex:1}
+#toc{display:none;position:fixed;top:2.6em;left:.8em;z-index:6;max-height:70vh;overflow:auto;background:var(--bg);border:1px solid var(--rule);padding:.5em .8em;font:14px/1.8 system-ui,sans-serif}
+#toc a{display:block}
+mark.cm{background:var(--hl);color:inherit}
+</style></head><body>
+<div id="bar"><button id="btoc">{{toc}}</button><button id="bsm" title="{{smaller}}">A−</button><button id="blg" title="{{larger}}">A＋</button>
+<button id="bnr" title="{{narrower}}">⇤⇥−</button><button id="bwd" title="{{wider}}">⇤⇥＋</button><button id="bth">{{theme}}</button>
+<span class="sp"></span><button id="bcom">{{comments}} <span id="ccount">0</span></button><button id="bcopy">{{copy}}</button></div>
+<nav id="toc">%NAV%</nav>
+<main><h1>%TITLE%</h1>
+%BODY%
+</main>
+<script>
+(function(){
+  const root=document.documentElement, store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+  const key='reader:'+location.pathname;
+  let fs=parseFloat(store.get(key+':fs'))||%SIZE%, w=parseFloat(store.get(key+':w'))||%WIDTH%;
+  const th=store.get(key+':theme'); if(th) root.dataset.theme=th;
+  function apply(){root.style.setProperty('--fs',fs+'px');root.style.setProperty('--w',w+'em');store.set(key+':fs',fs);store.set(key+':w',w);}
+  apply();
+  const $=id=>document.getElementById(id);
+  $('bsm').onclick=()=>{fs=Math.max(14,fs-1);apply()}; $('blg').onclick=()=>{fs=Math.min(34,fs+1);apply()};
+  $('bnr').onclick=()=>{w=Math.max(20,w-2);apply()}; $('bwd').onclick=()=>{w=Math.min(60,w+2);apply()};
+  $('bth').onclick=()=>{const d=root.dataset.theme==='dark'||(!root.dataset.theme&&matchMedia('(prefers-color-scheme: dark)').matches);root.dataset.theme=d?'light':'dark';store.set(key+':theme',root.dataset.theme)};
+  $('btoc').onclick=()=>{const t=$('toc');t.style.display=t.style.display==='block'?'none':'block'};
+  $('toc').onclick=()=>{$('toc').style.display='none'};
+})();
+</script>%COMMENTS%</body></html>

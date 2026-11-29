@@ -1,0 +1,42 @@
+<!doctype html><html lang="%LANG%"><head><meta charset="utf-8"><title>%TITLE%</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+MathJax = {tex: {inlineMath: [['$','$'],['\\(','\\)']], displayMath: [['\\[','\\]'],['$$','$$']], processEnvironments: true,
+  macros: %MACROS%}, options: {skipHtmlTags: ['script','noscript','style','textarea','code']}};
+</script>
+<script defer src="%MATHJAX%"></script>
+<style>
+body{margin:0;font:15px/1.6 system-ui,sans-serif;color:#222;background:#fafafa;display:flex}
+nav{position:sticky;top:0;height:100vh;overflow:auto;width:300px;flex:none;background:#fff;border-right:1px solid #ddd;padding:10px;box-sizing:border-box;font-size:13px}
+nav a.nav{display:block;padding:1px 6px;color:#333;text-decoration:none;border-left:4px solid #ccc;margin:1px 0}
+nav summary{font-weight:600;margin-top:8px;cursor:pointer}
+main{flex:1;max-width:900px;padding:16px 28px;min-width:0}
+input{width:100%;padding:6px;box-sizing:border-box;margin-bottom:6px}
+.card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 18px;margin:16px 0}
+.card:target{outline:3px solid #f2b400}
+header h3{margin:0;font-family:monospace;font-size:15px} header .title{font-weight:600;font-size:17px}
+.kind{color:#666;font-size:12px}.meta{color:#777;font-size:12px;margin:4px 0}
+.sec h4{margin:10px 0 2px;font-size:13px;color:#555;text-transform:uppercase;letter-spacing:.05em}
+.stmt{background:#f4f8ff;border-left:4px solid #5b8def;padding:2px 12px}
+.proof{border-left:4px solid #9ad;padding:2px 12px}.notes,.shortcuts{color:#555;font-size:14px}
+.questions{background:#fff7e6;padding:2px 12px}.expl{background:#f3fff3;border-left:4px solid #4caf50;padding:2px 12px}
+.rel{margin-top:8px;font-size:13px}.chip{display:inline-block;padding:0 6px;margin:1px;border-radius:10px;background:#eee;color:#333;text-decoration:none;font-family:monospace;font-size:12px}
+.badge{padding:1px 8px;border-radius:10px;font-size:12px;background:#eee}.stale{background:#e53935;color:#fff}
+.s-stated{border-color:#bbb!important}.badge.s-stated{background:#ddd}
+.s-drafted{border-color:#f2b400!important}.badge.s-drafted{background:#ffe08a}
+.s-gap-free{border-color:#5b8def!important}.badge.s-gap-free{background:#cfe0ff}
+.s-verified{border-color:#43a047!important}.badge.s-verified{background:#c8ecc9}
+.s-lean{border-color:#7b1fa2!important}.badge.s-lean{background:#e6c8f0}
+.s-explanation{border-color:#4caf50!important}
+.warn{color:#b00;font-size:13px}
+@media (max-width:700px){body{display:block}nav{position:static;width:auto;height:auto}main{padding:8px 16px}}
+</style></head><body>
+<nav><input id="q" placeholder="search cards"><div>%SUMMARY%</div>%NAV%</nav>
+<main>%LINKS%<h1>%TITLE%</h1>%WARN%%CARDS%</main>
+<script>
+document.getElementById('q').addEventListener('input', e => {
+  const q = e.target.value.toLowerCase();
+  document.querySelectorAll('.card').forEach(c => c.style.display = c.dataset.search.includes(q) ? '' : 'none');
+  document.querySelectorAll('nav a.nav').forEach(a => { const c = document.getElementById(a.getAttribute('href').slice(1)); a.style.display = c && c.style.display === 'none' ? 'none' : ''; });
+});
+</script></body></html>

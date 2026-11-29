@@ -119,6 +119,21 @@ fn book_facts(graph: &Graph) -> Result<BTreeMap<&str, BookFact<'_>>> {
     Ok(facts)
 }
 
+fn load_book_graph(workspace: &Path, deck: &Path) -> Result<Graph> {
+    let workspace = workspace.canonicalize()?;
+    let deck = workspace_paths::resolve(&workspace, &workspace, deck)?;
+    ensure!(deck.is_dir(), "deck is not a directory: {}", deck.display());
+    let graph = Graph::open_local_in_workspace(&deck, &workspace)?;
+    if let Some(issue) = graph.diagnostics.iter().find(|issue| issue.severity == Severity::Error) {
+        bail!("{}: {}", issue.path.display(), issue.message);
+    }
+    Ok(graph)
+}
+
+fn load_book_facts(workspace: &Path, deck: &Path) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(book_facts(&load_book_graph(workspace, deck)?)?)?)
+}
+
 mod native;
 
 pub(crate) fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -139,14 +154,7 @@ pub(crate) fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
             stage(dir)?;
         }
         [command, workspace, deck] if command == OsStr::new("cards") => {
-            let workspace = Path::new(workspace).canonicalize()?;
-            let deck = workspace_paths::resolve(&workspace, &workspace, Path::new(deck))?;
-            ensure!(deck.is_dir(), "deck is not a directory: {}", deck.display());
-            // Read the configured card sources with the same path checks as a normal deck.
-            let graph = Graph::open_local_in_workspace(&deck, &workspace)?;
-            if let Some(issue) = graph.diagnostics.iter().find(|issue| issue.severity == Severity::Error) {
-                bail!("{}: {}", issue.path.display(), issue.message);
-            }
+            let graph = load_book_graph(Path::new(workspace), Path::new(deck))?;
             serde_json::to_writer(std::io::stdout().lock(), &book_facts(&graph)?)?;
         }
         _ => bail!("{usage}"),

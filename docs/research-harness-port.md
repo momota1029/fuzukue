@@ -4,17 +4,16 @@ The released `secretaire` binary embeds the card templates, method scaffolds and
 
 | Entry point | Commands |
 |---|---|
-| `secretaire research-harness method [--root DIR]` | `init`, `list`, `show`, `search`, `new`, `closure`, `impact`, `graph`, `fingerprints` |
-| `secretaire research-harness writing [--root DIR]` | `init DIR`, `status`, `graph`, `impact`, `terms`, `new` |
+| `secretaire research-harness method [--root DIR]` | `init`, `check`, `status`, `anchor`, `set-status`, `run`, `html`, `list`, `show`, `search`, `new`, `closure`, `impact`, `graph`, `fingerprints` |
+| `secretaire research-harness writing [--root DIR]` | `init DIR`, `check`, `build`, `render`, `read`, `anchor`, `load`, `html`, `exemplar`, `status`, `graph`, `impact`, `terms`, `new` |
 | `secretaire research-harness comment-layer PAGE` | `--lang TAG`, `--out FILE` |
 
-These commands use neither Python nor external programs. See the [method reference](../skills/method-harness/references/harness.md) and [writing reference](../skills/writing-harness/references/cards.md) for arguments and file formats.
+These commands run without Python. Method `run` executes the command recorded in the run card. Method `html` uses Pandoc for MathML and displays the TeX source when Pandoc is unavailable. Writing `build` runs an external PDF builder when one is configured and PDFs are enabled. The method and writing references describe the arguments and file formats. [Method reference](../skills/method-harness/references/harness.md), [writing reference](../skills/writing-harness/references/cards.md)
 
 ## Python commands still shipped
 
-- `method.py`: `check`, `status`, `anchor`, `run`, `set-status`, `html`, and `reader`. The legacy interface also retains its existing commands for callers of the script.
-- `cards.py`: `check`, `render`, `html`, `read`, `anchor`, `build`, `load`, and `exemplar`. The legacy interface also retains its existing commands.
-- These scripts require Python 3.11+ with PyYAML. Method figure and PDF region rendering also uses Pillow. A local method run or configured writing PDF build can explicitly invoke Python through `{python}`.
+- The full method `reader` uses `method.py reader` and requires Python 3.11+ with PyYAML. Its figure and PDF region rendering also uses Pillow.
+- The original `cards.py` and `method.py` interfaces remain available for legacy callers and reader imports. A run or builder that explicitly uses `{python}` invokes `python3`.
 - Source setup with `scripts/setup-unix.sh` and the older `scripts/install-server.sh` release installer still require Python 3.8+. The generated `website-preview` recipe instructions use `python3 -m http.server` for optional local serving.
 - Maintainer workflows still use Python for `scripts/shot.sh` and its fixtures, CLI isolation checks, the app icon generator, `tools/harness-ab/ab.py`, release metadata and smoke tests, and the Android release and recipe staging scripts.
 
@@ -32,21 +31,27 @@ The upstream source is [labo-skills PR #19](https://github.com/momota1029/labo-s
 
 | Upstream file | Rust code or remaining implementation |
 |---|---|
-| `method-harness/method.py` | `crates/secretaire/src/research_harness/native/method.rs` and `skills/method-harness/assets/native.toml` implement the nine native commands above. Keep the legacy file for the remaining commands. |
-| `method-harness/book_links.py` | Existing native card facts endpoint in `crates/secretaire/src/research_harness.rs` uses `fuzukue-cards::Graph`. Book lookup, the closure version hash, and excerpt rendering are still in Python. |
-| `method-harness/claim_readings.py`, `closed_formula.py`, `lineage.py`, `method_reader.py`, `passages.py`, `source_images.py` | Still Python. For future work, compare existing book and step ledgers in `fuzukue-cards` and the rendering and original-page support in `fuzukue-reading`. |
-| `writing-harness/cards.py` | `crates/secretaire/src/research_harness/native/writing.rs` implements the six native commands above and uses the `fuzukue-cards` parser and the existing staged assets. |
+| `method-harness/method.py` | `crates/secretaire/src/research_harness/native/method.rs` and its submodules implement the native method commands. The Python file also dispatches the full reader. |
+| `method-harness/book_links.py` | Native passage checks use the shared card-facts loader in `research_harness.rs` and compute the book closure version in `native/method/check/passages.rs`. The full reader still renders book excerpts in Python. |
+| `method-harness/claim_readings.py`, `closed_formula.py`, `lineage.py`, `passages.py` | The native check and anchor operations use `native/method/check`. The Python full reader continues importing the original modules. |
+| `method-harness/method_reader.py`, `source_images.py` | Build the full reading edition and its PDF region images in Python. |
+| `writing-harness/cards.py` | `crates/secretaire/src/research_harness/native/writing.rs` and its submodules implement the standalone writing CLI. |
 | `writing-harness/comment_layer.py` | `crates/fuzukue-reading/src/html.rs` and the CLI in `crates/secretaire/src/research_harness/native.rs` replace the executable entry point, embedding the original JavaScript. The Python module remains an import for the Python preview. |
-| `writing-harness/pipeline.py` | The input-hash and stamp reads for native `status` are in `native/writing.rs`. Build, stale warnings and stamp writes remain in Python. |
-| `writing-harness/exemplar.py`, `reader.py`, `xref.py` | Still Python. |
+| `writing-harness/pipeline.py` | Input hashes and stamps live in `native/writing.rs`. Build orchestration and outdated diagnostics live in `native/writing/build.rs` and `check.rs`. |
+| `writing-harness/exemplar.py`, `reader.py`, `xref.py` | `native/writing/style.rs`, `html.rs`, `paper.rs` and `xref.rs` implement the phrase checks, reader, numbering and references. The reader and viewer HTML are embedded from `skills/writing-harness/assets`. |
 | `paper-structure`, `paper-writing` | These skills have prose and settings files. They have no bundled scripts. |
 
 ## Parity fixtures and differences
 
-The Rust integration test `crates/secretaire/tests/research_harness_parity.rs` uses synthetic fixture data captured from the Python commands at `62dc075`. It compares exit codes and stdout, checks generated artifact hashes, and compares the exported graph as decoded YAML. It runs the shipped entry point with an empty PATH. The legacy Python suite checks the remaining rendering and cross-harness behavior separately.
+The Rust integration test `crates/secretaire/tests/research_harness_parity.rs` uses synthetic fixture data captured from the Python commands at `62dc075`. It compares exit codes and stdout, checks generated artifact hashes, and compares the exported graph as decoded YAML. It runs the shipped entry point with an empty PATH. The live differential suites `tests/test_native_writing_harness.py` and `tests/test_native_method_harness.py` run the native and Python commands on separate synthetic fixtures. They compare CLI results, generated TeX and HTML, anchors as decoded YAML, and build stamps and run records apart from the metadata differences below. The legacy method checker fixtures also exercise the native checks. Set `FUZUKUE_SECRETAIRE` to the Rust binary to include these comparisons.
 
 - The native argument parser prints usage for the new command name. Use full option names. Rust filesystem and parser diagnostics replace Python exceptions and tracebacks, and include the failing path where available.
-- Rust YAML serialization can differ in layout. The writing graph keeps its v1 fields and values. Native Markdown card parsing uses the repository's YAML parser, whose scalar and invalid-input handling can differ from PyYAML's.
+- Both CLIs use PyYAML-compatible scalar resolution and merge keys. Rust parser diagnostics replace PyYAML syntax errors. The generated writing graph preserves its v1 fields and values with Rust YAML formatting.
+- Both `anchor` commands and method `set-status` edit their fields while preserving surrounding YAML and Markdown. They validate the updated mapping before atomically replacing the file. An update that would break a YAML alias fails with a diagnostic.
+- Method `run` records the same exit status, output and file fingerprints. Native records omit the Python interpreter version. The native command resolves tools on the macOS fallback paths and terminates subprocess groups on timeout.
+- Method claim-reading checks use a deterministic passage order for the per-section limit on main claims. The native formula validator bounds nesting depth at 128.
+- Writing style patterns use the Rust regex engines. Standard patterns, lookarounds and backreferences are supported. Python-specific regular expression syntax can produce a pattern error. The exemplar n-gram size accepts nonnegative integers.
+- HTML previews escape metadata and inline JSON, whose object keys may be ordered differently. Build stamps record the source hash at command start so mid-build edits leave the outputs marked outdated. Native stale-output diagnostics point to the native build command.
 - Creation uses exclusive file opens, protecting existing files that appear after the initial existence check. The command refuses to overwrite a same-path file even when its card metadata cannot be parsed.
 - The comment layer escapes `<` in the language string so HTML in an option cannot close the inline script. The standalone entry point is now the Rust command.
 - Missing external programs produce installation diagnostics. Optional MathML conversion and PDF margin checks retain their fallbacks.

@@ -13,8 +13,8 @@ mod writing;
 pub(super) const USAGE: &str = "Usage: secretaire research-harness <command>\n\
     \x20 export-skills <new-dir>\n\
     \x20 cards <workspace> <deck>\n\
-    \x20 method [--root DIR] <init|list|show|search|new|closure|impact|graph|fingerprints>\n\
-    \x20 writing [--root DIR] <init|status|graph|impact|terms|new>\n\
+    \x20 method [--root DIR] <init|check|status|anchor|set-status|run|html|list|show|search|new|closure|impact|graph|fingerprints>\n\
+    \x20 writing [--root DIR] <init|check|build|render|read|anchor|load|html|exemplar|status|graph|impact|terms|new>\n\
     \x20 comment-layer PAGE [--lang TAG] [--out FILE]";
 
 pub(super) fn dispatch(args: &[OsString]) -> i32 {
@@ -99,6 +99,7 @@ struct Spec {
     values: &'static [&'static str],
     flags: &'static [&'static str],
     required: Option<&'static str>,
+    variadic: Option<&'static str>,
 }
 
 impl Spec {
@@ -109,7 +110,7 @@ impl Spec {
         values: &'static [&'static str],
         flags: &'static [&'static str],
     ) -> Self {
-        Self { usage, min, max, values, flags, required: None }
+        Self { usage, min, max, values, flags, required: None, variadic: None }
     }
 
     const fn requiring(mut self, option: &'static str) -> Self {
@@ -117,9 +118,14 @@ impl Spec {
         self
     }
 
+    const fn variadic(mut self, option: &'static str) -> Self {
+        self.variadic = Some(option);
+        self
+    }
+
     fn parse<'a>(&self, args: &[&'a str]) -> Result<Option<Args<'a>>> {
         let mut parsed = Args::default();
-        let mut args = args.iter().copied();
+        let mut args = args.iter().copied().peekable();
         let mut positional = false;
         while let Some(arg) = args.next() {
             if !positional && arg == "--" {
@@ -131,9 +137,21 @@ impl Spec {
             }
             if !positional && arg.starts_with('-') && arg != "-" {
                 let (key, inline) = arg.split_once('=').map_or((arg, None), |(k, v)| (k, Some(v)));
-                if self.values.contains(&key) {
+                if self.variadic == Some(key) {
+                    let values = if let Some(value) = inline {
+                        vec![value]
+                    } else {
+                        let mut values = Vec::new();
+                        while let Some(value) = args.next_if(|value| !value.starts_with('-') || *value == "-") {
+                            values.push(value);
+                        }
+                        values
+                    };
+                    anyhow::ensure!(!values.is_empty(), "{key} requires one or more values");
+                    parsed.multi = values;
+                } else if self.values.contains(&key) {
                     let value = inline
-                        .or_else(|| args.next().filter(|value| !value.starts_with('-') || *value == "-"))
+                        .or_else(|| args.next().filter(|value| !value.starts_with('-') || *value == "-" || value.parse::<i64>().is_ok()))
                         .with_context(|| format!("{key} requires a value"))?;
                     parsed.values.insert(key, value);
                 } else if inline.is_none() && self.flags.contains(&key) {
@@ -161,6 +179,7 @@ impl Spec {
 struct Args<'a> {
     pos: Vec<&'a str>,
     values: BTreeMap<&'a str, &'a str>,
+    multi: Vec<&'a str>,
     flags: HashSet<&'a str>,
 }
 

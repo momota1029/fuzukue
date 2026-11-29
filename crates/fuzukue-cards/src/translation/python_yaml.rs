@@ -11,6 +11,14 @@ pub(super) const REPR_TAG: &str = "!fuzukue-python-repr";
 
 /// Preserve PyYAML's YAML 1.1 scalar types when serde_yaml constructs the mapping.
 pub(super) fn load(front: &str) -> Result<Value> {
+    load_with_numbers(front, true)
+}
+
+pub(super) fn load_values(front: &str) -> Result<Value> {
+    load_with_numbers(front, false)
+}
+
+fn load_with_numbers(front: &str, preserve_repr: bool) -> Result<Value> {
     let mut replacements = Vec::new();
     yaml::visit(front, |event, span| {
         let yaml::Event::Scalar(scalar) = event else {
@@ -35,8 +43,27 @@ pub(super) fn load(front: &str) -> Result<Value> {
                 "no" | "false" | "off" => "false".into(),
                 _ => anyhow::bail!("invalid YAML boolean"),
             },
-            "int" => tagged(&integer(value)?.to_string())?,
-            "float" => tagged(&float(value)?)?,
+            "int" => {
+                let number = integer(value)?.to_string();
+                if preserve_repr || (number.parse::<i64>().is_err() && number.parse::<u64>().is_err()) {
+                    tagged(&number)?
+                } else {
+                    number
+                }
+            }
+            "float" => {
+                let number = float(value)?;
+                if preserve_repr {
+                    tagged(&number)?
+                } else {
+                    match number.as_str() {
+                        "inf" => ".inf".into(),
+                        "-inf" => "-.inf".into(),
+                        "nan" => ".nan".into(),
+                        _ => number,
+                    }
+                }
+            }
             "timestamp" => tagged(&timestamp(value)?)?,
             _ => return Ok(()),
         };

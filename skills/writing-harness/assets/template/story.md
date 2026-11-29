@@ -1,7 +1,7 @@
 # Story ledger: <working title>
 
 The author writes this file. [decided] marks the author's decisions, [proposal] the agent's suggestions.
-Wrap every notion in [[...]] so that `cards.py terms` can check it against vocab.toml.
+Wrap every notion in [[...]] so that `secretaire research-harness writing terms` can check it against vocab.toml.
 
 ## 1. Decisions
 

@@ -7,7 +7,7 @@ description: Help an author develop a mathematical manuscript from Markdown card
 
 Read the author's existing text, outline, linked writing memo and local style rules first. Preserve their decisions and make edits within the requested scope. Use [paper-writing](../paper-writing/SKILL.md) for notation and proof conventions and [paper-structure](../paper-structure/SKILL.md) for the argument and order.
 
-Build a fuzukue manuscript deck through `check_cards` and `build_paper`. For the standalone card layout in [the reference](references/cards.md), run `secretaire research-harness writing --help`. Use its `init`, `status`, `graph`, `impact`, `terms`, and `new` commands directly. Use `init` only for a new harness. The remaining standalone preview commands in `scripts/cards.py` require Python 3.11+ and PyYAML.
+Build a fuzukue manuscript deck through `check_cards` and `build_paper`. For the standalone card layout in [the reference](references/cards.md), use `secretaire research-harness writing`. Run `secretaire research-harness writing --help` for the command list. Use `init` only for a new harness.
 
 1. Arrange cards in `structure.yaml`. Give sections, statements and displays labels and use those labels in cross-references, including headings. Check the reading page against the rendered TeX.
 2. Compare like passages against an explicitly chosen exemplar. Save applicable rules in `style.toml`. Use `exemplar` and discuss changes in proof or sentence structure before revising flagged passages.

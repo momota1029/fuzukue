@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,7 +61,22 @@ class T(unittest.TestCase):
 
     def codes(self, route=None):
         root = M.Root(self.r)
-        return [(s, c, i) for s, c, i, _ in M.check(root, route)]
+        diagnostics = M.check(root, route)
+        native = os.environ.get("FUZUKUE_SECRETAIRE")
+        if native:
+            argv = [native, "research-harness", "method", *self.a, "check", "--info"]
+            if route:
+                argv.extend(["--route", route])
+            result = subprocess.run(argv, cwd=self.r, env={**os.environ, "PATH": ""},
+                                    capture_output=True, encoding="utf-8", timeout=30)
+            counts = {level: sum(row[0] == level for row in diagnostics)
+                      for level in ("ERR", "WARN", "INFO")}
+            expected = "".join(f"{s:4s} {c} {i}: {detail}\n" for s, c, i, detail in diagnostics)
+            expected += (f"-- エラー {counts['ERR']} 件、警告 {counts['WARN']} 件、"
+                         f"意図的な前方参照など {counts['INFO']} 件\n")
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (int(bool(counts["ERR"])), expected, ""))
+        return [(s, c, i) for s, c, i, _ in diagnostics]
 
     def test_claim_reading_covers_passages_and_checks_dependencies(self):
         from claim_readings import ClaimReadings
@@ -606,6 +622,7 @@ Example.
         from book_links import BookReferences, book_card_html
 
         workspace = self.r.parent
+        (workspace / ".git").mkdir()
         book = workspace / "local/book"
         w(self.r / "harness.toml", '[book_harnesses.notes]\nroot = "local/book"\n')
         w(book / "deck.toml", 'kind = "book"\n')

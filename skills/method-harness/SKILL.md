@@ -5,7 +5,7 @@ description: Build a local Japanese reader for a mathematical method paper in pa
 
 # Read a mathematical method paper
 
-Run `secretaire research-harness method --help` for card creation, browsing, graph queries and evidence fingerprints. Use `scripts/method.py` and `scripts/method_reader.py` beside this skill for the remaining checks, run records and reader builds. See [the harness reference](references/harness.md) for commands, requirements and schemas. For a proof-only review on a fuzukue deck, use the native reading-proof-review workflow. Add the method reader when the paper-to-code route is part of the work.
+Run `secretaire research-harness method --help` for card creation, browsing, checks, run records and evidence fingerprints. Use the bundled `scripts/method.py reader` for the full reading edition. See [the harness reference](references/harness.md) for commands, requirements and schemas. For a proof-only review on a fuzukue deck, use the native reading-proof-review workflow. Add the method reader when the paper-to-code route is part of the work.
 
 Start from the requested source and fix its version. Record every heading and source location in the route. Keep one continuous Japanese translation aligned with the source. Preserve the abstract, statements, equations, algorithms and references in source order. Place source corrections beside the affected passage as notes.
 

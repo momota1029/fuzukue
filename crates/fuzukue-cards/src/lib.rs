@@ -30,7 +30,9 @@ pub mod workspace_paths;
 pub use style_lint::StyleConfig;
 pub use term_lint::prh;
 pub use markdown::{merge_card_edit, CardPart};
-pub use translation::{source_fingerprint, with_source_fingerprint};
+pub use translation::{
+    legacy_harness_yaml, legacy_yaml_repr, source_fingerprint, with_legacy_yaml_field, with_source_fingerprint,
+};
 
 /// 依存として辿る関係。これ以外（`see` など）は参照だけで、文脈には自動で入れない。
 pub const FOLLOW_RELS: &[&str] = &["requires", "refines", "implements"];

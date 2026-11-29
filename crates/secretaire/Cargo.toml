@@ -37,6 +37,7 @@ serde_yaml = "0.9"
 toml = "0.8"
 toml_edit = "0.22"
 regex = "1"
+fancy-regex = "0.20.2"
 regex-automata = { version = "0.4", features = ["dfa-build"] }
 markdown = "1.0.0"
 roxmltree = "0.21"

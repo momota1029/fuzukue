@@ -7,13 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{bail, Context, Result};
-use fuzukue_cards::{card_sections, split_frontmatter};
+use fuzukue_cards::{card_sections, legacy_harness_yaml, split_frontmatter};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value as Json};
 use serde_yaml::{Mapping, Value as Yaml};
 
 use super::{create, display_path, files, hash, normalize_space, read, reachable, resolve, Args, Spec};
+
+mod check;
+mod edit;
+mod html;
+mod run;
 
 const FACT: &[&str] = &["claim", "step", "figure", "term", "api", "run"];
 const GLUE: &[&str] = &["ask", "bridge", "preview", "recap", "entrance"];
@@ -69,6 +74,7 @@ struct Kind {
     required: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Card {
     path: PathBuf,
     meta: Mapping,
@@ -79,7 +85,7 @@ impl Card {
     fn read(path: PathBuf) -> Result<Self> {
         let text = read(&path)?;
         let (front, body) = split_frontmatter(&text).context(LOCALE.front_missing.as_str())?;
-        let meta = match serde_yaml::from_str(front)? {
+        let meta = match legacy_harness_yaml(front)? {
             Yaml::Mapping(map) => map,
             Yaml::Null => Mapping::new(),
             _ => bail!("{}", LOCALE.front_not_mapping),
@@ -176,7 +182,7 @@ impl Root {
         }
         for path in files(&root.path, "route/*/route.yaml")? {
             let name = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
-            match read(&path).and_then(|text| Ok(serde_yaml::from_str(&text)?)) {
+            match read(&path).and_then(|text| legacy_harness_yaml(&text)) {
                 Ok(route) => { root.routes.insert(name.into_owned(), route); }
                 Err(error) => root.errors.push(format!("PARSE {name}: route.yaml: {error:#}")),
             }
@@ -247,23 +253,7 @@ impl Root {
     }
 
     fn code_hash(&self, card: &Card) -> Result<Option<String>> {
-        let code = card.get("code");
-        let Some(root) = self.code_root(code["src"].as_str()) else { return Ok(None) };
-        let Some(path) = code["file"].as_str().map(|file| root.join(file)) else { return Ok(None) };
-        let (Some(first), Some(last)) = (code["lines"][0].as_u64(), code["lines"][1].as_u64()) else {
-            return Ok(None);
-        };
-        if !path.is_file() || first == 0 || first > last {
-            return Ok(None);
-        }
-        let text = read(&path)?;
-        let lines = text.split('\n').collect::<Vec<_>>();
-        if last > lines.len() as u64 {
-            return Ok(None);
-        }
-        let text = lines[first as usize - 1..last as usize].iter()
-            .map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
-        Ok(Some(hash(text)[..8].to_owned()))
+        Ok(check::code_lines(self, card)?.ok().map(|lines| lines.fingerprint()))
     }
 
     fn run_state(&self, card: &Card, record: &Json) -> Result<&'static str> {
@@ -289,6 +279,13 @@ impl Root {
             }
         }
         Ok("ok")
+    }
+
+    fn fingerprints(&self) -> Result<BTreeMap<&str, String>> {
+        if !self.errors.is_empty() {
+            bail!("{}", self.errors.join("\n"));
+        }
+        self.cards.iter().map(|(id, card)| Ok((id.as_str(), self.fingerprint(id, card)?))).collect()
     }
 
     fn fingerprint(&self, id: &str, card: &Card) -> Result<String> {
@@ -325,7 +322,7 @@ fn sequence(value: &Yaml) -> impl Iterator<Item = &Yaml> {
 
 // Existing anchors hash the Python JSON wire representation, including spaces
 // after separators and, for run records, ASCII-only JSON string escapes.
-fn json_tokens(value: &Json, ascii: bool) -> String {
+pub(super) fn json_tokens(value: &Json, ascii: bool) -> String {
     match value {
         Json::Array(items) => {
             let items = items.iter().map(|item| json_tokens(item, ascii)).collect::<Vec<_>>();
@@ -382,6 +379,13 @@ fn tokens(text: &str) -> HashSet<String> {
 pub(super) fn spec(command: &str) -> Option<Spec> {
     Some(match command {
         "init" | "fingerprints" => Spec::new("", 0, 0, &[], &[]),
+        "check" => Spec::new("[--route NAME] [--info]", 0, 0, &["--route"], &["--info"]),
+        "status" => Spec::new("[--route NAME]", 0, 0, &["--route"], &[]),
+        "anchor" => Spec::new("ID [--all] [--to ID...]", 1, 1, &[], &["--all"]).variadic("--to"),
+        "set-status" => Spec::new("ID STATUS", 2, 2, &[], &[]),
+        "run" => Spec::new("ID", 1, 1, &[], &[]),
+        "html" => Spec::new("--route NAME [--name NAME] [--out FILE]", 0, 0, &["--route", "--name", "--out"], &[])
+            .requiring("--route"),
         "list" => Spec::new("[--kind KIND] [--route ROUTE]", 0, 0, &["--kind", "--route"], &[]),
         "show" | "closure" | "impact" => Spec::new("ID...", 1, usize::MAX, &[], &[]),
         "search" => Spec::new("QUERY [--kind KIND]", 1, 1, &["--kind"], &[]),
@@ -414,6 +418,11 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
     let route = args.get("--route").filter(|value| !value.is_empty());
     let kind = args.get("--kind").filter(|value| !value.is_empty());
     match command {
+        "check" | "status" => return check::command(&root, route, args.flags.contains("--info"), command == "status"),
+        "anchor" => edit::anchor(&root, args)?,
+        "set-status" => edit::set_status(&root, args.pos[0], args.pos[1])?,
+        "run" => return run::run(&root, args),
+        "html" => html::command(&root, args)?,
         "list" => {
             let ids = route.map(|name| root.route_ids(name).into_iter().collect::<HashSet<_>>());
             let mut cards = root.cards.iter().collect::<Vec<_>>();
@@ -462,11 +471,7 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
             }
         }
         "fingerprints" => {
-            if !root.errors.is_empty() {
-                bail!("{}", root.errors.join("\n"));
-            }
-            let rows = root.cards.iter().map(|(id, card)| Ok((id.as_str(), root.fingerprint(id, card)?)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let rows = root.fingerprints()?;
             let stdout = std::io::stdout().lock();
             let mut output = std::io::BufWriter::new(stdout);
             let formatter = serde_json::ser::PrettyFormatter::with_indent(b"");
@@ -479,6 +484,11 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
         _ => unreachable!(),
     }
     Ok(0)
+}
+
+pub(super) fn fingerprints(path: &Path) -> Result<BTreeMap<String, String>> {
+    let root = Root::load(path)?;
+    Ok(root.fingerprints()?.into_iter().map(|(id, value)| (id.to_owned(), value)).collect())
 }
 
 use serde::Serialize;

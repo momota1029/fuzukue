@@ -99,3 +99,72 @@ pub(super) fn visit(
         }
     }
 }
+
+// A node's collection start event covers only the opening delimiter. Track
+// its matching end so edits can replace a full block or flow value.
+pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<String> {
+    let mut root = None;
+    let mut depth = 0;
+    let mut key = true;
+    let mut selected = false;
+    let mut field = None;
+    let mut field_start = None;
+    let mut field_end = 0;
+    let mut members = 0;
+    visit(input, |event, span| {
+        if depth == 0 {
+            if let Event::Mapping { flow } = event {
+                root = Some((span.clone(), flow));
+            }
+        } else if depth == 1 && !matches!(event, Event::End) {
+            if key {
+                members += 1;
+                selected = matches!(&event, Event::Scalar(scalar) if scalar.value == name);
+            } else if selected {
+                match event {
+                    Event::Mapping { .. } | Event::Sequence => {
+                        field_start = Some(span.start);
+                        field_end = span.end;
+                    }
+                    _ => field = Some(span.clone()),
+                }
+            }
+            key = !key;
+        } else if field_start.is_some() {
+            if !span.is_empty() {
+                field_end = span.end;
+            }
+            if depth == 2 && matches!(event, Event::End) {
+                field = Some(field_start.take().unwrap()..field_end);
+            }
+        }
+        match event {
+            Event::Mapping { .. } | Event::Sequence => depth += 1,
+            Event::End => depth -= 1,
+            _ => {}
+        }
+        Ok(())
+    })?;
+
+    let (root, flow) = root.ok_or_else(|| anyhow::anyhow!("expected a YAML mapping"))?;
+    let mut output = input.to_owned();
+    if let Some(span) = field {
+        let prefix = &input[..span.start];
+        let leading = if prefix.ends_with('\n') && !flow {
+            "  "
+        } else if prefix.ends_with(':') || span.is_empty() {
+            " "
+        } else {
+            ""
+        };
+        let trailing = if input[span.clone()].ends_with('\n') { "\n" } else { "" };
+        output.replace_range(span, &format!("{leading}{value}{trailing}"));
+    } else if flow {
+        let comma = if members > 0 { ", " } else { "" };
+        output.insert_str(root.end, &format!("{name}: {value}{comma}"));
+    } else {
+        let indent = input[..root.start].rsplit('\n').next().unwrap_or_default();
+        output.insert_str(root.start, &format!("{name}: {value}\n{indent}"));
+    }
+    Ok(output)
+}

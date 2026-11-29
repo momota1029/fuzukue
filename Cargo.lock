@@ -2577,6 +2577,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "encoding_rs",
+ "fancy-regex",
  "flate2",
  "fluent-bundle",
  "futures",

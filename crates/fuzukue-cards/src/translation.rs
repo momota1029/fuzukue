@@ -51,6 +51,38 @@ pub fn source_fingerprint(markdown: &str) -> Result<String> {
     Ok(format!("{:x}", digest)[..10].to_owned())
 }
 
+/// Read legacy harness YAML with the PyYAML scalar rules and merge keys.
+pub fn legacy_harness_yaml(text: &str) -> Result<Value> {
+    let mut value = python_yaml::load_values(text)?;
+    value.apply_merge()?;
+    Ok(value)
+}
+
+/// Replace a top-level legacy YAML field while preserving surrounding source.
+pub fn with_legacy_yaml_field(text: &str, key: &str, value: Value) -> Result<String> {
+    anyhow::ensure!(
+        !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+        "invalid YAML field name"
+    );
+    let mut expected = legacy_harness_yaml(text)?.as_mapping().cloned()
+        .context("expected a YAML mapping")?;
+    let encoded = serde_json::to_string(&value)?;
+    let output = yaml::replace_field(text, key, &encoded)?;
+    expected.insert(key.into(), value);
+    anyhow::ensure!(
+        legacy_harness_yaml(&output)? == Value::Mapping(expected),
+        "cannot update YAML field {key} safely"
+    );
+    Ok(output)
+}
+
+/// Format a legacy YAML value as it appears inside a Python list or mapping.
+pub fn legacy_yaml_repr(value: &Value) -> String {
+    let mut out = String::new();
+    python_repr(value, &mut out);
+    out
+}
+
 fn python_repr(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("None"),
