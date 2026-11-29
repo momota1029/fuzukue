@@ -3404,6 +3404,23 @@ mod tests {
 
                     click(cx, crate::menu_bar::MENU_BUTTON)?;
                     click(cx, "menu-view")?;
+                    assert!(visible(cx, "tool-library")?);
+                    let position = runner.update(cx, |_, window, _| {
+                        window.shot_element_bounds(crate::menu_bar::MENU_BUTTON).unwrap().center()
+                    })?;
+                    // Windows delivers each pointer message in a separate update.
+                    for event in [
+                        PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+                        PlatformInput::MouseDown(MouseDownEvent { position, click_count: 1, ..Default::default() }),
+                        PlatformInput::MouseUp(MouseUpEvent { position, click_count: 1, ..Default::default() }),
+                    ] {
+                        cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx))?;
+                        runner.frame(cx)?;
+                    }
+                    assert!(!visible(cx, "menu-view")?);
+
+                    click(cx, crate::menu_bar::MENU_BUTTON)?;
+                    click(cx, "menu-view")?;
                     click(cx, crate::menu_bar::SEARCH_BUTTON)?;
                     assert!(!visible(cx, "menu-view")?);
                     runner.key(cx, "escape")?;
@@ -3415,6 +3432,55 @@ mod tests {
                     assert!(runner.update(cx, |view, _, _| view.settings_open && !view.sidebar.server_settings)?);
                     assert!(visible(cx, "close-settings")?);
                     assert!(!visible(cx, "menu-help")?);
+                    Ok(())
+                })();
+                let _ = result.send(outcome);
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn view_menu_offers_layout_actions_where_they_take_effect() {
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            cx.spawn(async move |cx| {
+                let outcome = (|| -> Result<()> {
+                    for (width, narrow) in [(1440., false), (640., true)] {
+                        let (handle, view) = cx.update(|cx| open_workbench_at_size(cx, width, 900.))?;
+                        let runner = Runner {
+                            handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+                        };
+                        let visible = |cx: &mut AsyncApp, id: &str| {
+                            runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some())
+                        };
+                        let click = |cx: &mut AsyncApp, id: &str| -> Result<()> {
+                            runner.click(cx, ClickTarget::Element { id: id.into() })?;
+                            runner.frame(cx)
+                        };
+
+                        runner.update(cx, |view, window, cx| view.switch_material_screen(true, window, cx))?;
+                        runner.frame(cx)?;
+                        click(cx, "menu-view")?;
+                        assert_eq!(visible(cx, "menu-sidebar")?, narrow);
+                        assert_eq!(visible(cx, "menu-narrow-preview")?, narrow);
+
+                        if narrow {
+                            click(cx, "menu-narrow-preview")?;
+                            assert!(runner.update(cx, |view, _, _| view.materials.narrow_tex)?);
+
+                            click(cx, "menu-view")?;
+                            click(cx, "menu-sidebar")?;
+                            assert!(visible(cx, "workbench-sidebar")?);
+                            click(cx, "menu-view")?;
+                            click(cx, "menu-sidebar")?;
+                            assert!(!visible(cx, "workbench-sidebar")?);
+                        }
+                        runner.update(cx, |_, window, _| window.remove_window())?;
+                    }
                     Ok(())
                 })();
                 let _ = result.send(outcome);

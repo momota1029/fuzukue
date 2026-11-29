@@ -189,6 +189,7 @@ pub(super) struct MenuBar {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    button_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl MenuBar {
@@ -199,6 +200,7 @@ impl MenuBar {
             focus: cx.focus_handle(),
             previous_focus: None,
             bounds: Default::default(),
+            button_bounds: Default::default(),
         }
     }
 
@@ -222,6 +224,7 @@ impl Workbench {
         let state = self.app_menu.state;
         let open_group = state.dropdown();
         let menu_bounds = self.app_menu.bounds.clone();
+        let button_bounds = self.app_menu.button_bounds.clone();
         let keep_quote = self.has_chat_quote(window, cx);
         let left = if cfg!(target_os = "macos") { px(80.) } else { px(4.) };
         let groups = h_flex()
@@ -239,9 +242,8 @@ impl Workbench {
             .when(keep_quote, |bar| bar.keep_text_selection("keep-menu-quote"))
             .on_prepaint(move |bounds, _, _| menu_bounds.set(bounds))
             .when(open_group.is_none(), |bar| {
-                bar.on_mouse_down_out(cx.listener(move |this, _, window, cx| {
-                    let point = window.mouse_position();
-                    if point.y >= TITLE_BAR_HEIGHT || point.x < left || point.x > left + px(36.) {
+                bar.on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if !this.app_menu.button_bounds.get().contains(&event.position) {
                         this.change_app_menu(MenuInput::Outside, window, cx);
                     }
                 }))
@@ -296,16 +298,19 @@ impl Workbench {
                     let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
                 })
                 .child(h_flex().h_full().flex_1().min_w_0().px_1().justify_between()
-                    .child(div().when(keep_quote, |button| button.keep_text_selection("keep-title-quote"))
+                    // Shield the button from the title bar's native drag hitbox.
+                    .child(div().occlude()
+                        .on_prepaint(move |bounds, _, _| button_bounds.set(bounds))
+                        .when(keep_quote, |button| button.keep_text_selection("keep-title-quote"))
                         .child(Button::new(MENU_BUTTON)
-                        .ghost().small().compact()
-                        .open(expanded).toggled(expanded)
-                        .icon(Symbol::Menu.icon())
-                        .accessibility_label(tr!("menu-button"))
-                        .tooltip(tr!("menu-button-tooltip"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
-                        }))))
+                            .ghost().small().compact()
+                            .open(expanded).toggled(expanded)
+                            .icon(Symbol::Menu.icon())
+                            .accessibility_label(tr!("menu-button"))
+                            .tooltip(tr!("menu-button-tooltip"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
+                            }))))
                     .child(h_flex().h_full().occlude().gap_2()
                         .child(crate::sidebar::row_button(SEARCH_BUTTON, Symbol::Search, tr!("sidebar-search")).size_6()
                             .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))
@@ -394,14 +399,11 @@ impl Workbench {
                 focus.focus(window, cx);
                 let subscription =
                     cx.subscribe_in(&popup, window, |this, _, _: &DismissEvent, window, cx| {
-                        // PopupMenu treats a press on a title-bar trigger as outside.
-                        // The trigger handles that press and owns the state transition.
+                        // The group triggers and hamburger handle their own state transitions.
+                        let point = window.mouse_position();
                         if window.last_input_was_keyboard()
-                            || !this
-                                .app_menu
-                                .bounds
-                                .get()
-                                .contains(&window.mouse_position())
+                            || (!this.app_menu.bounds.get().contains(&point)
+                                && !this.app_menu.button_bounds.get().contains(&point))
                         {
                             this.change_app_menu(MenuInput::Outside, window, cx);
                         }
@@ -459,7 +461,7 @@ impl Workbench {
                 let available_width =
                     (window.viewport_size().width - MENU_WINDOW_MARGIN * 2.).max(px(0.));
                 let min_width = rems(16.).to_pixels(window.rem_size()).min(available_width);
-                (menu.min_w(min_width), self.view_menu(view))
+                (menu.min_w(min_width), self.view_menu(view, window))
             }
             Menu::Thread => {
                 if !self.sidebar.hidden_threads.is_empty() {
@@ -568,7 +570,7 @@ impl Workbench {
         items
     }
 
-    fn view_menu(&self, view: &WeakEntity<Self>) -> Vec<PopupMenuItem> {
+    fn view_menu(&self, view: &WeakEntity<Self>, window: &Window) -> Vec<PopupMenuItem> {
         let paper_disabled = self.paper_edit_target().is_none();
         let mut items = Vec::new();
         for destination in crate::sidebar::ViewDestination::ALL {
@@ -581,14 +583,19 @@ impl Workbench {
                 .disabled(self.protocol < protocol),
             );
         }
-        items.extend([
-            item(view, "menu-sidebar", tr!("sidebar-navigation"), None, |this, _, cx| {
+        if crate::materials::sidebar_hidden(window) {
+            items.push(item(view, "menu-sidebar", tr!("sidebar-navigation"), None, |this, _, cx| {
                 this.sidebar.mobile_open = !this.sidebar.mobile_open;
                 cx.notify();
-            }),
-            item(view, "menu-narrow-preview", if self.materials.narrow_tex { tr!("material-tex") } else { tr!("material-pdf") },
-                None, |this, _, cx| this.narrow_tex_preview(cx))
-                .disabled(!self.document_view_selected()),
+            }));
+        }
+        if crate::materials::split_hidden(window) && self.document_view_selected() {
+            let label = if self.materials.narrow_tex { tr!("material-tex") } else { tr!("material-pdf") };
+            items.push(item(view, "menu-narrow-preview", label, None, |this, _, cx| {
+                this.narrow_tex_preview(cx);
+            }));
+        }
+        items.extend([
             item(view, "tool-memos", tr!("menu-memos"), None, |this, window, cx| {
                 this.show_memos(window, cx);
             }).disabled(self.protocol < fuzukue_proto::MEMOS_PROTOCOL),

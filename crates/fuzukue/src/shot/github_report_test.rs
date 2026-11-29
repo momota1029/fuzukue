@@ -273,6 +273,26 @@ fn title_bar_controls_fit_narrow_windows() {
                             runner.step(preview, cx).await?;
                         }
                         runner.frame(cx)?;
+                        runner.update(cx, |_, window, _| {
+                            for id in [
+                                crate::menu_bar::MENU_BUTTON,
+                                crate::menu_bar::SEARCH_BUTTON,
+                                "github-title-button",
+                                crate::menu_bar::SETTINGS_BUTTON,
+                            ] {
+                                let button = window.shot_element_bounds(id).context("missing title bar button")?;
+                                assert!(
+                                    window.shot_window_control_area_at(button.center()).is_none(),
+                                    "{id} must receive client clicks at {width} px",
+                                );
+                            }
+                            let gap = gpui_kit::point(px(width / 2.), px(16.));
+                            assert!(matches!(
+                                window.shot_window_control_area_at(gap),
+                                Some(gpui_kit::WindowControlArea::Drag),
+                            ));
+                            Ok::<(), anyhow::Error>(())
+                        })??;
                         runner.click(
                             cx,
                             ClickTarget::Element {

@@ -2258,12 +2258,7 @@ impl Window {
             Box::new(move || {
                 handle
                     .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
+                        window.window_control_area(&window.mouse_hit_test)
                     })
                     .with_context(|| {
                         format!(
@@ -3154,6 +3149,20 @@ impl Window {
     #[cfg(feature = "shot-element-bounds")]
     pub fn shot_element_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
         self.rendered_frame.debug_bounds.get(id).copied()
+    }
+
+    /// Returns the native window control hit by a point in the last frame.
+    #[cfg(feature = "shot-element-bounds")]
+    pub fn shot_window_control_area_at(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
+        self.window_control_area(&self.rendered_frame.hit_test(position))
+    }
+
+    fn window_control_area(&self, hit_test: &HitTest) -> Option<WindowControlArea> {
+        self.rendered_frame
+            .window_control_hitboxes
+            .iter()
+            .find(|(_, hitbox)| hit_test.ids.contains(&hitbox.id))
+            .map(|(area, _)| *area)
     }
 
     /// Set the content size of the window.
