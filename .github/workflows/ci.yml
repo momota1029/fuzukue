@@ -47,6 +47,17 @@ jobs:
         run: |
           unset FUZUKUE_SERVICE FUZUKUE_SELF_UPDATE_READY FUZUKUE_SELF_UPDATE_SOURCE
           cargo test --locked --workspace
+      - name: Install research harness test dependencies
+        run: sudo apt-get update && sudo apt-get install -y pandoc python3-yaml
+      - name: Test the bundled writing and method harnesses
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          cargo build --locked -p secretaire
+          export FUZUKUE_SECRETAIRE="$PWD/target/debug/secretaire"
+          export FUZUKUE_RESEARCH_SKILLS="$RUNNER_TEMP/research-harness"
+          "$FUZUKUE_SECRETAIRE" research-harness export-skills "$FUZUKUE_RESEARCH_SKILLS"
+          /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*_harness.py'
 
   macos:
     name: Source setup and server compile check (macOS)

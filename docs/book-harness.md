@@ -152,3 +152,4 @@ labo-skills の移行手順を、fuzukue で行える操作に当てはめる。
 4. 原本の保管: 原本のファイルを手作業で別の場所に移し、移した日と元の場所を記録する。
 
 この手順を短くまとめた skill が `skills/book-harness/SKILL.md` にある。
+[method-harness](../skills/method-harness/SKILL.md) は、本のデッキを出典として登録し、読解ページの参照箇所にカードの主張と証明を表示できる。カードや証明が変わると、読解側の参照に再確認が必要だと表示する。

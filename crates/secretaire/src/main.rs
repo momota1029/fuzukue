@@ -18,6 +18,7 @@ mod build;
 mod build_jobs;
 mod cancellation;
 mod cards;
+mod research_harness;
 mod comments;
 mod commands;
 mod lean;
@@ -662,6 +663,9 @@ fn canary_snapshot() -> fuzukue_proto::SelfUpdateStatus {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("research-harness")) {
+        return research_harness::cli(std::env::args_os().skip(2));
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("tolab")) {
         return tolab::cli(std::env::args_os().skip(2));
     }

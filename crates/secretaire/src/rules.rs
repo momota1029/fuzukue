@@ -351,11 +351,16 @@ fn bundled_lab_rules() -> Result<&'static Path> {
             fs::write(skill.join("command.md"), format!("Run this command prefix:\n\n        {command} tolab\n"))?;
             fs::write(skill.join("book-harness.md"), include_str!("../../../skills/lab-layout/book-harness.md"))?;
             fs::write(skill.join("reading-proof-review.md"), include_str!("../../../skills/lab-layout/reading-proof-review.md"))?;
+            crate::research_harness::stage(&root.path().join("skills"))?;
             let policy = root.path().join("policy");
             fs::create_dir_all(&policy)?;
             fs::write(policy.join("lab-layout.md"), format!(
                 "For requests to check lab layout or migrate from labo, read and follow the lab-layout skill at {}. Its command prefix is beside it. Show the dry-run and wait for approval before applying.",
                 skill.join("SKILL.md").display()
+            ))?;
+            fs::write(policy.join("research-harness.md"), harness_text!(
+                "For drafting or reviewing mathematical manuscripts, use paper-writing and paper-structure. Use writing-harness for author-led card previews and method-harness for paper-order reading that links statements, proofs and code. Use the normal fuzukue tools for native deck builds, book sync and literature intake.",
+                "数学原稿の執筆・レビューには paper-writing と paper-structure を使う。著者のカード原稿のプレビューには writing-harness を使い、定理・証明・実装を論文順にたどる読解には method-harness を使う。fuzukue のデッキのビルド、本の同期、文献の入手には既存ツールを使う。",
             ))?;
             Ok(root)
         })().map_err(|e| format!("{e:#}"))

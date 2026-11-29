@@ -35,6 +35,9 @@ for binary in secretaire fuzukue; do
     fi
     if [[ $binary == secretaire ]]; then
         env -u FUZUKUE_SERVICE "$stage/target/release/$binary" tolab --help
+        "$stage/target/release/$binary" research-harness export-skills "$stage/research-skills"
+        test -f "$stage/research-skills/writing-harness/scripts/cards.py"
+        test -f "$stage/research-skills/method-harness/scripts/method.py"
     fi
     archive="$binary-$tag-linux-x86_64.tar.gz"
     tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"

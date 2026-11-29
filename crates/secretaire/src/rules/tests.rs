@@ -373,6 +373,18 @@ fn bundled_lab_skill_reaches_rules_and_agents_without_project_writes() -> Result
     assert!(staged.path().join("lab-layout/reading-proof-review.md").is_file());
     let policy = rules.policy(project.path())?;
     assert!(policy.contains("dry-run") && policy.contains("lab-layout"));
+    assert!(policy.contains("method-harness") && policy.contains("paper-writing"));
+    for asset in [
+        "paper-writing/references/manuscript-conventions.md",
+        "paper-structure/SKILL.md",
+        "writing-harness/scripts/cards.py",
+        "writing-harness/assets/card-templates/ja/proposition.md",
+        "method-harness/scripts/method_reader.py",
+    ] {
+        assert!(staged.path().join(asset).is_file(), "{asset}");
+    }
+    let bridge = std::fs::read_to_string(staged.path().join("method-harness/secretaire-path.txt"))?;
+    assert_eq!(bridge, executable.to_str().unwrap());
     let agents = crate::agents::load(project.path(), &rules)?;
     assert!(agents.contains_key("lab-layout"));
     assert_eq!(std::fs::read_dir(project.path())?.count(), 0);
