@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::{
     icons::Symbol, materials::{self, Material}, sidebar::row_button,
-    sidebar_flyout::{column_height, root_column, FlyoutScroll, FLYOUT_ROW}, Workbench,
+    sidebar_flyout::{column_height, flyout_row_height, root_column, FlyoutScroll}, Workbench,
 };
 
 #[derive(Default)]
@@ -22,14 +22,18 @@ pub(super) struct ThreadMaterials {
 }
 
 impl Workbench {
-    pub(super) fn thread_materials_button(&self, thread: &ThreadView, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn thread_materials_button(&self, thread: &ThreadView, workspace: Option<String>, cx: &Context<Self>) -> impl IntoElement {
         let session = thread.id.clone();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let record = bounds.clone();
         div().flex_none().on_prepaint(move |anchor, _, _| record.set(anchor))
-            .child(row_button(format!("thread-materials-{session}"), Symbol::LayoutList, tr!("thread-documents"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_thread_materials(session.clone(), bounds.get(), cx);
+            .child(row_button(format!("thread-materials-{session}"), Symbol::Plus, tr!("thread-documents"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let session = session.clone();
+                    let anchor = bounds.get();
+                    this.navigate_workspace(workspace.clone(), move |this, _, cx| {
+                        this.open_thread_materials(session, anchor, cx);
+                    }, window, cx);
                 })))
     }
 
@@ -100,10 +104,14 @@ impl Workbench {
         }
         let mut added = HashSet::new();
         items.retain(|(_, item)| added.insert(item.clone()));
-        let total = items.len();
+        let open = self.file_browser_supported();
+        let create = self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL;
+        let total = items.len().max(1) + usize::from(open) + usize::from(create);
         let theme = cx.theme();
         let viewport = window.viewport_size();
-        let height = column_height(total, viewport);
+        let row_height = flyout_row_height(window, cx);
+        let content_height = row_height * total as f32 + px(10.);
+        let height = column_height(content_height, viewport);
         let bounds = root_column(menu.anchor, height, viewport);
         let session = menu.session.clone();
         let panel = v_flex().id("thread-materials-flyout").relative().occlude()
@@ -112,6 +120,31 @@ impl Workbench {
             .child(v_flex().id("thread-materials-list").w_full().min_h_0().flex_1()
                 .overflow_y_scroll().track_scroll(&menu.scroll.handle)
                 .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                .when(create, |list| {
+                    let session = session.clone();
+                    list.child(h_flex().id("thread-new-document").h(row_height).px_2().gap_2().rounded_sm()
+                        .line_height(crate::appearance::UI_LINE_HEIGHT)
+                        .cursor_pointer().hover(|row| row.bg(theme.accent))
+                        .child(Symbol::Plus.tinted(theme.muted_foreground).size(px(16.)))
+                        .child(div().text_sm().child(tr!("thread-new-document")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_sidebar_menu(cx);
+                            this.start_new_document(session.clone(), window, cx);
+                        })))
+                })
+                .when(open, |list| {
+                    let session = session.clone();
+                    list.child(h_flex().id("thread-open-document").h(row_height).px_2().gap_2().rounded_sm()
+                        .line_height(crate::appearance::UI_LINE_HEIGHT)
+                        .cursor_pointer().hover(|row| row.bg(theme.accent))
+                        .child(Symbol::Folder.tinted(theme.muted_foreground).size(px(16.)))
+                        .child(div().text_sm().child(tr!("menu-open-file")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_sidebar_menu(cx);
+                            this.open_thread_document(session.clone(), window, cx);
+                        })))
+                })
+                .when(create || open, |list| list.child(div().mx_1().border_t_1().border_color(theme.border)))
                 .when(items.is_empty(), |list| list.child(div().px_2().py_1().text_sm()
                     .text_color(theme.muted_foreground).child(if menu.requests.is_empty() {
                         tr!("thread-materials-empty")
@@ -121,7 +154,8 @@ impl Workbench {
                 .children(items.into_iter().enumerate().map(|(index, (label, item))| {
                     let session = session.clone();
                     h_flex().id(format!("thread-material-choice-{index}")).w_full().min_w_0()
-                        .min_h(FLYOUT_ROW).flex_none().px_2().gap_2().rounded_sm().cursor_pointer()
+                        .min_h(row_height).flex_none().px_2().gap_2().rounded_sm().cursor_pointer()
+                        .line_height(crate::appearance::UI_LINE_HEIGHT)
                         .hover(|row| row.bg(theme.accent))
                         .child(Symbol::FileText.tinted(theme.muted_foreground).size(px(16.)).flex_none())
                         .child(div().min_w_0().truncate().text_sm().child(label))
@@ -134,7 +168,6 @@ impl Workbench {
                             this.assign_material_to_thread(&item, cx);
                         }))
                 })));
-        let content_height = FLYOUT_ROW * total.max(1) as f32 + px(10.);
         let panel = menu.scroll.edges(panel, "thread-materials", height, content_height, cx);
         Some(gpui_kit::deferred(div().absolute().inset_0()
             .child(div().id("thread-materials-dismiss").absolute().inset_0().occlude()

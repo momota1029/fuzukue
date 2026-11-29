@@ -21,14 +21,19 @@ use crate::{icons::Symbol, threads::ThreadDragPreview, wire_deck, RightPane, Wor
 pub(super) const SIDEBAR_ROW_INSET: Pixels = px(12.);
 pub(super) const SIDEBAR_ICON_GAP: Pixels = px(8.);
 const SIDEBAR_ICON_SIZE: Pixels = px(16.);
-const SIDEBAR_ROW_MIN_HEIGHT: Pixels = px(34.);
+pub(super) const TREE_ROW_HEIGHT: Pixels = px(28.);
+pub(super) const TREE_NAME_GAP: Pixels = px(4.);
+
+// Row bounds meet without a layout gap, so the spacing at each edge stays clickable.
+pub(super) fn tree_row_height(selected: bool) -> Pixels {
+    if selected { TREE_ROW_HEIGHT + px(6.) } else { TREE_ROW_HEIGHT }
+}
 
 pub(super) fn sidebar_row() -> Div {
     h_flex()
         .px(SIDEBAR_ROW_INSET)
-        .py_1()
         .gap(SIDEBAR_ICON_GAP)
-        .min_h(SIDEBAR_ROW_MIN_HEIGHT)
+        .min_h(TREE_ROW_HEIGHT)
 }
 
 pub(super) fn row_button(id: impl Into<ElementId>, icon: Symbol, label: &'static str) -> Button {
@@ -37,21 +42,39 @@ pub(super) fn row_button(id: impl Into<ElementId>, icon: Symbol, label: &'static
 }
 
 pub(super) fn tree_branch(cx: &Context<Workbench>) -> Div {
-    div().absolute().left(px(-4.)).top(px(16.)).w(px(6.)).h(px(1.)).bg(cx.theme().sidebar_border)
+    div().absolute().left(px(-4.)).top(gpui_kit::relative(0.5)).w(px(6.)).h(px(1.))
+        .bg(cx.theme().sidebar_border.opacity(0.55))
 }
 
 pub(super) fn tree_trunk(cx: &Context<Workbench>) -> Div {
-    div().absolute().left_0().top_0().bottom(px(16.)).w(px(1.)).bg(cx.theme().sidebar_border)
+    div().absolute().left_0().top_0().bottom(TREE_ROW_HEIGHT / 2.).w(px(1.))
+        .bg(cx.theme().sidebar_border.opacity(0.55))
 }
 
 pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
-    sidebar_icon((if open { Symbol::ChevronDown } else { Symbol::ChevronRight })
-        .tinted(cx.theme().muted_foreground).size(px(12.)))
+    h_flex().w(px(12.)).h(px(16.)).flex_none().justify_center()
+        .child((if open { Symbol::ChevronDown } else { Symbol::ChevronRight })
+            .tinted(cx.theme().muted_foreground).size(px(12.)))
+}
+
+pub(super) fn tree_disclosure_slot(open: bool, cx: &Context<Workbench>) -> Div {
+    h_flex().w(SIDEBAR_ICON_SIZE).self_stretch().flex_none().justify_center()
+        .child(tree_disclosure(open, cx))
 }
 
 pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
     h_flex().size(SIDEBAR_ICON_SIZE).flex_none().justify_center().child(icon)
 }
+
+#[derive(Default)]
+pub(super) struct WorkspaceItems {
+    pub closed_threads: HashSet<String>,
+    pub hidden_threads: HashSet<String>,
+    pub git_open: bool,
+    settings_open: bool,
+}
+
+pub(super) type ThreadRowKey = (Option<String>, String);
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -69,8 +92,11 @@ pub(super) struct Sidebar {
     global_previous: Option<(bool, bool)>,
     pub(super) mobile_open: bool,
     preferences: SidebarPreferences,
-    pub(super) thread_focus: HashMap<String, FocusHandle>,
+    pub(super) thread_focus: HashMap<(Option<String>, String), FocusHandle>,
     pub(super) thread_drag: Option<WeakEntity<ThreadDragPreview>>,
+    pub(super) hovered_thread: Option<ThreadRowKey>,
+    pub(super) hovered_thread_actions: Option<ThreadRowKey>,
+    pub(super) hovered_thread_slot: Option<ThreadRowKey>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -78,6 +104,7 @@ pub(super) struct Sidebar {
 struct SidebarPreferences {
     manual_order: HashMap<String, Vec<String>>,
     group_open: HashMap<String, HashMap<String, bool>>,
+    workspace_open: HashMap<String, bool>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -93,6 +120,7 @@ impl SidebarPreferences {
         if let Some(state) = state_path.as_deref().and_then(read) {
             preferences.manual_order.extend(state.manual_order);
             preferences.group_open.extend(state.group_open);
+            preferences.workspace_open.extend(state.workspace_open);
         }
         preferences.path = state_path;
         preferences
@@ -187,15 +215,7 @@ pub(super) fn section_header(
         .text_color(theme.muted_foreground)
         .cursor_pointer()
         .hover(|row| row.bg(theme.accent))
-        .child(sidebar_icon(
-            (if open {
-                Symbol::ChevronDown
-            } else {
-                Symbol::ChevronRight
-            })
-            .tinted(theme.muted_foreground)
-            .size(px(13.)),
-        ))
+        .child(sidebar_icon(tree_disclosure(open, cx)))
         .child(label)
 }
 
@@ -210,8 +230,9 @@ pub(super) fn action(
     sidebar_row()
         .id(id)
         .min_w_0()
+        .min_h(tree_row_height(active))
         .rounded_md()
-        .text_sm()
+        .text_sm().line_height(crate::appearance::UI_LINE_HEIGHT)
         .cursor_pointer()
         .when(active, |row| row.bg(theme.accent))
         .hover(|row| row.bg(theme.accent))
@@ -293,8 +314,95 @@ impl Workbench {
         }
     }
 
+    pub(super) fn workspace_tree_nested(&self) -> bool {
+        self.workspaces.entries.len() != 1
+    }
+
+    pub(super) fn workspace_expanded(&self, id: Option<&str>) -> bool {
+        let Some(id) = id else { return !self.sidebar.workspace_collapsed };
+        if self.workspaces.entries.len() == 1 && self.workspaces.entries[0].id == id {
+            return true;
+        }
+        let active = self.workspaces.active.as_deref() == Some(id);
+        (active || self.protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL)
+            && self.sidebar.preferences.workspace_open.get(id).copied().unwrap_or(active)
+    }
+
+    pub(super) fn remember_workspace_expansion(&mut self, id: String, open: bool) {
+        self.load_sidebar_preferences();
+        if self.sidebar.preferences.workspace_open.insert(id.clone(), open) == Some(open) {
+            return;
+        }
+        self.save_sidebar_preference(move |settings| {
+            preference_table(settings, "workspace_open")?.insert(id, Value::Boolean(open));
+            Ok(())
+        });
+    }
+
+    pub(super) fn subscribe_workspace_sidebars(&mut self) {
+        if self.protocol < fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL {
+            return;
+        }
+        self.load_sidebar_preferences();
+        let ids: Vec<_> = self.workspaces.entries.iter()
+            .filter(|entry| Some(&entry.id) != self.workspaces.active.as_ref()
+                && !self.workspaces.closed.contains(&entry.id)
+                && self.workspace_expanded(Some(&entry.id)))
+            .map(|entry| entry.id.clone()).collect();
+        self.workspaces.sidebar_listings.retain(|id, _| ids.contains(id));
+        for id in &ids {
+            if !self.workspaces.saved.contains_key(id) {
+                let materials = self.load_background_materials(id);
+                self.workspaces.saved.entry(id.clone()).or_default().materials = materials;
+            }
+        }
+        let _ = self.out.send(fuzukue_proto::ClientMsg::WatchWorkspaceSidebars { ids });
+    }
+
+    fn toggle_workspace_expansion(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let open = !self.workspace_expanded(id.as_deref());
+        if let Some(id) = id {
+            if open && self.protocol < fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL
+                && self.workspaces.active.as_ref() != Some(&id)
+            {
+                self.switch_workspace(id.clone(), cx);
+                if self.workspaces.pending {
+                    self.remember_workspace_expansion(id, true);
+                }
+                return;
+            }
+            self.remember_workspace_expansion(id, open);
+            self.subscribe_workspace_sidebars();
+        } else {
+            self.sidebar.workspace_collapsed = !open;
+        }
+        self.close_sidebar_menu(cx);
+        cx.notify();
+    }
+
+    pub(super) fn remember_focused_workspace_expansion(&mut self, id: &str) {
+        self.load_sidebar_preferences();
+        if self.protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL
+            && !self.sidebar.preferences.workspace_open.contains_key(id)
+        {
+            self.remember_workspace_expansion(id.to_owned(), true);
+        }
+    }
+
+    pub(super) fn expand_focused_workspace(&mut self) {
+        if let Some(id) = self.workspaces.active.clone() {
+            self.remember_workspace_expansion(id, true);
+        } else {
+            self.sidebar.workspace_collapsed = false;
+        }
+    }
+
     pub(super) fn thread_manual_order(&self) -> &[String] {
-        let workspace = self.workspaces.active.as_deref().unwrap_or_default();
+        self.workspace_thread_order(self.workspaces.active.as_deref())
+    }
+
+    pub(super) fn workspace_thread_order(&self, workspace: Option<&str>) -> &[String] {
+        let workspace = workspace.unwrap_or_default();
         self.sidebar.preferences.manual_order.get(workspace).map_or(&[], Vec::as_slice)
     }
 
@@ -308,17 +416,25 @@ impl Workbench {
     }
 
     pub(super) fn thread_group_open(&self, group: fuzukue_proto::ThreadGroup) -> bool {
-        let workspace = self.workspaces.active.as_deref().unwrap_or_default();
+        self.workspace_thread_group(self.workspaces.active.as_deref(), group)
+    }
+
+    pub(super) fn workspace_thread_group(&self, workspace: Option<&str>, group: fuzukue_proto::ThreadGroup) -> bool {
+        let workspace = workspace.unwrap_or_default();
         self.sidebar.preferences.group_open.get(workspace)
             .and_then(|groups| groups.get(group.key())).copied()
             .unwrap_or(group != fuzukue_proto::ThreadGroup::Archived)
     }
 
     pub(super) fn set_thread_group_open(&mut self, group: fuzukue_proto::ThreadGroup, open: bool, cx: &mut Context<Self>) {
-        if self.thread_group_open(group) == open {
+        self.set_workspace_thread_group(self.workspaces.active.clone(), group, open, cx);
+    }
+
+    pub(super) fn set_workspace_thread_group(&mut self, workspace: Option<String>, group: fuzukue_proto::ThreadGroup, open: bool, cx: &mut Context<Self>) {
+        if self.workspace_thread_group(workspace.as_deref(), group) == open {
             return;
         }
-        let workspace = self.workspaces.active.clone().unwrap_or_default();
+        let workspace = workspace.unwrap_or_default();
         self.sidebar.preferences.group_open.entry(workspace.clone()).or_default().insert(group.key().into(), open);
         self.save_sidebar_preference(move |settings| {
             let groups = preference_table(settings, "group_open")?;
@@ -338,7 +454,7 @@ impl Workbench {
         self.close_sidebar_menu(cx);
         if server {
             self.sidebar.global_previous = None;
-            self.sidebar.workspace_collapsed = false;
+            self.expand_focused_workspace();
             self.sidebar.workspace_settings_open = true;
         } else if !self.settings_open || self.sidebar.server_settings {
             self.sidebar.global_previous = Some((
@@ -392,17 +508,20 @@ impl Workbench {
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_sidebar_preferences();
         let thread_ids: HashSet<_> = self.threads.iter().map(|thread| thread.id.as_str()).collect();
-        self.sidebar.thread_focus.retain(|id, _| thread_ids.contains(id.as_str()));
         self.sidebar.closed_threads.retain(|id| thread_ids.contains(id.as_str()));
-        for thread in &self.threads {
-            self.sidebar.thread_focus.entry(thread.id.clone())
-                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        let focus_keys: HashSet<_> = self.threads.iter().map(|thread| (None, thread.id.clone()))
+            .chain(self.workspaces.sidebar_listings.iter().flat_map(|(workspace, listing)| {
+                listing.threads.iter().map(|thread| (Some(workspace.clone()), thread.id.clone()))
+            })).collect();
+        self.sidebar.thread_focus.retain(|key, _| focus_keys.contains(key));
+        for key in focus_keys {
+            self.sidebar.thread_focus.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let theme = cx.theme().clone();
         let diary_open = !self.sidebar.diary_collapsed;
         let memos = self.protocol >= fuzukue_proto::MEMOS_PROTOCOL;
         let active = self.workspaces.current();
-        let mut tree = v_flex().min_w_0().gap_1()
+        let mut tree = v_flex().min_w_0()
             .child(h_flex().gap_1().pr_1()
                 .child(section_header("sidebar-diary", tr!("sidebar-diary"), diary_open, cx)
                     .flex_1()
@@ -419,11 +538,11 @@ impl Workbench {
             .children((diary_open && memos).then(|| self.render_sidebar_memos(cx)))
             .child(div().my_2().mx_2().border_t_1().border_color(theme.sidebar_border))
             .when(!self.active_workspace_closed(), |tree| tree.child(self.workspace_tree_row(active, true, cx)));
-        if !self.active_workspace_closed() && !self.sidebar.workspace_collapsed {
-            let children = v_flex().relative().min_w_0().ml_4().pl_1()
-                .child(tree_trunk(cx))
-                .children(self.sidebar.git_open.then(|| self.render_workspace_tool(false, cx)))
-                .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(true, cx)))
+        if !self.active_workspace_closed() && self.workspace_expanded(self.workspaces.active.as_deref()) {
+            let children = v_flex().relative().min_w_0()
+                .when(self.workspace_tree_nested(), |list| list.ml_4().pl_1().child(tree_trunk(cx)))
+                .children(self.sidebar.git_open.then(|| self.render_workspace_tool(None, false, cx)))
+                .children(self.sidebar.workspace_settings_open.then(|| self.render_workspace_tool(None, true, cx)))
                 .when(self.protocol >= 4, |list| list.child(self.render_threads(cx)))
                 .child(self.render_material_tabs("", cx))
                 .child(self.render_open_workspace_folders(cx));
@@ -432,7 +551,12 @@ impl Workbench {
         for workspace in self.workspaces.entries.iter().filter(|entry| {
             Some(&entry.id) != self.workspaces.active.as_ref() && !self.workspaces.closed.contains(&entry.id)
         }) {
-            tree = tree.child(div().mt_2().child(self.workspace_tree_row(Some(workspace), false, cx)));
+            tree = tree.child(v_flex().id(format!("workspace-tree-{}", workspace.id))
+                .child(self.workspace_tree_row(Some(workspace), false, cx))
+                .children(self.workspace_expanded(Some(&workspace.id)).then(|| {
+                    self.render_background_workspace(&workspace.id, cx)
+                })));
+
         }
         tree = tree.children(self.workspace_navigation_error().map(|error| {
             div().px_2().text_xs().text_color(theme.danger).child(error)
@@ -447,14 +571,30 @@ impl Workbench {
                 .child(tree))
     }
 
+    fn workspace_disclosable(&self, id: Option<&str>, active: bool) -> bool {
+        if active {
+            !self.threads_loaded || !self.threads.is_empty()
+                || self.sidebar.git_open || self.sidebar.workspace_settings_open
+                || self.files.has_sidebar_folders() || self.has_sidebar_materials(None, None)
+        } else if let Some(id) = id {
+            self.workspaces.sidebar_listings.get(id).is_none_or(|listing| !listing.loaded || !listing.threads.is_empty())
+                || self.workspaces.saved.get(id).is_some_and(|saved| {
+                    saved.sidebar.git_open || saved.sidebar.settings_open || saved.files.has_sidebar_folders()
+                }) || self.has_sidebar_materials(Some(id), None)
+        } else {
+            true
+        }
+    }
+
     fn workspace_tree_row(&self, workspace: Option<&WorkspaceInfo>, active: bool, cx: &Context<Self>) -> Div {
         let id = workspace.map(|entry| entry.id.clone());
         let title = workspace.map(|entry| entry.title.as_str())
             .or(self.workspace_title.as_deref()).unwrap_or(tr!("sidebar-server-connection"));
         let select = id.clone();
         let settings = id.clone();
-        let close = id.clone();
-        let open = active && !self.sidebar.workspace_collapsed;
+        let open = self.workspace_expanded(id.as_deref());
+        let disclosure = self.workspace_tree_nested() && self.workspace_disclosable(id.as_deref(), active);
+        let toggle = id.clone();
         let details = workspace.map(|workspace| {
             let status = if workspace.running { Some(tr!("workspace-running")) }
                 else if workspace.last_opened.is_none() { Some(tr!("workspace-new")) }
@@ -462,25 +602,35 @@ impl Workbench {
             [Some(workspace.path.as_str()), status].into_iter().flatten().collect::<Vec<_>>().join("\n")
         });
         h_flex().min_w_0().pr_1().gap_1()
+            .when(disclosure, |row| row.child(
+                h_flex().id(format!("workspace-disclosure-{}", id.as_deref().unwrap_or_default()))
+                .ml_1().min_h(TREE_ROW_HEIGHT).self_stretch().flex_none().cursor_pointer().rounded_sm()
+                .aria_label(title.to_owned())
+                .hover(|row| row.bg(cx.theme().accent))
+                .child(tree_disclosure(open, cx))
+                .aria_expanded(open)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_workspace_expansion(toggle.clone(), cx)))))
+            .when(self.workspace_tree_nested() && !disclosure, |row| row.child(
+                h_flex().ml_1().w(px(12.)).min_h(TREE_ROW_HEIGHT).self_stretch().flex_none().justify_center()
+                    .child(Symbol::Folder.tinted(cx.theme().muted_foreground).size(px(12.)))))
             .child(h_flex().id(if active { "workspace-account".to_owned() } else {
                 format!("workspace-{}", id.as_deref().unwrap_or_default())
-            }).flex_1().min_w_0().h_8().px_2().gap_1().rounded_sm().cursor_pointer()
-                .hover(|row| row.bg(cx.theme().accent))
+            }).flex_1().min_w_0().min_h(TREE_ROW_HEIGHT).self_stretch().pr_2().rounded_sm()
+                .when(!self.workspace_tree_nested(), |row| row.pl(px(6.)))
+                .when(!active, |row| row.cursor_pointer().hover(|row| row.bg(cx.theme().accent)))
                 .when_some(details, |row, details| row.tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
                 }))
-                .child(tree_disclosure(open, cx))
-                .child(div().min_w_0().truncate().text_sm().font_semibold().child(title.to_owned()))
+                .child(div().min_w_0().truncate().text_sm().font_semibold()
+                    .line_height(crate::appearance::UI_LINE_HEIGHT).child(title.to_owned()))
                 .when_some(workspace.and_then(crate::workspaces::workspace_path_hint), |row, hint| {
                     row.aria_description(hint.to_owned())
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if active {
-                        this.sidebar.workspace_collapsed = !this.sidebar.workspace_collapsed;
-                        this.close_sidebar_menu(cx);
-                        cx.notify();
-                    } else if let Some(id) = &select {
-                        this.switch_workspace(id.clone(), cx);
+                    if !active {
+                        if let Some(id) = &select {
+                            this.switch_workspace(id.clone(), cx);
+                        }
                     }
                 })))
             .children((self.protocol >= 4).then(|| {
@@ -494,44 +644,70 @@ impl Workbench {
                     this.run_workspace_row_action(settings.clone(), crate::workspaces::RowAction::Settings, window, cx);
                 })))
             .children(self.file_browser_supported().then(|| self.workspace_folder_button(id, active, cx)))
-            .children(close.is_some().then(|| row_button(if active { "workspace-close".into() } else {
-                format!("workspace-close-{}", close.as_deref().unwrap_or_default())
-            }, Symbol::X, tr!("sidebar-close-workspace"))
-                .disabled(self.workspaces.pending)
-                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_row(close.clone(), cx)))))
     }
 
-    fn render_workspace_tool(&self, settings: bool, cx: &Context<Self>) -> Div {
+    fn render_background_workspace(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let saved = self.workspaces.saved.get(id);
+        let listing = self.workspaces.sidebar_listings.get(id);
+        v_flex().relative().min_w_0()
+            .when(self.workspace_tree_nested(), |list| list.ml_4().pl_1().child(tree_trunk(cx)))
+            .children(saved.filter(|saved| saved.sidebar.git_open)
+                .map(|_| self.render_workspace_tool(Some(id), false, cx)))
+            .children(saved.filter(|saved| saved.sidebar.settings_open)
+                .map(|_| self.render_workspace_tool(Some(id), true, cx)))
+            .children(listing.map(|listing| self.render_workspace_threads(Some(id), &listing.threads, cx)))
+            .children(listing.and_then(|listing| listing.error.as_ref())
+                .map(|message| div().px_2().text_xs().text_color(cx.theme().danger).child(message.clone())))
+            .child(self.render_workspace_material_tabs(Some(id), "", cx))
+            .child(self.render_saved_workspace_folders(id, cx))
+    }
+
+    fn render_workspace_tool(&self, workspace: Option<&str>, settings: bool, cx: &Context<Self>) -> Div {
         let (id, title, icon, selected) = if settings {
             ("workspace-settings-item", tr!("settings-title"), Symbol::Settings, self.settings_open && self.sidebar.server_settings)
         } else {
             ("workspace-git-item", "Git", Symbol::GitBranch, !self.settings_open && self.right == RightPane::WorkspaceGit)
         };
+        let selected = workspace.is_none() && selected;
+        let open_workspace = workspace.map(str::to_owned);
+        let menu_workspace = open_workspace.clone();
+        let close_workspace = open_workspace.clone();
         let view = cx.weak_entity();
-        let branch = (!settings).then(|| self.thread_info.git.branch_indicator()).flatten();
+        let branch = (!settings && workspace.is_none()).then(|| self.thread_info.git.branch_indicator()).flatten();
         h_flex().relative().min_w_0().pr_1().rounded_sm().when(selected, |row| row.bg(cx.theme().accent))
-            .child(tree_branch(cx))
+            .when(self.workspace_tree_nested(), |row| row.child(tree_branch(cx)))
             .child(action(id, icon, title, selected, cx).flex_1().pr_0()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if settings { this.show_sidebar_settings(true, cx); }
-                    else { this.open_workspace_git(cx); }
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate_workspace(open_workspace.clone(), move |this, _, cx| {
+                        if settings { this.show_sidebar_settings(true, cx); }
+                        else { this.open_workspace_git(cx); }
+                    }, window, cx);
                 })))
             .child(row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                    if !settings {
+                    if !settings && menu_workspace.is_none() {
                         if let Some(branch) = &branch { menu = menu.label(branch.clone()).separator(); }
                         menu = menu.item(crate::menu_bar::item(&view, "workspace-git-refresh",
                             tr!("sidebar-refresh"), None, |this, _, _| this.refresh_workspace_git()));
                     }
+                    let workspace = menu_workspace.clone();
                     menu.item(crate::menu_bar::item(&view, "workspace-tool-close", tr!("editor-close-tab"),
-                        None, move |this, _, cx| this.close_workspace_tool(settings, cx)))
+                        None, move |this, _, cx| this.close_workspace_tool(workspace.as_deref(), settings, cx)))
                 }))
             .child(row_button(format!("{id}-close"), Symbol::X, tr!("editor-close-tab"))
-                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(settings, cx))))
+                .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(close_workspace.as_deref(), settings, cx))))
     }
 
-    fn close_workspace_tool(&mut self, settings: bool, cx: &mut Context<Self>) {
-        if settings {
+    fn close_workspace_tool(&mut self, workspace: Option<&str>, settings: bool, cx: &mut Context<Self>) {
+        if let Some(workspace) = workspace {
+            if let Some(saved) = self.workspaces.saved.get_mut(workspace) {
+                if settings {
+                    saved.sidebar.settings_open = false;
+                } else {
+                    saved.sidebar.git_open = false;
+                }
+            }
+        } else if settings {
             self.sidebar.workspace_settings_open = false;
             if let Some((workspace, _)) = &mut self.sidebar.global_previous {
                 *workspace = false;
@@ -548,8 +724,27 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn take_workspace_items(&mut self) -> WorkspaceItems {
+        WorkspaceItems {
+            closed_threads: std::mem::take(&mut self.sidebar.closed_threads),
+            hidden_threads: std::mem::take(&mut self.sidebar.hidden_threads),
+            git_open: self.sidebar.git_open,
+            settings_open: self.sidebar.workspace_settings_open,
+        }
+    }
+
+    pub(super) fn restore_workspace_items(&mut self, items: WorkspaceItems) {
+        self.sidebar.closed_threads = items.closed_threads;
+        self.sidebar.hidden_threads = items.hidden_threads;
+        self.sidebar.git_open = items.git_open;
+        self.sidebar.workspace_settings_open = items.settings_open;
+    }
+
     pub(super) fn reset_workspace_tree(&mut self) {
         self.sidebar.workspace_collapsed = false;
+        self.sidebar.hovered_thread = None;
+        self.sidebar.hovered_thread_actions = None;
+        self.sidebar.hovered_thread_slot = None;
         self.sidebar.closed_threads.clear();
         self.sidebar.hidden_threads.clear();
         self.sidebar.thread_materials = None;
@@ -587,6 +782,14 @@ impl Workbench {
                     .child(div().text_color(cx.theme().muted_foreground).child(label))
                     .child(crate::chat::chat_activity::status_row(&value, cx.theme().foreground))
             })))
+            .children(workspace.filter(|_| self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL).map(|workspace| {
+                let id = workspace.id.clone();
+                let title = workspace.title.clone();
+                Button::new("settings-remove-workspace").danger().small().label(tr!("trash-workspace-remove"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_removal(fuzukue_proto::ClientMsg::RemoveWorkspace { id: id.clone() }, title.clone(), window, cx);
+                    }))
+            }))
     }
 
     pub(super) fn render_inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -662,7 +865,7 @@ mod workspace_details_tests {
         let icon = icon.style();
         assert_eq!(row.padding.left, Some(SIDEBAR_ROW_INSET.into()));
         assert_eq!(row.gap.width, Some(SIDEBAR_ICON_GAP.into()));
-        assert_eq!(row.min_size.height, Some(SIDEBAR_ROW_MIN_HEIGHT.into()));
+        assert_eq!(row.min_size.height, Some(TREE_ROW_HEIGHT.into()));
         assert_eq!(row.align_items, Some(AlignItems::Center));
         assert_eq!(icon.size.width, Some(SIDEBAR_ICON_SIZE.into()));
         assert_eq!(icon.size.height, Some(SIDEBAR_ICON_SIZE.into()));

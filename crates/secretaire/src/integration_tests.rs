@@ -6651,6 +6651,105 @@ async fn mcp_delegate_returns_immediately_and_jobs_run_concurrently() -> Result<
 }
 
 #[tokio::test]
+async fn expanded_workspace_sidebar_is_read_only_and_live() -> Result<()> {
+    use axum::{extract::ConnectInfo, Extension};
+    use futures_util::{SinkExt, StreamExt};
+    use fuzukue_proto::{Envelope, ServerEvent, PROTOCOL_VERSION};
+    use tokio::{io::duplex, sync::mpsc, time::timeout};
+    use tokio_tungstenite::{client_async, tungstenite::Message};
+
+    let home = tempfile::tempdir()?;
+    let state = home.path().join("state");
+    let first_dir = home.path().join("first");
+    for name in ["first", "second", "collapsed"] {
+        fs::create_dir(home.path().join(name))?;
+    }
+    let registry = crate::App::new(home.path().into(), first_dir, state.clone(), String::new(), None)?;
+    let second = registry.register("~/second")?;
+    let collapsed = registry.register("~/collapsed")?;
+    let first = registry.select(None)?;
+    let first_thread = first.hub.edit_threads(|store| store.create(None))?;
+    let (incoming, connections) = mpsc::channel(1);
+    let access = crate::remote::Access::new(&state, Default::default())?;
+    let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+    let router = crate::router(registry.clone(), Arc::new(access)).layer(Extension(ConnectInfo(peer)));
+    let server = tokio::spawn(async move { axum::serve(MemoryListener(connections), router).await });
+    let result = timeout(std::time::Duration::from_secs(8), async {
+        let (client, peer) = duplex(64 * 1024);
+        incoming.send(peer).await?;
+        let (socket, _) = client_async("ws://localhost/ws", client).await?;
+        let (mut send, mut read) = socket.split();
+        let message = |request| -> Result<Message> {
+            Ok(Message::Text(serde_json::to_string(&request)?.into()))
+        };
+        send.send(message(ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION, locale: None, resume_from: None, workspace: None,
+            platform: None, build_id: None, thread_history: false, selection_scoped_transcripts: false,
+            epoch: None, markdown_components: Vec::new(), cached_sessions: Vec::new(),
+        })?).await?;
+        let mut selected = Vec::new();
+        let mut stage = 0;
+        while let Some(raw) = read.next().await {
+            let envelope: Envelope = serde_json::from_str(raw?.to_text()?)?;
+            match envelope.event {
+                ServerEvent::WorkspaceSelected { id, .. } => selected.push(id),
+                ServerEvent::Threads { threads } if stage == 0 => {
+                    assert_eq!(threads[0].id, first_thread);
+                    assert_eq!(envelope.workspace.as_deref(), Some(first.id.as_str()));
+                    assert!(registry.loaded(Some(&second)).is_err());
+                    send.send(message(ClientMsg::WatchWorkspaceSidebars { ids: vec![second.clone()] })?).await?;
+                    stage = 1;
+                }
+                ServerEvent::WorkspaceSidebar { id, threads: Some(threads), .. } if stage == 1 => {
+                    assert_eq!(id, second);
+                    assert!(threads.is_empty());
+                    assert!(registry.list().iter().find(|entry| entry.id == id).unwrap().last_opened.is_none());
+                    assert!(registry.loaded(Some(&collapsed)).is_err());
+                    let app = registry.loaded(Some(&id))?;
+                    let thread = app.hub.edit_threads(|store| store.create(None))?;
+                    app.hub.publish(ServerEvent::TurnActivity { session: thread, running: true });
+                    stage = 2;
+                }
+                ServerEvent::WorkspaceSidebar { id, threads, activity } if stage == 2 => {
+                    assert_eq!(id, second);
+                    if let Some(threads) = threads {
+                        assert_eq!(threads.len(), 1);
+                    }
+                    if let Some(thread) = activity.iter().find(|(_, status)| status.running).map(|(id, _)| id.clone()) {
+                        registry.loaded(Some(&id))?.hub.publish(ServerEvent::Paused {
+                            session: thread.clone(), until: i64::MAX,
+                            reason: "fixture".into(), queued: 0,
+                        });
+                        let app = registry.loaded(Some(&id))?;
+                        app.hub.publish(ServerEvent::TurnActivity { session: thread.clone(), running: false });
+                        app.hub.publish(ServerEvent::PlanChanged {
+                            session: thread,
+                            plan: serde_json::from_value(serde_json::json!({
+                                "goal": "Check the background sidebar", "done_condition": "The sidebar reports a question",
+                                "status": "waiting_for_user", "done": [], "next": [],
+                                "rejected": [], "question": "Which fixture should be checked?",
+                            }))?,
+                            progress: None, parallel_limits: Default::default(),
+                        });
+                        stage = 3;
+                    }
+                }
+                ServerEvent::WorkspaceSidebar { activity, .. } if stage == 3
+                    && activity.values().any(|status| status.waiting && !status.running && status.has_plan && status.needs_input) =>
+                {
+                    assert_eq!(selected, [first.id.clone()]);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        anyhow::bail!("sidebar feed ended at stage {stage}")
+    }).await;
+    server.abort();
+    result?
+}
+
+#[tokio::test]
 async fn switching_workspaces_scopes_chat_builds_and_pdf_maps() -> Result<()> {
     use axum::{extract::ConnectInfo, Extension};
     use futures_util::{SinkExt, StreamExt};

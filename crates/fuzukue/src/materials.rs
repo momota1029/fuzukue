@@ -259,6 +259,11 @@ impl Workbench {
         self.materials = Default::default();
     }
 
+    pub(super) fn restore_workspace_materials(&mut self, mut saved: Materials) {
+        saved.restore = true;
+        self.materials = saved;
+    }
+
     pub(super) fn has_material_tabs(&self) -> bool {
         !self.materials.tabs.open.is_empty()
     }
@@ -764,18 +769,18 @@ impl Workbench {
         cx.notify();
     }
 
-    fn material_owner<'a>(&'a self, tab: &'a Tab) -> &'a str {
+    fn material_owner<'a>(tab: &'a Tab, threads: &[fuzukue_proto::ThreadView], active: &'a str) -> &'a str {
         if tab.workspace {
             ""
-        } else if self.threads.iter().any(|thread| thread.id == tab.thread && !thread.archived) {
+        } else if threads.iter().any(|thread| thread.id == tab.thread && !thread.archived) {
             &tab.thread
         } else {
-            &self.active
+            active
         }
     }
 
-    fn material_label(&self, tab: &Tab) -> String {
-        let duplicate = self.materials.tabs.open.iter().any(|other| {
+    fn material_label(materials: &Materials, tab: &Tab) -> String {
+        let duplicate = materials.tabs.open.iter().any(|other| {
             other.item != tab.item && (other.title == tab.title || other.item.name() == tab.item.name())
         });
         if !duplicate {
@@ -791,6 +796,29 @@ impl Workbench {
     }
 
     pub(super) fn render_material_tabs(&self, thread: &str, cx: &Context<Self>) -> Div {
+        self.render_workspace_material_tabs(None, thread, cx)
+    }
+
+    fn workspace_materials(&self, workspace: Option<&str>) -> Option<(&Materials, &[fuzukue_proto::ThreadView], &str)> {
+        if let Some(workspace) = workspace {
+            let saved = self.workspaces.saved.get(workspace)?;
+            let threads = self.workspaces.sidebar_listings.get(workspace).map_or(&[][..], |list| list.threads.as_slice());
+            Some((&saved.materials, threads, saved.materials.tabs.active_thread.as_str()))
+        } else {
+            Some((&self.materials, &self.threads, &self.active))
+        }
+    }
+
+    pub(super) fn has_sidebar_materials(&self, workspace: Option<&str>, thread: Option<&str>) -> bool {
+        self.workspace_materials(workspace).is_some_and(|(materials, threads, active)| {
+            materials.tabs.open.iter().any(|tab| {
+                !tab.preview_only && thread.is_none_or(|id| Self::material_owner(tab, threads, active) == id)
+            })
+        })
+    }
+
+    pub(super) fn render_workspace_material_tabs(&self, workspace: Option<&str>, thread: &str, cx: &Context<Self>) -> Div {
+        let Some((materials, threads, active)) = self.workspace_materials(workspace) else { return v_flex() };
         let theme = cx.theme();
         let selection = if self.tex_screen() || self.tex_card_path().is_some() {
             self.materials.tabs.tex.as_ref()
@@ -802,23 +830,29 @@ impl Workbench {
         v_flex().relative()
             .when(!thread.is_empty(), |list| list.ml_7().pl_1()
                 .child(crate::sidebar::tree_trunk(cx)))
-            .children(self.materials.tabs.open.iter().enumerate()
-                .filter(|(_, tab)| !tab.preview_only && self.material_owner(tab) == thread)
+            .children(materials.tabs.open.iter().enumerate()
+                .filter(|(_, tab)| !tab.preview_only && Self::material_owner(tab, threads, active) == thread)
                 .map(|(index, tab)| {
-                    let selected = !self.settings_open && selection == Some(&tab.item);
-                    let dirty = matches!(&tab.item, Material::Tex { path } | Material::File { path } if self.source.material_dirty(path));
+                    let selected = workspace.is_none() && !self.settings_open && selection == Some(&tab.item);
+                    let source = workspace.and_then(|id| self.workspaces.saved.get(id)).map_or(&self.source, |saved| &saved.source);
+                    let dirty = matches!(&tab.item, Material::Tex { path } | Material::File { path } if source.material_dirty(path));
+                    let open_workspace = workspace.map(str::to_owned);
+                    let close_workspace = open_workspace.clone();
+                    let menu_workspace = open_workspace.clone();
                     let session = thread.to_owned();
                     let item = tab.item.clone();
                     let close = item.clone();
                     let menu_item = item.clone();
                     let view = cx.weak_entity();
-                    let label = self.material_label(tab);
+                    let label = Self::material_label(materials, tab);
                     let tip = format!("{} · {}", tab.title, tab.item.location());
                     let menu_title = tip.clone();
                     h_flex().id(format!("material-tab-{index}")).relative().min_w_0().pr_1().rounded_sm()
-                        .child(crate::sidebar::tree_branch(cx))
+                        .when(self.workspace_tree_nested() || !thread.is_empty(), |row| row.child(crate::sidebar::tree_branch(cx)))
                         .when(selected, |row| row.bg(theme.link.opacity(0.14)))
-                        .child(h_flex().id(format!("material-open-{index}")).flex_1().min_w_0().h_8().pl_2().gap_2()
+                        .child(h_flex().id(format!("material-open-{index}")).flex_1().min_w_0()
+                            .min_h(crate::sidebar::tree_row_height(selected)).self_stretch().pl_2().gap_2()
+                            .line_height(crate::appearance::UI_LINE_HEIGHT)
                             .cursor_pointer().text_sm().hover(|row| row.bg(theme.accent))
                             .aria_label(label.clone())
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -826,27 +860,53 @@ impl Workbench {
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .when(dirty, |row| row.child(crate::source::editing::dirty_dot(cx)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if !session.is_empty() && this.active != session {
-                                    this.select_thread(session.clone(), cx);
-                                }
-                                this.sidebar.mobile_open = false;
-                                this.settings_open = false;
-                                this.open_sidebar_material(item.clone(), window, cx);
+                                let (session, item) = (session.clone(), item.clone());
+                                this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
+                                    if !session.is_empty() && this.active != session {
+                                        this.select_thread(session, cx);
+                                    }
+                                    this.sidebar.mobile_open = false;
+                                    this.settings_open = false;
+                                    this.open_sidebar_material(item, window, cx);
+                                }, window, cx);
                             })))
                         .child(crate::sidebar::row_button(format!("material-menu-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"))
                             .dropdown_menu(move |menu, _, _| {
                                 let item = menu_item.clone();
+                                let workspace = menu_workspace.clone();
                                 menu.label(menu_title.clone()).separator()
                                     .item(crate::menu_bar::item(&view, "material-close", tr!("editor-close-tab"), None,
-                                    move |this, window, cx| this.close_material(item.clone(), window, cx)))
+                                    move |this, window, cx| this.close_workspace_material(workspace.clone(), item.clone(), window, cx)))
                             }))
                         .child(crate::sidebar::row_button(format!("material-close-{index}"), Symbol::X, tr!("editor-close-tab"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.close_material(close.clone(), window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_workspace_material(close_workspace.clone(), close.clone(), window, cx);
+                            })))
                 }))
     }
 
-    pub(super) fn thread_conversation_selected(&self) -> bool {
-        !self.settings_open && self.right == RightPane::None
+    fn close_workspace_material(&mut self, workspace: Option<String>, item: Material, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get_mut(id)) {
+            if matches!(&item, Material::Tex { path } | Material::File { path } if saved.source.material_dirty(path)) {
+                self.navigate_workspace(workspace, move |this, window, cx| {
+                    this.close_material(item, window, cx);
+                }, window, cx);
+                return;
+            }
+            saved.materials.close(&item);
+            saved.materials.persist();
+            cx.notify();
+        } else {
+            self.close_material(item, window, cx);
+        }
+    }
+
+    pub(super) fn load_background_materials(&self, id: &str) -> Materials {
+        let path = self.appearance.settings_path().map(|path| path.with_extension("state.toml"));
+        let tabs = path.as_deref().and_then(|path| settings_file::read(path).ok())
+            .and_then(|state| state.get(STATE_KEY)?.get(id)?.clone().try_into::<Tabs>().ok())
+            .unwrap_or_default();
+        Materials { key: Some(id.to_owned()), path, saved: tabs.clone(), tabs, ..Materials::default() }
     }
 
     pub(super) fn select_sidebar_thread(&mut self, session: String, _window: &mut Window, cx: &mut Context<Self>) {

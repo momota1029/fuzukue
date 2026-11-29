@@ -2,18 +2,24 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     component::{h_flex, ActiveTheme as _}, point, prelude::*, px, size,
-    Bounds, Context, Div, Pixels, ScrollHandle, Size, Stateful, Task,
+    Bounds, Context, Div, Pixels, ScrollHandle, Size, Stateful, Task, Window,
 };
 
 use crate::{icons::Symbol, sidebar::row_button, Workbench};
 
-pub(crate) const FLYOUT_ROW: Pixels = px(36.);
+const FLYOUT_ROW: Pixels = px(30.);
 const COLUMN_WIDTH: Pixels = px(288.);
 const MIN_COLUMN_WIDTH: Pixels = px(160.);
 const MAX_HEIGHT: Pixels = px(440.);
 
-pub(crate) fn column_height(rows: usize, viewport: Size<Pixels>) -> Pixels {
-    (FLYOUT_ROW * rows.max(1) as f32 + px(10.)).min(MAX_HEIGHT).min(viewport.height)
+pub(crate) fn flyout_row_height(window: &Window, cx: &Context<Workbench>) -> Pixels {
+    let rem = cx.theme().font_size;
+    let line = crate::appearance::UI_LINE_HEIGHT.to_pixels((rem * 0.875).into(), rem);
+    FLYOUT_ROW.max(window.pixel_snap(line))
+}
+
+pub(crate) fn column_height(content_height: Pixels, viewport: Size<Pixels>) -> Pixels {
+    content_height.min(MAX_HEIGHT).min(viewport.height)
 }
 
 pub(crate) fn root_column(anchor: Bounds<Pixels>, height: Pixels, viewport: Size<Pixels>) -> Bounds<Pixels> {

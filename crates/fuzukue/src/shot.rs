@@ -136,6 +136,9 @@ enum Step {
         title: String,
     },
     SeedThreadSwitch,
+    SeedWorkspaceSidebar,
+    SingleWorkspaceSidebar,
+    SeedSidebarPlan,
     SeedChatReply {
         text: String,
         #[serde(default)]
@@ -478,6 +481,89 @@ fn seed_composer_context(view: &mut Workbench, cx: &mut Context<Workbench>) {
         cost_usd: None, cache_read_tokens: Some(125_000), cache_write_tokens: Some(3_000),
         context_breakdown: None, auto_compact_threshold: None, mcp_tools: None,
         connected: Some(true), turns: 2,
+    }, cx);
+}
+
+fn sidebar_fixture_threads(rows: &[(&str, &str)]) -> Vec<fuzukue_proto::ThreadView> {
+    rows.iter().enumerate().map(|(index, (id, title))| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": title, "updated": index, "pinned": false,
+        })).unwrap()
+    }).collect()
+}
+
+fn sidebar_fixture_event(view: &mut Workbench, event: ServerEvent, window: &mut Window, cx: &mut Context<Workbench>) {
+    view.on_conn(crate::conn::ConnEvent::Event(fuzukue_proto::Envelope { seq: 0, workspace: None, event }), window, cx);
+}
+
+fn seed_workspace_sidebar(view: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+    use fuzukue_proto::{SidebarThreadActivity, WorkspaceInfo, PROTOCOL_VERSION};
+    view.protocol = PROTOCOL_VERSION;
+    view.status = crate::ConnectionStatus::Connected;
+    let workspaces = [
+        ("alpha", "Workbench"), ("bravo", "Research Notes"), ("charlie", "Release Tools"),
+        ("delta", "Archive"), ("empty", "Empty workspace"),
+    ];
+    view.workspaces.entries = workspaces.into_iter().map(|(id, title)| WorkspaceInfo {
+        id: id.into(), title: title.into(), path: format!("/fixture/{id}"),
+        last_opened: Some(0), running: id == "bravo",
+    }).collect();
+    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: true }, window, cx);
+    let mut threads = sidebar_fixture_threads(&[
+        ("selected", "Dogfooding the workspace sidebar with a deliberately long thread name"),
+        ("idle", "Documentation for recent desktop changes"),
+        ("active-running", "Review the output of the desktop verification"),
+    ]);
+    threads[0].github.intake_repo = Some("fixture/workbench".into());
+    sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+    view.open_workspace_git(cx);
+    view.show_sidebar_settings(true, cx);
+    view.select_sidebar_thread("selected".into(), window, cx);
+    view.open_source_file("overview.md".into(), None, window, cx);
+    let source = view.source.active_id().unwrap();
+    view.complete_source_load_for_shot(source, "# Fixture notes", window, cx);
+    view.select_sidebar_thread("selected".into(), window, cx);
+    view.on_event(ServerEvent::TurnActivity { session: "active-running".into(), running: true }, cx);
+    for (id, rows, status) in [
+        ("bravo", [("running", "Validate the long-running research summary"), ("waiting", "Waiting for a reply about the draft")],
+            [("running", SidebarThreadActivity { running: true, ..Default::default() }),
+             ("waiting", SidebarThreadActivity { waiting: true, needs_input: true, ..Default::default() })]),
+        ("charlie", [("release", "Prepare release notes for several target platforms"), ("compile", "Compile the release candidates")],
+            [("release", SidebarThreadActivity::default()), ("compile", SidebarThreadActivity { waiting: true, ..Default::default() })]),
+    ] {
+        view.remember_workspace_expansion(id.into(), true);
+        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+            id: id.into(), threads: Some(sidebar_fixture_threads(&rows)),
+            activity: status.into_iter().map(|(id, state)| (id.into(), state)).collect(),
+        }, window, cx);
+    }
+    view.remember_workspace_expansion("empty".into(), true);
+    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+        id: "empty".into(), threads: Some(Vec::new()), activity: Default::default(),
+    }, window, cx);
+}
+
+fn seed_sidebar_plan(view: &mut Workbench, cx: &mut Context<Workbench>) {
+    let session = view.active.clone();
+    view.on_event(ServerEvent::PlanChanged {
+        session,
+        plan: fuzukue_proto::Plan {
+            goal: "Verify the sidebar interaction changes".into(),
+            done_condition: "The layout and workspace switches pass their desktop checks".into(),
+            status: fuzukue_proto::PlanStatus::WaitingForUser,
+            pace: Some(fuzukue_proto::GoalPace::Normal),
+            done: vec!["Check the expanded workspace list".into()],
+            next: vec![fuzukue_proto::PlanStep {
+                routing: Default::default(), tier_reason: None, blocker: None, agent: None,
+                task: "Confirm the remaining display setting".into(), reason: "Review the final capture".into(),
+            }],
+            rejected: vec![],
+            question: Some("Which display scale should be checked next?".into()),
+            verification: None,
+            paused_by_user: false,
+        },
+        progress: None,
+        parallel_limits: Default::default(),
     }, cx);
 }
 
@@ -927,6 +1013,18 @@ impl Runner {
                 })??;
             }
             Step::SeedThreadSwitch => self.update(cx, |view, _, cx| seed_thread_switch(view, cx))?,
+            Step::SeedWorkspaceSidebar => {
+                ensure!(!self.read_only, "workspace sidebar fixture needs an isolated workbench");
+                self.update(cx, seed_workspace_sidebar)?;
+            }
+            Step::SingleWorkspaceSidebar => self.update(cx, |view, window, cx| {
+                let workspaces = view.workspaces.current().cloned().into_iter().collect();
+                sidebar_fixture_event(view, ServerEvent::Workspaces { workspaces }, window, cx);
+            })?,
+            Step::SeedSidebarPlan => {
+                ensure!(!self.read_only, "sidebar plan fixture needs an isolated workbench");
+                self.update(cx, |view, _, cx| seed_sidebar_plan(view, cx))?;
+            }
             Step::SeedChatReply { text, streaming, current_thread } => {
                 ensure!(!self.read_only, "seed_chat_reply needs an isolated fixture");
                 self.update(cx, |view, _, cx| {
@@ -958,6 +1056,8 @@ impl Runner {
             Step::OpenThreadMaterials => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
                 ensure!(!id.is_empty(), "no active thread");
+                self.hover_element(cx, &format!("thread-row-all-{id}"))?;
+                self.frame(cx)?;
                 self.click(cx, ClickTarget::Element { id: format!("thread-materials-{id}") })?;
             }
             Step::RenameActiveThread { title } => {
@@ -972,6 +1072,8 @@ impl Runner {
             Step::OpenThreadMenu => {
                 let id = self.update(cx, |view, _, _| view.active.clone())?;
                 ensure!(!id.is_empty(), "no active thread");
+                self.hover_element(cx, &format!("thread-row-all-{id}"))?;
+                self.frame(cx)?;
                 self.click(
                     cx,
                     ClickTarget::Element {
@@ -4445,7 +4547,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_plan_button_shows_blockers_and_opens_the_goal_question() {
+    fn thread_menu_opens_the_plan_and_waiting_is_visible_in_the_row() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
@@ -4487,7 +4589,7 @@ mod tests {
                         }, cx);
                     })?;
                     runner.step(Step::WaitElement { id: "thread-goal-marker-planner-fixture".into() }, cx).await?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-blocker-dot").is_none())?);
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-button").is_none())?);
                     runner.update(cx, |view, _, cx| {
                         let (mut plan, _) = view.thread_info.plans["planner-fixture"].clone();
                         plan.status = fuzukue_proto::PlanStatus::WaitingForUser;
@@ -4497,8 +4599,10 @@ mod tests {
                         });
                         view.on_event(ServerEvent::PlanChanged { session: "planner-fixture".into(), plan, progress: None, parallel_limits: Default::default() }, cx);
                     })?;
-                    runner.step(Step::WaitElement { id: "thread-plan-blocker-dot".into() }, cx).await?;
-                    runner.step(Step::Click { id: Some("thread-plan-button".into()), x: None, y: None }, cx).await?;
+                    runner.step(Step::WaitElement { id: "thread-busy-planner-fixture".into() }, cx).await?;
+                    runner.step(Step::OpenThreadMenu, cx).await?;
+                    runner.step(Step::Click { id: Some("thread-tool-plan".into()), x: None, y: None }, cx).await?;
+                    runner.step(Step::WaitElement { id: "goal-pace".into() }, cx).await?;
                     runner.step(Step::WaitElement { id: "thread-goal-question".into() }, cx).await?;
                     runner.step(Step::Click { id: Some("thread-replan".into()), x: None, y: None }, cx).await?;
                     assert!(messages.try_iter().any(|message| matches!(message,
@@ -4521,7 +4625,7 @@ mod tests {
                         view.on_event(ServerEvent::PlanChanged { session: "planner-fixture".into(), plan, progress: None, parallel_limits: Default::default() }, cx);
                     })?;
                     runner.frame(cx)?;
-                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-plan-blocker-dot").is_none())?);
+                    assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-busy-planner-fixture").is_none())?);
                     Ok(())
                 }.await;
                 result.send(outcome).unwrap();
@@ -7415,9 +7519,9 @@ mod tests {
                     use crate::sidebar::{SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
                     let icon = bounds(cx, "thread-row-icon-a")?;
                     let workspace = bounds(cx, "workspace-account")?;
-                    assert!(icon.left() > workspace.left() + SIDEBAR_ROW_INSET);
+                    assert!(icon.left() > workspace.left());
                     assert!(bounds(cx, "new-thread")?.left() >= workspace.right());
-                    assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.right() + SIDEBAR_ICON_GAP);
+                    assert_eq!(bounds(cx, "thread-row-title-a")?.left(), icon.right() + crate::sidebar::TREE_NAME_GAP);
                     let a = bounds(cx, "thread-row-title-a")?.center();
                     assert!(runner.update(cx, |_, window, _| {
                         window.shot_element_bounds("archived-threads-toggle").is_none()
@@ -7493,6 +7597,183 @@ mod tests {
                     })?;
                     runner.frame(cx)?;
                     assert_eq!(order(cx)?, ["b", "a", "c"]);
+                    Ok(())
+                })();
+                result.send(outcome).unwrap();
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        completed.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn expanded_workspace_sidebar_preserves_focus_and_reopens_the_chosen_thread() {
+        use fuzukue_proto::{ClientMsg, SidebarThreadActivity, WORKSPACE_SIDEBAR_PROTOCOL};
+
+        let (result, completed) = std::sync::mpsc::channel();
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            let (out, messages) = std::sync::mpsc::channel();
+            cx.spawn(async move |cx| {
+                let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+                let outcome = (|| -> Result<()> {
+                    let settings = tempfile::tempdir()?;
+                    let path = settings.path().join("settings.toml");
+                    runner.update(cx, |view, window, cx| {
+                        window.resize(size(px(1480.), px(900.)));
+                        view.appearance.isolate_shot_settings(path.clone());
+                        view.out = out.into();
+                        seed_workspace_sidebar(view, window, cx);
+                        view.remember_workspace_expansion("bravo".into(), false);
+                        view.subscribe_workspace_sidebars();
+                    })?;
+                    while messages.try_recv().is_ok() {}
+                    runner.frame(cx)?;
+                    let click = |cx: &mut AsyncApp, id: &str| runner.click(cx, ClickTarget::Element { id: id.into() });
+                    let visible = |cx: &mut AsyncApp, id: &str| {
+                        runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some())
+                    };
+                    assert!(!visible(cx, "thread-row-title-running")?);
+                    assert!(visible(cx, "workspace-disclosure-delta")?);
+                    assert!(!visible(cx, "workspace-disclosure-empty")?);
+                    assert!(visible(cx, "thread-documents-toggle-selected")?);
+                    assert!(!visible(cx, "thread-documents-toggle-idle")?);
+                    runner.update(cx, |_, window, _| {
+                        let idle = window.shot_element_bounds("thread-row-all-idle").unwrap();
+                        let running = window.shot_element_bounds("thread-row-all-active-running").unwrap();
+                        let selected = window.shot_element_bounds("thread-row-all-selected").unwrap();
+                        let titled = |id| window.shot_element_bounds(id).unwrap().left();
+                        assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_HEIGHT);
+                        assert_eq!(running.size.height, idle.size.height);
+                        assert!(selected.size.height > idle.size.height);
+                        assert!(idle.bottom() == running.top() || running.bottom() == idle.top());
+                        assert_eq!(titled("thread-row-title-idle"), titled("thread-row-title-selected"));
+                    })?;
+                    click(cx, "workspace-disclosure-bravo")?;
+                    assert!(matches!(messages.try_recv()?, ClientMsg::WatchWorkspaceSidebars { ids }
+                        if ids == ["bravo", "charlie", "empty"]));
+                    assert!(runner.update(cx, |view, _, _| view.workspaces.active.as_deref() == Some("alpha")
+                        && view.active == "selected")?);
+                    let rows = sidebar_fixture_threads(&[("running", "Running elsewhere")]);
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                            id: "bravo".into(), threads: Some(rows.clone()), activity: Default::default(),
+                        }, window, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-row-title-running")?);
+                    assert!(!visible(cx, "thread-busy-running")?);
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                            id: "bravo".into(), threads: None,
+                            activity: [("running".into(), SidebarThreadActivity { running: true, ..Default::default() })].into(),
+                        }, window, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-busy-running")?);
+                    runner.hover_element(cx, "thread-close-slot-running")?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-close-running")?);
+                    assert!(visible(cx, "thread-materials-running")?);
+                    assert!(visible(cx, "thread-menu-running")?);
+                    assert!(!visible(cx, "thread-busy-running")?);
+                    runner.hover_element(cx, "workspace-bravo")?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-busy-running")?);
+
+                    runner.update(cx, |view, _, cx| {
+                        view.sidebar = Default::default();
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "thread-row-title-running")?);
+                    let workspaces = runner.update(cx, |view, window, cx| {
+                        let workspaces = view.workspaces.entries.clone();
+                        view.remember_workspace_expansion("alpha".into(), false);
+                        sidebar_fixture_event(view, ServerEvent::Workspaces {
+                            workspaces: workspaces[..1].to_vec(),
+                        }, window, cx);
+                        workspaces
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(!visible(cx, "workspace-disclosure-alpha")?);
+                    assert!(visible(cx, "thread-row-title-selected")?);
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::Workspaces { workspaces }, window, cx);
+                        assert!(!view.workspace_expanded(Some("alpha")));
+                        view.remember_workspace_expansion("alpha".into(), true);
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                            id: "bravo".into(), threads: Some(rows.clone()), activity: Default::default(),
+                        }, window, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(visible(cx, "workspace-disclosure-alpha")?);
+                    assert!(crate::settings_file::read(&path.with_extension("state.toml"))?
+                        ["sidebar"]["workspace_open"]["bravo"].as_bool().unwrap());
+                    assert!(!visible(cx, "workspace-close-bravo")?);
+
+                    runner.update(cx, |view, window, cx| {
+                        view.restore_composer_draft(window, cx);
+                        view.input.update(cx, |input, cx| input.set_value("Working draft", window, cx));
+                        view.record_composer_text(cx);
+                    })?;
+                    // Tap the visible spinner without first rendering the hovered close icon.
+                    assert!(visible(cx, "thread-busy-active-running")?);
+                    click(cx, "thread-close-button-active-running")?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("active-running"))?,
+                        "tapping the busy slot must hide the row");
+                    assert!(runner.update(cx, |view, _, _| view.thread_working("active-running"))?,
+                        "hiding a busy thread must leave the turn running");
+                    assert!(!messages.try_iter().any(|message| !matches!(message, ClientMsg::WatchWorkspaceSidebars { .. })));
+
+                    let editor = runner.update(cx, |view, window, cx| {
+                        view.open_source_file("draft.rs".into(), None, window, cx);
+                        view.complete_source_load_for_shot(view.source.active_id().unwrap(), "base", window, cx);
+                        let editor = view.source.active_editor().unwrap().clone();
+                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        editor
+                    })?;
+                    runner.frame(cx)?;
+                    runner.key(cx, "Ctrl+A")?;
+                    runner.type_text(cx, "unsaved")?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |view, _, _| view.source.has_unsaved())?);
+                    while messages.try_recv().is_ok() {}
+                    click(cx, "thread-row-title-running")?;
+                    assert!(matches!(messages.try_recv()?, ClientMsg::SwitchWorkspace { id } if id == "bravo"));
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: true }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads { threads: rows }, window, cx);
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(runner.update(cx, |view, _, _| view.workspaces.active.as_deref() == Some("bravo")
+                        && view.active == "running")?);
+
+                    runner.update(cx, |view, window, cx| {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: true }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads {
+                            threads: sidebar_fixture_threads(&[("selected", "Draft owner")]),
+                        }, window, cx);
+                        view.restore_composer_draft(window, cx);
+                        assert_eq!(view.input.read(cx).value().as_str(), "Working draft");
+                        assert_eq!(view.source.active_editor(), Some(&editor));
+                        assert_eq!(editor.read(cx).text().to_string(), "unsaved");
+                    })?;
+
+                    runner.update(cx, |view, _, cx| {
+                        view.protocol = WORKSPACE_SIDEBAR_PROTOCOL - 1;
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    while messages.try_recv().is_ok() {}
+                    click(cx, "workspace-disclosure-charlie")?;
+                    let sent: Vec<_> = messages.try_iter().collect();
+                    assert!(sent.iter().any(|message| matches!(message,
+                        ClientMsg::SwitchWorkspace { id } if id == "charlie")), "{sent:?}");
+                    assert!(!sent.iter().any(|message| matches!(message, ClientMsg::WatchWorkspaceSidebars { .. })));
                     Ok(())
                 })();
                 result.send(outcome).unwrap();

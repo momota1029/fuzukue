@@ -156,6 +156,10 @@ impl SourcePane {
             .any(|doc| doc.dirty || doc.pending.is_some())
     }
 
+    pub(super) fn save_in_progress(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.document.as_ref().is_some_and(|doc| doc.pending.is_some()))
+    }
+
     pub(super) fn material_lines<'a>(&'a self, cx: &'a gpui_kit::App) -> impl Iterator<Item = (&'a str, usize)> + 'a {
         self.tabs.iter().filter_map(move |tab| {
             if !crate::materials::is_tex(&tab.path) { return None; }
@@ -363,9 +367,34 @@ impl Workbench {
                 cx.notify();
             });
         });
+        let watch = self.watch_source_file(id, &path, window, cx);
+        self.source.tabs.push(SourceTab {
+            id,
+            path,
+            _load: load,
+            _watch: watch,
+            focus_on_load: matches!(mode, SourceOpen::Focus)
+                .then(|| (window.focus_revision(), window.is_window_active())),
+            error: None,
+            document: None,
+            image: None,
+            closing: false,
+            return_to_library: false,
+            lsp_location: None,
+            reading: None,
+            reading_line: None,
+        });
+        if reveal {
+            self.source.active = Some(id);
+        }
+        cx.notify();
+    }
+
+    fn watch_source_file(&self, id: u64, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let editor_route = self.protocol >= EDITOR_PROTOCOL;
         let watch_http = self.http.clone();
-        let watch_path = path.clone();
-        let watch = cx.spawn_in(window, async move |this, cx| loop {
+        let watch_path = path.to_owned();
+        cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let snapshot = match this.update_in(cx, |this, _, _| {
                 this.source.tab_mut(id).and_then(|tab| {
@@ -392,27 +421,35 @@ impl Workbench {
                     }
                 }
             }
-        });
-        self.source.tabs.push(SourceTab {
-            id,
-            path,
-            _load: load,
-            _watch: watch,
-            focus_on_load: matches!(mode, SourceOpen::Focus)
-                .then(|| (window.focus_revision(), window.is_window_active())),
-            error: None,
-            document: None,
-            image: None,
-            closing: false,
-            return_to_library: false,
-            lsp_location: None,
-            reading: None,
-            reading_line: None,
-        });
-        if reveal {
-            self.source.active = Some(id);
+        })
+    }
+
+    pub(super) fn suspend_source(&mut self, cx: &mut Context<Self>) -> SourcePane {
+        self.source_disconnected(cx);
+        let mut source = std::mem::take(&mut self.source);
+        self.source.next_id = source.next_id;
+        source.tabs.retain(|tab| tab.document.is_some() || tab.image.is_some() || tab.error.is_some());
+        for tab in &mut source.tabs {
+            tab._watch = Task::ready(());
+            tab.focus_on_load = None;
+            if let Some(doc) = &mut tab.document {
+                doc.outline_task = None;
+            }
         }
-        cx.notify();
+        source
+    }
+
+    pub(super) fn restore_source(&mut self, mut saved: SourcePane, window: &mut Window, cx: &mut Context<Self>) {
+        saved.next_id = saved.next_id.max(self.source.next_id);
+        for tab in &mut saved.tabs {
+            if let Some(doc) = &tab.document {
+                tab._watch = self.watch_source_file(tab.id, &tab.path, window, cx);
+                if self.protocol >= LSP_PROTOCOL {
+                    doc.lsp.open(&tab.path, doc.local_file(cx));
+                }
+            }
+        }
+        self.source = saved;
     }
 
     fn install_source_document(

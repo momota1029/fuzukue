@@ -201,7 +201,7 @@ impl Workbench {
 
     pub(super) fn open_workspace_git(&mut self, cx: &mut Context<Self>) {
         self.sidebar.git_open = true;
-        self.sidebar.workspace_collapsed = false;
+        self.expand_focused_workspace();
         self.sidebar.mobile_open = false;
         self.material_navigation_changed();
         self.settings_open = false;

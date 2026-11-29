@@ -108,6 +108,7 @@ mod workspace;
 mod workspace_layout;
 mod workspace_requests;
 mod workspaces;
+mod workspace_sidebar;
 mod watch;
 mod worker_scope;
 
@@ -1938,6 +1939,8 @@ async fn serve_workspace(
     }
     let (select_paper, mut paper_selections) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
     let project = app.project_dir.clone();
+    let (sidebar_selection, mut sidebar_selections) = tokio::sync::watch::channel(Vec::new());
+    let (sidebar_updates, mut sidebar_events) = tokio::sync::mpsc::channel(32);
     let (stop_writer, mut stop) = tokio::sync::oneshot::channel::<()>();
     let writer = async {
         if workspace_request_client {
@@ -1951,6 +1954,7 @@ async fn serve_workspace(
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             (tick, waiting_feed)
         });
+        let mut sidebars = workspace_sidebar::Subscriptions::default();
         // MCP opens are opt-in per connection. Legacy SelectDeck still sets the
         // shared workspace, and returns the requesting connection to that view.
         let mut paper: Option<String> = None;
@@ -2032,6 +2036,19 @@ async fn serve_workspace(
                     let event = research_issues.as_mut().and_then(|rx| rx.borrow_and_update().clone());
                     if let Some(event) = event {
                         if tx.send(send(&snapshot(event))).await.is_err() { break; }
+                    }
+                    continue;
+                }
+                Ok(()) = sidebar_selections.changed() => {
+                    let ids = sidebar_selections.borrow_and_update().clone();
+                    sidebars.replace(registry, &app.id, ids, &sidebar_updates);
+                    continue;
+                }
+                Some(update) = sidebar_events.recv() => {
+                    if sidebars.accepts(&update)
+                        && tx.send(wire_event(&snapshot(update.event), protocol, None, locale_for_wire())).await.is_err()
+                    {
+                        break;
                     }
                     continue;
                 }
@@ -2490,6 +2507,9 @@ async fn serve_workspace(
                         .await.map_err(anyhow::Error::from).and_then(|result| result)
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::WorkspaceCreated { request, result });
+                }
+                Ok(ClientMsg::WatchWorkspaceSidebars { ids }) if protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL => {
+                    sidebar_selection.send_replace(ids);
                 }
                 Ok(msg @ (ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. })) if protocol >= 11 => {
                     let registry = registry.clone();
@@ -4038,7 +4058,7 @@ async fn handle_from_client(
         | ClientMsg::GetThreadToolDetails { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
-        | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
+        | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }
         ClientMsg::DetachThread { id, deck } => { app.hub.edit_threads(|store| store.detach(&id, &deck))?; }

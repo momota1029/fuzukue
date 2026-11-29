@@ -40,6 +40,12 @@ pub(super) struct CardEditor {
     preview: Option<TexPreview>,
 }
 
+impl CardEditor {
+    pub(super) fn save_in_progress(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 struct TexPreview {
     draft: String,
     diff: String,

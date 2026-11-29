@@ -74,6 +74,7 @@ pub(super) mod chat_activity;
 mod chat_code;
 #[path = "chat_history.rs"]
 mod chat_history;
+pub(super) use chat_history::WorkspaceTranscriptPosition;
 pub(super) use chat_history::Transcripts;
 #[path = "chat_transcript.rs"]
 mod chat_transcript;
@@ -2245,7 +2246,7 @@ impl Workbench {
         }
         let composer_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let thread_focused = composer_focused || in_context("ThreadConversation")
-            || self.sidebar.thread_focus.get(&self.active).is_some_and(|focus| focus.is_focused(window));
+            || self.sidebar.thread_focus.get(&(None, self.active.clone())).is_some_and(|focus| focus.is_focused(window));
         // In a split view, only route keys from the conversation side.
         if !thread_focused && (self.right != super::RightPane::None || self.settings_open
             || self.symbols.is_open())

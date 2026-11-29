@@ -869,7 +869,7 @@ impl App {
         &self.state_dir
     }
 
-    fn load(self: &Arc<Self>, id: &str) -> Result<Arc<Workspace>> {
+    pub(crate) fn load(self: &Arc<Self>, id: &str) -> Result<Arc<Workspace>> {
         let mut entries = self.entries.lock().unwrap();
         let entry = entries
             .get_mut(id)

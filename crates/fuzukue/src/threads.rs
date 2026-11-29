@@ -16,8 +16,16 @@ use fuzukue_proto::{ClientCommand, ClientMsg, TabView, ThreadGroup as ThreadSect
 
 use gpui_kit::component::WindowExt as _;
 
-use crate::sidebar::{section_header, sidebar_icon, sidebar_row, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET};
+use crate::sidebar::{section_header, sidebar_icon, sidebar_row, tree_row_height, ThreadRowKey, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_NAME_GAP};
 use crate::{appearance::UI_LINE_HEIGHT, icons::Symbol, wire_deck, Workbench};
+
+fn update_hovered_row(state: &mut Option<ThreadRowKey>, key: &ThreadRowKey, hovering: bool) {
+    if hovering {
+        *state = Some(key.clone());
+    } else if state.as_ref() == Some(key) {
+        *state = None;
+    }
+}
 
 const THREAD_DRAG_PREVIEW_OFFSET: Pixels = px(8.);
 const THREAD_DRAG_PREVIEW_OPACITY: f32 = 0.85;
@@ -193,16 +201,14 @@ impl Workbench {
             self.reveal_approval_dock();
         }
         if sidebar_focused && (group != ThreadSection::Archived || self.thread_needs_input(&id, cx) || self.thread_group_open(group)) {
-            if let Some(focus) = self.sidebar.thread_focus.get(&id) {
+            if let Some(focus) = self.sidebar.thread_focus.get(&(None, id.clone())) {
                 focus.focus(window, cx);
             }
         }
     }
 
     fn thread_needs_input(&self, id: &str, cx: &gpui_kit::App) -> bool {
-        self.thread_info.plans.get(id).is_some_and(|(plan, _)| {
-            plan.status == fuzukue_proto::PlanStatus::WaitingForUser
-        }) || self.approval_count(id) > 0
+        self.thread_info.plan_needs_attention(id) || self.approval_count(id) > 0
             || self.chats.get(id).is_some_and(|chat| !chat.pending_questions(cx).is_empty())
     }
 
@@ -294,12 +300,11 @@ impl Workbench {
 
     pub(super) fn render_thread_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.threads.iter().find(|thread| thread.id == self.active)?;
-        let plan = self.thread_plan_button(cx);
         let github = self.github_chips(thread, cx);
         let watch = self.github_watch_status(cx);
-        (plan.is_some() || github.is_some() || watch.is_some()).then(|| {
+        (github.is_some() || watch.is_some()).then(|| {
             h_flex().flex_none().min_w_0().px_3().gap_2().flex_wrap()
-                .children(plan).children(github).children(watch).into_any_element()
+                .children(github).children(watch).into_any_element()
         })
     }
 
@@ -407,6 +412,57 @@ impl Workbench {
         }
     }
 
+    fn background_thread_menu(
+        &self, mut menu: PopupMenu, workspace: &str, thread: &ThreadView, view: gpui_kit::WeakEntity<Self>,
+    ) -> PopupMenu {
+        let id = thread.id.clone();
+        let title = thread.title.clone();
+        let rename_workspace = workspace.to_owned();
+        let rename_view = view.clone();
+        menu = menu.item(crate::menu_bar::item(&rename_view, "thread-background-rename", tr!("threads-rename"), None,
+            move |this, window, cx| {
+                let (id, title) = (id.clone(), title.clone());
+                this.navigate_workspace(Some(rename_workspace.clone()), move |this, window, cx| {
+                    this.begin_thread_rename(id, title, window, cx);
+                }, window, cx);
+            }));
+        if self.sidebar_thread_activity(workspace, &thread.id).has_plan {
+            let workspace = workspace.to_owned();
+            let session = thread.id.clone();
+            let tool = crate::thread_info::ThreadTool::Plan;
+            menu = menu.item(crate::menu_bar::item(&view, "thread-tool-plan", tool.label(), None,
+                move |this, window, cx| {
+                    let session = session.clone();
+                    this.navigate_workspace(Some(workspace.clone()), move |this, _, cx| {
+                        this.select_thread(session, cx);
+                        this.open_thread_tool(tool, cx);
+                    }, window, cx);
+                }));
+        }
+        let mut commands = Vec::new();
+        if !thread.archived {
+            commands.push((if thread.pinned { tr!("threads-unpin") } else { tr!("threads-pinned") },
+                ClientMsg::PinThread { id: thread.id.clone(), pinned: !thread.pinned }));
+        }
+        commands.push((if thread.archived { tr!("threads-restore-from-archive") } else { tr!("threads-archive") },
+            ClientMsg::ArchiveThread { id: thread.id.clone(), archived: !thread.archived }));
+        for (label, command) in commands {
+            let workspace = workspace.to_owned();
+            menu = menu.item(PopupMenuItem::new(label).on_click({
+                let view = view.clone();
+                move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let command = command.clone();
+                        this.navigate_workspace(Some(workspace.clone()), move |this, _, _| {
+                            let _ = this.out.send(command);
+                        }, window, cx);
+                    });
+                }
+            }));
+        }
+        menu
+    }
+
     fn begin_thread_rename(
         &mut self,
         id: String,
@@ -464,8 +520,19 @@ impl Workbench {
     }
 
     pub(super) fn render_threads(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let threads = apply_thread_order(&self.threads, self.thread_manual_order());
+        self.render_workspace_threads(None, &self.threads, cx)
+    }
+
+    pub(super) fn render_workspace_threads(&self, background: Option<&str>, threads: &[ThreadView], cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = background.or(self.workspaces.active.as_deref());
+        let threads = apply_thread_order(threads, self.workspace_thread_order(workspace));
+        let hidden = if let Some(id) = background {
+            self.workspaces.saved.get(id).map(|saved| &saved.sidebar.hidden_threads)
+        } else {
+            Some(&self.sidebar.hidden_threads)
+        };
         let active_drag = self.sidebar.thread_drag.as_ref()
+            .filter(|_| background.is_none())
             .filter(|_| cx.has_active_drag())
             .and_then(|preview| preview.upgrade())
             .and_then(|preview| {
@@ -474,37 +541,38 @@ impl Workbench {
             });
         let is_dragged = |thread: &ThreadView| active_drag.as_ref().is_some_and(|drag| drag.id == thread.id);
         let needs_input: std::collections::HashSet<_> = threads.iter()
-            .filter(|thread| self.thread_needs_input(&thread.id, cx))
+            .filter(|thread| self.sidebar_thread_needs_input(background, &thread.id, cx))
             .map(|thread| thread.id.as_str())
             .collect();
         let current = threads.iter().copied().filter(|thread| {
-            !self.sidebar.hidden_threads.contains(&thread.id)
+            !hidden.is_some_and(|hidden| hidden.contains(&thread.id))
                 && (!thread.archived || needs_input.contains(thread.id.as_str()))
         });
         let archived = threads.iter().copied().filter(|thread| {
-            !self.sidebar.hidden_threads.contains(&thread.id)
+            !hidden.is_some_and(|hidden| hidden.contains(&thread.id))
                 && thread.archived && !needs_input.contains(thread.id.as_str())
         });
-        let mut list = v_flex().gap_0p5()
+        let mut list = v_flex()
             .children(current.clone().filter(|thread| needs_input.contains(thread.id.as_str()))
                 .chain(current.clone().filter(|thread| thread.pinned && !needs_input.contains(thread.id.as_str())))
                 .chain(current.filter(|thread| !thread.pinned && !needs_input.contains(thread.id.as_str())))
-                .map(|thread| self.render_thread(thread, is_dragged(thread), cx)));
-        let workspace = self.workspaces.active.as_deref();
+                .map(|thread| self.render_thread(background, thread, is_dragged(thread), cx)));
         let archive = archive_section(
             archived.clone().next().is_some(),
             active_drag.as_ref().is_some_and(|drag| drag.can_archive(workspace)),
         );
         if self.protocol >= 7 && archive != ArchiveSection::Hidden {
-            let open = self.thread_group_open(ThreadSection::Archived);
+            let open = self.workspace_thread_group(workspace, ThreadSection::Archived);
             let highlight = cx.theme().link.opacity(THREAD_ARCHIVE_HIGHLIGHT_OPACITY);
             let foreground = cx.theme().foreground;
-            let workspace = self.workspaces.active.clone();
+            let workspace = workspace.map(str::to_owned);
+            let archive_workspace = workspace.clone();
             let target = if archive == ArchiveSection::Header {
                 section_header("archived-threads-toggle", tr!("threads-archive"), open, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let group = ThreadSection::Archived;
-                        this.set_thread_group_open(group, !this.thread_group_open(group), cx);
+                        let open = this.workspace_thread_group(archive_workspace.as_deref(), group);
+                        this.set_workspace_thread_group(archive_workspace.clone(), group, !open, cx);
                     }))
             } else {
                 div().id("archived-threads-drop-zone")
@@ -524,7 +592,7 @@ impl Workbench {
                         let _ = this.out.send(ClientMsg::ArchiveThread { id: drag.id.clone(), archived: true });
                     }
                 })))
-                .when(open, |list| list.children(archived.map(|thread| self.render_thread(thread, is_dragged(thread), cx))));
+                .when(open, |list| list.children(archived.map(|thread| self.render_thread(background, thread, is_dragged(thread), cx))));
         }
         list
     }
@@ -558,14 +626,26 @@ impl Workbench {
         }
     }
 
-    fn render_thread(&self, thread: &ThreadView, is_dragged: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_thread_activity(&self, workspace: &str, id: &str) -> fuzukue_proto::SidebarThreadActivity {
+        self.workspaces.sidebar_listings.get(workspace)
+            .and_then(|listing| listing.activity.get(id)).copied().unwrap_or_default()
+    }
+
+    fn sidebar_thread_needs_input(&self, background: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
+        background.map_or_else(|| self.thread_needs_input(id, cx), |workspace| {
+            self.sidebar_thread_activity(workspace, id).needs_input
+        })
+    }
+
+    fn render_thread(&self, background: Option<&str>, thread: &ThreadView, is_dragged: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let selected = thread.id == self.active && self.thread_conversation_selected();
-        let mark = if self.thread_usage_paused(&thread.id) {
-            Symbol::Pause
-        } else if self.thread_working(&thread.id) {
-            Symbol::CircleDot
-        } else if thread.archived {
+        let selected = background.is_none() && thread.id == self.active && !self.settings_open
+            && matches!(self.right, crate::RightPane::None | crate::RightPane::ThreadTool(_));
+        let activity = background.map(|workspace| self.sidebar_thread_activity(workspace, &thread.id));
+        let running = activity.map_or_else(|| self.thread_working(&thread.id), |state| state.running);
+        let needs_input = self.sidebar_thread_needs_input(background, &thread.id, cx);
+        let waiting = needs_input || activity.map_or_else(|| self.thread_usage_paused(&thread.id), |state| state.waiting);
+        let mark = if thread.archived {
             Symbol::Archive
         } else if thread.pinned {
             Symbol::Pin
@@ -576,7 +656,7 @@ impl Workbench {
         if let Some((_, input)) = self
             .thread_title_edit
             .as_ref()
-            .filter(|(editing, _)| editing == &id)
+            .filter(|(editing, _)| background.is_none() && editing == &id)
         {
             return v_flex().child(Input::new(input)).child(
                 h_flex()
@@ -609,16 +689,17 @@ impl Workbench {
                     ),
             );
         }
-        let focus = self.sidebar.thread_focus[&id].clone();
+        let focus = self.sidebar.thread_focus[&(background.map(str::to_owned), id.clone())].clone();
         let section = ThreadSection::of(thread);
-        let drag = ThreadDrag { id: id.clone(), workspace: self.workspaces.active.clone(), section };
+        let workspace = background.map(str::to_owned);
+        let drag = ThreadDrag { id: id.clone(), workspace: workspace.clone().or_else(|| self.workspaces.active.clone()), section };
         let title = SharedString::from(crate::thread_title(thread).to_owned());
         let preview_title = title.clone();
         let drag_view = cx.weak_entity();
         let drag_focus = focus.clone();
         let select_id = id.clone();
         let keyboard_id = id.clone();
-        let goal = self.thread_info.plans.get(&id)
+        let goal = self.thread_info.plans.get(&id).filter(|_| background.is_none())
             .and_then(|(plan, _)| crate::thread_info::active_goal_title(plan))
             .map(|title| {
                 let label = tr!("thread-details-goal-marker", title = title);
@@ -627,24 +708,41 @@ impl Workbench {
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                     .child("⚑")
             });
-        let needs_input = self.thread_needs_input(&thread.id, cx);
-        let mark_icon = mark.tinted(if needs_input { theme.link } else { theme.muted_foreground }).flex_none();
-        let mark_icon = if matches!(mark, Symbol::CircleDot) {
-            super::chat::activity_spinner(SharedString::from(format!("thread-busy-{id}")), theme.muted_foreground).into_any_element()
+        let mark_color = if needs_input { theme.link } else { theme.muted_foreground };
+        let mark_icon = mark.tinted(mark_color).flex_none();
+        let has_documents = self.has_sidebar_materials(background, Some(&id));
+        let open = if let Some(workspace) = background {
+            !self.workspaces.saved.get(workspace).is_some_and(|saved| saved.sidebar.closed_threads.contains(&id))
         } else {
-            mark_icon.into_any_element()
+            !self.sidebar.closed_threads.contains(&id)
         };
-        let open = !self.sidebar.closed_threads.contains(&id);
         let toggle = id.clone();
-        let disclosure = h_flex().id("thread-documents-toggle").flex_none().cursor_pointer()
-            .aria_label(tr!("thread-documents"))
-            .child(crate::sidebar::tree_disclosure(open, cx))
+        let toggle_workspace = workspace.clone();
+        let select_workspace = workspace.clone();
+        let keyboard_workspace = workspace.clone();
+        let indicator_workspace = workspace.clone();
+        let close_workspace = workspace.clone();
+        let hover_key = (workspace.clone(), id.clone());
+        let slot_key = hover_key.clone();
+        let actions_key = hover_key.clone();
+        let slot_hovered = self.sidebar.hovered_thread_slot.as_ref() == Some(&slot_key);
+        let hovered = slot_hovered || self.sidebar.hovered_thread.as_ref() == Some(&hover_key)
+            || self.sidebar.hovered_thread_actions.as_ref() == Some(&actions_key);
+        let disclosure = crate::sidebar::tree_disclosure_slot(open, cx)
+            .id(format!("thread-documents-toggle-{id}")).cursor_pointer()
+            .aria_label(tr!("thread-documents")).aria_expanded(open)
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.sidebar.closed_threads.remove(&toggle) {
-                    this.sidebar.closed_threads.insert(toggle.clone());
+                let closed = if let Some(workspace) = &toggle_workspace {
+                    &mut this.workspaces.saved.entry(workspace.clone()).or_default().sidebar.closed_threads
+                } else {
+                    &mut this.sidebar.closed_threads
+                };
+                if !closed.remove(&toggle) {
+                    closed.insert(toggle.clone());
                 }
                 cx.notify();
             }));
+        let full_title = title.clone();
         let content = h_flex()
             .id("thread-select")
             .track_focus(&focus)
@@ -653,23 +751,32 @@ impl Workbench {
             .flex_1()
             .self_stretch()
             .min_w_0()
-            .gap(SIDEBAR_ICON_GAP)
+            .gap(TREE_NAME_GAP)
             .cursor_pointer()
             .aria_label(title.clone())
+            .tooltip(move |window, cx| Tooltip::new(full_title.clone()).build(window, cx))
             .aria_description(tr!("threads-reorder", shortcut = if cfg!(target_os = "macos") {
                 "⌘⇧↑/↓"
             } else {
                 "Ctrl+Shift+↑/↓"
             }))
-            .child(sidebar_icon(mark_icon).id(SharedString::from(format!("thread-row-icon-{id}")))
+            .children((!has_documents).then(|| sidebar_icon(mark_icon).id(format!("thread-row-icon-{id}"))
                 .when(needs_input, |icon| icon.tooltip(|window, cx| {
                     Tooltip::new(tr!("threads-needs-response")).build(window, cx)
-                })))
+                }))))
             .child(v_flex().min_w_0().flex_1().line_height(UI_LINE_HEIGHT)
                 .child(div().id(SharedString::from(format!("thread-row-title-{id}")))
-                    .text_sm().truncate().child(title)))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_sidebar_thread(select_id.clone(), window, cx)))
-            .on_drag(drag, move |drag, cursor_offset, window, cx| {
+                    .text_sm()
+                    .when(selected, |name| name.whitespace_normal().line_clamp(2).text_ellipsis())
+                    .when(!selected, |name| name.truncate())
+                    .child(title)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let id = select_id.clone();
+                this.navigate_workspace(select_workspace.clone(), move |this, window, cx| {
+                    this.select_sidebar_thread(id, window, cx);
+                }, window, cx);
+            }))
+            .when(background.is_none(), |content| content.on_drag(drag, move |drag, cursor_offset, window, cx| {
                 drag_focus.focus(window, cx);
                 let preview = cx.new(|_| ThreadDragPreview {
                     drag: drag.clone(),
@@ -683,16 +790,19 @@ impl Workbench {
                 // GPUI can discard a rejected drop without redrawing the source row.
                 window.observe_release(&preview, cx, |_, window, _| window.refresh()).detach();
                 preview
-            })
+            }))
             .capture_key_down(cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 match key.key.as_str() {
                     "up" | "down" if key.modifiers.secondary(cx) && key.modifiers.shift
-                        && key.modifiers.number_of_modifiers() == 2 => {
+                        && key.modifiers.number_of_modifiers() == 2 && keyboard_workspace.is_none() => {
                         this.move_thread_with_key(&keyboard_id, key.key == "down", cx);
                     }
                     "enter" | "space" if key.modifiers.number_of_modifiers() == 0 => {
-                        this.select_sidebar_thread(keyboard_id.clone(), window, cx);
+                        let id = keyboard_id.clone();
+                        this.navigate_workspace(keyboard_workspace.clone(), move |this, window, cx| {
+                            this.select_sidebar_thread(id, window, cx);
+                        }, window, cx);
                     }
                     "escape" if this.sidebar.thread_drag.as_ref().is_some_and(|preview| preview.upgrade().is_some())
                         && cx.stop_active_drag(window) => {}
@@ -703,7 +813,7 @@ impl Workbench {
 
         let indicator_id = id.clone();
         let intake = self.intake_badge(thread, cx);
-        let approvals = self.approval_count(&thread.id);
+        let approvals = if background.is_none() { self.approval_count(&thread.id) } else { 0 };
         let indicators = (approvals > 0 || thread.github.unread > 0 || goal.is_some() || intake.is_some()).then(|| h_flex()
             .id("thread-indicators")
             .flex_none().gap(SIDEBAR_ICON_GAP).cursor_pointer()
@@ -716,14 +826,18 @@ impl Workbench {
             .children(intake)
             .on_click(cx.listener(move |this, _, window, cx| {
                 focus.focus(window, cx);
-                this.select_thread(indicator_id.clone(), cx);
-                if approvals > 0 {
-                    this.reveal_approval_dock();
-                }
+                let id = indicator_id.clone();
+                this.navigate_workspace(indicator_workspace.clone(), move |this, _, cx| {
+                    this.select_thread(id, cx);
+                    if approvals > 0 {
+                        this.reveal_approval_dock();
+                    }
+                }, window, cx);
             })));
 
         let view = cx.weak_entity();
         let menu_id = id.clone();
+        let menu_workspace = workspace.clone();
         let menu = Button::new(SharedString::from(format!("thread-menu-{id}")))
             .ghost()
             .xsmall()
@@ -732,6 +846,11 @@ impl Workbench {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let Some(entity) = view.upgrade() else { return menu };
                 let workbench = entity.read(cx);
+                if let Some(workspace) = &menu_workspace {
+                    let Some(thread) = workbench.workspaces.sidebar_listings.get(workspace)
+                        .and_then(|listing| listing.threads.iter().find(|thread| thread.id == menu_id)) else { return menu };
+                    return workbench.background_thread_menu(menu, workspace, thread, view.clone());
+                }
                 let Some(thread) = workbench.threads.iter().find(|thread| thread.id == menu_id) else {
                     return menu;
                 };
@@ -755,39 +874,74 @@ impl Workbench {
                 }))
         });
         let close_id = id.clone();
+        let busy = running || waiting;
+        let actions = (selected || hovered || busy).then(|| {
+            let on_close = cx.listener(move |this, _, window, cx| {
+                if let Some(workspace) = &close_workspace {
+                    this.workspaces.saved.entry(workspace.clone()).or_default().sidebar.hidden_threads.insert(close_id.clone());
+                } else {
+                    if this.active == close_id {
+                        this.select_sidebar_thread(String::new(), window, cx);
+                    }
+                    this.sidebar.hidden_threads.insert(close_id.clone());
+                }
+                cx.notify();
+            });
+            let show_status = busy && !slot_hovered;
+            let icon = if show_status && running {
+                super::chat::activity_spinner(SharedString::from(format!("thread-spinner-{id}")), mark_color).into_any_element()
+            } else if show_status {
+                Symbol::Pause.tinted(mark_color).size(px(14.)).into_any_element()
+            } else {
+                Symbol::X.tinted(theme.muted_foreground).size(px(14.)).into_any_element()
+            };
+            let ring = theme.ring.opacity(0.2);
+            let slot = h_flex().id(format!("thread-close-slot-{id}")).flex_none()
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    update_hovered_row(&mut this.sidebar.hovered_thread_slot, &slot_key, *hovering);
+                    cx.notify();
+                }))
+                .child(gpui_kit::base::Button::new(format!("thread-close-button-{id}"))
+                    .size(px(24.)).cursor_pointer().rounded_sm()
+                    .focus_visible(move |button| button.bg(ring))
+                    .accessibility_label(tr!("sidebar-close-thread"))
+                    .tooltip(move |window, cx| Tooltip::new(if needs_input && show_status {
+                        tr!("threads-needs-response")
+                    } else {
+                        tr!("sidebar-close-thread")
+                    }).build(window, cx))
+                    .child(div().id(if show_status { format!("thread-busy-{id}") } else { format!("thread-close-{id}") })
+                        .size_full().flex().items_center().justify_center().child(icon))
+                    .on_click(on_close));
+            h_flex().id("thread-row-actions").gap_1().pr_1().justify_end()
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    update_hovered_row(&mut this.sidebar.hovered_thread_actions, &actions_key, *hovering);
+                    cx.notify();
+                }))
+                .when(!selected, |actions| actions.absolute().right_0().top(relative(0.5)).mt(px(-12.)).occlude()
+                    .bg(if hovered { theme.accent } else { theme.sidebar }).rounded_sm())
+                .when(selected || hovered, |actions| {
+                    actions.child(self.thread_materials_button(thread, workspace.clone(), cx)).child(menu)
+                })
+                .child(slot)
+        });
         v_flex().child(
-            sidebar_row()
-                .id(SharedString::from(format!("thread-row-all-{id}")))
-                .group("thread-row")
-                .relative()
-                .min_w_0()
-                .gap_1()
-                .rounded_md()
+            v_flex().id(format!("thread-row-all-{id}")).relative().min_w_0().rounded_md()
                 .when(selected, |row| row.bg(theme.muted))
                 .when(!selected, |row| row.hover(|row| row.bg(theme.accent.opacity(0.65))))
                 .when(is_dragged, |row| row.opacity(THREAD_DRAG_SOURCE_OPACITY))
-                .when(selected, |row| row.child(
-                    div().absolute().left_0().top_1().bottom_1().w(px(2.))
-                        .rounded_full().bg(theme.link),
-                ))
-                .pr_1()
-                .child(crate::sidebar::tree_branch(cx))
-                .child(disclosure)
-                .child(content)
-                .children(indicators)
-                .children(self.file_browser_supported().then(|| self.thread_documents_button(&id, cx)))
-                .child(self.thread_materials_button(thread, cx))
-                .child(menu)
-                .child(crate::sidebar::row_button(format!("thread-close-{id}"), Symbol::X, tr!("sidebar-close-thread"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.active == close_id {
-                            this.select_sidebar_thread(String::new(), window, cx);
-                        }
-                        this.sidebar.hidden_threads.insert(close_id.clone());
-                        cx.notify();
-                    })))
-                .children(drop_targets),
-        ).children(open.then(|| self.render_material_tabs(&id, cx)))
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    update_hovered_row(&mut this.sidebar.hovered_thread, &hover_key, *hovering);
+                    cx.notify();
+                }))
+                .child(sidebar_row().min_h(tree_row_height(selected)).pl(px(6.)).pr_1().gap(TREE_NAME_GAP)
+                    .when(self.workspace_tree_nested(), |row| row.child(crate::sidebar::tree_branch(cx)))
+                    .children(has_documents.then_some(disclosure))
+                    .child(content)
+                    .children(indicators))
+                .when(background.is_none() && cx.has_active_drag(), |row| row.children(drop_targets))
+                .children(actions),
+        ).children((has_documents && open).then(|| self.render_workspace_material_tabs(background, &id, cx)))
     }
 }
 

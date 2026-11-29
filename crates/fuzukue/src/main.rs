@@ -1588,6 +1588,7 @@ impl Workbench {
                 }
             }
         }
+        self.restore_workspace_thread_position(&session);
         self.active = session;
         if self.active.is_empty() && matches!(self.right, RightPane::ThreadTool(_)) {
             self.close_right_pane(cx);
@@ -1623,6 +1624,9 @@ impl Workbench {
                 self.workspace_requests = Default::default();
                 self.agent_models.disconnect();
                 self.chat_waiting = Default::default();
+                for listing in self.workspaces.sidebar_listings.values_mut() {
+                    listing.activity.clear();
+                }
                 // The server sends every list again on reconnect.
                 self.todos = Default::default();
                 for chat in self.chats.values_mut() {
@@ -1735,6 +1739,7 @@ impl Workbench {
                             if let Some(workspace) = &env.workspace {
                                 self.sync_thread_transcripts(workspace, epoch, through, reset_sessions, cx);
                                 self.receiving_backlog = false;
+                                self.restore_replay_positions();
                                 self.finish_notification_route(cx);
                                 self.request_thread_tail();
                                 self.resume_history_prefetch(cx);
@@ -1767,7 +1772,33 @@ impl Workbench {
                         ServerEvent::ApprovalQueue { request, result } => self.approvals.snapshot(request, result),
                         ServerEvent::ApprovalQueueChanged { approval } => self.approval_changed(approval, window, cx),
                         ServerEvent::ApprovalDecisionResult { request, result } => self.approval_result(request, result, window, cx),
-                        ServerEvent::Workspaces { workspaces } => self.workspaces.entries = workspaces,
+                        ServerEvent::Workspaces { workspaces } => {
+                            if let Some(id) = &self.workspaces.active {
+                                if self.workspaces.current().is_some() && !workspaces.iter().any(|entry| &entry.id == id) {
+                                    self.workspaces.closed.insert(id.clone());
+                                }
+                            }
+                            self.workspaces.entries = workspaces;
+                            self.subscribe_workspace_sidebars();
+                        }
+                        ServerEvent::WorkspaceSidebar { id, threads, activity } => {
+                            if self.workspaces.active.as_ref() != Some(&id) && self.workspace_expanded(Some(&id))
+                                && !self.workspaces.closed.contains(&id)
+                            {
+                                let listing = self.workspaces.sidebar_listings.entry(id).or_default();
+                                if let Some(threads) = threads {
+                                    listing.threads = threads;
+                                    listing.loaded = true;
+                                }
+                                listing.activity = activity;
+                                listing.error = None;
+                            }
+                        }
+                        ServerEvent::WorkspaceSidebarError { id, message } => {
+                            if self.workspace_expanded(Some(&id)) && self.workspaces.active.as_ref() != Some(&id) {
+                                self.workspaces.sidebar_listings.entry(id).or_default().error = Some(message);
+                            }
+                        }
                         ServerEvent::WorkspaceDirectory { request, result } => self.workspace_directory(request, result, window, cx),
                         ServerEvent::FileList { request, result } => self.on_file_list(request, result),
                         ServerEvent::FileMatches { request, result } => self.on_file_matches(request, result),
@@ -2545,6 +2576,7 @@ impl Render for Workbench {
             pdf.update(cx, |pdf, cx| pdf.release(window, cx));
         }
         self.sync_materials(window, cx);
+        self.finish_workspace_navigation(window, cx);
         self.ensure_paper_pdf(window, cx);
         if self.right == RightPane::Card {
             if let Some(card) = self.selected.clone() {

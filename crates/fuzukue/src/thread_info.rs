@@ -12,7 +12,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     h_flex, v_flex, ActiveTheme as _, Sizable as _,
 };
-use gpui_kit::{div, prelude::*, px, ClipboardItem, Context, Entity, Focusable, SharedString, Window};
+use gpui_kit::{div, prelude::*, ClipboardItem, Context, Entity, Focusable, SharedString, Window};
 use fuzukue_proto::{ClientMsg, GoalPace, GoalParallelLimits, GoalProgress, Plan, PlanStatus, ServerEvent, ThreadArtifact, FolderGrant, FolderGrantExpiry, FolderGrantRead};
 
 use crate::{appearance::UI_LINE_HEIGHT, chat::AgentTarget, icons::Symbol, RightPane, Workbench};
@@ -29,7 +29,7 @@ pub(super) enum ThreadTool {
 }
 
 impl ThreadTool {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Plan => tr!("thread-details-plan"),
             Self::Partner => tr!("thread-tools-partner"),
@@ -122,6 +122,11 @@ impl BlockerAttention {
 }
 
 impl ThreadInfo {
+    pub(super) fn plan_needs_attention(&self, session: &str) -> bool {
+        self.plans.get(session).is_some_and(|(plan, _)| plan.status == PlanStatus::WaitingForUser)
+            || self.blockers.get(session).is_some_and(|blockers| blockers.count(Instant::now()) > 0)
+    }
+
     pub(super) fn record_user_prompt(&mut self, session: &str) {
         self.blockers.entry(session.to_owned()).or_default().last_user_prompt = Some(Instant::now());
     }
@@ -135,9 +140,8 @@ impl ThreadInfo {
 impl Workbench {
     pub(super) fn sync_blocker_expiry(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let deadline = self.thread_info.blockers.get(&self.active).and_then(|blockers| {
-            blockers.deadlines().flatten().filter(|&at| at > now).min()
-        });
+        let deadline = self.thread_info.blockers.values().flat_map(BlockerAttention::deadlines)
+            .flatten().filter(|&at| at > now).min();
         if self.thread_info.blocker_expiry.as_ref().map(|(at, _)| *at) != deadline {
             self.thread_info.blocker_expiry = deadline.map(|at| (at, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
@@ -253,38 +257,6 @@ impl Workbench {
             })
     }
 
-    pub(super) fn thread_plan_button(&self, cx: &Context<Self>) -> Option<Button> {
-        self.thread_info.plans.get(&self.active)?;
-        let open = !self.settings_open && self.right == RightPane::ThreadTool(ThreadTool::Plan);
-        let label = ThreadTool::Plan.label();
-        let count = self.thread_info.blockers.get(&self.active)
-            .map_or(0, |blockers| blockers.count(Instant::now()));
-        let waiting = (count > 0).then(|| tr!("thread-details-goal-attention-blocked", count = count));
-        let accessibility_label = waiting.as_ref().map_or_else(
-            || label.to_owned(),
-            |waiting| format!("{label}{STATUS_SEPARATOR}{waiting}"),
-        );
-        Some(Button::new("thread-plan-button")
-            .relative()
-            .ghost()
-            .xsmall()
-            .flex_none()
-            .icon(Symbol::LayoutList.icon())
-            .label(label)
-            .selected(open)
-            .children(waiting.as_ref().map(|_| div().id("thread-plan-blocker-dot")
-                .absolute().top(px(2.)).right(px(2.)).size(px(5.)).rounded_full()
-                .bg(cx.theme().warning)))
-            .tooltip(waiting.unwrap_or_else(|| label.to_owned()))
-            .accessibility_label(accessibility_label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if open {
-                    this.close_right_pane(cx);
-                } else {
-                    this.open_thread_tool(ThreadTool::Plan, cx);
-                }
-            })))
-    }
 
     pub(super) fn open_thread_tool(&mut self, tool: ThreadTool, cx: &mut Context<Self>) {
         if self.active.is_empty() {
@@ -307,6 +279,7 @@ impl Workbench {
         &self, thread: &fuzukue_proto::ThreadView, view: gpui_kit::WeakEntity<Self>,
     ) -> Vec<PopupMenuItem> {
         [
+            (ThreadTool::Plan, self.thread_info.plans.contains_key(&thread.id), "thread-tool-plan"),
             (ThreadTool::Partner, self.protocol >= 6, "thread-tool-partner"),
             (ThreadTool::Agents, self.protocol >= 14, "thread-tool-agents"),
             (ThreadTool::Artifacts, self.protocol >= 6 && (

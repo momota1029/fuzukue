@@ -695,7 +695,7 @@ impl Sender {
         let id = self.workspace.lock().unwrap().clone();
         let request = match id {
             Some(id) if !matches!(request, ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. }
-                | ClientMsg::SwitchWorkspace { .. } | ClientMsg::CompleteWorkspacePath { .. }
+                | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. }
                 | ClientMsg::BrowseWorkspace { .. } | ClientMsg::CreateWorkspace { .. }
                 | ClientMsg::RequestDrain { .. } | ClientMsg::CancelDrain { .. } | ClientMsg::ForceShutdown { .. }) =>
             {

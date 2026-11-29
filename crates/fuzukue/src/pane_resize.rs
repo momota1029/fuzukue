@@ -251,10 +251,6 @@ impl Workbench {
             self.cancel_hidden_pane_drag(None);
             return row.child(self.render_library(cx));
         }
-        if self.active_workspace_closed() {
-            self.cancel_hidden_pane_drag(None);
-            return row;
-        }
         if self.right == RightPane::WorkspaceFolder {
             self.cancel_hidden_pane_drag(None);
             return row.child(self.render_workspace_folder_screen(cx));

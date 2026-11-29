@@ -79,7 +79,8 @@ pub const JOB_SUMMARY_PROTOCOL: u32 = 74;
 pub const TOOL_DETAILS_PROTOCOL: u32 = 75;
 pub const PERMISSION_MODE_PROTOCOL: u32 = 77;
 pub const NEW_DOCUMENT_PROTOCOL: u32 = 78;
-pub const PROTOCOL_VERSION: u32 = NEW_DOCUMENT_PROTOCOL;
+pub const WORKSPACE_SIDEBAR_PROTOCOL: u32 = 79;
+pub const PROTOCOL_VERSION: u32 = WORKSPACE_SIDEBAR_PROTOCOL;
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1172,6 +1173,8 @@ pub enum ClientMsg {
     BranchReview { id: u64, request: BranchReviewRequest },
     OpenWorkspace { path: String },
     SwitchWorkspace { id: String },
+    /// Replace the read-only sidebar subscriptions for this connection.
+    WatchWorkspaceSidebars { ids: Vec<String> },
     CompleteWorkspacePath { prefix: String },
     BrowseWorkspace { request: u64, path: String, hidden: bool },
     ListFiles { request: u64, dir: String, hidden: bool },
@@ -1549,6 +1552,15 @@ pub struct DeckDiagnosticPage {
 pub struct ResearchOrigin {
     pub deck: String,
     pub card: String,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarThreadActivity {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_plan: bool,
+    pub running: bool,
+    pub waiting: bool,
+    pub needs_input: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2723,6 +2735,14 @@ pub enum ServerEvent {
     ApprovalDecisionResult { request: u64, result: Result<ApprovalSummary, String> },
     Workspaces { workspaces: Vec<WorkspaceInfo> },
     WorkspaceSelected { id: String, replay: bool },
+    /// Sidebar state for an inactive workspace. Absent threads retain the last list.
+    WorkspaceSidebar {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threads: Option<Vec<ThreadView>>,
+        activity: BTreeMap<String, SidebarThreadActivity>,
+    },
+    WorkspaceSidebarError { id: String, message: String },
     WorkspaceError { message: String },
     WorkspacePaths { prefix: String, paths: Vec<String> },
     WorkspaceDirectory { request: u64, result: Result<WorkspaceDirectory, String> },

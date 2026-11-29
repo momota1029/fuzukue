@@ -370,6 +370,14 @@ impl Hub {
         inner.running.contains(id) || inner.compactions.contains_key(id)
     }
 
+    pub(crate) fn subscribe_sidebar(&self) -> (Vec<fuzukue_proto::ThreadView>, broadcast::Receiver<Envelope>) {
+        let inner = self.inner.lock().unwrap();
+        let live = self.tx.subscribe();
+        let ServerEvent::Threads { threads } = inner.threads.as_ref()
+            .expect("Workspace initializes the thread store").snapshot() else { unreachable!() };
+        (threads, live)
+    }
+
     pub(crate) fn chat_activity(&self) -> (HashSet<String>, HashMap<String, i64>) {
         let inner = self.inner.lock().unwrap();
         (inner.running.clone(), inner.chat_pauses.clone())

@@ -345,7 +345,7 @@ impl Workbench {
         if self.safe_close.flow.is_some() {
             return false;
         }
-        if self.source.has_unsaved() {
+        if self.source.has_unsaved() || self.workspaces.saved.values().any(|workspace| workspace.source.has_unsaved()) {
             self.workspace_error(tr!("menu-finish-edits-before-closing").into());
             cx.notify();
             return false;

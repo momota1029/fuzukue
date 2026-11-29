@@ -230,14 +230,17 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 runner.update(cx, |view, _, _| view.out = out.into())?;
                 runner.click_menu(cx, "menu-view", "menu-sidebar")?;
                 runner.frame(cx)?;
-                click(&mut runner, cx, "thread-documents-planning").await?;
+                runner.hover_element(cx, "thread-row-title-planning")?;
+                runner.frame(cx)?;
+                click(&mut runner, cx, "thread-materials-planning").await?;
                 click(&mut runner, cx, "thread-new-document").await?;
                 click(&mut runner, cx, "document-name").await?;
                 runner.step(Step::Type { text: "field-notes".into() }, cx).await?;
                 click(&mut runner, cx, "document-create").await?;
-                let ClientMsg::NewDocument { request, name } = sent.try_recv()? else {
-                    bail!("expected a document creation request");
-                };
+                let (request, name) = sent.try_iter().find_map(|message| match message {
+                    ClientMsg::NewDocument { request, name } => Some((request, name)),
+                    _ => None,
+                }).context("expected a document creation request")?;
                 assert_eq!(name, "field-notes");
                 runner.update(cx, |view, window, cx| {
                     view.on_document_created(request, Ok("field-notes.md".into()), window, cx);

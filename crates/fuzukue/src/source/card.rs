@@ -38,6 +38,10 @@ pub(crate) struct CardFileEditor {
 }
 
 impl CardFileEditor {
+    pub(crate) fn save_in_progress(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn dirty(&self, cx: &gpui_kit::App) -> bool {
         editing::is_dirty(&self.base, self.input.read(cx).text())
     }

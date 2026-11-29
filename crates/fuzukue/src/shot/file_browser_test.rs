@@ -213,6 +213,8 @@ fn sidebar_flyouts_switch_on_hover_and_accept_taps() {
                 runner.key(cx, "Escape")?;
                 assert!(bounds(cx, "workspace-files-panel")?.is_none());
 
+                runner.hover_element(cx, "thread-row-title-flyout-thread")?;
+                runner.frame(cx)?;
                 runner.click(cx, ClickTarget::Element { id: "thread-materials-flyout-thread".into() })?;
                 let anchor = bounds(cx, "thread-materials-flyout-thread")?.unwrap();
                 let panel = bounds(cx, "thread-materials-flyout")?.unwrap();

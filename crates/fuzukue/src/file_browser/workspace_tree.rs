@@ -3,8 +3,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use super::*;
 use crate::{
     materials::Material,
-    sidebar::{row_button, tree_disclosure},
-    sidebar_flyout::{child_column, column_height, root_column, FlyoutScroll, FLYOUT_ROW},
+    sidebar::{row_button, sidebar_icon, tree_disclosure_slot, tree_row_height, TREE_NAME_GAP, TREE_ROW_HEIGHT},
+    sidebar_flyout::{child_column, column_height, flyout_row_height, root_column, FlyoutScroll},
     workspaces::RowAction,
 };
 use gpui_kit::{base::ElementExt as _, Bounds, Div, Task};
@@ -19,6 +19,13 @@ pub(super) struct WorkspaceTree {
     expanded: HashSet<String>,
 }
 
+impl WorkspaceTree {
+    fn remove_folder(&mut self, path: &str) {
+        self.folders.retain(|folder| folder.path != path);
+        self.expanded.remove(path);
+    }
+}
+
 struct Column {
     dir: String,
     parent_index: usize,
@@ -28,6 +35,12 @@ struct Column {
 impl Column {
     fn new(dir: String, parent_index: usize) -> Self {
         Self { dir, parent_index, scroll: FlyoutScroll::default() }
+    }
+}
+
+impl Files {
+    pub(crate) fn has_sidebar_folders(&self) -> bool {
+        !self.tree.folders.is_empty()
     }
 }
 
@@ -50,7 +63,7 @@ impl Workbench {
         if self.close_workspace_file_flyout(cx) {
             return;
         }
-        self.sidebar.workspace_collapsed = false;
+        self.expand_focused_workspace();
         self.sidebar.mobile_open = crate::materials::sidebar_hidden(window);
         self.files.sidebar_error = None;
         self.files.listings.remove("");
@@ -144,62 +157,100 @@ impl Workbench {
 
     pub(crate) fn render_open_workspace_folders(&self, cx: &Context<Self>) -> Div {
         v_flex().min_w_0()
-            .children(self.files.tree.folders.iter().map(|entry| self.render_workspace_folder(entry, cx)))
+            .children(self.files.tree.folders.iter().map(|entry| self.render_workspace_folder(None, &self.files, entry, cx)))
             .children(self.files.sidebar_error.as_ref().filter(|_| self.files.tree.flyout.is_none()).map(|error| {
                 div().px_2().text_xs().text_color(cx.theme().danger).child(error.clone())
             }))
     }
 
-    fn render_workspace_folder(&self, entry: &FileEntry, cx: &Context<Self>) -> Div {
+    pub(crate) fn render_saved_workspace_folders(&self, workspace: &str, cx: &Context<Self>) -> Div {
+        v_flex().min_w_0().children(self.workspaces.saved.get(workspace).into_iter().flat_map(|saved| {
+            saved.files.tree.folders.iter().map(|entry| self.render_workspace_folder(Some(workspace), &saved.files, entry, cx))
+        }))
+    }
+
+    fn render_workspace_folder(&self, workspace: Option<&str>, files: &Files, entry: &FileEntry, cx: &Context<Self>) -> Div {
         let path = entry.path.clone();
         let toggle_path = path.clone();
         let close_path = path.clone();
-        let expanded = self.files.tree.expanded.contains(&path);
-        let selected = self.right == RightPane::WorkspaceFolder && self.files.tree.folder.as_ref() == Some(&path);
+        let disclosable = files.listings.get(&path).and_then(|page| page.as_ref().ok())
+            .is_none_or(|page| !page.entries.is_empty() || page.truncated);
+        let expanded = disclosable && files.tree.expanded.contains(&path);
+        let selected = workspace.is_none() && self.right == RightPane::WorkspaceFolder && files.tree.folder.as_ref() == Some(&path);
+        let workspace = workspace.map(str::to_owned);
+        let toggle_workspace = workspace.clone();
+        let view_workspace = workspace.clone();
+        let menu_workspace = workspace.clone();
+        let close_workspace = workspace.clone();
         let theme = cx.theme();
         let details = cx.weak_entity();
         let menu_path = path.clone();
         let view_path = path.clone();
         v_flex().min_w_0()
-            .child(h_flex().relative().min_w_0().h_8().pl_2().pr_1().gap_1().rounded_sm()
-                .child(crate::sidebar::tree_branch(cx))
+            .child(h_flex().relative().min_w_0().min_h(tree_row_height(selected))
+                .line_height(crate::appearance::UI_LINE_HEIGHT).pl_2().pr_1().gap(TREE_NAME_GAP).rounded_sm()
+                .when(self.workspace_tree_nested(), |row| row.child(crate::sidebar::tree_branch(cx)))
                 .when(selected, |row| row.bg(theme.link.opacity(0.14)))
-                .child(div().id(format!("workspace-expand-{path}")).cursor_pointer()
-                    .aria_label(tr!("sidebar-folder-contents"))
-                    .child(tree_disclosure(expanded, cx))
+                .children(disclosable.then(|| tree_disclosure_slot(expanded, cx)
+                    .id(format!("workspace-expand-{path}")).cursor_pointer()
+                    .aria_label(tr!("sidebar-folder-contents")).aria_expanded(expanded)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.files.tree.expanded.remove(&toggle_path) {
+                        if let Some(workspace) = &toggle_workspace {
+                            if let Some(saved) = this.workspaces.saved.get_mut(workspace) {
+                                if !saved.files.tree.expanded.remove(&toggle_path) {
+                                    saved.files.tree.expanded.insert(toggle_path.clone());
+                                }
+                            }
+                        } else if !this.files.tree.expanded.remove(&toggle_path) {
                             this.files.tree.expanded.insert(toggle_path.clone());
                             this.request_file_list(&toggle_path, cx);
                         }
                         cx.notify();
-                    })))
-                .child(h_flex().id(format!("workspace-file-{path}")).flex_1().min_w_0().h_full().gap_1()
+                    }))))
+                .child(h_flex().id(format!("workspace-file-{path}")).flex_1().min_w_0().self_stretch().gap(TREE_NAME_GAP)
                     .cursor_pointer().hover(|row| row.bg(theme.accent))
                     .aria_label(entry.name.clone())
-                    .child(Symbol::Folder.tinted(theme.muted_foreground).size(px(15.)).flex_none())
+                    .children((!disclosable).then(|| sidebar_icon(Symbol::Folder.tinted(theme.muted_foreground).size(px(15.)))))
                     .child(div().min_w_0().truncate().text_sm().child(entry.name.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_folder_overview(view_path.clone(), cx))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let path = view_path.clone();
+                        this.navigate_workspace(view_workspace.clone(), move |this, _, cx| this.open_folder_overview(path, cx), window, cx);
+                    })))
                 .child(row_button(format!("workspace-folder-menu-{path}"), Symbol::Ellipsis, tr!("threads-thread-actions"))
                     .dropdown_menu(move |menu, _, _| {
-                        let target = menu_path.clone();
+                        let (target, workspace) = (menu_path.clone(), menu_workspace.clone());
                         menu.label(menu_path.clone()).separator()
                             .item(crate::menu_bar::item(&details, "workspace-folder-details", tr!("sidebar-folder-contents"), None,
-                            move |this, _, cx| this.open_folder_overview(target.clone(), cx)))
+                            move |this, window, cx| {
+                                let path = target.clone();
+                                this.navigate_workspace(workspace.clone(), move |this, _, cx| this.open_folder_overview(path, cx), window, cx);
+                            }))
                     }))
                 .child(row_button(format!("workspace-folder-close-{path}"), Symbol::X, tr!("editor-close-tab"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_folder(&close_path, cx)))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(saved) = close_workspace.as_ref().and_then(|id| this.workspaces.saved.get_mut(id)) {
+                            saved.files.tree.remove_folder(&close_path);
+                            cx.notify();
+                        } else {
+                            this.close_workspace_folder(&close_path, cx);
+                        }
+                    }))))
             .when(expanded, |folder| folder.child(
-                v_flex().min_w_0().ml_4().border_l_1().border_color(theme.sidebar_border)
-                    .children(self.files.listings.get(&entry.path).and_then(|page| page.as_ref().ok())
+                v_flex().min_w_0().ml_4().border_l_1().border_color(theme.sidebar_border.opacity(0.55))
+                    .children(files.listings.get(&entry.path).and_then(|page| page.as_ref().ok())
                         .into_iter().flat_map(|page| &page.entries).map(|child| {
                             let child = child.clone();
+                            let workspace = workspace.clone();
                             let icon = if child.kind == FileKind::Directory { Symbol::Folder } else { Symbol::FileText };
-                            h_flex().id(format!("workspace-child-{}", child.path)).h_8().pl_2().gap_1().min_w_0()
+                            h_flex().id(format!("workspace-child-{}", child.path)).min_h(TREE_ROW_HEIGHT)
+                                 .line_height(crate::appearance::UI_LINE_HEIGHT).pl_2().gap_1().min_w_0()
                                 .cursor_pointer().hover(|row| row.bg(theme.accent))
                                 .child(icon.tinted(theme.muted_foreground).size(px(15.)).flex_none())
                                 .child(div().text_sm().truncate().min_w_0().child(child.name.clone()))
-                                .on_click(cx.listener(move |this, _, _, cx| this.open_overview_entry(child.clone(), cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let child = child.clone();
+                                    this.navigate_workspace(workspace.clone(), move |this, _, cx| this.open_overview_entry(child, cx), window, cx);
+                                }))
                         })),
             ))
     }
@@ -216,8 +267,7 @@ impl Workbench {
     }
 
     fn close_workspace_folder(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.files.tree.folders.retain(|folder| folder.path != path);
-        self.files.tree.expanded.remove(path);
+        self.files.tree.remove_folder(path);
         if self.right == RightPane::WorkspaceFolder && self.files.tree.folder.as_deref() == Some(path) {
             self.files.tree.folder = None;
             self.close_right_pane(cx);
@@ -270,6 +320,7 @@ impl Workbench {
     pub(crate) fn render_workspace_file_flyout(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
         let columns = self.files.tree.flyout.as_ref()?;
         let viewport = window.viewport_size();
+        let row_height = flyout_row_height(window, cx);
         let theme = cx.theme();
         let mut overlay = div().absolute().inset_0().child(
             div().id("workspace-files-dismiss").absolute().inset_0().occlude()
@@ -284,12 +335,19 @@ impl Workbench {
             let entries = page.and_then(|page| page.as_ref().ok()).map_or(&[][..], |page| page.entries.as_slice());
             let show_search = page.and_then(|page| page.as_ref().ok()).is_some_and(|page| page.truncated);
             let total_rows = entries.len().max(1) + usize::from(show_search);
-            let content_height = FLYOUT_ROW * total_rows as f32 + px(10.);
-            let height = column_height(total_rows, viewport);
+            let selected_folder = columns.get(depth + 1).map(|column| column.dir.as_str());
+            let selected_extra = px(4.);
+            let extra = if selected_folder.is_some_and(|path| entries.iter().any(|entry| entry.path == path)) {
+                selected_extra
+            } else {
+                px(0.)
+            };
+            let content_height = row_height * total_rows as f32 + px(10.) + extra;
+            let height = column_height(content_height, viewport);
             let bounds = if let Some(parent) = parent {
-                let row_top = parent.top() + px(5.) + FLYOUT_ROW * column.parent_index as f32
+                let row_top = parent.top() + px(5.) + row_height * column.parent_index as f32
                     + columns[depth - 1].scroll.handle.offset().y;
-                if row_top + FLYOUT_ROW <= parent.top() || row_top >= parent.bottom() {
+                if row_top + row_height + selected_extra <= parent.top() || row_top >= parent.bottom() {
                     break;
                 }
                 let Some(bounds) = child_column(parent, row_top, height, viewport) else { break };
@@ -297,7 +355,6 @@ impl Workbench {
             } else {
                 root_column(self.files.tree.anchor.get(), height, viewport)
             };
-            let selected_folder = columns.get(depth + 1).map(|column| column.dir.as_str());
             let panel = v_flex().id(if depth == 0 { "workspace-files-panel".to_owned() } else { format!("workspace-files-panel-{depth}") })
                 .relative().occlude().w(bounds.size.width).max_h(height).p_1().rounded_sm()
                 .bg(theme.background).border_1().border_color(theme.border).shadow_lg()
@@ -313,20 +370,26 @@ impl Workbench {
                     .children(entries.iter().enumerate().map(|(index, entry)| {
                         let target = entry.clone();
                         let directory = target.kind == FileKind::Directory;
-                        let hover_path = directory.then(|| target.path.clone());
+                        let expandable = directory && self.files.listings.get(&target.path)
+                            .and_then(|result| result.as_ref().ok())
+                            .is_none_or(|page| !page.entries.is_empty() || page.truncated);
+                        let selected = selected_folder == Some(&target.path);
+                        let hover_path = expandable.then(|| target.path.clone());
                         let expand_path = target.path.clone();
                         let icon = if directory { Symbol::Folder } else { Symbol::FileText };
                         h_flex().id(format!("workspace-flyout-{}", target.path))
-                            .min_h(FLYOUT_ROW).flex_none().pl_2().pr_0().gap_1().rounded_sm().cursor_pointer()
+                            .min_h(row_height + if selected { selected_extra } else { px(0.) })
+                            .line_height(crate::appearance::UI_LINE_HEIGHT)
+                            .flex_none().pl_2().pr_0().gap_1().rounded_sm().cursor_pointer()
                             .hover(|row| row.bg(theme.accent))
-                            .when(selected_folder == Some(&target.path), |row| row.bg(theme.accent))
+                            .when(selected, |row| row.bg(theme.accent))
                             .aria_label(entry.name.clone())
                             .child(icon.tinted(theme.muted_foreground).size(px(16.)).flex_none())
                             .child(div().flex_1().min_w_0().truncate().text_sm().child(entry.name.clone()))
-                            .when(directory, |row| row.child(
+                            .when(expandable, |row| row.child(
                                 row_button(format!("workspace-flyout-expand-{expand_path}"),
                                     Symbol::ChevronRight, tr!("sidebar-folder-contents"))
-                                    .w(px(24.)).h(FLYOUT_ROW - px(4.))
+                                    .w(px(24.)).h(row_height - px(4.))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.files.tree.intent = None;
@@ -349,7 +412,7 @@ impl Workbench {
                             }))
                     }))
                     .children(show_search.then(|| row_button(("workspace-files-search", depth), Symbol::Search, tr!("menu-open-file"))
-                        .h(FLYOUT_ROW).on_click(cx.listener(|this, _, window, cx| {
+                        .h(row_height).on_click(cx.listener(|this, _, window, cx| {
                             this.close_workspace_file_flyout(cx);
                             this.open_file_browser(window, cx);
                         })))))

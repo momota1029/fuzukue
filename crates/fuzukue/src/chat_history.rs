@@ -85,6 +85,11 @@ impl History {
     }
 }
 
+pub(crate) struct WorkspaceTranscriptPosition {
+    position: super::TranscriptPosition,
+    jump: Option<Jump>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Jump {
     History(u64),
@@ -359,15 +364,14 @@ impl Workbench {
         chat.replay_updates(pending.events.into_iter().filter(|(seq, _)| *seq > through)
             .map(|(_, event)| event), cx);
         chat.reconcile_activity(chat.busy, self.transcripts.workers.get(&session), cx);
-        if !matches!(chat.history.jump, Some(Jump::History(_))) {
-            if let Some(position) = chat.history.reset_position.take() {
-                chat.restore_transcript_position(position);
-            }
-        }
         if latest {
             chat.scroll_to_end();
         } else if chat.history.jump.is_none() {
-            chat.reveal_latest_conversation();
+            if let Some(position) = chat.history.reset_position.take() {
+                chat.restore_transcript_position(position);
+            } else {
+                chat.reveal_latest_conversation();
+            }
         }
         chat.history.last_scroll = Some(chat.scroller.logical_scroll_top());
         self.out.cache_transcript(&session, Some(generation));
@@ -1067,9 +1071,22 @@ impl Chat {
         self.history.sparse_workers = sparse;
     }
 
-    fn reset_transcript(&mut self) {
-        let position = self.transcript_position().or_else(|| self.history.reset_position.take());
-        let jump = self.history.jump.or_else(|| {
+    pub(crate) fn take_workspace_transcript_position(&mut self) -> Option<WorkspaceTranscriptPosition> {
+        let position = self.transcript_position().or_else(|| self.history.reset_position.take())?;
+        Some(WorkspaceTranscriptPosition { position, jump: self.transcript_resume_jump() })
+    }
+
+    pub(crate) fn restore_workspace_transcript_position(&mut self, saved: WorkspaceTranscriptPosition, scoped: bool) {
+        if scoped {
+            self.history.reset_position = Some(saved.position);
+            self.history.jump = saved.jump;
+        } else {
+            self.restore_transcript_position(saved.position);
+        }
+    }
+
+    fn transcript_resume_jump(&self) -> Option<Jump> {
+        self.history.jump.or_else(|| {
             self.history.next_after?;
             let item = self.scroller.logical_scroll_top().item_ix;
             let mut offset = self.sparse_history_rows();
@@ -1080,7 +1097,12 @@ impl Chat {
                 }
             }
             self.history.pages.front().map(|page| Jump::History(page.start))
-        });
+        })
+    }
+
+    fn reset_transcript(&mut self) {
+        let position = self.transcript_position().or_else(|| self.history.reset_position.take());
+        let jump = self.transcript_resume_jump();
         self.history = History { reset_position: position, jump, ..History::default() };
         self.clear_transcript_rows();
     }

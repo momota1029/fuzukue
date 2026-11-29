@@ -1,0 +1,112 @@
+{
+  "steps": [
+    {
+      "action": "locale",
+      "locale": "ja"
+    },
+    {
+      "action": "theme",
+      "theme": "dark"
+    },
+    {
+      "action": "size",
+      "width": 1480,
+      "height": 900
+    },
+    {
+      "action": "seed_workspace_sidebar"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-expanded"
+    },
+    {
+      "action": "hover",
+      "id": "thread-row-title-idle"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-hovered-idle"
+    },
+    {
+      "action": "hover",
+      "id": "thread-close-slot-running"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-hovered-busy"
+    },
+    {
+      "action": "drag_from_element",
+      "id": "sidebar-splitter",
+      "dx": -90,
+      "dy": 0
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-narrow-sidebar"
+    },
+    {
+      "action": "open_thread_materials"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-documents-flyout"
+    },
+    {
+      "action": "key",
+      "key": "Escape"
+    },
+    {
+      "action": "seed_sidebar_plan"
+    },
+    {
+      "action": "open_thread_menu"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-plan-menu"
+    },
+    {
+      "action": "click",
+      "id": "thread-tool-plan"
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-plan-panel"
+    },
+    {
+      "action": "size",
+      "width": 660,
+      "height": 900
+    },
+    {
+      "action": "click",
+      "id": "menu-view"
+    },
+    {
+      "action": "click",
+      "id": "menu-sidebar"
+    },
+    {
+      "action": "screenshot",
+      "name": "660-expanded"
+    },
+    {
+      "action": "single_workspace_sidebar"
+    },
+    {
+      "action": "screenshot",
+      "name": "660-single"
+    },
+    {
+      "action": "size",
+      "width": 1480,
+      "height": 900
+    },
+    {
+      "action": "screenshot",
+      "name": "1480-single"
+    }
+  ]
+}

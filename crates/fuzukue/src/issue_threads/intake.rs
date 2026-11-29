@@ -77,12 +77,11 @@ impl Workbench {
                     thread.id
                 )))
                 .flex_none()
-                .px_1()
-                .rounded_md()
-                .bg(theme.secondary)
-                .text_xs()
+                .size(px(6.)).rounded_full().bg(theme.muted_foreground)
                 .aria_label(tr!("github-intake-badge-repo", repo = repo))
-                .child(tr!("github-intake-badge")),
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tr!("github-intake-badge")).build(window, cx)
+                }),
         )
     }
 

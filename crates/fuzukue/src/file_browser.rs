@@ -85,6 +85,21 @@ impl Files {
         self.next_request
     }
 
+    pub(super) fn take_workspace_items(&mut self) -> Self {
+        Self {
+            tree: std::mem::take(&mut self.tree),
+            listings: std::mem::take(&mut self.listings),
+            recent: std::mem::take(&mut self.recent),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn restore_workspace_items(&mut self, saved: Self) {
+        self.tree = saved.tree;
+        self.listings = saved.listings;
+        self.recent = saved.recent;
+    }
+
     pub(super) fn reset(&mut self) {
         let next_request = self.next_request;
         let downloads = std::mem::take(&mut self.downloads);
@@ -867,31 +882,15 @@ fn file_size(bytes: u64) -> String {
 }
 
 impl Workbench {
-    pub(super) fn thread_documents_button(&self, session: &str, cx: &Context<Self>) -> impl IntoElement {
-        let session = session.to_owned();
-        let entity = cx.weak_entity();
-        let create = self.protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL;
-        Button::new(format!("thread-documents-{session}")).ghost().xsmall().icon(Symbol::Plus.icon())
-            .tooltip(tr!("thread-documents")).accessibility_label(tr!("thread-documents"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                use crate::menu_bar::item;
-                if create {
-                    let session = session.clone();
-                    menu = menu.item(item(&entity, "thread-new-document", tr!("thread-new-document"), None,
-                        move |this, window, cx| this.start_new_document(session.clone(), window, cx)));
-                }
-                let session = session.clone();
-                menu.item(item(&entity, "thread-open-document", tr!("menu-open-file"), None, move |this, window, cx| {
-                    this.select_thread(session.clone(), cx);
-                    this.open_file_browser(window, cx);
-                    if let Some(browser) = &mut this.files.browser {
-                        browser.as_material = true;
-                    }
-                }))
-            })
+    pub(super) fn open_thread_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_thread(session, cx);
+        self.open_file_browser(window, cx);
+        if let Some(browser) = &mut self.files.browser {
+            browser.as_material = true;
+        }
     }
 
-    fn start_new_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_new_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("thread-document-name")));
         cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && !crate::composing(input, window, cx) {

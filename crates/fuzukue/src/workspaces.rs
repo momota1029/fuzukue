@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::{
@@ -14,9 +14,9 @@ use gpui_kit::{
     px, AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent,
     ScrollHandle, SharedString, Window,
 };
-use fuzukue_proto::{ClientMsg, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
+use fuzukue_proto::{ClientMsg, SidebarThreadActivity, ThreadView, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
 
-use crate::{chat::TranscriptPosition, composing, icons::Symbol, Workbench};
+use crate::{chat::WorkspaceTranscriptPosition, composing, icons::Symbol, Workbench};
 
 #[derive(Clone, Copy)]
 pub(super) enum RowAction {
@@ -25,17 +25,40 @@ pub(super) enum RowAction {
 }
 
 #[derive(Default)]
+pub(super) struct SidebarListing {
+    pub threads: Vec<ThreadView>,
+    pub loaded: bool,
+    pub activity: BTreeMap<String, SidebarThreadActivity>,
+    pub error: Option<String>,
+}
+
+type WorkspaceNavigation = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+
+#[derive(Default)]
+pub(super) struct SavedWorkspace {
+    pub sidebar: crate::sidebar::WorkspaceItems,
+    pub materials: crate::materials::Materials,
+    pub files: crate::file_browser::Files,
+    pub source: crate::source::SourcePane,
+    editing: Option<crate::source::card::CardFileEditor>,
+    card_editor: Option<crate::paper_edit::CardEditor>,
+    question_drafts: HashMap<String, Entity<crate::chat_question::QuestionCard>>,
+    positions: HashMap<String, WorkspaceTranscriptPosition>,
+}
+
+#[derive(Default)]
 pub(super) struct WorkspaceState {
     pub active: Option<String>,
     pub entries: Vec<WorkspaceInfo>,
     pub(super) closed: HashSet<String>,
-    pending_close: Option<String>,
     pub pending: bool,
     pending_draft_inbox: Option<String>,
     pending_new_thread: Option<String>,
-    pending_row_action: Option<(String, RowAction)>,
+    pending_navigation: Option<(String, WorkspaceNavigation)>,
+    pub sidebar_listings: HashMap<String, SidebarListing>,
+    pub saved: HashMap<String, SavedWorkspace>,
     last_thread: HashMap<String, String>,
-    replay_positions: HashMap<String, TranscriptPosition>,
+    replay_positions: HashMap<String, WorkspaceTranscriptPosition>,
     browser: Option<Browser>,
     next_request: u64,
     error: Option<SharedString>,
@@ -90,43 +113,40 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(closed) = self.workspaces.pending_close.take() {
-            self.workspaces.closed.insert(closed);
-        }
         if !replay || self.workspaces.active.as_ref() != Some(&id) {
             self.workspaces.closed.remove(&id);
+        }
+        let changed = self.workspaces.active.as_ref().is_some_and(|previous| previous != &id);
+        if changed || replay {
+            self.record_composer_text(cx);
+            self.flush_composer_drafts();
+            if let Some(previous) = self.workspaces.active.clone() {
+                if changed {
+                    self.remember_focused_workspace_expansion(&previous);
+                }
+                self.suspend_workspace(previous, cx);
+            }
         }
         let previous = self.workspaces.active.replace(id.clone());
         let first = previous.is_none();
         self.http.select_workspace(Some(id.clone()));
         self.out.select_workspace(Some(id.clone()));
-        if previous.as_deref().is_some_and(|previous| previous != id) {
-            self.question_drafts.clear();
-            self.workspaces.replay_positions.clear();
-        } else if replay && self.threads_loaded {
-            // A full replay rebuilds chat rows. Keep the last measured reader positions
-            // even if another disconnect interrupts the replacement.
-            self.workspaces.replay_positions = self.recent_transcripts.iter()
-                .filter_map(|id| Some((id.clone(), self.chats.get(id)?.transcript_position()?)))
-                .collect();
-        }
         if let Some(previous) = previous.filter(|previous| replay || previous != &id) {
             self.workspaces
                 .last_thread
                 .insert(previous, self.active.clone());
             self.clear_workspace(window, cx);
             self.connection_epoch += 1;
+            self.restore_workspace(&id, window, cx);
             if let Some(thread) = self.workspaces.last_thread.get(&id).cloned() {
                 self.switch_session(thread, cx);
             }
         }
         self.workspaces.pending = false;
+        self.subscribe_workspace_sidebars();
         self.close_workspace_browser(window, cx);
         self.workspaces.error = None;
         self.refresh_workspace_git();
-        if let Some((_, action)) = self.workspaces.pending_row_action.take().filter(|(workspace, _)| workspace == &id) {
-            self.run_workspace_row_action(Some(id.clone()), action, window, cx);
-        }
         if let Some((_, target)) = self
             .workshop
             .pending_navigation
@@ -145,10 +165,79 @@ impl Workbench {
         }
     }
 
+    fn suspend_workspace(&mut self, id: String, cx: &mut Context<Self>) {
+        self.flush_materials(cx);
+        self.close_sidebar_menu(cx);
+        let mut positions = std::mem::take(&mut self.workspaces.replay_positions);
+        for id in &self.recent_transcripts {
+            if let Some(position) = self.chats.get_mut(id).and_then(|chat| chat.take_workspace_transcript_position()) {
+                positions.insert(id.clone(), position);
+            }
+        }
+        let source = self.suspend_source(cx);
+        let saved = SavedWorkspace {
+            sidebar: self.take_workspace_items(),
+            materials: std::mem::take(&mut self.materials),
+            files: self.files.take_workspace_items(),
+            source,
+            editing: self.editing.take(),
+            card_editor: self.card_editor.take(),
+            question_drafts: std::mem::take(&mut self.question_drafts),
+            positions,
+        };
+        self.workspaces.saved.insert(id, saved);
+    }
+
+    fn restore_workspace(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = self.workspaces.saved.remove(id) {
+            self.restore_workspace_items(saved.sidebar);
+            self.restore_workspace_materials(saved.materials);
+            self.files.restore_workspace_items(saved.files);
+            self.restore_source(saved.source, window, cx);
+            self.editing = saved.editing;
+            self.card_editor = saved.card_editor;
+            self.question_drafts = saved.question_drafts;
+            self.workspaces.replay_positions = saved.positions;
+        }
+    }
+
+    pub(super) fn navigate_workspace(
+        &mut self, id: Option<String>, action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = id.filter(|id| Some(id) != self.workspaces.active.as_ref()) {
+            if !self.workspaces.pending {
+                self.switch_workspace(id.clone(), cx);
+                if self.workspaces.pending {
+                    self.workspaces.pending_navigation = Some((id, Box::new(action)));
+                }
+            }
+        } else {
+            action(self, window, cx);
+        }
+    }
+
+    pub(super) fn finish_workspace_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.receiving_backlog && self.threads_loaded && self.workspaces.pending_navigation.as_ref()
+            .is_some_and(|(id, _)| Some(id) == self.workspaces.active.as_ref())
+        {
+            let (_, action) = self.workspaces.pending_navigation.take().unwrap();
+            action(self, window, cx);
+        }
+    }
+
     pub(super) fn restore_replay_positions(&mut self) {
-        for (id, position) in self.workspaces.replay_positions.drain() {
-            if let Some(chat) = self.chats.get(&id) {
-                chat.restore_transcript_position(position);
+        let ids: Vec<_> = self.workspaces.replay_positions.keys()
+            .filter(|id| self.chats.contains_key(*id)).cloned().collect();
+        for id in ids {
+            self.restore_workspace_thread_position(&id);
+        }
+    }
+
+    pub(super) fn restore_workspace_thread_position(&mut self, id: &str) {
+        if !self.receiving_backlog {
+            if let Some(position) = self.workspaces.replay_positions.remove(id) {
+                self.chats.get_mut(id).unwrap().restore_workspace_transcript_position(position, self.transcripts.scoped);
             }
         }
     }
@@ -157,8 +246,7 @@ impl Workbench {
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
         self.workspaces.pending_new_thread = None;
-        self.workspaces.pending_row_action = None;
-        self.workspaces.pending_close = None;
+        self.workspaces.pending_navigation = None;
         self.workspaces.pending = false;
         self.workspaces.error = Some(message.into());
     }
@@ -188,7 +276,10 @@ impl Workbench {
     }
 
     fn request_workspace(&mut self, message: ClientMsg, cx: &mut Context<Self>) {
-        if self.source.has_unsaved() {
+        if self.source.save_in_progress() || self.translation_save_request.is_some()
+            || self.editing.as_ref().is_some_and(|editor| editor.save_in_progress())
+            || self.card_editor.as_ref().is_some_and(|editor| editor.save_in_progress())
+        {
             self.workspace_error(tr!("workspace-finish-edits-before-switching").into());
             cx.notify();
             return;
@@ -214,31 +305,6 @@ impl Workbench {
         self.workspaces.active.as_ref().is_some_and(|id| self.workspaces.closed.contains(id))
     }
 
-    pub(super) fn close_workspace_row(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        let Some(id) = id.or_else(|| self.workspaces.active.clone()) else { return };
-        if self.workspaces.active.as_ref() != Some(&id) {
-            self.workspaces.closed.insert(id);
-        } else if !self.workspaces.pending {
-            if self.source.has_unsaved() {
-                self.workspace_error(tr!("workspace-finish-edits-before-switching").into());
-                cx.notify();
-                return;
-            }
-            if let Some(next) = self.workspaces.entries.iter().find(|entry| entry.id != id && !self.workspaces.closed.contains(&entry.id)) {
-                self.switch_workspace(next.id.clone(), cx);
-                if self.workspaces.pending {
-                    self.workspaces.pending_close = Some(id);
-                }
-            } else {
-                self.workspaces.closed.insert(id);
-                self.close_sidebar_menu(cx);
-                self.close_right_pane(cx);
-                self.settings_open = false;
-            }
-        }
-        cx.notify();
-    }
-
     pub(super) fn workspace_navigation_error(&self) -> Option<SharedString> {
         self.workspaces.error.clone()
     }
@@ -246,19 +312,10 @@ impl Workbench {
     pub(super) fn run_workspace_row_action(
         &mut self, workspace: Option<String>, action: RowAction, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        if let Some(id) = workspace.filter(|id| Some(id) != self.workspaces.active.as_ref()) {
-            if !self.workspaces.pending {
-                self.switch_workspace(id.clone(), cx);
-                if self.workspaces.pending {
-                    self.workspaces.pending_row_action = Some((id, action));
-                }
-            }
-            return;
-        }
-        match action {
-            RowAction::Settings => self.show_sidebar_settings(true, cx),
-            RowAction::Files => self.toggle_workspace_file_flyout(window, cx),
-        }
+        self.navigate_workspace(workspace, move |this, window, cx| match action {
+            RowAction::Settings => this.show_sidebar_settings(true, cx),
+            RowAction::Files => this.toggle_workspace_file_flyout(window, cx),
+        }, window, cx);
     }
 
     pub(super) fn workspace_new_thread_button(
@@ -406,8 +463,7 @@ impl Workbench {
             self.workspaces.error = Some(tr!("workspace-disconnected-from-server").into());
         }
         self.workspaces.pending_new_thread = None;
-        self.workspaces.pending_row_action = None;
-        self.workspaces.pending_close = None;
+        self.workspaces.pending_navigation = None;
         self.workspaces.pending = false;
     }
 
