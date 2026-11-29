@@ -104,6 +104,7 @@ done
 reject 'FAILED' sh "$root/scripts/release/fetch-pdf-fonts.sh" --verify "$tmp/invalid-pdf-fonts"
 echo 'macOS app manifests and PDF font checksum fixtures passed.'
 python3 "$root/scripts/release/test-macos-update.py"
+python3 "$root/scripts/release/test-one-line-update.py"
 
 # Exercise the packaged resolver with the LaunchAgent's PATH shape and real
 # Git. The wrapper is a distinct file so the guard will skip the system shim.

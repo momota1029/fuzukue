@@ -67,7 +67,10 @@ app="$stage/fuzukue.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources/bin" "$resources/licenses"
-cp "$stage/target/release/fuzukue" "$contents/MacOS/"
+# The LaunchAgent resolves its executable through this bundle. Swapping the
+# bundle switches the installed desktop and server together.
+cp "$stage/target/release/"{fuzukue,secretaire} "$contents/MacOS/"
+codesign --verify --strict "$contents/MacOS/secretaire"
 cp "$root/install.sh" "$resources/install.sh"
 install -m 755 "$root/scripts/release/macos/git" "$resources/bin/git"
 for notice in "${notices[@]}" "${client_notices[@]}"; do
@@ -96,6 +99,7 @@ plutil -lint "$info"
 iconutil -c icns -o "$resources/fuzukue.icns" "$root/crates/fuzukue/assets/app-icon/macos/fuzukue.iconset"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
+cmp "$stage/target/release/secretaire" "$contents/MacOS/secretaire"
 archive="fuzukue-app-$tag-$platform.tar.gz"
 tar -czf "$stage/$archive" -C "$stage" fuzukue.app
 mv -f -- "$stage/$archive" "$out/$archive"

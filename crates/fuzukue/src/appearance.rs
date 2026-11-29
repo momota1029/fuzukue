@@ -1337,6 +1337,21 @@ impl Workbench {
         });
     }
 
+    pub(super) fn set_package_notices(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        match self.distribution.package.set_notices(enabled) {
+            Ok(()) => {
+                self.appearance.error = None;
+                if enabled {
+                    self.check_package_update(cx);
+                }
+            }
+            Err(error) => self.appearance.error = Some(tr!(
+                "settings-cannot-save-settings-appearance", err = format!("{error:#}")
+            )),
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_auto_update(&mut self, auto: bool, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.appearance.settings.server.auto_update, auto);
         match self.appearance.save() {

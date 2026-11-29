@@ -194,6 +194,12 @@ baseline=$(git -C "$project" rev-parse HEAD)
 "$base/secretaire" tolab --help
 [[ -s $app/Contents/Resources/fuzukue.icns && -x $app/Contents/MacOS/fuzukue ]]
 codesign --verify --strict "$app"
+codesign --verify --strict "$app/Contents/MacOS/secretaire"
+[[ $(readlink "$base/secretaire") == "$app/Contents/MacOS/secretaire" ]]
+mkdir "$work/old-slot" "$work/new-slot"
+touch "$work/new-slot/candidate"
+"$app/Contents/MacOS/fuzukue" --package-swap "$work/old-slot" "$work/new-slot"
+[[ -f $work/old-slot/candidate && ! -e $work/new-slot/candidate ]]
 # The Japanese-only fixture becomes blank if the packaged fallback is missing.
 [[ -s $app/Contents/Resources/licenses/vendor_gpui-pdf_LICENSE-HARANOAJI ]]
 PATH=/usr/bin:/bin "$app/Contents/MacOS/fuzukue" --check-pdf-renderer \
@@ -232,6 +238,19 @@ settings=$(find "$HOME" -name settings.toml -print)
 
 health="http://127.0.0.1:$port/self-update/health"
 health_pid() { curl --noproxy '*' -fsS --max-time 2 "$health"; }
+stop_test_server() {
+    if ! "$gui"; then return; fi
+    launchctl kill SIGTERM "$domain/$server_label"
+    local status
+    for _ in {1..30}; do
+        status=$(launchctl print "$domain/$server_label") || return 1
+        if ! awk '$1 == "pid" && $3 ~ /^[1-9][0-9]*$/ { found=1 } END { exit !found }' <<< "$status"; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
 if "$gui"; then
     first_pid=$(health_pid)
     launchctl print "$domain/$server_label" | awk -v pid="$first_pid" '$1 == "pid" && $3 == pid { found=1 } END { exit !found }'
@@ -307,6 +326,7 @@ if "$gui"; then [[ $(health_pid) == "$first_pid" ]]; fi
 cp "$assets/$asset" "$candidate/$asset"
 rm "$app/Contents/Resources/fuzukue.icns"
 printf 'keep\n' > "$HOME/fuzukue-project/keep.txt"
+stop_test_server
 sh "$root/install.sh" "${flags[@]}"
 codesign --verify --strict "$app"
 [[ $(< "$HOME/fuzukue-project/keep.txt") == keep ]]
@@ -315,21 +335,13 @@ codesign --verify --strict "$app"
 [[ $(git -C "$project" status --porcelain -- keep.txt) == '?? keep.txt' ]]
 if "$gui"; then [[ $(health_pid) != "$first_pid" ]]; fi
 
-# A failed settings write happens after replacing the bundle and starting the
-# server. The installer must restore both packages and leave the settings alone.
+# An existing installation keeps the user's connection settings on repair.
 cp "$settings" "$work/original-settings.toml"
-printf '[\n' > "$settings"
-if sh "$root/install.sh" "${flags[@]}" > "$work/settings-failure.log" 2>&1; then exit 1; fi
-grep -F 'connection settings could not be saved' "$work/settings-failure.log"
-[[ $(< "$settings") == '[' && $(< "$base/release") == "$tag" ]]
-mv "$work/original-settings.toml" "$settings"
-codesign --verify --strict "$app"
-if "$gui"; then
-    for _ in {1..30}; do if health_pid >/dev/null 2>&1; then break; fi; sleep 1; done
-    health_pid >/dev/null
-fi
+stop_test_server
+sh "$root/install.sh" "${flags[@]}"
+cmp "$settings" "$work/original-settings.toml"
 
-# Repackage the same code under a newer tag to exercise the scheduled update path.
+# Repackage the same code under a newer tag to exercise release discovery.
 next=$(python3 -c 'import re,sys; a,b,c = map(int,re.match(r"v(\d+)\.(\d+)\.(\d+)",sys.argv[1]).groups()); print(f"v{a}.{b}.{c+1}")' "$tag")
 next_dir="$fixture/assets/$next"
 mkdir -p "$next_dir" "$work/repack"
@@ -369,6 +381,8 @@ sh "$app/Contents/Resources/install.sh" --update "${flags[@]}"
 sh "$root/install.sh" --resume-auto-update "${flags[@]}"
 sh "$app/Contents/Resources/install.sh" --update "${flags[@]}"
 [[ $(< "$base/release") == "$tag" ]]
+[[ $(sh "$app/Contents/Resources/install.sh" --check-package "${flags[@]}") == "$next" ]]
+stop_test_server
 sh "$root/install.sh" "${flags[@]}"
 [[ $(< "$base/release") == "$next" ]]
 [[ $(plutil -extract FuzukueReleaseTag raw "$app/Contents/Info.plist") == "$next" ]]

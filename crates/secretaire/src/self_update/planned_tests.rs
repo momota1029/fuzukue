@@ -345,6 +345,26 @@ async fn active_queue_refuses_close_and_archived_github_and_held_input_do_not() 
 }
 
 #[tokio::test]
+async fn package_shutdown_refuses_work_and_closes_admission_before_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let session = desk.hub.edit_threads(|store| store.create(None))?;
+    let permit = update.admit("Fixture background work")?;
+    assert!(!update.shutdown_for_package(&app).await);
+    drop(permit);
+    set_running(&desk, &session, true);
+    assert!(!update.shutdown_for_package(&app).await);
+    assert!(update.admission_open());
+    assert!(!*update.shutdown_ready.borrow());
+    set_running(&desk, &session, false);
+    assert!(update.shutdown_for_package(&app).await);
+    assert!(*update.shutdown_ready.borrow());
+    assert!(update.admit("Work after package cutoff").is_err());
+    assert!(update.hold_input(|| Ok(())).is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn archived_in_memory_desk_queue_refuses_planned_shutdown() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (app, update, desk) = load(dir.path())?;

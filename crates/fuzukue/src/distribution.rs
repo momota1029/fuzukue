@@ -14,6 +14,7 @@ use gpui_kit::{div, prelude::*, Context, Div, SharedString, Stateful};
 
 use crate::{
     appearance::settings_switch,
+    package_update::PackageUpdate,
     settings_file,
     tailnet::{self, Peer, SendJob},
     updater, Workbench,
@@ -70,6 +71,7 @@ pub struct Distribution {
     pub manifest: Option<ClientManifest>,
     pub public_url: Option<String>,
     pub handoff: Option<updater::UpdateHandoff>,
+    pub(super) package: PackageUpdate,
     checking: bool,
     updating: bool,
     update_progress: Option<updater::DownloadProgress>,
@@ -88,6 +90,7 @@ impl Distribution {
         let mut state = Self {
             shot,
             queue_path,
+            package: PackageUpdate::new(shot),
             ..Self::default()
         };
         if !shot {
@@ -160,6 +163,10 @@ impl Workbench {
     }
 
     pub fn check_client_update(&mut self, cx: &mut Context<Self>) {
+        if self.distribution.package.installed() {
+            self.check_package_update(cx);
+            return;
+        }
         let Some(platform) = updater::platform() else {
             return;
         };
@@ -192,7 +199,7 @@ impl Workbench {
         manifest: Option<ClientManifest>,
         cx: &mut Context<Self>,
     ) {
-        if self.distribution.shot {
+        if self.distribution.shot || self.distribution.package.installed() {
             return;
         }
         let rejected = manifest.as_ref().and_then(updater::rejected);
@@ -214,7 +221,7 @@ impl Workbench {
     }
 
     pub fn replace_client(&mut self, cx: &mut Context<Self>) {
-        if self.distribution.shot || self.distribution.updating {
+        if self.distribution.shot || self.distribution.updating || self.distribution.package.installed() {
             return;
         }
         let Some(manifest) = self.distribution.manifest.clone() else {
@@ -310,6 +317,9 @@ impl Workbench {
     }
 
     pub fn render_update_notice(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        if self.distribution.package.installed() {
+            return self.render_package_update(cx);
+        }
         if let Some(notice) = self.distribution.rollback.as_ref().filter(|notice| !notice.dismissed) {
             notice.mark_seen(self.rollback_state_path().as_deref());
             let commit = notice.commit.clone();
@@ -500,6 +510,12 @@ impl Workbench {
         let launchable = matches!(form.server_mode, ServerMode::Wsl | ServerMode::Local);
         let settings = &form.settings.server;
         let state = &self.distribution;
+        let packaged = state.package.installed();
+        let (update_label, update_checked) = if packaged {
+            (tr!("package-update-notices"), !state.package.opted_out())
+        } else {
+            (tr!("distribution-auto"), settings.auto_update)
+        };
         let mut section = v_flex()
             .id("distribution-settings")
             .gap_2()
@@ -533,8 +549,14 @@ impl Workbench {
             }))
             .child(
                 settings_switch(
-                    "distribution-auto", tr!("distribution-auto"), settings.auto_update, false, cx,
-                    cx.listener(|this, checked, _, cx| this.set_auto_update(*checked, cx)),
+                    "distribution-auto", update_label, update_checked, state.package.applying(), cx,
+                    cx.listener(move |this, checked, _, cx| {
+                        if packaged {
+                            this.set_package_notices(*checked, cx);
+                        } else {
+                            this.set_auto_update(*checked, cx);
+                        }
+                    }),
                 ),
             )
             .children(self.render_update_notice(cx))

@@ -212,6 +212,8 @@ enum WaitControl {
     Requested(i64, DrainReason, WaitAction),
     Forcing(i64, DrainReason),
     Cancelling(i64, DrainReason),
+    #[cfg(any(target_os = "macos", test))]
+    PackageShutdown(i64),
     Ready(i64, DrainReason),
 }
 
@@ -219,6 +221,8 @@ impl WaitControl {
     fn owner(self) -> Option<(i64, DrainReason)> {
         match self {
             Self::Closed => None,
+            #[cfg(any(target_os = "macos", test))]
+            Self::PackageShutdown(id) => Some((id, DrainReason::Shutdown)),
             Self::Open(id, reason) | Self::Planned(id, reason, _) | Self::Requested(id, reason, _) | Self::Forcing(id, reason)
             | Self::Cancelling(id, reason) | Self::Ready(id, reason) => Some((id, reason)),
         }
@@ -492,6 +496,8 @@ impl Update {
 
     pub(crate) fn hold_input<T>(&self, save: impl FnOnce() -> Result<T>) -> Result<T> {
         let control = self.wait_control.lock().unwrap();
+        #[cfg(any(target_os = "macos", test))]
+        ensure!(!matches!(*control, WaitControl::PackageShutdown(_)), "package shutdown in progress");
         ensure!(!self.trial_pending() && !*self.swapping.borrow() && !matches!(*control, WaitControl::Ready(..) | WaitControl::Planned(..)),
             "server swap in progress");
         save()
@@ -527,6 +533,14 @@ impl Update {
         self.begin_wait_inner(reason, signal, false)
     }
 
+    fn next_wait_id(&self) -> i64 {
+        use std::sync::atomic::Ordering;
+        let now = chrono::Utc::now().timestamp_millis();
+        let previous = self.last_wait.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |previous| Some(now.max(previous + 1))).unwrap();
+        now.max(previous + 1)
+    }
+
     fn begin_wait_inner(&self, reason: DrainReason, signal: bool, planned: bool) -> Result<Option<i64>> {
         use std::sync::atomic::Ordering;
         let mut control = self.wait_control.lock().unwrap();
@@ -546,10 +560,7 @@ impl Update {
             ensure!(matches!(*control, WaitControl::Closed) && !*self.swapping.borrow() && !self.trial_pending(),
                 "the server is already draining or switching builds");
         }
-        let now = chrono::Utc::now().timestamp_millis();
-        let previous = self.last_wait.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-            |previous| Some(now.max(previous + 1))).unwrap();
-        let id = now.max(previous + 1);
+        let id = self.next_wait_id();
         *control = if planned { WaitControl::Planned(id, reason, None) } else { WaitControl::Open(id, reason) };
         self.wait_changed.notify_waiters();
         self.drain_status.send_replace(Some(DrainStatus {

@@ -47,6 +47,7 @@ mod exploration;
 mod math;
 mod paper;
 mod paper_prose;
+mod package_update;
 mod packaged_server;
 mod paper_edit;
 mod paper_pdf;
@@ -3728,12 +3729,35 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "macos")]
+    let package_trial = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--package-swap") => {
+            if let Err(error) = package_update::swap(args) {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some("--package-trial") => match package_update::trial(args) {
+            Ok(trial) => Some(trial),
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     updater::offer_renamed_executable();
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         appearance::register_window_typography(cx);
         math::init(cx);
         let options = appearance::main_window_options(cx);
+        #[cfg(target_os = "macos")]
+        let options = gpui_kit::WindowOptions {
+            focus: package_trial.is_none() && options.focus,
+            ..options
+        };
         let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("fuzukue");
             cx.new(|cx| Workbench::new(window, cx))
@@ -3757,6 +3781,12 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         menu_bar::install_native_menu(window, &view, cx);
+        #[cfg(target_os = "macos")]
+        if let Some(trial) = package_trial {
+            window.update(cx, |_, window, cx| package_update::watch_trial(window, cx, trial))
+                .expect("package trial window closed during startup");
+            return;
+        }
         cx.activate(true);
         #[cfg(target_os = "macos")]
         show_packaged_setup_guide(cx);

@@ -13,14 +13,17 @@ install_fuzukue() (
     }
     fail() { say "$@" >&2; exit 1; }
     usage() {
-        say '使い方：引数なしでインストール、--uninstall で削除、--no-auto-update で自動更新を停止。' \
-            'Run without arguments to install, with --uninstall to remove, or with --no-auto-update to pause updates.'
+        say '使い方：引数なしでインストール、--uninstall で削除、--no-auto-update で更新通知を停止。' \
+            'Run without arguments to install, with --uninstall to remove, or with --no-auto-update to pause update notices.'
     }
 
-    mode=install fixture= stage_only=false skip_agents=false port=7878
+    mode=install fixture= stage_only=false skip_agents=false port=7878 requested=
+    progress() { if [ "$mode" = apply-package ]; then printf '%s\n' "$1" || :; fi; }
     while [ "$#" -gt 0 ]; do
         case $1 in
             --uninstall|--update|--no-auto-update|--resume-auto-update|--guide) mode=${1#--} ;;
+            --check-package) mode=check-package ;;
+            --apply-package) mode=apply-package; shift; requested=${1:-}; [ -n "$requested" ] || exit 2 ;;
             --help) usage; exit 0 ;;
             --fixture) shift; fixture=${1:-}; [ -n "$fixture" ] || exit 2 ;;
             --stage-only) stage_only=true ;;
@@ -68,6 +71,12 @@ install_fuzukue() (
     endpoint="http://127.0.0.1:$port"
     support_script="$app/Contents/Resources/install.sh"
     gh_bin="$base/bin"
+    trial="$base/package-update-trial"
+    case $mode in
+        check-package|apply-package)
+            [ -f "$base/release" ] && [ -f "$support_script" ] || exit 2
+            if [ -e "$base/auto-update-off" ]; then progress opted-out; exit 3; fi ;;
+    esac
     if [ -n "$fixture" ]; then
         fixture=$(cd "$fixture" && pwd -P) || exit 2
     else
@@ -76,14 +85,17 @@ install_fuzukue() (
     fi
 
     local_error() {
+        progress setup-error
         fail '準備を完了できませんでした。同じインストールコマンドをもう一度実行してください。' \
              'Setup could not finish. Run the same install command again.'
     }
     network_error() {
+        progress download-error
         fail 'ダウンロードできませんでした。インターネット接続を確認してやり直してください。' \
              'The download failed. Check your internet connection and try again.'
     }
     verify_error() {
+        progress verification-error
         fail '配布ファイルを確認できませんでした。配布元の GitHub Releases ページで公開状況を確認してください。' \
              'The release files could not be verified. Check the project’s GitHub Releases page.'
     }
@@ -230,6 +242,17 @@ JXA
             page=$((page + 1))
         done
         [ "$page" -le 1000 ] || verify_error
+        if [ "$mode" = check-package ]; then
+            if [ -n "$tag" ] && [ "$tag" != "$installed" ]; then printf '%s\n' "$tag"; fi
+            exit 0
+        fi
+        if [ "$mode" = apply-package ]; then
+            # The click authorizes the version that was shown on screen.
+            if [ "$tag" != "$requested" ] || [ "$tag" = "$installed" ]; then
+                progress release-changed
+                exit 1
+            fi
+        fi
         [ -n "$tag" ] ||
             fail 'この Mac 向けの公開版がまだありません。GitHub Releases でベータ版の公開を待ってください。' \
                  'There is no published package for this Mac yet. Check GitHub Releases for the beta.'
@@ -304,6 +327,11 @@ PACKAGES
             [ -x "$bundle/Contents/MacOS/fuzukue" ] &&
             codesign --verify --strict "$bundle" 2>/dev/null &&
             codesign --verify --strict "$work/secretaire" 2>/dev/null || verify_error
+        bundled_server="$bundle/Contents/MacOS/secretaire"
+        if [ "$mode" = apply-package ] || [ -e "$bundled_server" ]; then
+            [ -x "$bundled_server" ] && cmp -s "$work/secretaire" "$bundled_server" &&
+                codesign --verify --strict "$bundled_server" 2>/dev/null || verify_error
+        fi
     }
 
     plist() { plutil -extract "$1" raw -o - "$2" 2>/dev/null; }
@@ -326,9 +354,12 @@ PACKAGES
         done
         ! loaded "$1"
     }
-    healthy_pid() {
+    job_pid() {
         status=$(launchctl print "$domain/$server_label" 2>/dev/null) || return 1
-        pid=$(printf '%s\n' "$status" | awk '/^[[:space:]]*pid = [1-9][0-9]*$/ { print $NF; exit }')
+        printf '%s\n' "$status" | awk '/^[[:space:]]*pid = [1-9][0-9]*$/ { print $NF; exit }'
+    }
+    healthy_pid() {
+        pid=$(job_pid) || return 1
         [ -n "$pid" ] && [ "$(loopback self-update/health)" = "$pid" ] && printf '%s\n' "$pid"
     }
     wait_healthy() {
@@ -354,6 +385,7 @@ PACKAGES
             plutil -insert EnvironmentVariables.PATH -string "$app/Contents/Resources/bin:$cli_path" "$file" &&
             plutil -insert EnvironmentVariables.FUZUKUE_ADDR -string "127.0.0.1:$port" "$file" &&
             plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE -string 1 "$file" &&
+            plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE_TRIAL -string "$trial" "$file" &&
             plutil -insert RunAtLoad -bool YES "$file" &&
             plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$file" &&
             plutil -insert ExitTimeOut -integer 75 "$file" &&
@@ -377,6 +409,139 @@ PACKAGES
             plutil -insert StandardOutPath -string "$logs/desktop-update.log" "$file" &&
             plutil -insert StandardErrorPath -string "$logs/desktop-update.err.log" "$file" &&
             plutil -lint -s "$file"
+    }
+
+    package_health() {
+        pid=$(job_pid) || return 1
+        [ -n "$pid" ] || return 1
+        actual=$(curl --disable --noproxy '*' --fail --silent --max-time 2 \
+            --dump-header "$work/health-headers" "$endpoint/self-update/health" </dev/null) || return 1
+        [ "$actual" = "$pid" ] && awk -v commit="$1" '
+            tolower($1) == "x-fuzukue-build-id:" { sub(/\r$/, "", $2); if ($2 == commit) found = 1 }
+            END { exit !found }' "$work/health-headers"
+    }
+
+    wait_package_health() {
+        for attempt in $(seq 30); do
+            if package_health "$1"; then return 0; fi
+            sleep 1
+        done
+        return 1
+    }
+
+    swap_package() {
+        "$1/Contents/MacOS/fuzukue" --package-swap "$app" "$app_stage/fuzukue.app"
+    }
+
+    package_cleanup() {
+        recovery_failed=false
+        if "$package_switching" && [ "$(plist FuzukueReleaseTag "$app/Contents/Info.plist")" = "$tag" ]; then
+            package_swapped=true
+        fi
+        # Removing the marker commits the transaction and opens admission.
+        # Even an exit signal at that point must leave the new service running.
+        if "$package_swapped" && [ ! -e "$trial" ]; then return; fi
+        if [ -n "$client_pid" ]; then
+            kill -KILL "$client_pid" 2>/dev/null || :
+            wait "$client_pid" 2>/dev/null || :
+        fi
+        if "$package_swapped"; then
+            progress rolling-back
+            if loaded "$server_label" && ! stop_job "$server_label"; then
+                recovery_failed=true
+            fi
+            if ! "$recovery_failed"; then
+                swap_package "$app_stage/fuzukue.app" &&
+                    mv -f "$transaction/old-release" "$base/release" || recovery_failed=true
+            fi
+        fi
+        if ! "$recovery_failed"; then
+            rm -f "$trial" || recovery_failed=true
+        fi
+        if "$package_swapped" && ! "$recovery_failed"; then
+            launchctl bootstrap "$domain" "$server_unit" >/dev/null 2>&1 &&
+                wait_package_health "$old_commit" || recovery_failed=true
+            if ! "$recovery_failed"; then progress rolled-back; fi
+        elif "$package_reserved" && ! "$recovery_failed" && [ -z "$(job_pid)" ]; then
+            launchctl kickstart "$domain/$server_label" >/dev/null 2>&1 &&
+                wait_package_health "$old_commit" || recovery_failed=true
+        fi
+        if "$recovery_failed"; then progress rollback-error; fi
+    }
+
+    apply_package() {
+        if "$stage_only" || ! owned_job "$server_label" "$server_unit" ||
+            [ ! -L "$base/secretaire" ] ||
+            [ "$(readlink "$base/secretaire")" != "$app/Contents/MacOS/secretaire" ] ||
+            [ "$(plist EnvironmentVariables.FUZUKUE_MACOS_PACKAGE_TRIAL "$server_unit")" != "$trial" ] ||
+            [ -e "$trial" ]; then
+            local_error
+        fi
+        old_commit=$(plist FuzukueReleaseCommit "$app/Contents/Info.plist") || local_error
+        app_stage=$(mktemp -d "$applications/.fuzukue.XXXXXXXX") || local_error
+        transaction=$(mktemp -d "$base/.transaction.XXXXXXXX") || local_error
+        mv "$bundle" "$app_stage/fuzukue.app" &&
+            cp -p "$base/release" "$transaction/old-release" &&
+            printf '%s\n' "$tag" > "$transaction/release" || local_error
+
+        # The UI checks unsaved edits and freezes input here, after verification.
+        progress staged
+        IFS= read -r consent && [ "$consent" = apply ] || exit 1
+        if [ -e "$base/auto-update-off" ]; then progress opted-out; exit 3; fi
+        pid=$(healthy_pid) || { progress server-stop-error; exit 1; }
+        package_health "$old_commit" || { progress server-stop-error; exit 1; }
+        token=$(uuidgen) || local_error
+        package_active=true
+        (set -C; printf '%s\n' "$token" > "$trial") || local_error
+        progress reserving
+        package_reserved=true
+        code=$(printf '{"pid":%s,"token":"%s"}' "$pid" "$token" |
+            curl --disable --noproxy '*' --silent --max-time 20 \
+                --output /dev/null --write-out '%{http_code}' \
+                --header 'Content-Type: application/json' --data-binary @- \
+                "$endpoint/self-update/package-shutdown") ||
+            { progress server-stop-error; exit 1; }
+        if [ "$code" = 409 ]; then progress busy; exit 1; fi
+        [ "$code" = 204 ] || { progress server-stop-error; exit 1; }
+        for attempt in $(seq 20); do
+            running=$(job_pid) || { progress server-stop-error; exit 1; }
+            if [ -z "$running" ]; then break; fi
+            sleep 1
+        done
+        # Never signal the old service. Its verified process must exit itself.
+        [ -z "$running" ] && ! loopback self-update/health >/dev/null ||
+            { progress server-stop-error; exit 1; }
+
+        progress starting-server
+        package_switching=true
+        swap_package "$app" || local_error
+        package_swapped=true
+        launchctl kickstart "$domain/$server_label" >/dev/null 2>&1 &&
+            wait_package_health "$commit" || { progress server-start-error; exit 1; }
+
+        progress starting-app
+        "$app/Contents/MacOS/fuzukue" --package-trial "$work" "$commit" \
+            </dev/null >> "$logs/desktop-update-app.log" 2>&1 &
+        client_pid=$!
+        ready=
+        for attempt in $(seq 30); do
+            kill -0 "$client_pid" 2>/dev/null || break
+            if [ -f "$work/app-ready" ] &&
+                [ "$(awk 'NR == 1 { print }' "$work/app-ready")" = "$client_pid $commit" ]; then
+                ready=true
+                break
+            fi
+            sleep 1
+        done
+        [ -n "$ready" ] && kill -0 "$client_pid" 2>/dev/null ||
+            { progress app-start-error; exit 1; }
+        package_health "$commit" || { progress server-start-error; exit 1; }
+        mv -f "$transaction/release" "$base/release" || local_error
+        # The candidate server has accepted only health probes so far.
+        rm -f "$trial" || local_error
+        package_active=false
+        progress complete
+        exit 0
     }
 
     cli_path_for() {
@@ -622,17 +787,24 @@ APPLESCRIPT
     fi
     # Scheduled package replacement needs a server-side admission reservation.
     if [ "$mode" = update ]; then exit 0; fi
+    if [ "$mode" = check-package ]; then
+        work=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-check.XXXXXXXX") || local_error
+        trap 'rm -rf "$work"' 0
+        select_release
+    fi
     if [ "$mode" = uninstall ] && [ ! -d "$base" ]; then exit 0; fi
 
     work= app_stage= transaction= lock_owned=false
     rollback=false server_was_loaded=false server_started=false update_started=false
     server_stopped=false app_moved=false new_app=false
-    backup() { if [ -f "$1" ]; then cp -p "$1" "$2"; fi; }
+    package_active=false package_switching=false package_swapped=false package_reserved=false client_pid=
+    backup() { if [ -e "$1" ] || [ -L "$1" ]; then cp -pP "$1" "$2"; fi; }
     restore() {
-        if [ -f "$1" ]; then mv -f "$1" "$2"; else rm -f "$2"; fi
+        if [ -e "$1" ] || [ -L "$1" ]; then mv -f "$1" "$2"; else rm -f "$2"; fi
     }
     cleanup() {
         recovery_failed=false
+        if "$package_active"; then package_cleanup; fi
         if "$rollback"; then
             if "$update_started"; then stop_job "$update_label" || :; fi
             if "$server_started"; then stop_job "$server_label" || :; fi
@@ -658,6 +830,8 @@ APPLESCRIPT
     }
     trap cleanup 0
     trap 'exit 1' HUP INT TERM
+    # Once consent arrives, losing the progress reader must not stop the transaction.
+    if [ "$mode" = apply-package ]; then trap '' PIPE; fi
 
     mkdir -p "$base" || local_error
     if ! shlock -p "$$" -f "$base/install.lock" 2>/dev/null; then
@@ -683,11 +857,11 @@ APPLESCRIPT
             [ -f "$base/release" ] || local_error
             if [ "$mode" = no-auto-update ]; then
                 touch "$base/auto-update-off" || local_error
-                say '自動更新を停止しました。' 'Automatic updates are paused.'
+                say '更新通知を停止しました。' 'Update notices are paused.'
             else
                 rm -f "$base/auto-update-off" || local_error
-                say '自動更新の設定を保存しました。現在、サーバーは手動で更新できます。' \
-                    'The update preference was saved. Server updates currently require a manual install.'
+                say '新しい版の通知を再開しました。更新はアプリから実行できます。' \
+                    'Update notices are enabled. You can apply an update in the app.'
             fi
             exit 0 ;;
     esac
@@ -695,13 +869,21 @@ APPLESCRIPT
         say 'お使いの Mac に合う fuzukue を探しています。' 'Finding fuzukue for your Mac.'
     fi
     work=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-install.XXXXXXXX") || local_error
+    progress checking
     select_release
+    progress downloading
     download_packages
+    progress verifying
     unpack
+    if [ "$mode" = apply-package ]; then apply_package; fi
 
     if ! "$stage_only"; then
         if loaded "$server_label"; then
             server_was_loaded=true
+            running=$(job_pid) || local_error
+            [ -z "$running" ] ||
+                fail '先に fuzukue で作業を終え、サーバーを停止してからインストーラーを実行してください。' \
+                     'Finish work in fuzukue and stop the server before running the installer.'
         elif loopback self-update/health >/dev/null; then
             occupied_error
         fi
@@ -724,7 +906,12 @@ APPLESCRIPT
     fi
     printf '%s\n' "$cli_path" > "$transaction/cli-path" || local_error
     printf '%s\n' "$tag" > "$transaction/release" || local_error
-    mv "$bundle" "$app_stage/fuzukue.app" && mv "$work/secretaire" "$transaction/secretaire" || local_error
+    if [ -x "$bundled_server" ]; then
+        ln -s "$app/Contents/MacOS/secretaire" "$transaction/secretaire" || local_error
+    else
+        mv "$work/secretaire" "$transaction/secretaire" || local_error
+    fi
+    mv "$bundle" "$app_stage/fuzukue.app" || local_error
     write_server_unit "$transaction/server.plist" >/dev/null 2>&1 || local_error
     write_update_unit "$transaction/update.plist" >/dev/null 2>&1 || local_error
     backup "$base/secretaire" "$transaction/old-secretaire" &&
@@ -761,7 +948,7 @@ APPLESCRIPT
         update_started=true
     fi
     mv -f "$transaction/release" "$base/release" || local_error
-    if [ "$mode" = install ]; then
+    if [ "$mode" = install ] && [ ! -f "$transaction/old-release" ]; then
         "$app/Contents/MacOS/fuzukue" --configure-external >/dev/null 2>&1 ||
             fail 'アプリの接続設定を保存できませんでした。fuzukue を閉じてから、もう一度実行してください。' \
                  'The app’s connection settings could not be saved. Quit fuzukue and try again.'

@@ -799,11 +799,14 @@ async fn run_server() -> anyhow::Result<()> {
     server_memory::start_trimming(&app);
     let _ = app.shutdown_drain_seconds.set(config.shutdown_drain_seconds);
     let _ = app.self_update.set(shutdown_control.clone());
-    if let Some(update) = &update {
-        job_process::start_cache_reclaim();
-        service::start_project(app.clone(), update.clone(), macos_package());
-        watch::restore(app.clone(), update.clone());
-        workspace_requests::start(&app);
+    #[cfg(target_os = "macos")]
+    let package_trial = self_update::wait_route::package_marker().filter(|marker| marker.exists());
+    #[cfg(not(target_os = "macos"))]
+    let package_trial: Option<PathBuf> = None;
+    if package_trial.is_none() {
+        if let Some(update) = &update {
+            start_server_work(&app, update);
+        }
     }
 
     if let Some(addr) = listeners.iter().filter_map(|(listener, _)| listener.local_addr().ok())
@@ -812,6 +815,13 @@ async fn run_server() -> anyhow::Result<()> {
         let _ = app.tailnet_addr.set(addr);
     }
     let router = router(app.clone(), access);
+    #[cfg(target_os = "macos")]
+    let router = match &package_trial {
+        Some(marker) => router.layer(axum::middleware::from_fn_with_state(
+            marker.clone(), self_update::wait_route::hold_package_requests,
+        )),
+        None => router,
+    };
     let shutdown_limit = Duration::from_secs(config.shutdown_drain_seconds);
     let mut stopping = shutdown_control.shutdown_ready.subscribe();
     let signals = ShutdownSignals::new()?;
@@ -846,7 +856,20 @@ async fn run_server() -> anyhow::Result<()> {
             Some(ready) => Some(ready),
             None => update.service_ready(local_addr)?,
         };
-        update.follow_handoff(ready, app.clone());
+        if let Some(marker) = package_trial {
+            let app = app.clone();
+            let update = update.clone();
+            tokio::spawn(async move {
+                // The installer stops a failed trial before removing this file.
+                while marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                start_server_work(&app, &update);
+                update.follow_handoff(ready, app);
+            });
+        } else {
+            update.follow_handoff(ready, app.clone());
+        }
     }
     let mut serving = std::pin::pin!(futures_util::future::try_join_all(servers));
     let result = tokio::select! {
@@ -877,6 +900,13 @@ async fn run_server() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn start_server_work(app: &Arc<App>, update: &Arc<self_update::Update>) {
+    job_process::start_cache_reclaim();
+    service::start_project(app.clone(), update.clone(), macos_package());
+    watch::restore(app.clone(), update.clone());
+    workspace_requests::start(app);
+}
+
 async fn bind_listeners(
     addrs: &[remote::Listener],
 ) -> anyhow::Result<(Vec<(tokio::net::TcpListener, remote::ListenMode)>, SocketAddr)> {
@@ -904,7 +934,10 @@ async fn bind_listeners(
 }
 
 fn router(app: Arc<App>, access: Arc<remote::Access>) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(target_os = "macos")]
+    let router = router.route(self_update::wait_route::PACKAGE_SHUTDOWN, post(self_update::wait_route::shutdown_package));
+    router
         .route("/ws", get(ws_handler))
         .route(self_update::HEALTH_ROUTE, get(self_update::health))
         .route(self_update::wait_route::PATH, get(self_update::wait_route::status).post(self_update::wait_route::control))

@@ -6,6 +6,7 @@ const LABEL: &str = "com.fuzukue.desktop.server";
 
 pub(super) struct PackagedServer {
     plist: PathBuf,
+    install_lock: PathBuf,
 }
 
 impl PackagedServer {
@@ -23,7 +24,10 @@ impl PackagedServer {
             && app.join("Resources/install.sh").is_file()
             && installer.join("release").is_file()
             && plist.is_file())
-        .then_some(Self { plist })
+        .then_some(Self {
+            plist,
+            install_lock: installer.join("install.lock"),
+        })
     }
 
     // Match the loaded job's path, as the installer does. A missing, unloaded
@@ -59,6 +63,10 @@ impl PackagedServer {
         let Some((service, None)) = self.loaded_job() else {
             return false;
         };
+        // The update helper owns startup until it commits or restores the pair.
+        if self.install_lock.exists() {
+            return false;
+        }
         // Without -k, an agent that started since print is left alone.
         Command::new("/bin/launchctl")
             .args(["kickstart", &service])

@@ -67,6 +67,37 @@ impl Update {
         Ok(())
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) async fn shutdown_for_package(&self, app: &App) -> bool {
+        let Ok(_run) = self.run.try_lock() else { return false };
+        let Ok(_gate) = self.gate.try_write() else { return false };
+        let id = {
+            let mut control = self.wait_control.lock().unwrap();
+            if !matches!(*control, WaitControl::Closed) || self.trial_pending() || *self.swapping.borrow() {
+                return false;
+            }
+            let id = self.next_wait_id();
+            *control = WaitControl::PackageShutdown(id);
+            id
+        };
+        let _wait = WaitGuard { control: &self.wait_control, id, reason: DrainReason::Shutdown };
+        let idle = || matches!(planned_activity(app, None, false, self.admitted_operations(), true), Ok((_, false)));
+        if !idle() {
+            return false;
+        }
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), app.flush_dirty_transcripts()).await,
+            Ok(Ok(()))
+        ) || !idle() {
+            return false;
+        }
+        // The gate and cutoff span the final scan. Only the normal clean exit
+        // follows. Neither wait-control requests nor the installer can force it.
+        *self.wait_control.lock().unwrap() = WaitControl::Ready(id, DrainReason::Shutdown);
+        self.shutdown_ready.send_replace(true);
+        true
+    }
+
     pub(super) fn begin_planned_wait(
         &self,
         app: &App,

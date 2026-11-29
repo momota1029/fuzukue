@@ -11,6 +11,55 @@ use serde_json::{Value, json};
 use super::{DrainReason, Update, WaitAction, WaitControl};
 
 pub(crate) const PATH: &str = "/self-update/wait";
+#[cfg(target_os = "macos")]
+pub(crate) const PACKAGE_SHUTDOWN: &str = "/self-update/package-shutdown";
+
+#[cfg(target_os = "macos")]
+pub(crate) fn package_marker() -> Option<std::path::PathBuf> {
+    crate::macos_package().then(|| std::env::var_os("FUZUKUE_MACOS_PACKAGE_TRIAL"))
+        .flatten().map(Into::into)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn hold_package_requests(
+    State(marker): State<std::path::PathBuf>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    if request.uri().path() != super::HEALTH_ROUTE && marker.exists() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    next.run(request).await
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+pub(crate) struct PackageShutdown {
+    pid: u32,
+    token: String,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn shutdown_package(
+    State(app): State<Arc<crate::App>>,
+    headers: HeaderMap,
+    Json(request): Json<PackageShutdown>,
+) -> Result<StatusCode, Error> {
+    let update = local_update(&app, &headers)?;
+    let marker = package_marker().ok_or((StatusCode::NOT_FOUND, "Packaged update is unavailable."))?;
+    // Only the installer running under the LaunchAgent's account can read
+    // the nonce in the private install directory.
+    if request.pid != std::process::id() || request.token.is_empty()
+        || !tokio::fs::read_to_string(marker).await.is_ok_and(|secret| secret.trim() == request.token)
+    {
+        return Err((StatusCode::FORBIDDEN, "Invalid package shutdown request."));
+    }
+    if !update.shutdown_for_package(&app).await {
+        return Err((StatusCode::CONFLICT, "Work is active or could not be saved."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
 
 type Error = (StatusCode, &'static str);
 

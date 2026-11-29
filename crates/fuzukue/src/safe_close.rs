@@ -353,7 +353,7 @@ impl Workbench {
     }
 
     fn can_begin_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.safe_close.flow.is_some() {
+        if self.safe_close.flow.is_some() || self.distribution.package.applying() {
             return false;
         }
         if self.source.has_unsaved() || self.workspaces.saved.values().any(|workspace| workspace.source.has_unsaved()) {
