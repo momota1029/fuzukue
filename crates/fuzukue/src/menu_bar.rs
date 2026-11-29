@@ -15,12 +15,20 @@ use gpui_kit::{
 
 use crate::{appearance::UI_LINE_HEIGHT, icons::Symbol, wire_deck, RightPane, Workbench};
 
+mod entry;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "headless-shot")))]
+mod native;
+
+#[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "headless-shot")))]
+pub(super) use native::install as install_native_menu;
+pub(super) use entry::{menu_item, MenuEntry};
+use entry::MenuShortcut;
+
 pub(super) const SEARCH_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘K"
 } else {
     "Ctrl+K"
 };
-const SCREENSHOT_SHORTCUT: &str = "Ctrl+Shift+S";
 const THREAD_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌃⌘↑/↓" } else { "Alt+↑/↓" };
 const WORKSPACE_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘1–9" } else { "Ctrl+1–9" };
 const WAITING_THREAD_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘⇧J" } else { "Ctrl+Shift+J" };
@@ -74,15 +82,15 @@ struct MenuRows {
 }
 
 impl MenuRows {
-    fn from_items(items: &[PopupMenuItem]) -> Self {
+    fn from_items(items: &[MenuEntry]) -> Self {
         // PopupMenu omits a trailing separator.
         let items = match items.split_last() {
-            Some((PopupMenuItem::Separator, rest)) => rest,
+            Some((MenuEntry::Separator, rest)) => rest,
             _ => items,
         };
         let separators = items
             .iter()
-            .filter(|item| matches!(item, PopupMenuItem::Separator))
+            .filter(|item| matches!(item, MenuEntry::Separator))
             .count();
         Self {
             items: items.len() - separators,
@@ -190,6 +198,8 @@ pub(super) struct MenuBar {
     previous_focus: Option<FocusHandle>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     button_bounds: Rc<Cell<Bounds<Pixels>>>,
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "headless-shot")))]
+    native: Option<native::NativeMenu>,
 }
 
 impl MenuBar {
@@ -201,6 +211,8 @@ impl MenuBar {
             previous_focus: None,
             bounds: Default::default(),
             button_bounds: Default::default(),
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "headless-shot")))]
+            native: None,
         }
     }
 
@@ -294,7 +306,8 @@ impl Workbench {
                     let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
                 })
                 .child(h_flex().h_full().flex_1().w_0().min_w_0().px_1().justify_between()
-                    .child(h_flex().h_full().min_w_0()
+                    .when(cfg!(target_os = "macos"), |row| row.justify_end())
+                    .children((!cfg!(target_os = "macos")).then(|| h_flex().h_full().min_w_0()
                         // Shield the hamburger and menu groups from the native drag hitbox.
                         .child(div().flex_none().occlude()
                             .on_prepaint(move |bounds, _, _| button_bounds.set(bounds))
@@ -308,7 +321,7 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
                                 }))))
-                        .children(expanded.then_some(groups)))
+                        .children(expanded.then_some(groups))))
                     .child(h_flex().h_full().flex_none().occlude().gap_2()
                         .child(crate::sidebar::row_button(SEARCH_BUTTON, Symbol::Search, tr!("sidebar-search")).size_6()
                             .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))
@@ -338,6 +351,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if cfg!(target_os = "macos") {
+            return false;
+        }
         let input = if is_menu_shortcut(key) {
             MenuInput::Toggle { from_button: false }
         } else {
@@ -381,7 +397,17 @@ impl Workbench {
                         - MENU_OFFSET
                         - MENU_WINDOW_MARGIN)
                         .max(px(0.));
-                    let (menu, rows) = self.app_submenu(group, menu, &view, window, cx);
+                    let items = self.app_menu_items(group, window, cx);
+                    let rows = MenuRows::from_items(&items);
+                    let menu = if group == Menu::View {
+                        let available_width =
+                            (window.viewport_size().width - MENU_WINDOW_MARGIN * 2.).max(px(0.));
+                        let min_width = rems(16.).to_pixels(window.rem_size()).min(available_width);
+                        menu.min_w(min_width)
+                    } else {
+                        menu
+                    };
+                    let menu = MenuEntry::append_to_popup(items, menu, &view, window, cx);
                     // Only enable GPUI's scroll box when the padded item
                     // list actually needs more room than the window allows.
                     menu.max_h(max_height).scrollable(rows.needs_scroll(
@@ -419,101 +445,62 @@ impl Workbench {
         cx.notify();
     }
 
-    fn app_submenu(
-        &self,
-        kind: Menu,
-        menu: PopupMenu,
-        view: &WeakEntity<Self>,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> (PopupMenu, MenuRows) {
-        let (menu, items) = match kind {
-            Menu::File => (menu, self.file_menu(view)),
-            Menu::Edit => (
-                menu,
-                vec![
-                    item(
-                        view,
-                        "menu-search",
-                        tr!("sidebar-search"),
-                        Some(SEARCH_SHORTCUT),
-                        |this, window, cx| this.open_palette(window, cx),
-                    ),
-                    item(
-                        view,
-                        "menu-quote-reply",
-                        tr!("menu-quote-reply"),
-                        Some(crate::chat::QUOTE_REPLY_SHORTCUT),
-                        |this, window, cx| {
-                            this.change_app_menu(MenuInput::Outside, window, cx);
-                            this.quote_reply(window, cx);
-                        },
-                    )
-                    .disabled(!self.has_chat_quote(window, cx)),
-                ],
-            ),
-            Menu::View => {
-                let available_width =
-                    (window.viewport_size().width - MENU_WINDOW_MARGIN * 2.).max(px(0.));
-                let min_width = rems(16.).to_pixels(window.rem_size()).min(available_width);
-                (menu.min_w(min_width), self.view_menu(view, window))
-            }
-            Menu::Thread => {
-                if !self.sidebar.hidden_threads.is_empty() {
-                    let mut entries: Vec<_> = self.threads.iter()
-                        .filter(|thread| self.sidebar.hidden_threads.contains(&thread.id))
-                        .map(|thread| (thread.id.clone(), crate::thread_title(thread).to_owned()))
-                        .collect();
-                    entries.sort_by(|a, b| a.1.cmp(&b.1));
-                    let menu = entries.iter().fold(menu, |menu, (id, title)| {
-                        let session = id.clone();
-                        menu.item(item(view, format!("reopen-thread-{id}"), title.clone(), None,
-                            move |this, window, cx| this.select_sidebar_thread(session.clone(), window, cx)))
-                    });
-                    if self.active.is_empty() {
-                        return (menu, MenuRows { items: entries.len(), separators: 0 });
-                    }
-                    let thread = self.threads.iter().find(|thread| thread.id == self.active);
-                    if let Some(thread) = thread {
-                        let menu = self.thread_menu(menu.separator(), thread, false, view.clone(), cx)(window, cx);
-                        return (menu, MenuRows { items: entries.len() + 4, separators: 1 });
-                    }
-                    return (menu, MenuRows { items: entries.len(), separators: 0 });
-                }
-                if let Some(thread) = self.threads.iter().find(|thread| thread.id == self.active) {
-                    // The title-bar version of thread_menu has rename and attach,
-                    // plus link and archive when supported by the server.
-                    let rows = MenuRows {
-                        items: 2
-                            + usize::from(self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL)
-                            + usize::from(self.protocol >= 7),
-                        separators: 0,
-                    };
-                    return (
-                        self.thread_menu(menu, thread, false, view.clone(), cx)(window, cx),
-                        rows,
-                    );
-                }
-                (menu, vec![PopupMenuItem::label(tr!("menu-no-thread"))])
-            }
-            Menu::Help => (menu, self.help_menu(view)),
-        };
-        let rows = MenuRows::from_items(&items);
-        (items.into_iter().fold(menu, PopupMenu::item), rows)
+    fn app_menu_items(&self, kind: Menu, window: &Window, cx: &App) -> Vec<MenuEntry> {
+        match kind {
+            Menu::File => self.file_menu(),
+            Menu::Edit => vec![
+                menu_item(
+                    "menu-search",
+                    tr!("sidebar-search"),
+                    Some(MenuShortcut::Search),
+                    |this, window, cx| this.open_palette(window, cx),
+                ),
+                menu_item(
+                    "menu-quote-reply",
+                    tr!("menu-quote-reply"),
+                    Some(MenuShortcut::QuoteReply),
+                    |this, window, cx| {
+                        this.change_app_menu(MenuInput::Outside, window, cx);
+                        this.quote_reply(window, cx);
+                    },
+                )
+                .disabled(!self.has_chat_quote(window, cx)),
+            ],
+            Menu::View => self.view_menu(window),
+            Menu::Thread => self.app_thread_menu(cx),
+            Menu::Help => self.help_menu(),
+        }
     }
 
-    fn file_menu(&self, view: &WeakEntity<Self>) -> Vec<PopupMenuItem> {
+    fn app_thread_menu(&self, cx: &App) -> Vec<MenuEntry> {
+        let mut hidden: Vec<_> = self.threads.iter()
+            .filter(|thread| self.sidebar.hidden_threads.contains(&thread.id))
+            .map(|thread| (thread.id.clone(), crate::thread_title(thread).to_owned()))
+            .collect();
+        hidden.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut items: Vec<_> = hidden.into_iter().map(|(id, title)| {
+            menu_item(format!("reopen-thread-{id}"), title, None, move |this, window, cx| {
+                this.select_sidebar_thread(id.clone(), window, cx);
+            })
+        }).collect();
+        if let Some(thread) = self.threads.iter().find(|thread| thread.id == self.active) {
+            if !items.is_empty() {
+                items.push(MenuEntry::Separator);
+            }
+            items.extend(self.thread_menu_items(thread, false, cx));
+        } else if self.sidebar.hidden_threads.is_empty() {
+            items.push(MenuEntry::Label(tr!("menu-no-thread").into()));
+        }
+        items
+    }
+
+    fn file_menu(&self) -> Vec<MenuEntry> {
         let mut items = Vec::new();
         if self.file_browser_supported() {
-            items.push(item(
-                view,
+            items.push(menu_item(
                 "menu-open-file",
                 tr!("menu-open-file"),
-                Some(if cfg!(target_os = "macos") {
-                    "⌘O"
-                } else {
-                    "Ctrl+O"
-                }),
+                Some(MenuShortcut::OpenFile),
                 |this, window, cx| {
                     this.change_app_menu(MenuInput::Outside, window, cx);
                     this.toggle_file_browser(window, cx);
@@ -521,8 +508,7 @@ impl Workbench {
             ));
         }
         items.extend([
-            item(
-                view,
+            menu_item(
                 "menu-new-thread",
                 tr!("menu-new-thread"),
                 None,
@@ -531,9 +517,8 @@ impl Workbench {
                 },
             )
             .disabled(self.protocol < 4),
-            PopupMenuItem::separator(),
-            item(
-                view,
+            MenuEntry::Separator,
+            menu_item(
                 "menu-open-workspace",
                 tr!("menu-open-workspace"),
                 None,
@@ -543,15 +528,13 @@ impl Workbench {
                 },
             )
             .disabled(self.protocol < 11),
-            item(
-                view,
+            menu_item(
                 "menu-close-workspace",
                 tr!("menu-close-workspace"),
                 None,
                 |this, window, cx| this.close_workbench(window, cx),
             ),
-            item(
-                view,
+            menu_item(
                 "menu-stop-server",
                 tr!("menu-stop-server"),
                 None,
@@ -565,13 +548,13 @@ impl Workbench {
         items
     }
 
-    fn view_menu(&self, view: &WeakEntity<Self>, window: &Window) -> Vec<PopupMenuItem> {
+    fn view_menu(&self, window: &Window) -> Vec<MenuEntry> {
         let paper_disabled = self.paper_edit_target().is_none();
         let mut items = Vec::new();
         for destination in crate::sidebar::ViewDestination::ALL {
             let (id, label, icon, protocol) = destination.item();
             items.push(
-                item(view, id, label, None, move |this, window, cx| {
+                menu_item(id, label, None, move |this, window, cx| {
                     destination.run(this, window, cx);
                 })
                 .icon(icon.icon())
@@ -579,23 +562,22 @@ impl Workbench {
             );
         }
         if crate::materials::sidebar_hidden(window) {
-            items.push(item(view, "menu-sidebar", tr!("sidebar-navigation"), None, |this, _, cx| {
+            items.push(menu_item("menu-sidebar", tr!("sidebar-navigation"), None, |this, _, cx| {
                 this.sidebar.mobile_open = !this.sidebar.mobile_open;
                 cx.notify();
             }));
         }
         if crate::materials::split_hidden(window) && self.document_view_selected() {
             let label = if self.materials.narrow_tex { tr!("material-tex") } else { tr!("material-pdf") };
-            items.push(item(view, "menu-narrow-preview", label, None, |this, _, cx| {
+            items.push(menu_item("menu-narrow-preview", label, None, |this, _, cx| {
                 this.narrow_tex_preview(cx);
             }));
         }
         items.extend([
-            item(view, "tool-memos", tr!("menu-memos"), None, |this, window, cx| {
+            menu_item("tool-memos", tr!("menu-memos"), None, |this, window, cx| {
                 this.show_memos(window, cx);
             }).disabled(self.protocol < fuzukue_proto::MEMOS_PROTOCOL),
-            item(
-                view,
+            menu_item(
                 "tool-paper",
                 tr!("sidebar-edit-paper"),
                 None,
@@ -606,16 +588,15 @@ impl Workbench {
                 },
             )
             .disabled(paper_disabled),
-            item(view, "tool-collection", tr!("sidebar-edit-collection"), None, |this, _, cx| {
+            menu_item("tool-collection", tr!("sidebar-edit-collection"), None, |this, _, cx| {
                 if let Some(deck) = this.collection_edit_target().map(str::to_owned) {
                     this.open_attachment(&deck, cx);
                 }
             }).disabled(self.collection_edit_target().is_none()),
-            PopupMenuItem::separator(),
+            MenuEntry::Separator,
         ]);
         if self.protocol >= fuzukue_proto::HANDOFF_PROTOCOL {
-            items.push(item(
-                view,
+            items.push(menu_item(
                 "more-handoff",
                 tr!("handoff-title"),
                 None,
@@ -625,19 +606,18 @@ impl Workbench {
         let git = crate::sidebar::ViewDestination::Git;
         if git.listed(self.protocol) {
             let (id, label, _, _) = git.item();
-            items.push(item(view, id, label, None, move |this, window, cx| {
+            items.push(menu_item(id, label, None, move |this, window, cx| {
                 git.run(this, window, cx);
             }));
         }
         if self.protocol >= fuzukue_proto::CHANGE_HISTORY_PROTOCOL {
-            items.push(item(view, "more-change-history", tr!("history-recent"), None, |this, _, cx| {
+            items.push(menu_item("more-change-history", tr!("history-recent"), None, |this, _, cx| {
                 this.open_history(fuzukue_proto::HistoryScope::Global);
                 cx.notify();
             }));
         }
         if self.protocol >= fuzukue_proto::TESTS_PROTOCOL {
-            items.push(item(
-                view,
+            items.push(menu_item(
                 "more-tests",
                 tr!("sidebar-tests"),
                 None,
@@ -651,8 +631,7 @@ impl Workbench {
             .filter(|item| item.enabled && item.view)
         {
             let id = extension.id.clone();
-            items.push(item(
-                view,
+            items.push(menu_item(
                 format!("extension-view-{}", extension.name),
                 extension.title.clone(),
                 None,
@@ -661,25 +640,24 @@ impl Workbench {
         }
         if self.tex_screen() {
             items.extend([
-                item(view, "menu-save-tex", tr!("editor-save"), None, |this, _, cx| {
+                menu_item("menu-save-tex", tr!("editor-save"), None, |this, _, cx| {
                     this.save_source(false, cx);
                 }),
-                item(view, "menu-quote-tex", tr!("material-draft"), None, |this, window, cx| {
+                menu_item("menu-quote-tex", tr!("material-draft"), None, |this, window, cx| {
                     this.draft_tex_material(window, cx);
                 }),
             ]);
             if let Some((deck, entry)) = self.tex_build_entry() {
                 let busy = self.paper_jobs.contains_key(&(deck.clone(), None));
-                items.push(item(view, "menu-build-tex", tr!("paper-build-pdf"), None, move |this, _, _| {
+                items.push(menu_item("menu-build-tex", tr!("paper-build-pdf"), None, move |this, _, _| {
                     let _ = this.out.send(ClientMsg::BuildPaper { deck: deck.clone(), entry: Some(entry.clone()) });
                 }).disabled(busy));
             }
         }
-        items.push(item(
-            view,
+        items.push(menu_item(
             "more-screenshot",
             tr!("screenshot-capture"),
-            Some(SCREENSHOT_SHORTCUT),
+            Some(MenuShortcut::Screenshot),
             |this, window, cx| this.capture_screenshot(window, cx),
         ));
         if !self.settings_open && self.right != RightPane::None {
@@ -690,18 +668,17 @@ impl Workbench {
             } else {
                 tr!("sidebar-close-right-pane")
             };
-            items.push(PopupMenuItem::separator());
-            items.push(item(view, "tool-close", label, None, |this, _, cx| {
+            items.push(MenuEntry::Separator);
+            items.push(menu_item("tool-close", label, None, |this, _, cx| {
                 this.close_right_pane(cx)
             }));
         }
         items
     }
 
-    fn help_menu(&self, view: &WeakEntity<Self>) -> Vec<PopupMenuItem> {
+    fn help_menu(&self) -> Vec<MenuEntry> {
         vec![
-            item(
-                view,
+            menu_item(
                 "tool-settings",
                 tr!("sidebar-settings"),
                 None,
@@ -709,25 +686,23 @@ impl Workbench {
                     this.toggle_settings(cx);
                 },
             ),
-            item(
-                view,
+            menu_item(
                 "menu-check-updates",
                 tr!("menu-check-updates"),
                 None,
                 |this, _, cx| this.check_client_update(cx),
             )
             .disabled(crate::updater::platform().is_none() || self.connection_epoch == 0),
-            item(
-                view,
+            menu_item(
                 "menu-report-bug",
                 tr!("github-report-menu"),
                 None,
                 |this, window, cx| this.open_github_report(window, cx),
             ),
-            PopupMenuItem::separator(),
-            PopupMenuItem::label(tr!("menu-shortcut-threads", shortcut = THREAD_SHORTCUT)),
-            PopupMenuItem::label(tr!("menu-shortcut-workspaces", shortcut = WORKSPACE_SHORTCUT)),
-            PopupMenuItem::label(tr!("menu-shortcut-waiting", shortcut = WAITING_THREAD_SHORTCUT)),
+            MenuEntry::Separator,
+            MenuEntry::Label(tr!("menu-shortcut-threads", shortcut = THREAD_SHORTCUT).into()),
+            MenuEntry::Label(tr!("menu-shortcut-workspaces", shortcut = WORKSPACE_SHORTCUT).into()),
+            MenuEntry::Label(tr!("menu-shortcut-waiting", shortcut = WAITING_THREAD_SHORTCUT).into()),
         ]
     }
 
@@ -749,7 +724,18 @@ pub(super) fn item(
     shortcut: Option<&'static str>,
     run: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) -> PopupMenuItem {
-    let (id, label, view) = (id.into(), label.into(), view.clone());
+    let view = view.clone();
+    popup_item(id.into(), label.into(), shortcut)
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| run(this, window, cx));
+        })
+}
+
+fn popup_item(
+    id: SharedString,
+    label: SharedString,
+    shortcut: Option<&'static str>,
+) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx: &mut App| {
         h_flex()
             .id(id.clone())
@@ -767,9 +753,6 @@ pub(super) fn item(
                     .text_color(cx.theme().muted_foreground)
                     .child(shortcut)
             }))
-    })
-    .on_click(move |_, window, cx| {
-        let _ = view.update(cx, |this, cx| run(this, window, cx));
     })
 }
 
@@ -914,10 +897,10 @@ mod tests {
     #[test]
     fn menu_bar_counts_only_rendered_separators() {
         let rows = MenuRows::from_items(&[
-            PopupMenuItem::new("First"),
-            PopupMenuItem::separator(),
-            PopupMenuItem::new("Second"),
-            PopupMenuItem::separator(),
+            MenuEntry::Label("First".into()),
+            MenuEntry::Separator,
+            MenuEntry::Label("Second".into()),
+            MenuEntry::Separator,
         ]);
         assert_eq!(rows.items, 2);
         assert_eq!(rows.separators, 1);

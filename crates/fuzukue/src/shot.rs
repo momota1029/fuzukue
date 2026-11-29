@@ -3387,6 +3387,85 @@ mod tests {
     }
 
     #[test]
+    fn native_menu_uses_the_current_workbench_definition() {
+        use gpui_kit::OwnedMenuItem;
+
+        fn named<'a>(items: &'a [OwnedMenuItem], label: &str) -> &'a OwnedMenuItem {
+            items.iter().find(|item| match item {
+                OwnedMenuItem::Action { name, .. } => name == label,
+                OwnedMenuItem::Submenu(menu) => menu.name.as_ref() == label,
+                _ => false,
+            }).unwrap_or_else(|| panic!("Missing native menu item {label}"))
+        }
+
+        fn action(item: &OwnedMenuItem) -> &dyn gpui_kit::Action {
+            let OwnedMenuItem::Action { action, .. } = item else { panic!("Expected a menu action") };
+            action.as_ref()
+        }
+
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let (handle, view) = open_workbench(cx).unwrap();
+            crate::menu_bar::install_native_menu(handle, &view, cx);
+            let groups = cx.get_menus().unwrap();
+            let expected = [
+                "fuzukue", tr!("menu-file"), tr!("menu-edit"), tr!("menu-view"),
+                tr!("menu-thread"), tr!("menu-help"),
+            ];
+            assert_eq!(groups.iter().map(|menu| menu.name.as_ref()).collect::<Vec<_>>(),
+                expected);
+            assert!(cx.is_action_available(action(named(&groups[0].items, tr!("menu-quit-app")))));
+            let stop = named(&groups[1].items, tr!("menu-stop-server"));
+            assert!(matches!(stop, OwnedMenuItem::Action { disabled: true, .. }));
+            assert!(!cx.is_action_available(action(stop)));
+            let quote = named(&groups[2].items, tr!("menu-quote-reply"));
+            assert!(!cx.is_action_available(action(quote)));
+            let keymap = cx.key_bindings();
+            assert_eq!(keymap.borrow().bindings_for_action(action(quote)).count(), 1);
+            named(&groups[4].items, tr!("menu-no-thread"));
+
+            let (out, messages) = std::sync::mpsc::channel();
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.out = out.into();
+                    view.status = crate::ConnectionStatus::Connected;
+                    view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                    view.threads = sidebar_fixture_threads(&[("first", "First"), ("second", "Second")]);
+                    view.active = "first".into();
+                    view.tabs.push(serde_json::from_value(serde_json::json!({
+                        "id": "paper", "title": "Paper", "summary": "", "status": "", "next": "",
+                        "deck": "paper", "kind": "paper", "papers": [], "notes": [], "lean": [], "related": [],
+                    })).unwrap());
+                    view.sync_native_menu(window, cx);
+                });
+            }).unwrap();
+            let groups = cx.get_menus().unwrap();
+            let stop = named(&groups[1].items, tr!("menu-stop-server"));
+            assert!(matches!(stop, OwnedMenuItem::Action { disabled: false, .. }));
+            assert!(cx.is_action_available(action(stop)));
+            named(&groups[4].items, tr!("menu-link-issue"));
+            let OwnedMenuItem::Submenu(attach) = named(&groups[4].items, tr!("menu-attach-deck"))
+                else { panic!("Expected the attachment submenu") };
+            let attach = action(named(&attach.items, "Paper · paper")).boxed_clone();
+
+            // With the same menu labels, the existing action should now target the new thread.
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.active = "second".into();
+                    view.sync_native_menu(window, cx);
+                });
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                cx.update(|cx| cx.dispatch_action(attach.as_ref()));
+                assert!(matches!(messages.try_recv(), Ok(fuzukue_proto::ClientMsg::AttachThread { id, decks })
+                    if id == "second" && decks == ["paper"]));
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+
+    #[test]
     fn hamburger_view_menu_opens_the_library_and_supports_keyboard_navigation() {
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {

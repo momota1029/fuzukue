@@ -33,8 +33,8 @@ fn badge_repo(protocol: u32, thread: &ThreadView) -> Option<&str> {
 }
 
 impl Workbench {
-    pub(crate) fn intake_menu(&self, mut menu: PopupMenu, thread: &ThreadView) -> PopupMenu {
-        for action in menu_actions(self.protocol, thread, &self.github.intake_repos) {
+    pub(crate) fn intake_menu_items(&self, thread: &ThreadView) -> Vec<MenuEntry> {
+        menu_actions(self.protocol, thread, &self.github.intake_repos).into_iter().map(|action| {
             let session = thread.id.clone();
             let (label, action) = match action {
                 MenuAction::Set(repo) => (
@@ -53,14 +53,10 @@ impl Workbench {
                     },
                 ),
             };
-            let out = self.out.clone();
-            menu = menu.item(PopupMenuItem::element(move |_, _| {
-                div().id("thread-intake-action").child(label.clone())
-            }).on_click(move |_, _, _| {
-                let _ = out.send(ClientMsg::IssueThreads { action: action.clone() });
-            }));
-        }
-        menu
+            MenuEntry::command(label, move |this, _, _| {
+                let _ = this.out.send(ClientMsg::IssueThreads { action: action.clone() });
+            }).inline("thread-intake-action")
+        }).collect()
     }
 
     pub(crate) fn intake_badge(

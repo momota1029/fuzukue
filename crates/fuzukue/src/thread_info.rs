@@ -17,6 +17,7 @@ use fuzukue_proto::{ClientMsg, GoalPace, GoalParallelLimits, GoalProgress, Plan,
 
 use crate::{appearance::UI_LINE_HEIGHT, chat::AgentTarget, icons::Symbol, RightPane, Workbench};
 use crate::chat::chat_activity::{status_row, status_speech};
+use crate::menu_bar::{menu_item, MenuEntry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ThreadTool {
@@ -281,8 +282,8 @@ impl Workbench {
     }
 
     pub(super) fn thread_tool_menu(
-        &self, thread: &fuzukue_proto::ThreadView, view: gpui_kit::WeakEntity<Self>,
-    ) -> Vec<PopupMenuItem> {
+        &self, thread: &fuzukue_proto::ThreadView,
+    ) -> Vec<MenuEntry> {
         [
             (ThreadTool::Plan, self.thread_info.plans.contains_key(&thread.id), "thread-tool-plan"),
             (ThreadTool::Partner, self.protocol >= 6, "thread-tool-partner"),
@@ -296,9 +297,8 @@ impl Workbench {
         .into_iter()
         .filter(|(_, available, _)| *available)
         .map(|(tool, _, id)| {
-            let view = view.clone();
             let session = thread.id.clone();
-            crate::menu_bar::item(&view, id, tool.label(), None, move |this, _, cx| {
+            menu_item(id, tool.label(), None, move |this, _, cx| {
                 if this.active != session {
                     this.select_thread(session.clone(), cx);
                 }

@@ -10,12 +10,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{div, prelude::*, Context, Entity, Focusable, SharedString};
 
-use crate::{RightPane, Workbench};
+use crate::{menu_bar::MenuEntry, RightPane, Workbench};
 
 mod intake;
 
@@ -283,55 +283,40 @@ impl Workbench {
         Some(row)
     }
 
-    pub(super) fn issue_link_menu(
-        &self, thread: &ThreadView, view: gpui_kit::WeakEntity<Self>,
-    ) -> impl Fn(PopupMenu, &mut gpui_kit::Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let session = thread.id.clone();
-        let choices: Vec<_> = self.issues.iter().map(|issue| (issue.number, issue.title.clone()))
+    pub(super) fn issue_link_menu(&self, thread: &ThreadView) -> Vec<MenuEntry> {
+        let session_for_input = thread.id.clone();
+        let mut items = vec![MenuEntry::command(tr!("github-enter-reference"), move |this, window, cx| {
+            if this.active != session_for_input {
+                this.select_thread(session_for_input.clone(), cx);
+            }
+            if matches!(this.right, RightPane::Library | RightPane::Handoff
+                | RightPane::BranchReview | RightPane::Trash | RightPane::Extension
+                | RightPane::ResearchIssues | RightPane::ResearchIssue(_))
+            {
+                this.close_right_pane(cx);
+            }
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr!("github-reference"))
+            });
+            input.read(cx).focus_handle(cx).focus(window, cx);
+            this.github.link = Some((session_for_input.clone(), input));
+            cx.notify();
+        })];
+        items.extend(self.issues.iter().map(|issue| (issue.number, issue.title.as_str()))
             .chain(self.workshop.issues.iter()
                 .filter(|issue| !matches!(issue.state, fuzukue_proto::ResearchIssueState::Done))
-                .map(|issue| (issue.number, issue.title.clone())))
+                .map(|issue| (issue.number, issue.title.as_str())))
             .filter(|(number, _)| !thread.github.links.iter().any(|link| link.number == *number))
-            .collect();
-        let out = self.out.clone();
-        move |mut menu, _, _| {
-            let session_for_input = session.clone();
-            let view = view.clone();
-            menu = menu.item(PopupMenuItem::new(tr!("github-enter-reference")).on_click(
-                move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if this.active != session_for_input {
-                            this.select_thread(session_for_input.clone(), cx);
-                        }
-                        if matches!(this.right, RightPane::Library | RightPane::Handoff
-                            | RightPane::BranchReview | RightPane::Trash | RightPane::Extension
-                            | RightPane::ResearchIssues | RightPane::ResearchIssue(_))
-                        {
-                            this.close_right_pane(cx);
-                        }
-                        let input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder(tr!("github-reference"))
-                        });
-                        input.read(cx).focus_handle(cx).focus(window, cx);
-                        this.github.link = Some((session_for_input.clone(), input));
-                        cx.notify();
-                    });
-                },
-            ));
-            for (number, title) in &choices {
+            .map(|(number, title)| {
+                let session = thread.id.clone();
                 let reference = number.to_string();
-                let out = out.clone();
-                let session = session.clone();
-                menu = menu.item(PopupMenuItem::new(format!("#{number} {title}")).on_click(
-                    move |_, _, _| {
-                        let _ = out.send(ClientMsg::IssueThreads {
-                            action: Action::Link { session: session.clone(), reference: reference.clone() },
-                        });
-                    },
-                ));
-            }
-            menu
-        }
+                MenuEntry::command(format!("#{number} {title}"), move |this, _, _| {
+                    let _ = this.out.send(ClientMsg::IssueThreads {
+                        action: Action::Link { session: session.clone(), reference: reference.clone() },
+                    });
+                })
+            }));
+        items
     }
 
     pub(super) fn github_policy(&self, thread: &ThreadView) -> Option<impl IntoElement> {

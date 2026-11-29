@@ -21,7 +21,7 @@ const MAX_THREADS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Intent {
-    Window,
+    Window { quit: bool },
     StopServer,
 }
 
@@ -33,7 +33,7 @@ enum Plan {
 }
 
 fn close_plan(intent: Intent, last_window: bool, managed: bool, save: bool, jobs: usize) -> Plan {
-    if intent == Intent::Window && (!last_window || !managed) {
+    if intent != Intent::StopServer && (!last_window || !managed) {
         Plan::Close
     } else if jobs > 0 {
         Plan::Review
@@ -294,6 +294,17 @@ impl Workbench {
     }
 
     pub(super) fn window_can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.can_close(Intent::Window { quit: false }, window, cx)
+    }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "headless-shot")))]
+    pub(super) fn quit_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_close(Intent::Window { quit: true }, window, cx) {
+            cx.quit();
+        }
+    }
+
+    fn can_close(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.can_begin_close(cx) {
             return false;
         }
@@ -304,13 +315,13 @@ impl Workbench {
                 || (save && self.safe_close.packaged_peer.is_some()));
         if managed {
             let work = self.running_work();
-            match close_plan(Intent::Window, last, managed, save, work.jobs) {
+            match close_plan(intent, last, managed, save, work.jobs) {
                 Plan::Review => {
-                    self.begin_close(Intent::Window, work, true, window, cx);
+                    self.begin_close(intent, work, true, window, cx);
                     return false;
                 }
                 Plan::Drain if self.can_request_shutdown() => {
-                    self.begin_close(Intent::Window, work, false, window, cx);
+                    self.begin_close(intent, work, false, window, cx);
                     return false;
                 }
                 _ => {}
@@ -617,7 +628,7 @@ impl Workbench {
         self.connection.reap_stopping_server(&self.http, cx);
         self.appearance.save_window(window);
         super::conn::Connection::close_parked_servers(cx);
-        if flow.intent == Intent::StopServer && cx.windows().len() > 1 {
+        if matches!(flow.intent, Intent::Window { quit: true }) || (flow.intent == Intent::StopServer && cx.windows().len() > 1) {
             cx.quit();
         } else {
             window.remove_window();
@@ -695,7 +706,7 @@ impl Workbench {
                             .child(tr!("safe-close-more", count = more as u64)),
                     );
                 }
-                if flow.intent == Intent::Window {
+                if flow.intent != Intent::StopServer {
                     body = body.child(div().text_sm().child(tr!("safe-close-managed-warning")));
                 }
                 if !can_save || !can_force {
@@ -844,23 +855,23 @@ mod tests {
     fn shutdown_only_applies_to_the_last_managed_window_or_an_explicit_stop() {
         for save in [true, false] {
             assert_eq!(
-                close_plan(Intent::Window, true, false, save, 5),
+                close_plan(Intent::Window { quit: false }, true, false, save, 5),
                 Plan::Close
             );
             assert_eq!(
-                close_plan(Intent::Window, false, true, save, 5),
+                close_plan(Intent::Window { quit: false }, false, true, save, 5),
                 Plan::Close
             );
             assert_eq!(
-                close_plan(Intent::Window, true, true, save, 5),
+                close_plan(Intent::Window { quit: false }, true, true, save, 5),
                 Plan::Review
             );
         }
         assert_eq!(
-            close_plan(Intent::Window, true, true, false, 0),
+            close_plan(Intent::Window { quit: false }, true, true, false, 0),
             Plan::Close
         );
-        assert_eq!(close_plan(Intent::Window, true, true, true, 0), Plan::Drain);
+        assert_eq!(close_plan(Intent::Window { quit: false }, true, true, true, 0), Plan::Drain);
         assert_eq!(
             close_plan(Intent::StopServer, false, false, false, 5),
             Plan::Review
@@ -923,7 +934,7 @@ mod tests {
 
     #[test]
     fn cancel_before_ack_waits_for_the_shutdown_id_and_ignores_stale_status() {
-        let mut flow = Flow::new(Intent::Window, RunningWork::default(), true);
+        let mut flow = Flow::new(Intent::Window { quit: false }, RunningWork::default(), true);
         let mut status = DrainStatus {
             started_at: 1,
             reason: DrainReason::Shutdown,

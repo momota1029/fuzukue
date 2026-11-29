@@ -16,6 +16,7 @@ use fuzukue_proto::{ClientCommand, ClientMsg, TabView, ThreadGroup as ThreadSect
 
 use gpui_kit::component::WindowExt as _;
 
+use crate::menu_bar::{menu_item, MenuEntry};
 use crate::sidebar::{sidebar_icon, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_NAME_GAP, TREE_ROW_HEIGHT};
 use crate::{appearance::UI_LINE_HEIGHT, icons::Symbol, wire_deck, Workbench};
 
@@ -306,117 +307,98 @@ impl Workbench {
         })
     }
 
-    fn thread_attachment_menu(
-        &self, thread: &ThreadView,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let choices: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| {
-                let deck = Self::tab_attachment(tab)?;
-                (!thread.attached.iter().any(|path| path == deck))
-                    .then(|| (deck.to_owned(), format!("{} · {deck}", tab.title)))
-            })
-            .collect();
-        let id = thread.id.clone();
-        let out = self.out.clone();
-        move |mut menu, _, _| {
-            if choices.is_empty() {
-                return menu.label(tr!("threads-no-decks-available"));
+    fn thread_attachment_menu(&self, thread: &ThreadView) -> Vec<MenuEntry> {
+        let mut items: Vec<_> = self.tabs.iter().filter_map(|tab| {
+            let deck = Self::tab_attachment(tab)?;
+            if thread.attached.iter().any(|path| path == deck) {
+                return None;
             }
-            for (path, label) in &choices {
-                let deck = path.clone();
-                let id = id.clone();
-                let out = out.clone();
-                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, _| {
-                    let _ = out.send(ClientMsg::AttachThread {
-                        id: id.clone(),
-                        decks: vec![deck.clone()],
-                    });
-                }));
-            }
-            menu
+            let id = thread.id.clone();
+            let path = deck.to_owned();
+            Some(MenuEntry::command(format!("{} · {deck}", tab.title), move |this, _, _| {
+                let _ = this.out.send(ClientMsg::AttachThread {
+                    id: id.clone(),
+                    decks: vec![path.clone()],
+                });
+            }))
+        }).collect();
+        if items.is_empty() {
+            items.push(MenuEntry::Label(tr!("threads-no-decks-available").into()));
         }
+        items
     }
 
     pub(super) fn thread_menu(
-        &self, mut menu: PopupMenu, thread: &ThreadView, row_menu: bool, view: gpui_kit::WeakEntity<Self>, cx: &gpui_kit::App,
+        &self, menu: PopupMenu, thread: &ThreadView, row_menu: bool,
+        view: gpui_kit::WeakEntity<Self>, cx: &gpui_kit::App,
     ) -> impl FnOnce(&mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let items = self.thread_menu_items(thread, row_menu, cx);
+        move |window, cx| MenuEntry::append_to_popup(items, menu, &view, window, cx)
+    }
+
+    pub(super) fn thread_menu_items(
+        &self, thread: &ThreadView, row_menu: bool, cx: &gpui_kit::App,
+    ) -> Vec<MenuEntry> {
         let id = thread.id.clone();
         let title = thread.title.clone();
         let rename_id = id.clone();
-        menu = menu.item(crate::menu_bar::item(&view, "thread-rename", tr!("threads-rename"), None,
+        let mut items = vec![menu_item("thread-rename", tr!("threads-rename"), None,
             move |this, window, cx| {
                 // The inline rename editor lives in the sidebar.
                 this.begin_thread_rename(rename_id.clone(), title.clone(), window, cx);
-            }));
+            })];
 
-        let out = self.out.clone();
         let archived = thread.archived;
         let busy = self.sidebar_thread_busy(None, &id, cx);
         if row_menu && self.protocol >= 15 && !archived {
-            let out = out.clone();
             let id = id.clone();
             let pinned = thread.pinned;
-            menu = menu.item(PopupMenuItem::new(if pinned { tr!("threads-unpin") } else { tr!("threads-pinned") })
-                .icon(Symbol::Pin.icon())
-                .on_click(move |_, _, _| {
-                    let _ = out.send(ClientMsg::PinThread { id: id.clone(), pinned: !pinned });
-                }));
+            let label = if pinned { tr!("threads-unpin") } else { tr!("threads-pinned") };
+            items.push(MenuEntry::command(label, move |this, _, _| {
+                let _ = this.out.send(ClientMsg::PinThread { id: id.clone(), pinned: !pinned });
+            }).icon(Symbol::Pin.icon()));
         }
         if row_menu && self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL {
-            let view = view.clone();
             let id = id.clone();
             let label = crate::thread_title(thread).to_owned();
-            menu = menu.item(PopupMenuItem::new(tr!("trash-delete"))
-                .icon(Symbol::Trash.icon())
-                .disabled(busy)
-                .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if this.sidebar_thread_busy(None, &id, cx) {
-                            return;
-                        }
-                        this.confirm_removal(ClientMsg::Trash {
-                            action: fuzukue_proto::TrashAction::Delete {
-                                target: fuzukue_proto::TrashTarget::Thread { id: id.clone() },
-                            },
-                        }, label.clone(), window, cx);
-                    });
-                }));
+            items.push(MenuEntry::command(tr!("trash-delete"), move |this, window, cx| {
+                if this.sidebar_thread_busy(None, &id, cx) {
+                    return;
+                }
+                this.confirm_removal(ClientMsg::Trash {
+                    action: fuzukue_proto::TrashAction::Delete {
+                        target: fuzukue_proto::TrashTarget::Thread { id: id.clone() },
+                    },
+                }, label.clone(), window, cx);
+            }).icon(Symbol::Trash.icon()).disabled(busy));
         }
 
-        let attachment = self.thread_attachment_menu(thread);
         if !row_menu || SHOW_SIDEBAR_INTAKE {
-            menu = self.intake_menu(menu, thread);
+            items.extend(self.intake_menu_items(thread));
         }
-        let link = (self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL)
-            .then(|| self.issue_link_menu(thread, view.clone()));
-        let tools = self.thread_tool_menu(thread, view.clone());
-        let can_archive = self.protocol >= 7;
-        move |window, cx| {
-            if row_menu {
-                menu = menu.separator();
-            }
-            menu = menu.submenu(tr!("menu-attach-deck"), window, cx, attachment);
-            if let Some(link) = link {
-                menu = menu.submenu(tr!("menu-link-issue"), window, cx, link);
-            }
-            if !tools.is_empty() {
-                menu = tools.into_iter().fold(menu.separator(), PopupMenu::item);
-            }
-            if can_archive {
-                let blocked = !archived && busy;
-                let label = if archived { tr!("threads-restore-from-archive") }
-                    else if blocked { tr!("threads-archive-busy") } else { tr!("threads-archive") };
-                menu = menu.item(crate::menu_bar::item(&view, "thread-archive", label, None,
-                    move |this, _, cx| {
-                        if archived || !this.sidebar_thread_busy(None, &id, cx) {
-                            let _ = this.out.send(ClientMsg::ArchiveThread { id: id.clone(), archived: !archived });
-                        }
-                    }).disabled(blocked));
-            }
-            menu
+        if row_menu {
+            items.push(MenuEntry::Separator);
         }
+        items.push(MenuEntry::Submenu(tr!("menu-attach-deck").into(), self.thread_attachment_menu(thread)));
+        if self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL {
+            items.push(MenuEntry::Submenu(tr!("menu-link-issue").into(), self.issue_link_menu(thread)));
+        }
+        let tools = self.thread_tool_menu(thread);
+        if !tools.is_empty() {
+            items.push(MenuEntry::Separator);
+            items.extend(tools);
+        }
+        if self.protocol >= 7 {
+            let blocked = !archived && busy;
+            let label = if archived { tr!("threads-restore-from-archive") }
+                else if blocked { tr!("threads-archive-busy") } else { tr!("threads-archive") };
+            items.push(menu_item("thread-archive", label, None, move |this, _, cx| {
+                if archived || !this.sidebar_thread_busy(None, &id, cx) {
+                    let _ = this.out.send(ClientMsg::ArchiveThread { id: id.clone(), archived: !archived });
+                }
+            }).disabled(blocked));
+        }
+        items
     }
 
     fn background_thread_menu(

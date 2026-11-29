@@ -2594,6 +2594,8 @@ impl Render for Workbench {
         self.sync_materials(window, cx);
         self.finish_workspace_navigation(window, cx);
         self.ensure_paper_pdf(window, cx);
+        #[cfg(target_os = "macos")]
+        self.sync_native_menu(window, cx);
         if self.right == RightPane::Card {
             if let Some(card) = self.selected.clone() {
                 self.load_card_content(card, cx);
@@ -3737,42 +3739,31 @@ fn main() {
             cx.new(|cx| Workbench::new(window, cx))
         })
         .expect("failed to open window");
-        if packaged_server::PackagedServer::installed().is_some() {
+        let packaged = packaged_server::PackagedServer::installed().is_some();
+        if packaged {
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
-            let view = view.downgrade();
-            cx.on_action(move |_: &QuitPackaged, cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
-                });
-            });
-            cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", QuitPackaged, None)]);
             #[cfg(not(target_os = "macos"))]
-            cx.set_menus([gpui_kit::Menu::new("fuzukue")
-                .items([gpui_kit::MenuItem::action(tr!("menu-quit-app"), QuitPackaged)])]);
-            #[cfg(target_os = "macos")]
             {
-                use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
-                use gpui_kit::{Menu, MenuItem};
-                cx.set_menus([
-                    Menu::new("fuzukue").items([MenuItem::action(tr!("menu-quit-app"), QuitPackaged)]),
-                    Menu::new(tr!("menu-edit")).items([
-                        MenuItem::action(tr!("menu-undo"), Undo),
-                        MenuItem::action(tr!("menu-redo"), Redo),
-                        MenuItem::separator(),
-                        MenuItem::action(tr!("menu-cut"), Cut),
-                        MenuItem::action(tr!("menu-copy"), Copy),
-                        MenuItem::action(tr!("menu-paste"), Paste),
-                        MenuItem::action(tr!("menu-select-all"), SelectAll),
-                    ]),
-                ]);
+                let view = view.downgrade();
+                cx.on_action(move |_: &QuitPackaged, cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.close_workbench(window, cx));
+                    });
+                });
+                cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", QuitPackaged, None)]);
+                cx.set_menus([gpui_kit::Menu::new("fuzukue")
+                    .items([gpui_kit::MenuItem::action(tr!("menu-quit-app"), QuitPackaged)])]);
             }
         }
+        #[cfg(target_os = "macos")]
+        menu_bar::install_native_menu(window, &view, cx);
         cx.activate(true);
         #[cfg(target_os = "macos")]
         show_packaged_setup_guide(cx);
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 gpui_kit::actions!(fuzukue, [QuitPackaged]);
 
 #[cfg(target_os = "macos")]
