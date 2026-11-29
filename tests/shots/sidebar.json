@@ -32,7 +32,6 @@
     {"action": "wait_element", "id": "library-close"},
     {"action": "click", "id": "library-close"},
     {"action": "click", "id": "workspace-settings"},
-    {"action": "click", "id": "workspace-open-settings"},
     {"action": "screenshot", "name": "sidebar-account-light"},
     {"action": "click", "id": "close-settings"},
     {"action": "click", "id": "menu-file"},

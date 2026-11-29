@@ -26,11 +26,11 @@ fn folder_screen_lists_filters_and_searches_at_desktop_and_narrow_widths() {
                         path: path.into(), name: path.rsplit('/').next().unwrap().into(),
                         kind, size: 0, modified_ms: None, document: None,
                     };
-                    runner.update(cx, |view, _, cx| {
+                    runner.update(cx, |view, window, cx| {
                         view.on_file_list(request, Ok(FilePage {
                             entries: vec![entry("notes", FileKind::Directory), entry("readme.md", FileKind::File)],
                             truncated: false,
-                        }));
+                        }), window, cx);
                         cx.notify();
                     })?;
                     runner.frame(cx)?;
@@ -106,18 +106,21 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
                     runner.frame(cx)?;
                     runner.tap_element(cx, id)
                 };
-                let list = |cx: &mut AsyncApp, expected: &str, items: &[(&str, FileKind)]| -> Result<()> {
-                    let request = messages.try_iter().find_map(|message| match message {
+                let list_request = |expected: &str| {
+                    messages.try_iter().find_map(|message| match message {
                         ClientMsg::ListFiles { request, dir, .. } | ClientMsg::ListWorkspaceFiles { request, dir, .. }
                             if dir == expected => Some(request),
                         _ => None,
-                    }).with_context(|| format!("no listing requested for {expected:?}"))?;
+                    }).with_context(|| format!("no listing requested for {expected:?}"))
+                };
+                let list = |cx: &mut AsyncApp, expected: &str, items: &[(&str, FileKind)]| -> Result<()> {
+                    let request = list_request(expected)?;
                     let entries = items.iter().map(|(path, kind)| FileEntry {
                         path: (*path).into(), name: path.rsplit('/').next().unwrap().into(),
                         kind: *kind, size: 0, modified_ms: None, document: None,
                     }).collect();
-                    runner.update(cx, |view, _, cx| {
-                        view.on_file_list(request, Ok(FilePage { entries, truncated: false }));
+                    runner.update(cx, |view, window, cx| {
+                        view.on_file_list(request, Ok(FilePage { entries, truncated: false }), window, cx);
                         cx.notify();
                     })?;
                     runner.frame(cx)
@@ -130,27 +133,64 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
 
                 runner.frame(cx)?;
                 runner.click(cx, ClickTarget::Element { id: "workspace-folder".into() })?;
-                list(cx, "", &[("A", FileKind::Directory), ("B", FileKind::Directory), ("C", FileKind::Directory)])?;
+                let extra: Vec<_> = (0..30).map(|i| format!("folder-{i:02}")).collect();
+                let mut root_entries = vec![
+                    ("A", FileKind::Directory), ("B", FileKind::Directory),
+                    ("C", FileKind::Directory), ("root.txt", FileKind::File),
+                ];
+                root_entries.extend(extra.iter().map(|name| (name.as_str(), FileKind::Directory)));
+                list(cx, "", &root_entries)?;
                 let anchor = bounds(cx, "workspace-folder")?.unwrap();
                 let root = bounds(cx, "workspace-files-panel")?.unwrap();
                 assert_eq!(root.left(), anchor.right());
+                assert_eq!(root.top(), px(0.));
+                assert!(bounds(cx, "workspace-files-up")?.is_none());
+                assert_eq!(bounds(cx, "workspace-destination-more-workspace-git")?.unwrap().top(), root.top() + px(1.));
+                for id in ["tool-library", "tool-overview", "tool-branch-review", "tool-trash"] {
+                    assert!(bounds(cx, &format!("workspace-destination-{id}"))?.is_none());
+                }
 
                 hover(cx, "workspace-flyout-A")?;
                 list(cx, "A", &[("A/first.tex", FileKind::File), ("A/second.tex", FileKind::File)])?;
                 let child = bounds(cx, "workspace-files-panel-1")?.unwrap();
                 assert_eq!(child.left(), root.right());
                 hover(cx, "workspace-flyout-B")?;
-                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
                 hover(cx, "workspace-flyout-A/second.tex")?;
                 cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-flyout-A/second.tex")?.is_some());
+                hover(cx, "workspace-flyout-root.txt")?;
+                cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-files-panel-1")?.is_none());
+                hover(cx, "workspace-flyout-A")?;
                 assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
-
                 hover(cx, "workspace-flyout-B")?;
                 cx.background_executor().timer(wait).await;
-                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
-                tap(cx, "workspace-flyout-expand-B")?;
                 list(cx, "B", &[("B/chapter.tex", FileKind::File)])?;
+                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_none());
                 assert!(bounds(cx, "workspace-flyout-B/chapter.tex")?.is_some());
+                hover(cx, "workspace-flyout-A")?;
+                cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-flyout-A/first.tex")?.is_some());
+                hover(cx, "workspace-flyout-B")?;
+                cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-flyout-B/chapter.tex")?.is_some());
+
+                tap(cx, "workspace-files-more")?;
+                hover(cx, "workspace-flyout-folder-24")?;
+                cx.background_executor().timer(wait).await;
+                list(cx, "folder-24", &[("folder-24/nested", FileKind::Directory)])?;
+                hover(cx, "workspace-flyout-folder-24/nested")?;
+                list(cx, "folder-24/nested", &[("folder-24/nested/file", FileKind::File)])?;
+                assert!(bounds(cx, "workspace-files-panel-2")?.is_some());
+                hover(cx, "workspace-flyout-folder-25")?;
+                cx.background_executor().timer(wait).await;
+                list(cx, "folder-25", &[("folder-25/file", FileKind::File)])?;
+                assert!(bounds(cx, "workspace-flyout-folder-24/nested")?.is_none());
+                assert!(bounds(cx, "workspace-files-panel-2")?.is_none());
+                tap(cx, "workspace-files-up")?;
+                hover(cx, "workspace-destination-tool-inbox")?;
+                cx.background_executor().timer(wait).await;
+                assert!(bounds(cx, "workspace-files-panel-1")?.is_none());
 
                 tap(cx, "workspace-flyout-expand-C")?;
                 list(cx, "C", &[("C/chapter.tex", FileKind::File)])?;
@@ -170,6 +210,13 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
                 assert_eq!(bounds(cx, "workspace-child-name-C/chapter.tex")?.unwrap().left(), child.left() + name_offset);
                 assert!(child.size.height >= crate::sidebar::TREE_ROW_HEIGHT);
                 runner.key(cx, "Escape")?;
+                runner.update(cx, |view, _, cx| {
+                    view.right = RightPane::None;
+                    cx.notify();
+                })?;
+                hover(cx, "workspace-folder-row-C")?;
+                tap(cx, "workspace-folder-menu-C")?;
+                assert!(runner.update(cx, |view, _, _| view.right == RightPane::WorkspaceFolder)?);
 
                 runner.hover_element(cx, "thread-row-title-flyout-thread")?;
                 runner.frame(cx)?;
@@ -197,6 +244,56 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
                 })?;
                 assert!(bounds(cx, "thread-materials-flyout")?.is_none());
                 assert_eq!(runner.update(cx, |view, _, _| view.active.clone())?, "flyout-thread");
+
+                let open_materials = |cx: &mut AsyncApp| {
+                    hover(cx, "thread-row-title-flyout-thread")?;
+                    runner.frame(cx)?;
+                    runner.click(cx, ClickTarget::Element { id: "thread-materials-flyout-thread".into() })
+                };
+                open_materials(cx)?;
+                assert!(bounds(cx, "thread-new-document")?.is_none());
+                assert!(bounds(cx, "document-name")?.is_none());
+                list(cx, "", &[])?;
+                assert!(bounds(cx, "thread-materials-flyout")?.is_none());
+                assert!(bounds(cx, "document-name")?.is_some());
+                tap(cx, "document-cancel")?;
+
+                open_materials(cx)?;
+                let request = list_request("")?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_file_list(request, Err("Listing unavailable".into()), window, cx);
+                    cx.notify();
+                })?;
+                assert!(bounds(cx, "thread-materials-flyout")?.is_some());
+                assert!(bounds(cx, "thread-new-document")?.is_some());
+                assert!(bounds(cx, "document-name")?.is_none());
+                runner.key(cx, "Escape")?;
+
+                open_materials(cx)?;
+                runner.key(cx, "Escape")?;
+                list(cx, "", &[])?;
+                assert!(bounds(cx, "document-name")?.is_none());
+
+                runner.update(cx, |view, _, cx| {
+                    view.protocol = fuzukue_proto::NEW_DOCUMENT_PROTOCOL - 1;
+                    cx.notify();
+                })?;
+                open_materials(cx)?;
+                list(cx, "", &[])?;
+                assert!(bounds(cx, "thread-materials-flyout")?.is_some());
+                assert!(bounds(cx, "thread-new-document")?.is_none());
+                runner.key(cx, "Escape")?;
+
+                open_materials(cx)?;
+                list(cx, "", &[("only.tex", FileKind::File)])?;
+                let request = messages.try_iter().find_map(|message| match message {
+                    ClientMsg::ResolveFile { request, path, .. } if path == "only.tex" => Some(request),
+                    _ => None,
+                }).context("missing direct file resolution")?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_file_resolved(request, Ok(fuzukue_proto::ResolvedFile { absolute: None, deck: None }), window, cx);
+                })?;
+                assert!(bounds(cx, "thread-materials-flyout")?.is_none());
                 Ok(())
             }.await;
             let _ = result.send(outcome);

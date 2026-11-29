@@ -80,26 +80,26 @@ server-parallel-start-delay = 次の作業の開始間隔を確保中（{ $runni
    *[full] 全力
     }）
 
-server-job-wait-soft-cap = 同時実行数が通常上限に達したため待機中（実行中 { $running } 件、上限 { $limit } 件{ $unknown ->
+server-job-wait-soft-cap = 同時実行数が通常上限に到達（実行中 { $running } 件、上限 { $limit } 件{ $unknown ->
     [true] 、変更予定のパスが不明
    *[false] { "" }
     }）。
-server-job-wait-hard-cap = 同時実行数が最大上限に達したため待機中（実行中 { $running } 件、上限 { $limit } 件）。
-server-job-wait-overlap = 変更予定のパス（{ $path }）が重複しているため、「{ $title }」の終了まで待機中。
-server-job-wait-overlap-unknown = 「{ $title }」の変更予定のパスが不明なため、その作業の終了まで待機中。
-server-job-wait-load = このコンピューターの負荷が高いため待機中（現在の CPU 負荷 { $load }、上限 { $limit }）。
-server-job-wait-memory = このコンピューターの空きメモリが不足しているため待機中（現在 { $available } MiB、必要 { $minimum } MiB）。
+server-job-wait-hard-cap = 同時実行数が最大上限に到達（実行中 { $running } 件、上限 { $limit } 件）。
+server-job-wait-overlap = 「{ $title }」と変更予定のパス（{ $path }）が重複しているため、その作業の終了後に開始。
+server-job-wait-overlap-unknown = 「{ $title }」の変更予定のパスが不明なため、その作業の終了後に開始。
+server-job-wait-load = このコンピューターの負荷が高い（現在の CPU 負荷 { $load }、上限 { $limit }）。
+server-job-wait-memory = このコンピューターの空きメモリが不足（現在 { $available } MiB、必要 { $minimum } MiB）。
 server-job-wait-draining = サーバー更新のため、新規作業の開始を保留中。
 server-job-wait-usage-pause = { $backend ->
     [goal] 目標の使用量により一時停止中
    *[backend] { $backend } の使用量により一時停止中
     }
 server-job-wait-usage-resume = { server-job-wait-usage-pause }（再開 { $reset }）。
-server-job-wait-backend = { $backend } の起動を待機中。
-server-job-wait-earlier = 「{ $title }」が先に開始するまで待機中。
-server-job-wait-slots = 作業枠が空くまで待機中。
+server-job-wait-backend = { $backend } の起動後に開始。
+server-job-wait-earlier = 「{ $title }」の開始後に実行。
+server-job-wait-slots = 作業枠に空きがない。
 server-job-wait-goal-paused = 目標が一時停止中。
-server-job-wait-storage = 保存済みの依頼を開始できるまで待機中。
+server-job-wait-storage = 保存済みの依頼を準備中。
 
 server-canary-github-unavailable = 試運転からは GitHub を操作できない。
 server-canary-action-unavailable = この操作は試運転中には使えない。

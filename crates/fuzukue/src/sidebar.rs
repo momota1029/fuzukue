@@ -780,8 +780,6 @@ impl Workbench {
             .or(self.workspace_title.as_deref()).unwrap_or(tr!("sidebar-server-connection"));
         let select = id.clone();
         let settings = id.clone();
-        let track_menu = self.track_tree_menu(format!("workspace-{}", id.as_deref().unwrap_or_default()), cx);
-        let view = cx.weak_entity();
         let open = self.workspace_expanded(id.as_deref());
         let disclosure = self.workspace_tree_nested() && self.workspace_disclosable(id.as_deref(), active);
         let toggle = id.clone();
@@ -816,13 +814,11 @@ impl Workbench {
         let settings_button = tree_row_button(if active { "workspace-settings".into() } else {
             format!("workspace-settings-{}", id.as_deref().unwrap_or_default())
         }, Symbol::Settings, tr!("settings-workspace-details"), cx).disabled(self.workspaces.pending);
-        let settings_button = settings_button.dropdown_menu(move |menu, _, _| {
-            let settings = settings.clone();
-            menu.item(crate::menu_bar::item(&view, "workspace-open-settings", tr!("settings-workspace-details"), None,
-                move |this, window, cx| this.navigate_workspace(settings.clone(), |this, _, cx| {
-                    this.show_sidebar_settings(true, cx);
-                }, window, cx)))
-        }).on_open_change(track_menu);
+        let settings_button = settings_button.on_click(cx.listener(move |this, _, window, cx| {
+            this.navigate_workspace(settings.clone(), |this, _, cx| {
+                this.show_sidebar_settings(true, cx);
+            }, window, cx);
+        }));
         let actions = show_actions.then(|| h_flex().justify_end().flex_none().min_h(TREE_ROW_HEIGHT)
             .when(!active && !window.last_input_was_touch(), |row| row.absolute().right_0().top(TREE_ROW_PADDING).bg(theme.sidebar))
             .children(new_thread.then(|| self.workspace_new_thread_button(if active { None } else { id.as_deref() }, cx)))
@@ -931,13 +927,14 @@ impl Workbench {
             }
         };
         let selected = workspace.is_none() && selected;
+        let active_git = tool == WorkspaceTool::View(ViewDestination::Git) && workspace.is_none();
+        let action_width = if active_git { TREE_ROW_HEIGHT * 2. } else { TREE_ROW_HEIGHT };
         let inline = selected && self.sidebar_name_width(title.into(), window)
-            + SIDEBAR_ROW_INSET * 2. + SIDEBAR_ICON_SIZE + SIDEBAR_ICON_GAP + TREE_ROW_HEIGHT * 2. <= width;
+            + SIDEBAR_ROW_INSET * 2. + SIDEBAR_ICON_SIZE + SIDEBAR_ICON_GAP + action_width <= width;
         let open_workspace = workspace.map(str::to_owned);
         let menu_workspace = open_workspace.clone();
         let close_workspace = open_workspace.clone();
         let view = cx.weak_entity();
-        let active_git = tool == WorkspaceTool::View(ViewDestination::Git) && workspace.is_none();
         let branch = active_git.then(|| self.thread_info.git.branch_indicator()).flatten();
         let hover_key = format!("tool-{}-{id}", workspace.unwrap_or_default());
         let actions = selected || window.last_input_was_touch()
@@ -964,17 +961,15 @@ impl Workbench {
             .children(actions.then(|| h_flex().justify_end().min_h(TREE_ROW_HEIGHT)
                 .when(!selected, |row| row.absolute().right_0().top(TREE_ROW_PADDING).bg(cx.theme().sidebar))
                 .when(inline, |row| row.absolute().right_0().top(TREE_ROW_PADDING).occlude().bg(cx.theme().muted))
-            .child(tree_row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
+            .children(active_git.then(|| tree_row_button(format!("{id}-menu"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                    if active_git {
-                        if let Some(branch) = &branch { menu = menu.label(branch.clone()).separator(); }
-                        menu = menu.item(crate::menu_bar::item(&view, "workspace-git-refresh",
-                            tr!("sidebar-refresh"), None, |this, _, _| this.refresh_workspace_git()));
-                    }
+                    if let Some(branch) = &branch { menu = menu.label(branch.clone()).separator(); }
+                    menu = menu.item(crate::menu_bar::item(&view, "workspace-git-refresh",
+                        tr!("sidebar-refresh"), None, |this, _, _| this.refresh_workspace_git()));
                     let workspace = menu_workspace.clone();
                     menu.item(crate::menu_bar::item(&view, "workspace-tool-close", tr!("editor-close-tab"),
                         None, move |this, _, cx| this.close_workspace_tool(workspace.as_deref(), tool, cx)))
-                }).on_open_change(track_menu))
+                }).on_open_change(track_menu)))
             .child(tree_row_button(format!("{id}-close"), Symbol::X, tr!("editor-close-tab"), cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.close_workspace_tool(close_workspace.as_deref(), tool, cx))))))
     }

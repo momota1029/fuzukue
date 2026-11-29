@@ -384,9 +384,9 @@ impl Workbench {
         if row_menu {
             items.push(MenuEntry::Separator);
         }
-        items.push(MenuEntry::Submenu(tr!("menu-attach-deck").into(), self.thread_attachment_menu(thread)));
+        items.push(MenuEntry::submenu(tr!("menu-attach-deck"), self.thread_attachment_menu(thread)));
         if self.protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL {
-            items.push(MenuEntry::Submenu(tr!("menu-link-issue").into(), self.issue_link_menu(thread)));
+            items.push(MenuEntry::submenu(tr!("menu-link-issue"), self.issue_link_menu(thread)));
         }
         let tools = self.thread_tool_menu(thread);
         if !tools.is_empty() {

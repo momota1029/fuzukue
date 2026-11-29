@@ -110,7 +110,6 @@ impl Workbench {
     pub(super) fn render_sidebar_memos(&self, width: gpui_kit::Pixels, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         use crate::sidebar::{action, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_ROW_HEIGHT};
         let mut rows = crate::sidebar::tree_children(true, cx);
-        let view = cx.weak_entity();
         let memos = self.sidebar.memo_hits.iter().filter_map(|hit| match &hit.location {
             LibraryLocation::Memo { path, .. } => Some((path.clone(), hit.title.clone())),
             _ => None,
@@ -126,8 +125,7 @@ impl Workbench {
             }
             let open = path.clone();
             let close = path.clone();
-            let owner = view.clone();
-            let details = title.clone();
+            let details = path.clone();
             let current = if path.is_empty() { self.memos_visible() } else {
                 self.right == RightPane::Source && self.source.active_path() == Some(path.as_str())
             };
@@ -136,7 +134,6 @@ impl Workbench {
             let hover_key = format!("memo-{path}");
             let show_actions = current || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
                 || self.tree_menu_open(&hover_key);
-            let track_menu = self.track_tree_menu(hover_key.clone(), cx);
             rows = rows.child(v_flex().id(format!("memo-row-{index}")).relative().min_w_0().rounded_sm()
                 .children(current.then(|| crate::sidebar::tree_selection(true, cx.theme().muted)))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
@@ -151,13 +148,8 @@ impl Workbench {
                 .children(show_actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
                     .when(!current, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(cx.theme().sidebar))
                     .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(cx.theme().muted))
-                .child(tree_row_button(format!("sidebar-memo-details-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
-                    .dropdown_menu(move |menu, _, _| {
-                        let target = path.clone();
-                        menu.label(details.clone()).separator()
-                            .item(crate::menu_bar::item(&owner, "sidebar-memo-open", tr!("menu-memos"), None,
-                            move |this, window, cx| this.open_sidebar_memo(target.clone(), window, cx)))
-                    }).on_open_change(track_menu))
+                .child(tree_row_button(format!("sidebar-memo-details-{index}"), Symbol::FileText, tr!("menu-memos"), cx)
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_sidebar_memo(details.clone(), window, cx))))
                 .child(tree_row_button(format!("sidebar-memo-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if close.is_empty() && this.memos_visible() {
@@ -518,11 +510,17 @@ impl Workbench {
             || tr!("library-all-decks").to_owned(),
             |deck| self.library_deck_title(deck),
         );
-        let deck_menu = Button::new("library-deck")
+        let deck_button = Button::new("library-deck")
             .small()
             .outline()
-            .label(deck_label)
-            .dropdown_menu(move |mut menu, _, _| {
+            .label(deck_label);
+        let deck_menu = if decks.len() == 1 {
+            deck_button.on_click(cx.listener(|this, _, _, cx| {
+                this.library.deck = None;
+                this.reset_library_search(false, cx);
+            })).into_any_element()
+        } else {
+            deck_button.dropdown_menu(move |mut menu, _, _| {
                 for (deck, label) in &decks {
                     let deck = deck.clone();
                     let entity = entity.clone();
@@ -535,7 +533,8 @@ impl Workbench {
                         }));
                 }
                 menu
-            });
+            }).into_any_element()
+        };
         let filters = h_flex()
             .gap_2()
             .flex_wrap()

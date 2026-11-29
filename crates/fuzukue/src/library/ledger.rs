@@ -369,40 +369,38 @@ impl Workbench {
                                 Some((key.clone(), entry.title.clone()))
                             })
                             .collect::<Vec<_>>();
-                        let entity = cx.entity();
+                        let link = if keys.is_empty() {
+                            None
+                        } else {
+                            let button = Button::new(format!("ledger-link-{id}"))
+                                .small().outline().label(tr!("ledger-link"));
+                            Some(if let [(key, _)] = keys.as_slice() {
+                                let key = key.clone();
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send_ledger(LedgerAction::Link { download: id, key: key.clone() }, cx);
+                                })).into_any_element()
+                            } else {
+                                let entity = cx.entity();
+                                button.dropdown_menu(move |mut menu, _, _| {
+                                    for (key, title) in &keys {
+                                        let key = key.clone();
+                                        let entity = entity.clone();
+                                        menu = menu.item(PopupMenuItem::new(title.clone()).on_click(move |_, _, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                this.send_ledger(LedgerAction::Link { download: id, key: key.clone() }, cx);
+                                            });
+                                        }));
+                                    }
+                                    menu
+                                }).into_any_element()
+                            })
+                        };
                         h_flex()
                             .id(format!("ledger-download-{id}"))
                             .gap_2()
                             .flex_wrap()
                             .child(div().text_sm().child(file.name.clone()))
-                            .child(
-                                Button::new(format!("ledger-link-{id}"))
-                                    .small()
-                                    .outline()
-                                    .label(tr!("ledger-link"))
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        for (key, title) in &keys {
-                                            let key = key.clone();
-                                            let entity = entity.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(title.clone()).on_click(
-                                                    move |_, _, cx| {
-                                                        entity.update(cx, |this, cx| {
-                                                            this.send_ledger(
-                                                                LedgerAction::Link {
-                                                                    download: id,
-                                                                    key: key.clone(),
-                                                                },
-                                                                cx,
-                                                            )
-                                                        });
-                                                    },
-                                                ),
-                                            );
-                                        }
-                                        menu
-                                    }),
-                            )
+                            .children(link)
                     })),
             );
         }
@@ -632,20 +630,24 @@ impl Workbench {
                         }))
                     }))
                     .children((!locations.is_empty()).then(|| {
-                        Button::new(format!("ledger-browser-{key}"))
+                        let button = Button::new(format!("ledger-browser-{key}"))
                             .small()
                             .outline()
-                            .label(tr!("ledger-browser"))
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for url in &locations {
-                                    let url = url.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(url.clone())
-                                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                                    );
-                                }
-                                menu
-                            })
+                            .label(tr!("ledger-browser"));
+                        if let [url] = locations.as_slice() {
+                            let url = url.clone();
+                            return button.on_click(move |_, _, cx| cx.open_url(&url)).into_any_element();
+                        }
+                        button.dropdown_menu(move |mut menu, _, _| {
+                            for url in &locations {
+                                let url = url.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(url.clone())
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                );
+                            }
+                            menu
+                        }).into_any_element()
                     }))
                     .children(can_change.then(|| {
                         pill(

@@ -1818,7 +1818,7 @@ impl Workbench {
                         ServerEvent::WorkspaceDirectory { request, result } => self.workspace_directory(request, result, window, cx),
                         ServerEvent::FileList { request, ref result }
                             if self.workspace_link_listed(request, result, window, cx) => {}
-                        ServerEvent::FileList { request, result } => self.on_file_list(request, result),
+                        ServerEvent::FileList { request, result } => self.on_file_list(request, result, window, cx),
                         ServerEvent::FileMatches { request, result } => self.on_file_matches(request, result),
                         ServerEvent::FileResolved { request, ref result }
                             if self.workspace_link_resolved(request, result, window, cx) => {}

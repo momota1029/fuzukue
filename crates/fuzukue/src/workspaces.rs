@@ -6,7 +6,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::DropdownMenu as _,
         scroll::ScrollableElement as _,
         v_flex, ActiveTheme as _, Sizable as _,
     },
@@ -377,22 +376,16 @@ impl Workbench {
         &self, workspace: Option<&str>, cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = workspace.map_or_else(|| "new-thread".to_owned(), |id| format!("workspace-new-thread-{id}"));
-        let track = self.track_tree_menu(format!("workspace-{}", workspace.or(self.workspaces.active.as_deref()).unwrap_or_default()), cx);
         let workspace = workspace.map(str::to_owned);
-        let view = cx.weak_entity();
         crate::sidebar::tree_row_button(id, Symbol::Plus, tr!("menu-new-thread"), cx)
             .disabled(self.workspaces.pending)
-            .dropdown_menu(move |menu, _, _| {
-                let workspace = workspace.clone();
-                menu.item(crate::menu_bar::item(&view, "workspace-create-thread", tr!("menu-new-thread"), None,
-                    move |this, window, cx| {
-                        this.navigate_workspace(workspace.clone(), |this, _, cx| {
-                            this.sidebar.mobile_open = false;
-                            let _ = this.out.send(ClientMsg::NewThread);
-                            cx.notify();
-                        }, window, cx);
-                    }))
-            }).on_open_change(track)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.navigate_workspace(workspace.clone(), |this, _, cx| {
+                    this.sidebar.mobile_open = false;
+                    let _ = this.out.send(ClientMsg::NewThread);
+                    cx.notify();
+                }, window, cx);
+            }))
     }
 
 

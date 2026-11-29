@@ -322,28 +322,29 @@ impl Workbench {
         if locations.is_empty() {
             return None;
         }
+        let button = Button::new(SharedString::from(id.to_owned()))
+            .ghost()
+            .small()
+            .label(tr!("symbols-identical-copies", count = locations.len().to_string()));
+        if let [location] = locations {
+            let location = location.clone();
+            return Some(button.on_click(cx.listener(move |this, _, window, cx| {
+                this.open_symbol_location(&location, window, cx);
+            })).into_any_element());
+        }
         let locations = locations.to_vec();
         let entity = cx.entity();
-        Some(
-            Button::new(SharedString::from(id.to_owned()))
-                .ghost()
-                .small()
-                .label(tr!("symbols-identical-copies", count = locations.len().to_string()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for location in &locations {
-                        let entity = entity.clone();
-                        let location = location.clone();
-                        let label = format!("{}:{}", location.file, location.line);
-                        menu =
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.open_symbol_location(&location, window, cx)
-                                });
-                            }));
-                    }
-                    menu
-                }),
-        )
+        Some(button.dropdown_menu(move |mut menu, _, _| {
+            for location in &locations {
+                let entity = entity.clone();
+                let location = location.clone();
+                let label = format!("{}:{}", location.file, location.line);
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| this.open_symbol_location(&location, window, cx));
+                }));
+            }
+            menu
+        }).into_any_element())
     }
 
     fn symbol_location_row(

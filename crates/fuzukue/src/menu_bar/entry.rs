@@ -65,6 +65,15 @@ impl MenuEntry {
         Self::Command(MenuCommand::new(label, run))
     }
 
+    pub(crate) fn submenu(label: impl Into<SharedString>, mut items: Vec<Self>) -> Self {
+        let label = label.into();
+        if let [Self::Command(command)] = items.as_mut_slice() {
+            command.label = format!("{label} · {}", command.label).into();
+            return items.pop().unwrap();
+        }
+        Self::Submenu(label, items)
+    }
+
     pub(crate) fn inline(mut self, id: impl Into<SharedString>) -> Self {
         if let Self::Command(command) = &mut self {
             command.style = RowStyle::Inline(id.into());
@@ -154,4 +163,22 @@ pub(crate) fn menu_item(
     command.shortcut = shortcut;
     command.style = RowStyle::WithShortcut(id.into());
     MenuEntry::Command(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuEntry;
+
+    #[test]
+    fn submenu_promotes_a_single_command_and_keeps_a_choice() {
+        let open = || MenuEntry::command("Open", |_, _, _| {});
+        let single = MenuEntry::submenu("Document", vec![open()]);
+        assert!(matches!(single, MenuEntry::Command(command) if command.label.as_ref() == "Document · Open"));
+
+        let multiple = MenuEntry::submenu("Document", vec![open(), MenuEntry::command("Edit", |_, _, _| {})]);
+        assert!(matches!(multiple, MenuEntry::Submenu(_, items) if items.len() == 2));
+
+        let empty = MenuEntry::submenu("Document", vec![MenuEntry::Label("No documents".into())]);
+        assert!(matches!(empty, MenuEntry::Submenu(_, items) if items.len() == 1));
+    }
 }

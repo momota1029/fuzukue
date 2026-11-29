@@ -992,6 +992,7 @@ mod tests {
         assert_eq!(rows["jobs"][0]["wait_reason"], "CPU load 33.29/30.00");
         assert_ne!(localized, "CPU load 33.29/30.00");
         assert!(localized.contains("33.29") && localized.contains("30.00"));
+        assert!(!localized.contains("\u{5f85}\u{6a5f}\u{4e2d}"));
         assert!(table.lines().last().unwrap().contains(&localized));
     }
 

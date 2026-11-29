@@ -5472,11 +5472,23 @@ impl Workbench {
         if !customized && matches!(target, AgentTarget::Role(fuzukue_proto::AgentModelRole::WorkerTier(_))) {
             label = tr!("model-role-automatic-routing").into();
         }
-        let entity = cx.weak_entity();
-        composer_text_button(id, cx)
+        let efforts = match current.backend {
+            AgentBackend::Claude if claude_available => claude.as_slice(),
+            AgentBackend::Codex if codex_available => codex.iter().find(|m| Some(m.slug.as_str()) == current.model.as_deref())
+                .map_or(&[][..], |model| model.effort_levels.as_slice()),
+            _ => &[],
+        }.to_vec();
+        let has_models = claude_available || codex_available && (codex_cli_default || !codex.is_empty());
+        let button = composer_text_button(id, cx)
             .accessibility_label(status_speech(&label))
-            .child(status_row(&label, cx.theme().muted_foreground).truncate())
-            .dropdown_caret(true).tooltip(tr!("chat-backend-model-and-reasoning-effort"))
+            .child(status_row(&label, cx.theme().muted_foreground).truncate());
+        if !has_models && efforts.is_empty() {
+            return button.tooltip(reset).on_click(cx.listener(move |this, _, _, cx| {
+                target.apply(this, None, cx);
+            })).into_any_element();
+        }
+        let entity = cx.weak_entity();
+        button.dropdown_caret(true).tooltip(tr!("chat-backend-model-and-reasoning-effort"))
             .dropdown_menu(move |mut menu, _, _| {
                 let item = |label: String, checked, choice: Option<AgentSelection>| {
                     let entity = entity.clone();
@@ -5502,12 +5514,6 @@ impl Workbench {
                         menu = menu.item(item(label, checked, Some(AgentSelection { backend, model, effort })));
                     }
                 }
-                let efforts = match current.backend {
-                    AgentBackend::Claude if claude_available => &claude[..],
-                    AgentBackend::Codex if codex_available => codex.iter().find(|m| Some(m.slug.as_str()) == current.model.as_deref())
-                        .map_or(&[][..], |model| &model.effort_levels[..]),
-                    _ => &[],
-                };
                 if !efforts.is_empty() {
                     menu = menu.separator().label(tr!("chat-reasoning-effort"));
                     for effort in std::iter::once(None).chain(efforts.iter().cloned().map(Some)) {
@@ -5720,48 +5726,65 @@ impl Workbench {
             inline_button(id).accessibility_label(status_speech(&label))
                 .child(status_row(&label, cx.theme().muted_foreground).truncate()).dropdown_caret(true)
         };
+        let claude = (!worker && !math).then(|| (None, tr!("chat-default-cli-model").into())).into_iter()
+            .chain(CLAUDE_MODELS.iter().filter(|_| !math).map(|id| (Some((*id).into()), model_label(id).into())));
+        let codex = models.iter().filter(|_| !style).map(|m| (Some(m.slug.clone()), m.label.clone()));
+        let groups = [
+            ("Claude", claude.collect::<Vec<(Option<String>, String)>>()),
+            ("Codex", codex.collect()),
+        ];
+        let next_settings = move |choice: Option<String>, settings: &ChatSettings| {
+            let mut next = settings.clone();
+            if next.model != choice {
+                let levels = models.iter().find(|model| Some(model.slug.as_str()) == choice.as_deref())
+                    .map_or(&claude_efforts, |model| &model.effort_levels);
+                next.model = choice;
+                next.effort = if math {
+                    ["medium", "high"].into_iter().find(|level| levels.iter().any(|l| l == level)).map(str::to_owned)
+                } else if worker {
+                    levels.iter().find(|level| level.as_str() == "high").or_else(|| levels.first()).cloned()
+                } else { None };
+            }
+            next
+        };
+        let can_inherit = composer && self.protocol >= fuzukue_proto::LIVE_MODELS_PROTOCOL;
+        let has_efforts = !composer && !effort_levels.is_empty();
+        let button = button.disabled(disabled).tooltip(if composer {
+            tr!("chat-model-applies-next-turn")
+        } else {
+            tr!("chat-model-and-reasoning-effort-apply-next-turn")
+        });
+        if !has_efforts && !can_inherit {
+            let mut choices = groups.iter().flat_map(|(_, choices)| choices);
+            match (choices.next(), choices.next()) {
+                (None, _) => return Some(button.dropdown_caret(false).disabled(true).into_any_element()),
+                (Some((choice, _)), None) => {
+                    let next = next_settings(choice.clone(), &settings);
+                    return Some(button.dropdown_caret(false).on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_role(&target, next.clone(), cx);
+                    })).into_any_element());
+                }
+                _ => {}
+            }
+        }
         let entity = cx.weak_entity();
-        let can_inherit = self.protocol >= fuzukue_proto::LIVE_MODELS_PROTOCOL;
         Some(
-            button
-                .disabled(disabled)
-                .tooltip(if composer {
-                    tr!("chat-model-applies-next-turn")
-                } else {
-                    tr!("chat-model-and-reasoning-effort-apply-next-turn")
-                })
-                .dropdown_menu(move |mut menu, _, _| {
-                    let claude = (!worker && !math).then(|| (None, tr!("chat-default-cli-model").into())).into_iter()
-                        .chain(CLAUDE_MODELS.iter().filter(|_| !math).map(|id| (Some((*id).into()), model_label(id).into())));
-                    let codex = models.iter().filter(|_| !style).map(|m| (Some(m.slug.clone()), m.label.clone()));
-                    for (heading, choices) in [
-                        ("Claude", claude.collect::<Vec<(Option<String>, String)>>()),
-                        ("Codex", codex.collect()),
-                    ] {
+            button.dropdown_menu(move |mut menu, _, _| {
+                    for (heading, choices) in &groups {
                         if choices.is_empty() {
                             continue;
                         }
-                        if heading == "Codex" {
+                        if *heading == "Codex" {
                             menu = menu.separator();
                         }
-                        menu = menu.label(heading);
+                        menu = menu.label(*heading);
                         for (choice, label) in choices {
                             let entity = entity.clone();
                             let target = target.clone();
-                            let mut next = settings.clone();
-                            if next.model != choice {
-                                next.model = choice.clone();
-                                let levels = models.iter().find(|model| Some(model.slug.as_str()) == choice.as_deref())
-                                    .map_or(&claude_efforts, |model| &model.effort_levels);
-                                next.effort = if math {
-                                    ["medium", "high"].into_iter().find(|level| levels.iter().any(|l| l == level)).map(str::to_owned)
-                                } else if worker {
-                                    levels.iter().find(|level| level.as_str() == "high").or_else(|| levels.first()).cloned()
-                                } else { None };
-                            }
+                            let next = next_settings(choice.clone(), &settings);
                             menu = menu.item(
-                                PopupMenuItem::new(label)
-                                    .checked(settings.model == choice)
+                                PopupMenuItem::new(label.clone())
+                                    .checked(&settings.model == choice)
                                     .on_click(move |_, _, cx| {
                                         let _ = entity.update(cx, |this, cx| {
                                             this.change_role(&target, next.clone(), cx);

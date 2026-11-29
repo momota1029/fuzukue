@@ -1,7 +1,6 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    base::Disableable as _,
     component::{h_flex, ActiveTheme as _}, point, prelude::*, px, size,
     Bounds, Context, Div, Pixels, ScrollHandle, Size, Stateful, Task, Window,
 };
@@ -10,7 +9,6 @@ use crate::{icons::Symbol, sidebar::{row_button, TREE_ROW_HEIGHT}, Workbench};
 
 const COLUMN_WIDTH: Pixels = px(288.);
 const MIN_COLUMN_WIDTH: Pixels = px(160.);
-const MAX_HEIGHT: Pixels = px(440.);
 
 pub(crate) fn flyout_row_height(window: &Window, cx: &Context<Workbench>) -> Pixels {
     let rem = cx.theme().font_size;
@@ -19,7 +17,7 @@ pub(crate) fn flyout_row_height(window: &Window, cx: &Context<Workbench>) -> Pix
 }
 
 pub(crate) fn column_height(content_height: Pixels, viewport: Size<Pixels>) -> Pixels {
-    content_height.min(MAX_HEIGHT).min(viewport.height)
+    content_height.min(viewport.height)
 }
 
 pub(crate) fn root_column(anchor: Bounds<Pixels>, height: Pixels, viewport: Size<Pixels>) -> Bounds<Pixels> {
@@ -63,26 +61,25 @@ pub(crate) struct FlyoutScroll {
 }
 
 impl FlyoutScroll {
-    pub(crate) fn strip(height: Pixels, content_height: Pixels) -> Pixels {
-        if content_height > height {
-            TREE_ROW_HEIGHT.min((height - px(2.)).max(px(0.)) / 3.)
-        } else {
-            px(0.)
-        }
+    pub(crate) fn edge_insets(&self, height: Pixels, content_height: Pixels) -> (Pixels, Pixels) {
+        let strip = TREE_ROW_HEIGHT.min((height - px(2.)).max(px(0.)) / 3.);
+        let offset = self.handle.offset().y;
+        let top = if offset < px(0.) { strip } else { px(0.) };
+        let bottom = if offset > height - content_height { strip } else { px(0.) };
+        (top, bottom)
     }
+
     pub(crate) fn edges(
         &self, panel: Stateful<Div>, id: &str, height: Pixels, content_height: Pixels, cx: &Context<Workbench>,
     ) -> Stateful<Div> {
-        let strip = Self::strip(height, content_height);
-        let offset = self.handle.offset().y;
-        let bottom = height - content_height - strip * 2.;
-        panel.h(height).overflow_hidden().pt(strip).pb(strip)
-            .children((strip > px(0.)).then(|| self.edge(id, Direction::Up, strip, height, offset < px(0.), cx)))
-            .children((strip > px(0.)).then(|| self.edge(id, Direction::Down, strip, height, offset > bottom, cx)))
+        let (top, bottom) = self.edge_insets(height, content_height);
+        panel.h(height).overflow_hidden()
+            .children((top > px(0.)).then(|| self.edge(id, Direction::Up, top, height, cx)))
+            .children((bottom > px(0.)).then(|| self.edge(id, Direction::Down, bottom, height, cx)))
     }
 
     fn edge(
-        &self, id: &str, direction: Direction, strip: Pixels, height: Pixels, enabled: bool, cx: &Context<Workbench>,
+        &self, id: &str, direction: Direction, strip: Pixels, height: Pixels, cx: &Context<Workbench>,
     ) -> impl IntoElement {
         let (suffix, icon) = match direction {
             Direction::Up => ("up", Symbol::ChevronUp),
@@ -98,7 +95,7 @@ impl FlyoutScroll {
             .child(row_button(format!("{id}-{suffix}"), icon, match direction {
                 Direction::Up => tr!("sidebar-flyout-scroll-up"),
                 Direction::Down => tr!("sidebar-more-files"),
-            }).w_full().h_full().disabled(!enabled)
+            }).w_full().h_full()
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let y = click_scroll.offset().y + direction.sign() * (height - strip * 2. - TREE_ROW_HEIGHT).max(TREE_ROW_HEIGHT);
                     click_scroll.set_offset(point(px(0.), y.clamp(-click_scroll.max_offset().y, px(0.))));
@@ -107,7 +104,7 @@ impl FlyoutScroll {
             .id(format!("{id}-edge-{suffix}"))
             .on_hover(cx.listener(move |_, hovered: &bool, _, cx| {
                 let mut task = task.borrow_mut();
-                if !*hovered || !enabled {
+                if !*hovered {
                     if task.as_ref().is_some_and(|(current, _)| *current == direction) {
                         task.take();
                     }
@@ -139,6 +136,8 @@ mod tests {
         let anchor = Bounds::new(point(px(230.), px(90.)), size(px(24.), px(24.)));
         let height = px(216.);
         let wide = size(px(1480.), px(860.));
+        assert_eq!(column_height(px(700.), wide), px(700.));
+        assert_eq!(column_height(px(1000.), wide), wide.height);
         let parent = root_column(anchor, height, wide);
         assert_eq!(parent.left(), anchor.right());
         assert_eq!(parent.top(), anchor.top());

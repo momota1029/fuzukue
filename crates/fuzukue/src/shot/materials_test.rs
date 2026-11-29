@@ -234,7 +234,13 @@ fn material_tabs_share_positions_and_draft_across_screens_and_restart() {
                 runner.hover_element(cx, "thread-row-title-planning")?;
                 runner.frame(cx)?;
                 click(&mut runner, cx, "thread-materials-planning").await?;
-                click(&mut runner, cx, "thread-new-document").await?;
+                let listing = sent.try_iter().find_map(|message| match message {
+                    ClientMsg::ListWorkspaceFiles { request, dir, documents: true, .. } if dir.is_empty() => Some(request),
+                    _ => None,
+                }).context("expected a thread material listing")?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_file_list(listing, Ok(fuzukue_proto::FilePage { entries: vec![], truncated: false }), window, cx);
+                })?;
                 click(&mut runner, cx, "document-name").await?;
                 runner.step(Step::Type { text: "field-notes".into() }, cx).await?;
                 click(&mut runner, cx, "document-create").await?;
@@ -360,11 +366,11 @@ fn deck_folder_and_legacy_card_tabs_open_one_document_with_its_pdf() {
                     ClientMsg::ListWorkspaceFiles { request, documents: true, .. } => Some(request),
                     _ => None,
                 }).context("missing documents listing")?;
-                runner.update(cx, |view, _, cx| {
+                runner.update(cx, |view, window, cx| {
                     view.on_file_list(request, Ok(FilePage { entries: vec![FileEntry {
                         path: SUPPLEMENT.into(), name: SUPPLEMENT.into(), kind: FileKind::Directory,
                         size: 0, modified_ms: None, document: Some(title.into()),
-                    }], truncated: false }));
+                    }], truncated: false }), window, cx);
                     cx.notify();
                 })?;
                 click(&mut runner, cx, "workspace-flyout-supplement").await?;

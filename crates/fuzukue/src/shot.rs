@@ -1330,8 +1330,6 @@ impl Runner {
                             id: "new-thread".into(),
                         },
                     )?;
-                    self.frame(cx)?;
-                    self.click(cx, ClickTarget::Element { id: "workspace-create-thread".into() })?;
                 }
                 self.wait_for(cx, "new thread", TIMEOUT_MS, |view, _| {
                     view.active != active
@@ -3457,10 +3455,16 @@ mod tests {
             let stop = named(&groups[1].items, tr!("menu-stop-server"));
             assert!(matches!(stop, OwnedMenuItem::Action { disabled: false, .. }));
             assert!(cx.is_action_available(action(stop)));
-            named(&groups[4].items, tr!("menu-link-issue"));
-            let OwnedMenuItem::Submenu(attach) = named(&groups[4].items, tr!("menu-attach-deck"))
-                else { panic!("Expected the attachment submenu") };
-            let attach = action(named(&attach.items, "Paper · paper")).boxed_clone();
+            for destination in [crate::sidebar::ViewDestination::Library, crate::sidebar::ViewDestination::Overview,
+                crate::sidebar::ViewDestination::BranchReview, crate::sidebar::ViewDestination::Trash]
+            {
+                let item = named(&groups[3].items, destination.item().1);
+                assert!(matches!(item, OwnedMenuItem::Action { disabled: false, .. }));
+            }
+            let issue = format!("{} · {}", tr!("menu-link-issue"), tr!("github-enter-reference"));
+            assert!(matches!(named(&groups[4].items, &issue), OwnedMenuItem::Action { disabled: false, .. }));
+            let attach = format!("{} · Paper · paper", tr!("menu-attach-deck"));
+            let attach = action(named(&groups[4].items, &attach)).boxed_clone();
 
             // With the same menu labels, the existing action should now target the new thread.
             handle.update(cx, |_, window, cx| {
@@ -7777,7 +7781,6 @@ mod tests {
                     assert!(runner.update(cx, |view, _, _| view.settings_open)?);
                     click(cx, "close-settings")?;
                     click(cx, "workspace-settings")?;
-                    click(cx, "workspace-open-settings")?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |view, window, _| {
                         view.settings_open && view.sidebar.server_settings

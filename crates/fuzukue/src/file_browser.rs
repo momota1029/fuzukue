@@ -13,7 +13,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::DropdownMenu as _,
         v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
     },
     div, point, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle,
@@ -338,8 +337,10 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn on_file_list(&mut self, request: u64, result: Page) {
-        let Err(result) = self.receive_flyout_list(request, result) else { return };
+    pub(super) fn on_file_list(
+        &mut self, request: u64, result: Page, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Err(result) = self.receive_flyout_list(request, result, window, cx) else { return };
         if let Some(dir) = self.files.pending.remove(&request) {
             self.files.listings.insert(dir, result);
         }

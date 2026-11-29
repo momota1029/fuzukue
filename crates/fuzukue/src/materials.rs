@@ -4,7 +4,6 @@ use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
-    menu::DropdownMenu as _,
     tooltip::Tooltip,
 };
 use gpui_kit::{Context, Div, EntityInputHandler as _, Focusable as _, Pixels, Task, Window, div, prelude::*, px};
@@ -934,13 +933,9 @@ impl Workbench {
                     let open_workspace = workspace.map(str::to_owned);
                     let close_workspace = open_workspace.clone();
                     let close_owner = thread.to_owned();
-                    let menu_owner = close_owner.clone();
-                    let menu_workspace = open_workspace.clone();
                     let session = thread.to_owned();
                     let item = key;
                     let close = item.clone();
-                    let menu_item = item.clone();
-                    let view = cx.weak_entity();
                     let label = match &item {
                         Material::Deck { deck } => document_title(decks, deck)
                             .map(plain_document_title)
@@ -952,13 +947,11 @@ impl Workbench {
                     let dirty_space = if dirty { px(12.) } else { px(0.) };
                     let inline = selected && self.sidebar_name_width(label.clone().into(), window)
                         + indent + dirty_space + crate::sidebar::SIDEBAR_ROW_INSET
-                        + window.rem_size() + px(15.) + crate::sidebar::TREE_ROW_HEIGHT * 2. <= width;
+                        + window.rem_size() + px(15.) + crate::sidebar::TREE_ROW_HEIGHT <= width;
                     let tip = format!("{} · {}", label, item.location());
-                    let menu_title = tip.clone();
                     let hover_key = format!("material-{}-{thread}-{index}", workspace.unwrap_or_default());
                     let actions = selected || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
                         || self.tree_menu_open(&hover_key);
-                    let track_menu = self.track_tree_menu(hover_key.clone(), cx);
                     Some(v_flex().id(format!("material-tab-{index}")).relative().min_w_0().rounded_sm()
                         .children(selected.then(|| crate::sidebar::tree_selection(self.workspace_tree_nested() || !thread.is_empty(), theme.muted)))
                         .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
@@ -999,16 +992,7 @@ impl Workbench {
                         .children(actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
                             .when(!selected, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(theme.sidebar))
                             .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(theme.muted))
-                        .child(crate::sidebar::tree_row_button(format!("material-menu-{index}"), Symbol::Ellipsis, tr!("threads-thread-actions"), cx)
-                            .dropdown_menu(move |menu, _, _| {
-                                let item = menu_item.clone();
-                                let workspace = menu_workspace.clone();
-                                let owner = menu_owner.clone();
-                                menu.label(menu_title.clone()).separator()
-                                    .item(crate::menu_bar::item(&view, "material-close", tr!("editor-close-tab"), None,
-                                    move |this, window, cx| this.close_workspace_material(workspace.clone(), &owner, item.clone(), window, cx)))
-                            }).on_open_change(track_menu))
-                        .child(crate::sidebar::tree_row_button(format!("material-close-{index}"), Symbol::X, tr!("editor-close-tab"), cx)
+                        .child(crate::sidebar::tree_row_button(format!("material-close-{index}"), Symbol::X, tr!("material-close"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_workspace_material(close_workspace.clone(), &close_owner, close.clone(), window, cx);

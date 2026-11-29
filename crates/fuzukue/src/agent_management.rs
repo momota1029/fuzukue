@@ -333,11 +333,14 @@ impl Workbench {
                     .map_or_else(|| key.clone(), |(_, title)| title.clone())
             },
         );
+        let button = Button::new(id).small().label(label);
+        if options.is_empty() {
+            return button.on_click(cx.listener(move |this, _, _, cx| {
+                this.set_agent_history_filter(by_agent, None, cx);
+            })).into_any_element();
+        }
         let view = cx.weak_entity();
-        Button::new(id)
-            .small()
-            .label(label)
-            .dropdown_caret(true)
+        button.dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for (id, label) in std::iter::once((None, all.to_owned())).chain(
                     options
@@ -348,16 +351,7 @@ impl Workbench {
                     menu = menu.item(PopupMenuItem::new(label).checked(id == current).on_click(
                         move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                let state = &mut this.agent_management;
-                                let filter = if by_agent {
-                                    &mut state.agent
-                                } else {
-                                    &mut state.session
-                                };
-                                filter.clone_from(&id);
-                                state.history = None;
-                                this.refresh_agent_usage();
-                                cx.notify();
+                                this.set_agent_history_filter(by_agent, id.clone(), cx);
                             });
                         },
                     ));
@@ -365,6 +359,18 @@ impl Workbench {
                 menu
             })
             .into_any_element()
+    }
+
+    fn set_agent_history_filter(&mut self, by_agent: bool, id: Option<String>, cx: &mut Context<Self>) {
+        let state = &mut self.agent_management;
+        if by_agent {
+            state.agent = id;
+        } else {
+            state.session = id;
+        }
+        state.history = None;
+        self.refresh_agent_usage();
+        cx.notify();
     }
 
     pub(super) fn render_agent_history(&self, cx: &Context<Self>) -> gpui_kit::Div {

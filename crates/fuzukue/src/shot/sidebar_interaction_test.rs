@@ -413,11 +413,11 @@ fn background_row_popups_do_not_select_a_workspace_or_thread() {
                     ClientMsg::SwitchWorkspace { .. } => panic!("popup switched workspace"),
                     _ => None,
                 }).context("no scoped material listing")?;
-                runner.update(cx, |view, _, cx| {
+                runner.update(cx, |view, window, cx| {
                     view.on_file_list(request, Ok(FilePage { entries: vec![FileEntry {
                         kind: FileKind::Directory, path: "papers".into(), name: "papers".into(),
                         size: 0, modified_ms: None, document: None,
-                    }], truncated: false }));
+                    }], truncated: false }), window, cx);
                     cx.notify();
                 })?;
                 runner.frame(cx)?;
@@ -472,10 +472,44 @@ fn background_row_popups_do_not_select_a_workspace_or_thread() {
                 runner.tap_element(cx, "workspace-folder")?;
                 runner.frame(cx)?;
                 assert!(runner.update(cx, |view, _, _| view.workspace_files_open(None))?);
-                runner.tap_element(cx, "workspace-destination-tool-overview")?;
+                runner.tap_element(cx, "workspace-destination-tool-research-issues")?;
                 runner.update(cx, |view, _, _| {
-                    assert_eq!(view.right, RightPane::Overview);
+                    assert_eq!(view.right, RightPane::ResearchIssues);
                     assert!(!view.workspace_file_flyout_open());
+                })?;
+                let creates_thread = |message: &ClientMsg| matches!(message,
+                    ClientMsg::InWorkspace { request, .. } if matches!(**request, ClientMsg::NewThread)
+                ) || matches!(message, ClientMsg::NewThread);
+                messages.try_iter().for_each(drop);
+                runner.hover_element(cx, "workspace-alpha")?;
+                runner.frame(cx)?;
+                assert!(!messages.try_iter().any(|message| {
+                    matches!(message, ClientMsg::SwitchWorkspace { .. }) || creates_thread(&message)
+                }));
+                click(cx, "workspace-new-thread-alpha")?;
+                let before_switch: Vec<_> = messages.try_iter().collect();
+                assert!(before_switch.iter().any(|message| matches!(message, ClientMsg::SwitchWorkspace { id } if id == "alpha")));
+                assert!(!before_switch.iter().any(creates_thread));
+                select_workspace(cx, "alpha")?;
+                assert!(messages.try_iter().any(|message| matches!(message,
+                    ClientMsg::InWorkspace { id, request }
+                        if id == "alpha" && matches!(*request, ClientMsg::NewThread)
+                )));
+                click(cx, "new-thread")?;
+                assert!(messages.try_iter().any(|message| matches!(message,
+                    ClientMsg::InWorkspace { id, request }
+                        if id == "alpha" && matches!(*request, ClientMsg::NewThread)
+                )));
+
+                runner.frame(cx)?;
+                click(cx, "app-menu")?;
+                runner.frame(cx)?;
+                click(cx, "menu-view")?;
+                runner.frame(cx)?;
+                runner.update(cx, |_, window, _| {
+                    for id in ["tool-library", "tool-overview", "tool-branch-review", "tool-trash"] {
+                        assert!(window.shot_element_bounds(id).is_some(), "{id}");
+                    }
                 })?;
                 Ok(())
             })();
@@ -1049,6 +1083,18 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     click(cx, "diary-memos")?;
                     memo.assert_matches(measure(cx, row, name)?, row);
                     runner.update(cx, |view, _, cx| {
+                        view.protocol = fuzukue_proto::DIARY_PROTOCOL - 1;
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    runner.hover_element(cx, "memo-row-0")?;
+                    runner.frame(cx)?;
+                    click(cx, "sidebar-memo-details-0")?;
+                    assert!(runner.update(cx, |view, _, _| {
+                        view.source.active_path() == Some("memos/fixture/card.md")
+                    })?);
+                    runner.update(cx, |view, _, cx| {
+                        view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                         view.sidebar.memo_hits.clear();
                         cx.notify();
                     })?;
