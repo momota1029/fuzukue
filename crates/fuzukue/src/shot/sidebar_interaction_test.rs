@@ -79,6 +79,36 @@ fn inactive_sidebar_close_buttons_preserve_active_view() {
     completed.recv().unwrap().unwrap();
 }
 
+#[test]
+fn hover_thread_scenario_dispatches_without_reentering_workbench() {
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1480., 900.).unwrap();
+        cx.spawn(async move |cx| {
+            let mut runner = Runner {
+                handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+            };
+            let outcome = async {
+                runner.update(cx, seed_workspace_sidebar)?;
+                runner.frame(cx)?;
+                runner.step(Step::HoverThread { title: "Dogfooding".into() }, cx).await?;
+                runner.frame(cx)?;
+                runner.update(cx, |view, _, _| {
+                    ensure!(view.sidebar.hovered_thread.as_ref().is_some_and(|(_, id)| id == "idle"),
+                        "hover did not reach the thread row");
+                    Ok::<_, anyhow::Error>(())
+                })??;
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
 fn open_sidebar_preferences_fixture(cx: &mut App) -> Result<Runner> {
     let (handle, view) = open_workbench_at_size(cx, 1480., 900.)?;
     Ok(Runner {

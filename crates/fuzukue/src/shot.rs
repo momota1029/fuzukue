@@ -1195,14 +1195,12 @@ impl Runner {
                 )?;
             }
             Step::HoverThread { title } => {
-                self.update(cx, |view, window, cx| {
+                let id = self.update(cx, |view, _, _| {
                     let thread = view.threads.iter().find(|thread| thread.title == title)
                         .with_context(|| format!("thread not found: {title}"))?;
-                    let position = window.shot_element_bounds(&format!("thread-row-all-{}", thread.id))
-                        .with_context(|| format!("thread is not visible: {title}"))?.center();
-                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
-                    Ok::<_, anyhow::Error>(())
+                    Ok::<_, anyhow::Error>(thread.id.clone())
                 })??;
+                self.hover_element(cx, &format!("thread-row-all-{id}"))?;
             }
             Step::WaitThreadPinned { title } => {
                 self.wait_for(cx, "pinned thread", TIMEOUT_MS, |view, _| {
