@@ -503,6 +503,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) overscroll: Overscroll,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
+    pub(super) center_line: Option<usize>,
+    pub(super) centered_offset: Option<Pixels>,
     /// The size of the scrollable content.
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
@@ -1055,6 +1057,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             longest_line_width: Cell::new(None),
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
+            center_line: None,
+            centered_offset: None,
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
@@ -3725,6 +3729,27 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_scroll_offset(&mut self, offset: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.deferred_scroll_offset = Some(offset);
         cx.notify();
+    }
+
+    /// Buffer line at the vertical center of the laid-out viewport, zero based.
+    pub fn viewport_center_line(&self) -> Option<usize> {
+        let line_height = f32::from(self.line_height()?);
+        let last = self.display_map.display_row_count().checked_sub(1)?;
+        let y = self.input_bounds.size.height / 2. - self.scroll_offset().y;
+        let row = (f32::from(y) / line_height).floor() as usize;
+        Some(self.display_map.display_row_to_buffer_line(row.min(last)))
+    }
+
+    /// Center a zero-based buffer line using the next layout's wrapping and height.
+    pub fn center_on_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.center_line = Some(line);
+        self.centered_offset = None;
+        cx.notify();
+    }
+
+    /// The clamped offset of the last center request, once laid out.
+    pub fn centered_vertical_offset(&self) -> Option<Pixels> {
+        self.centered_offset
     }
 
     /// Laid-out line height; `None` before first layout.

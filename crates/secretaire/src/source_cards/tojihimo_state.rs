@@ -379,6 +379,7 @@ fn project_view(
             bytes: text.len(),
             revision: unit_revision(&text, &spans),
             first_span: spans.first().cloned(),
+            extra_spans: spans.iter().skip(1).cloned().collect(),
         };
         Unit { index: Arc::new(index), body: Arc::new(SourceCardBody { key, text, spans }) }
     }).collect();

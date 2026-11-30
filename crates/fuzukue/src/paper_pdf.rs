@@ -222,6 +222,7 @@ pub(super) struct PaperPdf {
 struct SourceLookup {
     pdf: String,
     page: usize,
+    y: f32,
     digest: Option<String>,
     generation: u64,
 }
@@ -569,7 +570,7 @@ impl Workbench {
             && self.out.send(ClientMsg::LocatePdf { pdf: path.into(), page, x, y }).is_ok()
         {
             self.paper_pdf.source_lookup = Some(SourceLookup {
-                pdf: path.into(), page, digest: self.pdf_digest.clone(), generation: self.material_generation(),
+                pdf: path.into(), page, y, digest: self.pdf_digest.clone(), generation: self.material_generation(),
             });
         }
     }
@@ -624,7 +625,7 @@ impl Workbench {
         let Some(lookup) = self.paper_pdf.source_lookup.as_ref().filter(|lookup| lookup.pdf == pdf) else { return };
         let current = lookup.generation == self.material_generation()
             && lookup.digest == self.pdf_digest && self.pdf_lookup_visible(&pdf);
-        let page = lookup.page;
+        let (page, y) = (lookup.page, lookup.y);
         self.paper_pdf.source_lookup = None;
         if !current {
             return;
@@ -636,7 +637,10 @@ impl Workbench {
         let tex = crate::materials::relative_path(&file).filter(|file| crate::materials::is_tex(file));
         if let Some(file) = tex {
             let line = line as usize;
-            self.open_tex_related_source(file, Some(line..=line), window, cx);
+            if let Some((_, view)) = self.pdf.as_ref().filter(|(path, _)| path == &pdf) {
+                view.update(cx, |view, cx| view.center_on_position(page, y, cx));
+            }
+            self.open_synced_tex(file, crate::source::SourceCenter::SyncTexLine(line), window, cx);
         } else if let (Some(deck), Some(card)) = (deck, card.as_ref()) {
             if self.paper_pdf_visible() && deck == self.deck {
                 self.jump_to_pdf_card(card.clone(), file.ends_with("proof.tex"), cx);

@@ -177,6 +177,11 @@ pub(super) struct CustomBlockSelectionProjection {
 }
 
 impl CustomBlockSelectionProjection {
+    pub(super) fn hit_near_y(&self, y: Pixels) -> (Pixels, SourceHit) {
+        let distance = (y.clamp(self.visible.top(), self.visible.bottom()) - y).abs();
+        (distance, SourceHit::Block(self.state.clone()))
+    }
+
     pub(super) fn hit(&self, position: Point<Pixels>) -> Option<SourceHit> {
         self.visible.contains(&position).then(|| SourceHit::Block(self.state.clone()))
     }

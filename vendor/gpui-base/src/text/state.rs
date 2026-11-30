@@ -476,6 +476,16 @@ impl TextViewState {
         self.parsed_content.document.blocks.iter().find_map(|block| block.source_hit(&hit))
     }
 
+    /// Find Markdown source for the painted text nearest a vertical coordinate.
+    pub fn source_range_near_y(&self, y: Pixels) -> Option<Range<usize>> {
+        if self.format != TextViewFormat::Markdown || !self.has_current_copy_document() {
+            return None;
+        }
+        self.selection_adapter.source_hits_near_y(y).find_map(|hit| {
+            self.parsed_content.document.blocks.iter().find_map(|block| block.source_hit(&hit))
+        })
+    }
+
     /// The format to copy in, which is [`SelectionFormat::Plain`] whenever the
     /// requested one cannot be produced.
     ///

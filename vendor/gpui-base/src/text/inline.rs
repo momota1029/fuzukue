@@ -643,6 +643,32 @@ pub(super) struct InlineSelectionProjection {
 }
 
 impl InlineSelectionProjection {
+    pub(super) fn hit_near_y(&self, y: Pixels) -> Option<(Pixels, super::selection_adapter::SourceHit)> {
+        let row_height = self.layout.line_height;
+        let y_on_text = y.clamp(self.visible.top(), self.visible.bottom());
+        let mut top = self.layout.bounds.top();
+        let mut start = 0;
+        for line in &self.layout.lines {
+            let bottom = top + line.size(row_height).height;
+            if y_on_text < bottom || start + line.len() == self.text.len() {
+                let row_y = (y_on_text - top).clamp(px(0.), (bottom - top - px(0.01)).max(px(0.)));
+                let first = line.index_for_position(gpui::point(px(-1.), row_y), row_height)
+                    .unwrap_or_else(|index| index);
+                if first >= line.len() {
+                    return None;
+                }
+                let byte = start + first;
+                let end = byte + self.text.get(byte..)?.chars().next()?.len_utf8();
+                return Some(((y_on_text - y).abs(), super::selection_adapter::SourceHit::Text(
+                    self.source.clone(), self.range.start + byte..self.range.start + end,
+                )));
+            }
+            top = bottom;
+            start += line.len() + 1;
+        }
+        None
+    }
+
     pub(super) fn hit(&self, position: Point<Pixels>) -> Option<super::selection_adapter::SourceHit> {
         if !self.visible.contains(&position) {
             return None;

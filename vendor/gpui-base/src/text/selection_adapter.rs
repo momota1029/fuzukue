@@ -344,6 +344,18 @@ impl TextViewSelectionAdapter {
         })
     }
 
+    pub(super) fn source_hits_near_y(&self, y: Pixels) -> impl Iterator<Item = SourceHit> {
+        let mut hits = self.frame.borrow().copy_projections.iter().filter_map(|(projection, _)| {
+            match projection {
+                CopyProjection::Text(projection) => projection.hit_near_y(y),
+                CopyProjection::InlineObject(projection) => Some(projection.hit_near_y(y)),
+                CopyProjection::CustomBlock(projection) => Some(projection.hit_near_y(y)),
+            }
+        }).collect::<Vec<_>>();
+        hits.sort_by(|(a, _), (b, _)| f32::from(*a).total_cmp(&f32::from(*b)));
+        hits.into_iter().map(|(_, hit)| hit)
+    }
+
     pub(super) fn begin_frame(&self) {
         let mut frame = self.frame.borrow_mut();
         frame.text_bounds.clear();

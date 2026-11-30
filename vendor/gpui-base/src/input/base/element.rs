@@ -3475,6 +3475,16 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window,
             cx,
         );
+        if let Some(line) = self.state.read(cx).center_line {
+            self.state.update(cx, |state, _| {
+                let line = line.min(state.display_map.buffer_line_count().saturating_sub(1));
+                let row = state.display_map.buffer_line_to_display_row(line);
+                let offset = bounds.size.height / 2. - line_height * (row as f32 + 0.5);
+                let content_height = line_height * state.display_map.display_row_count();
+                let end = (bounds.size.height - content_height).min(px(0.));
+                state.deferred_scroll_offset = Some(point(state.scroll_offset().x, offset.clamp(end, px(0.))));
+            });
+        }
         let state = self.state.read(cx);
 
         let (visible_range, visible_buffer_lines, visible_top) =
@@ -3981,6 +3991,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.scroll_size = scroll_size;
             state.update_scroll_offset(Some(cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
+            if state.center_line.take().is_some() {
+                state.centered_offset = Some(state.scroll_offset().y);
+            }
 
             // Layout consumers need changed geometry, not another notification
             // for every paint of an unchanged input.

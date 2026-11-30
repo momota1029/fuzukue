@@ -104,6 +104,9 @@ pub struct SourceCardIndex {
     pub revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_span: Option<SourceCardSpan>,
+    /// Remaining source ranges of a unit that spans multiple source fragments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_spans: Vec<SourceCardSpan>,
 }
 
 /// A slice of a single oversized body with independent text and span cursors.

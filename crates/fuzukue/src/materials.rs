@@ -1201,9 +1201,9 @@ impl Workbench {
     }
 
     fn render_document_header(
-        &self, item: Material, toggle_path: Option<String>, cards: bool, title_bar: bool, cx: &Context<Self>,
+        &self, item: Material, toggle_path: Option<String>, cards: bool, compact: bool, cx: &Context<Self>,
     ) -> gpui_kit::Stateful<Div> {
-        let name = if title_bar {
+        let name = if compact {
             item.name().to_owned()
         } else {
             self.materials.tab(&item).map_or_else(|| item.name().to_owned(), |tab| tab.title.clone())
@@ -1216,30 +1216,30 @@ impl Workbench {
         let mapped = (!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL)
             .then(|| self.tex_card_destination(cx)).flatten().cloned();
         let use_legacy_toggle = cards || self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL;
-        h_flex().id(if title_bar { "manuscript-source-controls" } else { "source-pane-header" })
+        h_flex().id(if compact { "manuscript-source-controls" } else { "source-pane-header" })
             .min_w_0().gap_1()
-            .when(title_bar, |header| header.h_full().occlude())
-            .when(!title_bar, |header| header.h_8().flex_none().px_3()
+            .when(compact, |header| header.h_full().occlude())
+            .when(!compact, |header| header.h_8().flex_none().px_3()
                 .border_b_1().border_color(cx.theme().sidebar_border))
             .child(div().id("tex-document-name").min_w_0().truncate().text_sm().font_semibold()
-                .when(!title_bar, |name| name.flex_1())
+                .when(!compact, |name| name.flex_1())
                 .child(name))
             .when(self.source.material_dirty(item.location()), |header| header.child(crate::source::editing::dirty_dot(cx)))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL).then(|| {
                 Button::new("tex-save").ghost().xsmall().label(tr!("editor-save"))
-                    .when(title_bar, |button| button.compact().flex_none())
+                    .when(compact, |button| button.compact().flex_none())
                     .disabled(!self.source.material_dirty(item.location()) || self.source.save_in_progress())
                     .on_click(cx.listener(|this, _, _, cx| this.save_source(false, cx)))
             }))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL && self.resolved_tex_pdf().is_some()).then(|| {
-                crate::sidebar::row_button("tex-forward-search", Symbol::Search, tr!("tex-editor-show-in-pdf"))
+                crate::sidebar::row_button("tex-forward-search", Symbol::FileText, tr!("tex-editor-show-in-pdf"))
                     .on_click(cx.listener(|this, _, _, cx| this.sync_tex_forward(cx)))
             }))
             .children(mapped.map(|link| {
                 let title = if link.title.is_empty() { link.card.clone() } else { link.title.clone() };
                 Button::new("tex-card-at-cursor").ghost().xsmall().icon(Symbol::Copy.icon())
-                    .when(!title_bar, |button| button.label(title.clone()))
-                    .when(title_bar, |button| button.compact().flex_none())
+                    .when(!compact, |button| button.label(title.clone()))
+                    .when(compact, |button| button.compact().flex_none())
                     .tooltip(tr!("tex-editor-card", title = title))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_card_material(link.deck.clone(), link.card.clone(), false, None, cx);

@@ -7385,8 +7385,8 @@ mod tests {
                         _ => None,
                     }).context("opening a TeX file should resolve its root")?;
                     assert!(!sent.iter().any(|message| matches!(message, ClientMsg::SaveSource { .. } | ClientMsg::BuildPaper { .. })));
-                    let initial = test_pdf_pages(&[("One", 1000, 900), ("Last good PDF", 1000, 900)]);
-                    let updated = test_pdf_pages(&[("One", 1000, 900), ("Updated PDF", 1000, 900)]);
+                    let initial = test_pdf_pages(&[("One", 1000, 900), ("Last good PDF", 1000, 900), ("Three", 1000, 900)]);
+                    let updated = test_pdf_pages(&[("One", 1000, 900), ("Updated PDF", 1000, 900), ("Three", 1000, 900)]);
                     let link = TexCardLink { deck: ".".into(), card: "lemma".into(), title: "Lemma".into(), lines: Some((1, 2)) };
                     runner.update(cx, |view, window, cx| {
                         view.on_conn(event(ServerEvent::TexResolved { request, message: None, cards: vec![link.clone()],
@@ -7396,6 +7396,9 @@ mod tests {
                         let style = view.appearance.pdf_style.clone();
                         let pdf = cx.new(|cx| gpui_pdf::PdfView::from_bytes(output.into(), initial, std::rc::Rc::new(move || style.get()),
                             std::rc::Rc::new(|| 1.0), cx));
+                        cx.subscribe(&pdf, move |view, pdf, event: &gpui_pdf::PdfEvent, cx| {
+                            view.on_pdf_event(output, &pdf, event, cx);
+                        }).detach();
                         view.pdf_path = Some(output.into());
                         view.pdf = Some((output.into(), pdf));
                         assert_eq!(view.tex_card_destination(cx), Some(&link));
@@ -7409,6 +7412,35 @@ mod tests {
                         assert!(source.origin.x < pdf.origin.x);
                         assert!(window.shot_element_bounds("right-pane-splitter").is_some());
                     })?;
+                    runner.update(cx, |view, _, cx| view.sync_tex_forward(cx))?;
+                    let forward = messages.try_iter().find_map(|message| match message {
+                        ClientMsg::TexForwardSync { request, path: source, .. } if source == path => Some(request),
+                        _ => None,
+                    }).context("the editor should send a forward SyncTeX request")?;
+                    runner.update(cx, |view, _, cx| {
+                        view.on_tex_forward(forward, output.into(), Some((1, Some(0.46))), cx);
+                    })?;
+                    let pdf_point = |view: &Workbench, y: f32, cx: &App| {
+                        view.pdf.as_ref().unwrap().1.read(cx)
+                            .page_screen_bounds(1, (0.55, y, 0., 0.)).unwrap().origin
+                    };
+                    runner.wait_for_with_context(cx, "centered PDF SyncTeX result", TIMEOUT_MS, |view, window, cx| {
+                        let viewport = window.shot_element_bounds("pdf-scroll").unwrap();
+                        (pdf_point(view, 0.46, cx).y - viewport.center().y).abs() <= px(2.)
+                    }).await?;
+                    let click_at = runner.update(cx, |view, _, cx| pdf_point(view, 0.57, cx))?;
+                    runner.ctrl_click_pdf(cx, click_at)?;
+                    runner.wait_for(cx, "reverse SyncTeX request", TIMEOUT_MS, |_, _| {
+                        messages.try_iter().any(|message| matches!(message, ClientMsg::LocatePdf { page: 1, .. }))
+                    }).await?;
+                    runner.update(cx, |view, window, cx| {
+                        view.on_pdf_source_location(output.into(), path.into(), 2, None, window, cx);
+                    })?;
+                    runner.wait_for_with_context(cx, "centered reverse SyncTeX location", TIMEOUT_MS, |view, window, cx| {
+                        let viewport = window.shot_element_bounds("pdf-scroll").unwrap();
+                        (pdf_point(view, 0.57, cx).y - viewport.center().y).abs() <= px(2.)
+                            && view.source.caret_for_test(cx).is_some_and(|(line, _)| line == 1)
+                    }).await?;
                     runner.key(cx, "Ctrl+End")?;
                     runner.type_text(cx, "Changed")?;
                     runner.frame(cx)?;

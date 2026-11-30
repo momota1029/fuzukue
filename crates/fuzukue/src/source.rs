@@ -63,6 +63,7 @@ struct SourceTab {
     lsp_location: Option<lsp_types::Position>,
     reading: Option<lean::Reading>,
     reading_line: Option<usize>,
+    center: Option<SourceCenter>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -77,8 +78,15 @@ enum SourceOpen {
     Editor,
     Peek,
     Focus { at_line: bool },
+    SyncedTex(SourceCenter),
     Preview,
     Background,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SourceCenter {
+    MappedByte(usize),
+    SyncTexLine(usize),
 }
 
 enum SourcePreview {
@@ -210,6 +218,26 @@ impl SourcePane {
         self.tabs.iter().any(|tab| tab.path == path && tab.document.as_ref().is_some_and(|doc| doc.dirty))
     }
 
+    pub(super) fn center_line(&self, cx: &gpui_kit::App) -> Option<(String, usize, gpui_kit::base::input::Rope)> {
+        let tab = self.active_tab()?;
+        let doc = tab.document.as_ref()?;
+        let editor = doc.editor.read(cx);
+        let line = editor.viewport_center_line()?;
+        if doc.dirty || doc.focus.is_some() {
+            let base = gpui_kit::base::input::Rope::from(doc.base.as_str());
+            let first = doc.focus.as_ref().map_or(0, |(range, _)| base.offset_to_point(range.start).row);
+            let saved = doc.visible_base();
+            let line = if doc.dirty {
+                corresponding_line(&editor.text().to_string(), saved, line)
+            } else {
+                line
+            };
+            Some((tab.path.clone(), first + line, base))
+        } else {
+            Some((tab.path.clone(), line, editor.text().clone()))
+        }
+    }
+
     pub(super) fn active_path(&self) -> Option<&str> {
         self.active_tab().map(|tab| tab.path.as_str())
     }
@@ -313,6 +341,22 @@ impl Workbench {
         self.load_source_file(path, lines, mode, window, cx);
     }
 
+    pub(super) fn open_synced_tex(
+        &mut self,
+        path: String,
+        center: SourceCenter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = crate::materials::relative_path(&path) else { return };
+        if matches!(center, SourceCenter::SyncTexLine(_)) {
+            self.freeze_source_arrival(cx);
+        }
+        self.source.tex.linked_root = self.tex_screen().then(|| self.tex_document().cloned())
+            .flatten().map(|document| (path.clone(), document));
+        self.load_source_file(path, None, SourceOpen::SyncedTex(center), window, cx);
+    }
+
     pub(super) fn open_workspace_source(
         &mut self, path: String, lines: Option<RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,
@@ -384,6 +428,10 @@ impl Workbench {
             mode
         };
         let reveal = !matches!(mode, SourceOpen::Background);
+        let center = match mode {
+            SourceOpen::SyncedTex(center) => Some(center),
+            _ => None,
+        };
         let path = if matches!(mode, SourceOpen::Peek) {
             self.leave_tex_screen();
             self.material_navigation_changed();
@@ -393,6 +441,9 @@ impl Workbench {
             let Some(path) = crate::materials::relative_path(&path) else { return };
             if reveal && !self.tex_screen() {
                 self.source_cards.remember_origin(self.active.clone());
+            }
+            if reveal && center.is_none() {
+                self.source.tex.linked_root = None;
             }
             self.remember_tex_material(&path, reveal, cx);
             if reveal {
@@ -407,7 +458,7 @@ impl Workbench {
             path
         };
         if reveal {
-            self.source.tex.line_open = matches!(mode, SourceOpen::Focus { at_line: true });
+            self.source.tex.line_open = center.is_some() || matches!(mode, SourceOpen::Focus { at_line: true });
             self.release_source_peek(Some(&path), window);
             self.settings_open = false;
             self.source.view = match mode {
@@ -432,12 +483,15 @@ impl Workbench {
             if !matches!(mode, SourceOpen::Peek) {
                 self.source.tab_mut(id).unwrap().peek_only = false;
             }
+            if reveal {
+                self.source.tab_mut(id).unwrap().center = center;
+            }
             match mode {
-                SourceOpen::Focus { .. } | SourceOpen::Editor => self.select_source(id, window, cx),
+                SourceOpen::Focus { .. } | SourceOpen::Editor | SourceOpen::SyncedTex(_) => self.select_source(id, window, cx),
                 SourceOpen::Preview | SourceOpen::Peek => self.source.active = Some(id),
                 SourceOpen::Background => return,
             }
-            if lines.is_some() {
+            if lines.is_some() || center.is_some() {
                 if let Some(tab) = self.source.tab_mut(id) {
                     tab.reading = None;
                     tab.reading_line = None;
@@ -452,6 +506,7 @@ impl Workbench {
                     doc.line_mark = Some(jump_lines(&doc.editor, lines, window, cx));
                 }
             }
+            self.apply_source_center(id, window, cx);
             return;
         }
         self.source.tabs.retain(|tab| tab.path != path);
@@ -500,7 +555,7 @@ impl Workbench {
             _load: load,
             _watch: watch,
             refresh: None,
-            focus_on_load: matches!(mode, SourceOpen::Focus { .. } | SourceOpen::Editor)
+            focus_on_load: matches!(mode, SourceOpen::Focus { .. } | SourceOpen::Editor | SourceOpen::SyncedTex(_))
                 .then(|| (window.focus_revision(), window.is_window_active())),
             error: None,
             document: None,
@@ -511,6 +566,7 @@ impl Workbench {
             lsp_location: None,
             reading: None,
             reading_line: None,
+            center,
         });
         if reveal {
             self.source.active = Some(id);
@@ -654,6 +710,52 @@ impl Workbench {
         if let Some(line) = tab.reading_line.take() {
             self.show_lean_reading(id, Some(line), cx);
         }
+        if active {
+            self.apply_source_center(id, window, cx);
+        }
+    }
+
+    pub(super) fn apply_source_center(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.source.active_id() != Some(id) || !self.tex_screen() || self.source_cards_visible() {
+            return false;
+        }
+        let Some(tab) = self.source.tab_mut(id) else { return false };
+        let Some(doc) = &mut tab.document else { return false };
+        let Some(center) = tab.center.take() else { return false };
+        let saved_line = match center {
+            SourceCenter::MappedByte(offset) => {
+                let offset = offset.min(doc.base.len());
+                doc.base.as_bytes()[..offset].iter().filter(|byte| **byte == b'\n').count()
+            }
+            SourceCenter::SyncTexLine(line) => line.saturating_sub(1),
+        };
+        let editor = doc.editor.read(cx);
+        let line = if doc.dirty {
+            corresponding_line(&doc.base, &editor.text().to_string(), saved_line)
+        } else {
+            saved_line
+        }.min(editor.text().lines_len().saturating_sub(1));
+        if let Some(mark) = doc.line_mark.take() {
+            mark.dispose(cx);
+        }
+        match center {
+            SourceCenter::MappedByte(_) => {
+                doc.editor.update(cx, |editor, cx| {
+                    let position = editor.text().offset_to_position(editor.text().line_start_offset(line));
+                    editor.unfold_at(position, cx);
+                    editor.set_cursor_position(position, window, cx);
+                });
+            }
+            SourceCenter::SyncTexLine(_) => {
+                let line = line + 1;
+                doc.line_mark = Some(jump_lines(&doc.editor, line..=line, window, cx));
+            }
+        }
+        doc.editor.update(cx, |editor, cx| editor.center_on_line(line, cx));
+        if matches!(center, SourceCenter::MappedByte(_)) {
+            self.request_tex_forward(saved_line + 1, false);
+        }
+        true
     }
 
     #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
@@ -1652,6 +1754,24 @@ fn source_button(
         .child(label.to_owned())
 }
 
+// The manuscript map and SyncTeX refer to saved text. Keep unchanged lines
+// aligned across local insertions and deletions, using a boundary for replaced text.
+fn corresponding_line(from: &str, to: &str, line: usize) -> usize {
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(100))
+        .diff_lines(from, to);
+    let mut ends = (0, 0);
+    for op in diff.ops() {
+        let old = op.old_range();
+        let new = op.new_range();
+        if old.contains(&line) {
+            return new.start + (line - old.start).min(new.len().saturating_sub(1));
+        }
+        ends = (old.end, new.end);
+    }
+    ends.1 + line.saturating_sub(ends.0)
+}
+
 fn jump_lines(
     editor: &Entity<EditorState>,
     lines: RangeInclusive<usize>,
@@ -1693,6 +1813,16 @@ mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::io::Cursor;
+
+    #[test]
+    fn sync_uses_the_corresponding_line_after_local_insertions_and_deletions() {
+        let saved = "opening\nremoved\npassage\nending\n";
+        let local = "new\ntext\nopening\npassage\nending\n";
+        assert_eq!(corresponding_line(saved, local, 2), 3);
+        assert_eq!(corresponding_line(local, saved, 3), 2);
+        assert_eq!(corresponding_line(saved, local, 1), 3);
+        assert_eq!(corresponding_line(saved, local, 4), 5);
+    }
 
     #[test]
     fn prepares_workspace_image_for_gpui() {

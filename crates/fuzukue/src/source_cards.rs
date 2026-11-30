@@ -28,6 +28,10 @@ const BODY_PAGE: usize = 16;
 const BODY_CACHE_RADIUS: usize = 64;
 const CARD_HEIGHT_ESTIMATE: f32 = 124.;
 const MANUSCRIPT_WIDTH: f32 = 740.;
+const MANUSCRIPT_TOOLBAR_HEIGHT: Pixels = px(30.);
+
+mod view_sync;
+use view_sync::ViewSync;
 
 #[derive(Default)]
 pub(super) struct SourceCards {
@@ -61,6 +65,7 @@ struct Book {
     ready: bool,
     issue: Option<SourceCardsIssue>,
     bookmark: Option<Bookmark>,
+    view_sync: ViewSync,
     selecting: Option<(String, Point<Pixels>)>,
     selection: Option<(String, Selection)>,
     drafts: Vec<SourceCardDraft>,
@@ -179,10 +184,17 @@ impl Book {
         }).detach();
         let list = ListState::new(1, ListAlignment::Top, px(320.));
         let owner = cx.entity().downgrade();
+        let scroll_root = root.clone();
         list.set_scroll_handler(move |_, window, cx| {
             let owner = owner.clone();
+            let root = scroll_root.clone();
             window.defer(cx, move |_, cx| {
-                let _ = owner.update(cx, |this, cx| this.capture_material_positions(cx));
+                let _ = owner.update(cx, |this, cx| {
+                    if let Some(book) = this.source_cards.book.as_mut().filter(|book| book.root == root) {
+                        book.view_sync.edit_jump = None;
+                    }
+                    this.capture_material_positions(cx);
+                });
             });
         });
         Self {
@@ -207,6 +219,7 @@ impl Book {
             ready: false,
             issue: None,
             bookmark,
+            view_sync: ViewSync::default(),
             selecting: None,
             selection: None,
             drafts: Vec::new(),
@@ -893,23 +906,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn show_source_cards(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.tex_document().map(|doc| doc.root.clone()) else { return };
-        self.capture_material_positions(cx);
-        self.source.tex.line_open = false;
-        self.set_manuscript_cards_selected(root, shown, cx);
-        if shown {
-            self.sync_source_cards(window, cx);
-            self.paper_focus.focus(window, cx);
-        } else if !crate::materials::split_hidden(window) || !self.materials.narrow_tex {
-            if let Some(id) = self.source.active_id() {
-                self.select_source(id, window, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_manuscript_title_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_manuscript_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.manuscript_modes_available() {
             return None;
         }
@@ -922,8 +919,9 @@ impl Workbench {
         let switch = Button::new(id).ghost().xsmall().compact().label(label)
             .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(!edit, window, cx)));
         let status = if edit { self.render_source_card_status(cx) } else { self.render_tex_build_indicator(cx) };
-        let controls = h_flex().id("manuscript-title-controls")
-            .h_full().flex_1().w_0().min_w_0().overflow_hidden().gap_1().px_1()
+        let controls = h_flex().id("manuscript-toolbar")
+            .h(MANUSCRIPT_TOOLBAR_HEIGHT).w_full().flex_none().min_w_0().overflow_hidden().gap_1().px_2()
+            .border_b_1().border_color(cx.theme().sidebar_border).bg(cx.theme().background)
             .child(div().flex_none().occlude().child(switch))
             .children((!edit && crate::materials::split_hidden(window)).then(|| {
                 div().flex_none().occlude().child(self.render_narrow_tex_toggle(cx))
@@ -982,7 +980,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let Some(book) = &self.source_cards.book else { return div().into_any_element() };
         let overlay = book.editing.is_some() || !book.drafts.is_empty() || book.draft_issue.is_some();
-        let window_height = window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT;
+        let window_height = window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT - MANUSCRIPT_TOOLBAR_HEIGHT;
         let composer_height = if self.input.read(cx).focus_handle(cx).is_focused(window) {
             window_height * 0.42
         } else {
@@ -1016,8 +1014,30 @@ impl Workbench {
             }
             div().h(tail).into_any_element()
         }).with_height_estimates(0, move |_, _| px(CARD_HEIGHT_ESTIMATE));
+        let mut scroll = ScrollBounce::new("source-cards-scroll", &book.list, reader.size_full());
+        if book.view_sync.edit_jump.is_some() {
+            let owner = cx.weak_entity();
+            let root = book.root.clone();
+            scroll = scroll.on_scroll(move |_, cx| {
+                let _ = owner.update(cx, |this, _| {
+                    if let Some(book) = this.source_cards.book.as_mut().filter(|book| book.root == root) {
+                        book.view_sync.edit_jump = None;
+                    }
+                });
+            });
+        }
         let list_section = div().id("source-cards-viewport").size_full().relative().min_h_0()
             .track_focus(&self.paper_focus).tab_index(0)
+            .when(book.view_sync.edit_jump.is_some(), |viewport| {
+                let owner = cx.weak_entity();
+                let root = book.root.clone();
+                viewport.on_prepaint(move |_, window, _| {
+                    let (owner, root) = (owner.clone(), root.clone());
+                    window.on_next_frame(move |_, cx| {
+                        let _ = owner.update(cx, |this, cx| this.finish_edit_center(&root, cx));
+                    });
+                })
+            })
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let Some(book) = &this.source_cards.book else { return };
                 // Let the platform deliver text (including Space) to the focused editor.
@@ -1028,11 +1048,14 @@ impl Workbench {
                     return;
                 }
                 if scroll_list_by_key(&book.list, &event.keystroke, window) {
+                    if let Some(book) = &mut this.source_cards.book {
+                        book.view_sync.edit_jump = None;
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }
             }))
-            .child(ScrollBounce::new("source-cards-scroll", &book.list, reader.size_full()))
+            .child(scroll)
             .vertical_scrollbar(&book.list)
             .when(book.ready && book.rows.is_empty(), |pane| pane.child(div().absolute().inset_0()
                 .p_4().text_color(theme.muted_foreground).child(tr!("source-card-empty"))))
@@ -1421,7 +1444,7 @@ impl Workbench {
             Arc::new(SourceCardIndex {
                 id: Some(key.clone()), key, kind: SourceCardKind::Paragraph, section_path: vec![],
                 statuses: vec![], entry_key: None, content_hash: String::new(), bytes: text.len(),
-                revision: "revision".into(), first_span: None,
+                revision: "revision".into(), first_span: None, extra_spans: Vec::new(),
             })
         }).collect();
         book.replace_rows(rows);

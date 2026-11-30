@@ -2777,6 +2777,7 @@ impl Render for Workbench {
             .child(
                 v_flex().size_full()
                     .child(self.render_menu_bar(window, cx))
+                    .children(self.render_manuscript_toolbar(window, cx))
                     .children(self.render_workspace_request_notice(chat_visible, cx))
                     .children(self.render_workspace_link_notice(cx))
                     .child(div().id("workbench-content").flex_1().min_h_0().w_full().child(root)),
@@ -3032,6 +3033,9 @@ impl Workbench {
             if let Some((_, page)) = self.pdf_goto.take().filter(|(target, _)| target == &path) {
                 cached.view.update(cx, |view, cx| view.reveal_highlight(page, cx));
             }
+            if let Some((page, y)) = self.take_tex_pdf_center(&path) {
+                cached.view.update(cx, |view, cx| view.center_on_position(page, y, cx));
+            }
             self.pdf = Some((path.clone(), cached.view));
             self.pdf_status = None;
             self.activate_loaded_pdf(&path, cached.digest, cx);
@@ -3080,6 +3084,9 @@ impl Workbench {
                             view.update(cx, |v, cx| v.reveal_highlight(page, cx));
                         } else if let Some(position) = this.material_pdf_position(&path) {
                             view.update(cx, |v, cx| v.restore_reading_position(position, cx));
+                        }
+                        if let Some((page, y)) = this.take_tex_pdf_center(&path) {
+                            view.update(cx, |view, cx| view.center_on_position(page, y, cx));
                         }
                         this.pdf = Some((path, view));
                         this.pdf_status = None;

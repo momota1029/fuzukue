@@ -34,7 +34,7 @@ fn rows(count: usize) -> Vec<Arc<SourceCardIndex>> {
     (0..count).map(|index| Arc::new(SourceCardIndex {
         key: format!("fixture-{index}"), id: Some(format!("fixture-{index}")), kind: SourceCardKind::Paragraph,
         section_path: Vec::new(), statuses: vec![SourceCardStatus::Added], entry_key: None,
-        content_hash: format!("content-{index}"), revision: format!("revision-{index}"), bytes: 25, first_span: None,
+        content_hash: format!("content-{index}"), revision: format!("revision-{index}"), bytes: 25, first_span: None, extra_spans: Vec::new(),
     })).collect()
 }
 
@@ -123,8 +123,10 @@ fn fixture(count: usize, check_paths: bool) {
 
         assert!(view.read(cx).source_cards_visible());
         let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
+        let toolbar = window.shot_element_bounds("manuscript-toolbar").unwrap();
         let switch = window.shot_element_bounds("source-cards-hide").unwrap();
-        assert!(title_bar.contains(&switch.center()));
+        assert_eq!(toolbar.top(), title_bar.bottom());
+        assert!(toolbar.contains(&switch.center()));
         populate(view, window, cx, count);
         let expected = bookmark(view, cx);
         assert_eq!(expected.item, count / 2);
@@ -212,9 +214,13 @@ fn verify_navigation(
     assert!(window.shot_element_bounds("source-editor").is_some());
     assert!(window.shot_element_bounds("source-pane-header").is_none());
     let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
-    for id in ["source-cards-show", "tex-document-name", "tex-save", "tex-document-close"] {
+    let toolbar = window.shot_element_bounds("manuscript-toolbar").unwrap();
+    let search = window.shot_element_bounds("title-bar-search").unwrap();
+    assert!(title_bar.contains(&search.center()));
+    assert_eq!(toolbar.top(), title_bar.bottom());
+    for id in ["source-cards-show", "tex-document-name", "tex-save", "tex-forward-search", "tex-document-close"] {
         let bounds = window.shot_element_bounds(id).unwrap();
-        assert!(title_bar.contains(&bounds.center()), "{id} is outside the title bar");
+        assert!(toolbar.contains(&bounds.center()), "{id} is outside the manuscript toolbar");
     }
     assert_eq!(view.read(cx).source.active_editor(), Some(editor));
     assert_eq!(editor.read(cx).text().to_string(), EDITED);
@@ -327,4 +333,143 @@ fn manuscript_navigation_and_cache_3000() {
 #[test]
 fn manuscript_switch_back_first_frame_12000() {
     fixture(12000, false);
+}
+
+#[test]
+fn manuscript_views_center_the_matching_file_and_keep_exact_round_trips() {
+    const CHILD: &str = "draft/parts/results.tex";
+    const COUNT: usize = 44;
+    let passage_line = |index| 12 + index * 4;
+    with_workbench(move |view, window, cx| {
+        use gpui_kit::base::input::{Rope, RopeExt as _};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, messages) = mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.status = ConnectionStatus::Connected;
+            view.out = out.into();
+            view.appearance.isolate_shot_settings(scratch.path().join("settings.toml"));
+            view.clear_materials(cx);
+        });
+        open_root(view, window, cx, ROOT, &messages);
+        let mut source = String::new();
+        for line in 0..(passage_line(COUNT) + 30) {
+            if line >= passage_line(0) && (line - passage_line(0)) % 4 == 0 {
+                source.push_str(&format!("Passage number {}.\n", (line - passage_line(0)) / 4));
+            } else {
+                source.push_str("% Supplementary line\n");
+            }
+        }
+        let rope = Rope::from(source.as_str());
+        let mut index = rows(COUNT);
+        let mut bodies = Vec::new();
+        for (i, row) in index.iter_mut().enumerate() {
+            let start = rope.line_start_offset(passage_line(i));
+            let end = rope.line_end_offset(passage_line(i));
+            let span = fuzukue_proto::SourceCardSpan {
+                path: "parts/results.tex".into(), range: SourceRange { start, end },
+            };
+            if i == 28 {
+                Arc::make_mut(row).first_span = Some(fuzukue_proto::SourceCardSpan {
+                    path: "main.tex".into(), range: SourceRange { start: 0, end: 0 },
+                });
+                Arc::make_mut(row).extra_spans.push(span.clone());
+            } else {
+                Arc::make_mut(row).first_span = Some(span.clone());
+            }
+            bodies.push(Arc::new(SourceCardBody {
+                key: row.key.clone(), text: source[start..end].into(), spans: vec![span],
+            }));
+        }
+        let request = view.read(cx).source_cards.book.as_ref().unwrap().open.unwrap();
+        event(view, window, cx, ServerEvent::SourceCards {
+            request: Some(request), root: Some(ROOT.into()), candidates: Vec::new(),
+            summary: Some(summary(COUNT)), issue: None, page: Some(Arc::new(SourceCardsPage {
+                offset: 0, next: None, rows: SourceCardsRows::Index(index),
+            })),
+        });
+        let delayed_body = bodies[28].clone();
+        view.update(cx, |view, cx| {
+            let book = view.source_cards.book.as_mut().unwrap();
+            for (i, body) in bodies.into_iter().enumerate().filter(|(i, _)| *i != 28) {
+                book.set_body(i, body, cx);
+            }
+            book.list.scroll_to(ListOffset { item_ix: 12, offset_in_item: px(11.25) });
+            cx.notify();
+        });
+        draw(window, cx);
+        let (origin, first_line) = {
+            let book = view.read(cx).source_cards.book.as_ref().unwrap();
+            let center = book.list.viewport_bounds().center();
+            let i = book.list.visible_item_range().find(|i| {
+                book.list.bounds_for_item(*i).is_some_and(|bounds| bounds.contains(&center))
+            }).unwrap();
+            (book.list.logical_scroll_top(), passage_line(i))
+        };
+
+        click(window, cx, "source-cards-hide");
+        assert_eq!(view.read(cx).source.active_path(), Some(CHILD));
+        assert_eq!(view.read(cx).tex_document().unwrap().root, ROOT);
+        click(window, cx, "source-cards-show");
+        assert_eq!(view.read(cx).source_cards.book.as_ref().unwrap().list.logical_scroll_top(), origin);
+        click(window, cx, "source-cards-hide");
+        view.update(cx, |view, cx| {
+            let id = view.source.active_id().unwrap();
+            view.complete_source_load_for_shot(id, &source, window, cx);
+        });
+        draw(window, cx);
+        let editor = view.read(cx).source.active_editor().unwrap().clone();
+        assert_eq!(editor.read(cx).viewport_center_line(), Some(first_line));
+        assert!(messages.try_iter().map(unscoped).any(|message| matches!(
+            message, ClientMsg::TexForwardSync { path, line, .. } if path == CHILD && line == first_line + 1
+        )));
+        let source_origin = editor.read(cx).scroll_offset();
+        for _ in 0..3 {
+            click(window, cx, "source-cards-show");
+            assert_eq!(view.read(cx).source_cards.book.as_ref().unwrap().list.logical_scroll_top(), origin);
+            click(window, cx, "source-cards-hide");
+            assert_eq!(editor.read(cx).scroll_offset(), source_origin);
+        }
+        assert!(!messages.try_iter().map(unscoped).any(|message| matches!(
+            message, ClientMsg::TexForwardSync { .. }
+        )));
+
+        editor.update(cx, |editor, cx| {
+            let line = passage_line(28);
+            let row = editor.display_map().buffer_line_to_display_row(line);
+            let center = editor.input_bounds().size.height / 2.;
+            let point = gpui_kit::point(px(0.), center - editor.line_height().unwrap() * (row as f32 + 0.5));
+            editor.set_scroll_offset(point, cx);
+        });
+        draw(window, cx);
+        assert_eq!(editor.read(cx).viewport_center_line(), Some(passage_line(28)));
+        let moved = editor.read(cx).scroll_offset();
+        click(window, cx, "source-cards-show");
+        view.update(cx, |view, cx| view.finish_edit_center(ROOT, cx));
+        draw(window, cx);
+        {
+            let book = view.read(cx).source_cards.book.as_ref().unwrap();
+            assert!(book.list.visible_item_range().contains(&28));
+        }
+        view.update(cx, |view, cx| {
+            view.source_cards.book.as_mut().unwrap().set_body(28, delayed_body, cx);
+            cx.notify();
+        });
+        draw(window, cx);
+        for _ in 0..3 {
+            view.update(cx, |view, cx| view.finish_edit_center(ROOT, cx));
+            draw(window, cx);
+        }
+        let new_edit_position = {
+            let book = view.read(cx).source_cards.book.as_ref().unwrap();
+            let target = book.bodies[&book.rows[28].key].view.read(cx).bounds().center().y;
+            assert!((target - book.list.viewport_bounds().center().y).abs() <= px(1.));
+            assert_ne!(book.list.logical_scroll_top(), origin);
+            book.list.logical_scroll_top()
+        };
+        click(window, cx, "source-cards-hide");
+        assert_eq!(editor.read(cx).scroll_offset(), moved);
+        click(window, cx, "source-cards-show");
+        assert_eq!(view.read(cx).source_cards.book.as_ref().unwrap().list.logical_scroll_top(), new_edit_position);
+    });
 }

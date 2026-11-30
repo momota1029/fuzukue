@@ -18,7 +18,9 @@ pub(super) fn is_tex_input(path: &str) -> bool {
 #[derive(Default)]
 pub(super) struct TexEditor {
     pending: HashMap<String, u64>,
-    forward: Option<(u64, u64)>,
+    forward: Option<(u64, u64, bool)>,
+    forward_center: Option<(String, u64, usize, f32)>,
+    pub(super) linked_root: Option<(String, TexDocument)>,
     resolved: HashMap<String, Resolution>,
     builds: HashMap<String, TexBuildStatus>,
     stale_pdfs: HashSet<String>,
@@ -36,6 +38,7 @@ impl TexEditor {
     pub(super) fn disconnect(&mut self) {
         self.pending.clear();
         self.forward = None;
+        self.forward_center = None;
     }
 }
 
@@ -78,6 +81,13 @@ impl Workbench {
     }
 
     pub(super) fn tex_document(&self) -> Option<&TexDocument> {
+        if let Some((_, document)) = self.source.tex.linked_root.as_ref()
+            .filter(|(path, _)| self.source.active_path() == Some(path))
+        {
+            return self.tex_resolution().and_then(|resolution| {
+                resolution.roots.iter().find(|root| root.root == document.root)
+            }).or(Some(document));
+        }
         let roots = &self.tex_resolution()?.roots;
         (roots.len() == 1).then(|| &roots[0])
     }
@@ -102,6 +112,11 @@ impl Workbench {
                     .and_then(|doc| doc.existing_pdf.as_ref()).filter(|path| **path != pdf).cloned()
                 {
                     self.retain_tex_pdf_position(&previous, &pdf, cx);
+                }
+            }
+            if let Some((_, document)) = &mut self.source.tex.linked_root {
+                if document.root == root && document.pdf == pdf {
+                    document.existing_pdf = Some(pdf.clone());
                 }
             }
             for resolution in self.source.tex.resolved.values_mut() {
@@ -254,38 +269,60 @@ impl Workbench {
     }
 
     pub(super) fn sync_tex_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.source.active_path() else { return };
+        let Some(line) = self.source.material_lines(cx).find_map(|(file, line)| (file == path).then_some(line)) else { return };
+        self.freeze_source_arrival(cx);
+        if let Some(editor) = self.source.active_editor().cloned() {
+            editor.update(cx, |editor, cx| {
+                editor.center_on_line(editor.cursor_position().line as usize, cx);
+            });
+        }
+        self.request_tex_forward(line, true);
+    }
+
+    pub(super) fn request_tex_forward(&mut self, line: usize, explicit: bool) {
         let Some(path) = self.source.active_path().map(str::to_owned) else { return };
         let Some(pdf) = self.resolved_tex_pdf().map(str::to_owned) else { return };
-        let Some(line) = self.source.material_lines(cx).find_map(|(file, line)| (file == path).then_some(line)) else { return };
         let request = self.source.id();
         if self.out.send(ClientMsg::TexForwardSync { request, pdf, path, line }).is_ok() {
-            self.source.tex.forward = Some((request, self.material_generation()));
+            self.source.tex.forward = Some((request, self.material_generation(), explicit));
         }
     }
 
+    pub(super) fn cancel_tex_forward(&mut self) {
+        self.source.tex.forward = None;
+        self.source.tex.forward_center = None;
+    }
+
+    pub(super) fn take_tex_pdf_center(&mut self, path: &str) -> Option<(usize, f32)> {
+        let (pdf, generation, page, y) = self.source.tex.forward_center.as_ref()?;
+        if pdf != path || *generation != self.material_generation() || !self.tex_screen() {
+            return None;
+        }
+        let center = (*page, *y);
+        self.source.tex.forward_center = None;
+        Some(center)
+    }
+
     pub(super) fn on_tex_forward(&mut self, request: u64, pdf: String, location: Option<(usize, Option<f32>)>, cx: &mut Context<Self>) {
-        if self.source.tex.forward != Some((request, self.material_generation()))
-            || !self.tex_screen() || self.resolved_tex_pdf() != Some(&pdf)
+        let Some((pending, generation, explicit)) = self.source.tex.forward else { return };
+        if pending != request || generation != self.material_generation() || !self.tex_screen()
+            || (explicit && self.source_cards_visible()) || self.resolved_tex_pdf() != Some(&pdf)
         {
             return;
         }
         self.source.tex.forward = None;
         if let Some((page, offset)) = location {
-            self.materials.narrow_tex = true;
-            if let Some((_, view)) = self.pdf.as_ref().filter(|(path, _)| path == &pdf) {
-                view.update(cx, |view, cx| {
-                    if let (Some(offset), Some(mut anchor)) = (offset, view.reading_position()) {
-                        anchor.page = page;
-                        anchor.y = (offset - 0.06).max(0.);
-                        view.restore_reading_position(anchor, cx);
-                    } else {
-                        view.reveal_highlight(page, cx);
-                    }
-                });
-            } else {
-                self.pdf_goto = Some((pdf, page));
+            let y = offset.unwrap_or(0.5);
+            if explicit {
+                self.materials.narrow_tex = true;
             }
-        } else {
+            if let Some((_, view)) = self.pdf.as_ref().filter(|(path, _)| path == &pdf) {
+                view.update(cx, |view, cx| view.center_on_position(page, y, cx));
+            } else {
+                self.source.tex.forward_center = Some((pdf, generation, page, y));
+            }
+        } else if explicit {
             self.notice = Some(tr!("material-no-source").into());
         }
         cx.notify();

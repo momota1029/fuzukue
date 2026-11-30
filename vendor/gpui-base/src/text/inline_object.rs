@@ -157,6 +157,11 @@ pub(super) struct InlineObjectSelectionProjection {
 }
 
 impl InlineObjectSelectionProjection {
+    pub(super) fn hit_near_y(&self, y: Pixels) -> (Pixels, super::selection_adapter::SourceHit) {
+        let distance = (y.clamp(self.visible.top(), self.visible.bottom()) - y).abs();
+        (distance, super::selection_adapter::SourceHit::Inline(self.selected.clone()))
+    }
+
     pub(super) fn hit(&self, position: gpui::Point<Pixels>) -> Option<super::selection_adapter::SourceHit> {
         self.visible.contains(&position).then(|| super::selection_adapter::SourceHit::Inline(self.selected.clone()))
     }

@@ -225,7 +225,7 @@ mod tests {
                 key: key.into(), id: Some(key.into()), kind: SourceCardKind::Paragraph,
                 section_path: Vec::new(), statuses: Vec::new(), entry_key: None,
                 content_hash: text.into(), bytes: text.len(),
-                revision: text.into(), first_span: None,
+                revision: text.into(), first_span: None, extra_spans: Vec::new(),
             }),
             body: Arc::new(SourceCardBody { key: key.into(), text: text.into(), spans: Vec::new() }),
         }

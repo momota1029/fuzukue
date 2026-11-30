@@ -43,7 +43,8 @@ use gpui::{
 // Forms and page markup map normalized rectangles to window space.
 #[cfg(any(feature = "forms", feature = "markup"))]
 use gpui::{Bounds, Pixels};
-use gpui_base::{InteractiveElementExt as _, Scrollbar, ScrollbarMode};
+use gpui::prelude::FluentBuilder as _;
+use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode};
 mod pdf_fonts;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::{Frame, RgbaImage};
@@ -310,6 +311,14 @@ fn page_top_y(dims: &[(f32, f32)], page_width: f32, index: usize) -> f32 {
         y += display_height(*dim, page_width) + PAGE_GAP;
     }
     y
+}
+
+fn centered_page_offset(dims: &[(f32, f32)], width: f32, viewport: f32, page: usize, y: f32) -> f32 {
+    let Some(last) = dims.len().checked_sub(1) else { return 0. };
+    let page = page.min(last);
+    let target = page_top_y(dims, width, page) + y * display_height(dims[page], width);
+    let end = page_top_y(dims, width, dims.len()) - PAGE_GAP + PAGE_PAD_Y;
+    (target - viewport / 2.).clamp(0., (end - viewport).max(0.))
 }
 
 /// The rasterization scale for one page: enough pixels to fill its on-screen size at
@@ -657,6 +666,7 @@ pub struct PdfView {
     pages: Vec<Slot>,
     scroll: ScrollHandle,
     reading_restore: Option<ReadingPosition>,
+    center_pending: Option<(usize, f32)>,
     last_reading_position: Option<ReadingPosition>,
     /// Active zoom-to-fit mode: re-fits on every viewport resize until a
     /// manual zoom clears it.
@@ -868,6 +878,7 @@ impl PdfView {
             fit: None,
             fit_viewport: (0.0, 0.0),
             reading_restore: None,
+            center_pending: None,
             last_reading_position: None,
             zoom: 1.0,
             last_quality,
@@ -1126,6 +1137,7 @@ impl PdfView {
         };
         self.fit_viewport = (0., 0.);
         self.reading_restore = Some(position);
+        self.center_pending = None;
         cx.notify();
     }
 
@@ -1139,6 +1151,31 @@ impl PdfView {
             page_top_y(&self.dims, width, page) + position.y * display_height(dim, width)
         };
         self.scroll.set_offset(point(px(-(position.x * width).max(0.)), px(-offset.max(0.))));
+    }
+
+    /// Center a normalized page position once the document and viewport are laid out.
+    pub fn center_on_position(&mut self, page: usize, y: f32, cx: &mut Context<Self>) {
+        if y.is_finite() {
+            self.center_pending = Some((page, y.clamp(0., 1.)));
+            self.fit_viewport = (0., 0.);
+            cx.notify();
+        }
+    }
+
+    fn apply_center(&mut self, cx: &mut Context<Self>) {
+        let viewport = self.scroll.bounds().size;
+        if self.dims.is_empty() || viewport.width <= px(1.) || viewport.height <= px(1.)
+            || self.center_pending.is_none()
+        {
+            return;
+        }
+        self.apply_fit(cx);
+        if let Some((page, y)) = self.center_pending.take() {
+            let width = self.page_width();
+            let offset = centered_page_offset(&self.dims, width, f32::from(viewport.height), page, y);
+            self.scroll.set_offset(point(self.scroll.offset().x, px(-offset)));
+            cx.notify();
+        }
     }
 
     /// Bring a normalized vertical position into the viewport.
@@ -1942,7 +1979,10 @@ impl PdfView {
             FitMode::Page => {
                 let (pw, ph) = self
                     .dims
-                    .get(self.reading_restore.map_or_else(|| self.current_page_index(), |position| position.page))
+                    .get(self.center_pending.map(|(page, _)| page)
+                        .or_else(|| self.reading_restore.map(|position| position.page))
+                        .unwrap_or_else(|| self.current_page_index())
+                        .min(self.dims.len().saturating_sub(1)))
                     .copied()
                     .filter(|(w, h)| *w > 0.0 && *h > 0.0)
                     .unwrap_or((612.0, 792.0));
@@ -2258,7 +2298,8 @@ impl Render for PdfView {
                 self.apply_fit(cx);
             }
         }
-        if !self.dims.is_empty() && self.scroll.bounds().size.width > px(1.) {
+        let viewport = self.scroll.bounds().size;
+        if !self.dims.is_empty() && viewport.width > px(1.) && viewport.height > px(1.) {
             if let Some(position) = self.reading_restore.take() {
                 self.apply_reading_offset(position);
             }
@@ -3147,6 +3188,15 @@ impl Render for PdfView {
                                     .overflow_y_scroll()
                                     .lock_scroll_axis()
                                     .track_scroll(&self.scroll)
+                                    .when(self.center_pending.is_some(), |viewport| {
+                                        let view = cx.weak_entity();
+                                        viewport.on_prepaint(move |_, window, cx| {
+                                            let view = view.clone();
+                                            window.defer(cx, move |_, cx| {
+                                                let _ = view.update(cx, |pdf, cx| pdf.apply_center(cx));
+                                            });
+                                        })
+                                    })
                                     // The page column lives directly on the scroll element
                                     // (not nested) so each page is a tracked scroll item —
                                     // `point_to_page` reads real bounds via `bounds_for_item`.
@@ -3345,6 +3395,18 @@ mod tests {
         assert_eq!(current_page(&dims, PAGE_WIDTH, 0.0), 0);
         // Page tops ≈ 16, 1087, 2158; scrolled to 2200 sits in page 2.
         assert_eq!(current_page(&dims, PAGE_WIDTH, 2200.0), 2);
+    }
+
+    #[test]
+    fn centered_page_offset_centers_points_and_clamps_both_ends() {
+        let dims = [(600., 800.); 3];
+        let width = 600.;
+        let viewport = 400.;
+        let middle = page_top_y(&dims, width, 1) + 800. * 0.3;
+        assert_eq!(centered_page_offset(&dims, width, viewport, 1, 0.3), middle - 200.);
+        assert_eq!(centered_page_offset(&dims, width, viewport, 0, 0.), 0.);
+        let end = page_top_y(&dims, width, 2) + 800. + PAGE_PAD_Y;
+        assert_eq!(centered_page_offset(&dims, width, viewport, 2, 1.), end - viewport);
     }
 
     #[test]
