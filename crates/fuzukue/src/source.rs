@@ -399,6 +399,14 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let item = if crate::tex_editor::is_tex_input(&path) {
+            crate::materials::Material::tex(&path)
+        } else {
+            crate::materials::Material::File { path: path.clone() }
+        };
+        if self.active_material_closed(&item) {
+            return;
+        }
         // An incoming request may show a source without interrupting typing.
         // Keep other focused controls in place and load a tab in the background.
         let composer_focused = self.input.read(cx).focus_handle(cx).is_focused(window);

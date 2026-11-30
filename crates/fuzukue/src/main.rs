@@ -1647,6 +1647,7 @@ impl Workbench {
                 self.agent_models.disconnect();
                 self.chat_waiting = Default::default();
                 self.sidebar.pending_attention.clear();
+                self.retry_sidebar_row_imports_after_reconnect();
                 for listing in self.workspaces.sidebar_listings.values_mut() {
                     listing.activity.clear();
                 }
@@ -1690,7 +1691,6 @@ impl Workbench {
             ConnEvent::Reset(http) => {
                 self.pending_workspace_link = None;
                 self.notifications.reset_connection();
-                self.sidebar.pending_attention.clear();
                 self.approvals = Default::default();
                 self.question_drafts.clear();
                 self.workspaces = Default::default();
@@ -1698,6 +1698,7 @@ impl Workbench {
                 self.pdf_refreshes.clear();
                 self.out.select_workspace(None);
                 self.protocol = 0;
+                self.reset_server_sidebar_rows();
                 self.transcripts.scoped = false;
                 if self.connection_epoch != 0 {
                     self.clear_workspace(window, cx);
@@ -1810,6 +1811,10 @@ impl Workbench {
                             self.subscribe_workspace_sidebars();
                         }
                         ServerEvent::WorkspaceSidebarAttention { id, pending } => self.receive_sidebar_attention(id, pending),
+                        ServerEvent::SidebarRows { default_workspace, workspaces } => {
+                            self.receive_server_sidebar_rows(default_workspace, workspaces, cx);
+                        }
+                        ServerEvent::SidebarRowsImported { id } => self.sidebar_rows_imported(id),
                         ServerEvent::WorkspaceSidebar { id, threads, activity } => {
                             if self.workspaces.active.as_ref() != Some(&id) && self.workspace_expanded(Some(&id))
                                 && !self.workspaces.closed.contains(&id)
@@ -1909,9 +1914,12 @@ impl Workbench {
                         ServerEvent::OpenFile { session, path, lines }
                             if !self.receiving_backlog && session == self.active =>
                         {
-                            if materials::is_pdf(&path)
-                            {
-                                self.open_pdf(path, Some(window), cx);
+                            if materials::is_pdf(&path) {
+                                if self.active_material_closed(&materials::Material::pdf(&path)) {
+                                    self.open_conversation_file(path, None, window, cx);
+                                } else {
+                                    self.open_pdf(path, Some(window), cx);
+                                }
                             } else {
                                 let lines = lines.map(|(start, end)| start as usize..=end as usize);
                                 self.preview_source_file(path, lines, window, cx);
@@ -2205,7 +2213,13 @@ impl Workbench {
                 self.thread_info.compaction.insert(session, (state, message));
             }
             ServerEvent::OpenPaper { session, deck, card } if session == self.active => {
-                self.open_paper_from_chat(deck, card, cx);
+                if card.as_ref().is_some_and(|id| self.active_material_closed(&materials::Material::Card {
+                    deck: wire_deck(&deck).into(), id: id.clone(),
+                })) {
+                    self.open_paper_target(deck, card, false, cx);
+                } else {
+                    self.open_paper_from_chat(deck, card, cx);
+                }
             }
             ServerEvent::CardTexBuildResult { request, outcome } => self.on_card_tex_build_result(request, outcome),
             ServerEvent::CardSaveResult { request, outcome } => {

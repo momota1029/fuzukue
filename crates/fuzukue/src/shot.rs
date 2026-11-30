@@ -8171,6 +8171,7 @@ mod tests {
                         window.resize(size(px(1480.), px(900.)));
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                         seed_workspace_sidebar(view, window, cx);
+                        view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
                         sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
                             id: fuzukue_proto::DIARY_WORKSPACE.into(),
                             threads: Some(sidebar_fixture_threads(&[("diary-done", "Finished diary")])),
@@ -8215,6 +8216,7 @@ mod tests {
                         view.appearance.isolate_shot_settings(path.clone());
                         view.out = out.into();
                         seed_workspace_sidebar(view, window, cx);
+                        view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
                         view.remember_workspace_expansion("bravo".into(), false);
                         view.subscribe_workspace_sidebars();
                     })?;

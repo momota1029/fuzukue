@@ -42,6 +42,10 @@ impl Material {
         }
     }
 
+    fn sidebar_key(&self) -> String {
+        serde_json::to_string(self).expect("a material identity contains only strings")
+    }
+
     fn location(&self) -> &str {
         match self {
             Self::Card { deck, .. } | Self::Deck { deck } => if deck.is_empty() { "." } else { deck },
@@ -264,6 +268,14 @@ pub(super) struct Materials {
 }
 
 impl Materials {
+    pub(super) fn legacy_closed_materials(&self) -> impl Iterator<Item = String> + '_ {
+        self.tabs.closed.iter().filter(|tab| !tab.preview_only).map(|tab| tab.item.sidebar_key())
+    }
+
+    pub(super) fn restore_server_open_tabs(&mut self, rows: &std::collections::BTreeMap<String, bool>) {
+        self.tabs.open.extend(self.tabs.closed.extract_if(.., |tab| rows.get(&tab.item.sidebar_key()) == Some(&false)));
+    }
+
     fn tab(&self, item: &Material) -> Option<&Tab> {
         self.tabs.open.iter().find(|tab| &tab.item == item)
     }
@@ -300,24 +312,28 @@ impl Materials {
         self.tabs.open.iter().chain(&self.tabs.closed).map(|tab| tab.latest).max().unwrap_or(0)
     }
 
-    fn close(&mut self, item: &Material) {
+    fn close(&mut self, item: &Material, shared: bool) {
         let Some(index) = self.tabs.open.iter().position(|tab| &tab.item == item) else { return };
-        self.tabs.closed.push(self.tabs.open.remove(index));
-        if self.tabs.closed.len() > 24 {
-            self.tabs.closed.remove(0);
+        if !shared || self.tabs.open[index].preview_only {
+            self.tabs.closed.push(self.tabs.open.remove(index));
+            if self.tabs.closed.len() > 24 {
+                self.tabs.closed.remove(0);
+            }
         }
+        // Keep material metadata available for the next server snapshot or reopen.
+        let remaining = || self.tabs.open.iter().filter(|tab| &tab.item != item);
         if self.tabs.chat.as_ref() == Some(item) {
-            self.tabs.chat = self.tabs.open.iter()
+            self.tabs.chat = remaining()
                 .filter(|tab| !tab.preview_only && !matches!(tab.item, Material::Tex { .. })).max_by_key(|tab| tab.latest)
                 .map(|tab| tab.item.clone());
         }
         if self.tabs.pdf.as_ref() == Some(item) {
-            self.tabs.pdf = self.tabs.open.iter()
+            self.tabs.pdf = remaining()
                 .filter(|tab| matches!(tab.item, Material::Pdf { .. })).max_by_key(|tab| tab.latest)
                 .map(|tab| tab.item.clone());
         }
         if self.tabs.tex.as_ref() == Some(item) {
-            self.tabs.tex = self.tabs.open.iter()
+            self.tabs.tex = remaining()
                 .filter(|tab| matches!(tab.item, Material::Tex { .. })).max_by_key(|tab| tab.latest)
                 .map(|tab| tab.item.clone());
         }
@@ -350,6 +366,70 @@ impl Workbench {
         self.materials = Default::default();
     }
 
+    fn shared_material_closed(
+        &self, workspace: Option<&str>, item: &Material, decks: &[fuzukue_proto::TabView],
+    ) -> bool {
+        self.server_material_rows(workspace).is_some_and(|rows| {
+            rows.get(&item.sidebar_key()) == Some(&true)
+                || document_material(item, decks).is_some_and(|group| rows.get(&group.sidebar_key()) == Some(&true))
+        })
+    }
+
+    pub(super) fn active_material_closed(&self, item: &Material) -> bool {
+        self.shared_material_closed(None, item, &self.tabs)
+    }
+
+    fn set_material_rows(&self, workspace: Option<&str>, items: impl IntoIterator<Item = Material>, closed: bool) {
+        if self.syncs_sidebar_rows() {
+            self.set_server_sidebar_rows(workspace, items.into_iter().map(|item| {
+                fuzukue_proto::SidebarRow::Material(item.sidebar_key())
+            }).collect(), closed);
+        }
+    }
+
+    fn reopen_material_row(&self, item: &Material) {
+        if self.active_material_closed(item) || self.materials.tabs.closed.iter().any(|tab| &tab.item == item) {
+            self.set_material_rows(None, std::iter::once(item.clone()).chain(document_material(item, &self.tabs)), false);
+        }
+    }
+
+    pub(super) fn apply_server_material_rows(&mut self, cx: &mut Context<Self>) {
+        if !self.syncs_sidebar_rows() {
+            return;
+        }
+        if let Some(rows) = self.server_material_rows(None).cloned() {
+            self.materials.restore_server_open_tabs(&rows);
+            let chat = self.materials.tabs.chat.as_ref().is_some_and(|item| self.active_material_closed(item));
+            let tex = self.materials.tabs.tex.as_ref().is_some_and(|item| self.active_material_closed(item));
+            let pdf = self.materials.tabs.pdf.as_ref().is_some_and(|item| self.active_material_closed(item));
+            if chat || tex || pdf {
+                self.capture_material_positions(cx);
+            }
+            let dirty = self.source.active_path().is_some_and(|path| self.source.material_dirty(path));
+            let close_pane = (chat && self.chat_material_pane() || tex && self.tex_screen()) && !dirty;
+            if chat && (!self.chat_material_pane() || !dirty) {
+                self.materials.tabs.chat = None;
+            }
+            if tex && (!self.tex_screen() || !dirty) {
+                self.materials.tabs.tex = None;
+                self.materials.tabs.editing = false;
+            }
+            if pdf {
+                self.materials.tabs.pdf = None;
+            }
+            if close_pane {
+                self.close_right_pane(cx);
+            }
+            self.schedule_material_save(cx);
+        }
+        let saved_rows: Vec<_> = self.workspaces.saved.keys().filter_map(|id| {
+            self.server_material_rows(Some(id)).map(|rows| (id.clone(), rows.clone()))
+        }).collect();
+        for (id, rows) in saved_rows {
+            self.workspaces.saved.get_mut(&id).unwrap().materials.restore_server_open_tabs(&rows);
+        }
+    }
+
     pub(super) fn restore_workspace_materials(&mut self, mut saved: Materials) {
         saved.restore = true;
         self.materials = saved;
@@ -357,7 +437,9 @@ impl Workbench {
 
     pub(super) fn restore_cached_manuscript(&mut self) {
         if self.materials.tabs.editing && self.tex_document().is_some()
-            && self.materials.tabs.tex.as_ref().is_some_and(|item| self.source.active_path() == Some(item.location()))
+            && self.materials.tabs.tex.as_ref().is_some_and(|item| {
+                !self.active_material_closed(item) && self.source.active_path() == Some(item.location())
+            })
         {
             self.right = RightPane::Source;
             self.settings_open = false;
@@ -365,7 +447,7 @@ impl Workbench {
     }
 
     pub(super) fn has_material_tabs(&self) -> bool {
-        !self.materials.tabs.open.is_empty()
+        self.materials.tabs.open.iter().any(|tab| !self.active_material_closed(&tab.item))
     }
 
     pub(super) fn leave_tex_screen(&mut self) {
@@ -507,6 +589,7 @@ impl Workbench {
             }
         }
         if self.materials.restore && !self.receiving_backlog && self.threads_loaded {
+            self.apply_server_material_rows(cx);
             self.materials.restore = false;
             let thread = self.materials.tabs.active_thread.clone();
             if !self.thread_row_closed(None, &thread)
@@ -590,6 +673,7 @@ impl Workbench {
         self.dismiss_pdf_popup(cx);
         self.settings_open = false;
         let item = Material::pdf(path);
+        self.reopen_material_row(&item);
         self.materials.open(item.clone(), &self.active, item.name().into());
         if self.tex_screen() {
             self.materials.tabs.pdf = Some(item);
@@ -610,7 +694,7 @@ impl Workbench {
 
     pub(super) fn remember_paper_pdf_material(&mut self, path: &str, cx: &mut Context<Self>) {
         let item = Material::pdf(path);
-        if self.materials.tabs.chat.as_ref() == Some(&item) {
+        if self.materials.tabs.chat.as_ref() == Some(&item) || self.active_material_closed(&item) {
             return;
         }
         self.capture_material_positions(cx);
@@ -626,6 +710,11 @@ impl Workbench {
 
     pub(super) fn remember_tex_material(&mut self, path: &str, reveal: bool, cx: &mut Context<Self>) {
         let item = Material::tex(path);
+        if reveal {
+            self.reopen_material_row(&item);
+        } else if self.active_material_closed(&item) {
+            return;
+        }
         self.materials.open(item.clone(), &self.active, item.name().into());
         if reveal {
             self.capture_material_positions(cx);
@@ -647,6 +736,11 @@ impl Workbench {
             return;
         }
         let item = Material::File { path: path.into() };
+        if reveal {
+            self.reopen_material_row(&item);
+        } else if self.active_material_closed(&item) {
+            return;
+        }
         self.materials.open(item.clone(), &self.active, item.name().into());
         if reveal {
             self.material_navigation_changed();
@@ -745,6 +839,7 @@ impl Workbench {
             let position = self.material_pdf_position(&path).map(Into::into);
             PdfOrigin { path, page: Some(page), position }
         });
+        self.reopen_material_row(&item);
         let tab = self.materials.open(item.clone(), &self.active, title);
         if let Some(origin) = origin {
             tab.from_pdf = Some(origin);
@@ -838,15 +933,15 @@ impl Workbench {
         self.materials.tabs.editing = editing;
         if editing {
             self.right = RightPane::Source;
-            if let Some(item) = self.materials.tabs.tex.clone() {
+            if let Some(item) = self.materials.tabs.tex.clone().filter(|item| !self.active_material_closed(item)) {
                 self.activate_material(item, window, cx);
             }
-            if let Some(Material::Pdf { path }) = self.materials.tabs.pdf.clone() {
+            if let Some(Material::Pdf { path }) = self.materials.tabs.pdf.clone().filter(|item| !self.active_material_closed(item)) {
                 self.load_pdf(path, Some(window), cx);
             }
         } else {
             self.right = RightPane::None;
-            if let Some(item) = self.materials.tabs.chat.clone() {
+            if let Some(item) = self.materials.tabs.chat.clone().filter(|item| !self.active_material_closed(item)) {
                 // The two selections are independent. Returning to the chat PDF
                 // leaves the editor's PDF selection intact.
                 let editor_pdf = self.materials.tabs.pdf.clone();
@@ -865,7 +960,10 @@ impl Workbench {
     pub(super) fn close_source_material(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let item = if is_tex(path) { Material::tex(path) } else { Material::File { path: path.into() } };
         let selected = self.tex_screen() && self.materials.tabs.tex.as_ref() == Some(&item);
-        self.materials.close(&item);
+        if self.materials.tab(&item).is_some_and(|tab| !tab.preview_only) {
+            self.set_material_rows(None, [item.clone()], true);
+        }
+        self.materials.close(&item, self.syncs_sidebar_rows());
         if selected {
             self.switch_material_screen(true, window, cx);
         }
@@ -875,7 +973,7 @@ impl Workbench {
     pub(super) fn close_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
         self.capture_material_positions(cx);
         if let Material::Tex { path } | Material::File { path } = &item {
-            if !crate::tex_editor::is_tex_input(path) && self.source.material_dirty(path) {
+            if !crate::tex_editor::is_tex_input(path) && self.source.material_dirty(path) && !self.active_material_closed(&item) {
                 self.open_sidebar_material(item.clone(), window, cx);
             }
             if self.close_source_path(path, window, cx) {
@@ -891,12 +989,15 @@ impl Workbench {
         if selected {
             self.material_navigation_changed();
         }
-        self.materials.close(&item);
+        if self.materials.tab(&item).is_some_and(|tab| !tab.preview_only) {
+            self.set_material_rows(None, [item.clone()], true);
+        }
+        self.materials.close(&item, self.syncs_sidebar_rows());
         if closing_card {
             self.return_to_sidebar_conversation(cx);
         } else if selected {
             let next = if editing { &self.materials.tabs.pdf } else { &self.materials.tabs.chat };
-            if let Some(next) = next.clone().filter(|_| !self.settings_open) {
+            if let Some(next) = next.clone().filter(|item| !self.settings_open && !self.active_material_closed(item)) {
                 self.activate_material(next, window, cx);
             } else if !editing {
                 self.close_right_pane(cx);
@@ -951,8 +1052,10 @@ impl Workbench {
 
     pub(super) fn has_sidebar_materials(&self, workspace: Option<&str>, thread: Option<&str>) -> bool {
         self.workspace_materials(workspace).is_some_and(|(materials, threads, active)| {
+            let decks = workspace.and_then(|id| self.workspaces.saved.get(id)).map_or(self.tabs.as_slice(), |saved| &saved.tabs);
             materials.tabs.open.iter().any(|tab| {
-                !tab.preview_only && thread.is_none_or(|id| Self::material_owner(tab, threads, active) == id)
+                !tab.preview_only && !self.shared_material_closed(workspace, &tab.item, decks)
+                    && thread.is_none_or(|id| Self::material_owner(tab, threads, active) == id)
             })
         })
     }
@@ -975,7 +1078,8 @@ impl Workbench {
         };
         guide.children(!thread.is_empty(), cx)
             .children(materials.tabs.open.iter().enumerate()
-                .filter(|(_, tab)| !tab.preview_only && Self::material_owner(tab, threads, active) == thread)
+                .filter(|(_, tab)| !tab.preview_only && !self.shared_material_closed(workspace, &tab.item, decks)
+                    && Self::material_owner(tab, threads, active) == thread)
                 .filter_map(|(index, tab)| {
                     let key = document_material(&tab.item, decks).unwrap_or_else(|| tab.item.clone());
                     if !shown.insert(key.clone()) { return None; }
@@ -1052,7 +1156,9 @@ impl Workbench {
     }
 
     fn close_workspace_material(&mut self, workspace: Option<String>, owner: &str, item: Material, window: &mut Window, cx: &mut Context<Self>) {
+        let shared = self.syncs_sidebar_rows();
         if matches!(item, Material::Deck { .. }) {
+            self.set_material_rows(workspace.as_deref(), [item.clone()], true);
             let keys = self.workspace_materials(workspace.as_deref()).map(|(materials, threads, active)| {
                 let decks = workspace.as_deref().and_then(|id| self.workspaces.saved.get(id))
                     .map_or(self.tabs.as_slice(), |saved| &saved.tabs);
@@ -1062,28 +1168,30 @@ impl Workbench {
                 }).map(|tab| tab.item.clone()).collect::<Vec<_>>()
             }).unwrap_or_default();
             if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get_mut(id)) {
-                for key in keys { saved.materials.close(&key); }
+                for key in keys { saved.materials.close(&key, shared); }
                 saved.materials.persist();
                 cx.notify();
             } else {
                 self.capture_material_positions(cx);
                 let selected = self.chat_material_pane()
                     && self.materials.tabs.chat.as_ref().is_some_and(|item| keys.contains(item));
-                for key in keys { self.materials.close(&key); }
+                for key in keys { self.materials.close(&key, shared); }
                 if selected { self.return_to_sidebar_conversation(cx); }
                 self.schedule_material_save(cx);
                 cx.notify();
             }
             return;
         }
-        if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get_mut(id)) {
+        if let Some(saved) = workspace.as_deref().and_then(|id| self.workspaces.saved.get(id)) {
             if matches!(&item, Material::Tex { path } | Material::File { path } if saved.source.material_dirty(path)) {
                 self.navigate_workspace(workspace, move |this, window, cx| {
                     this.close_material(item, window, cx);
                 }, window, cx);
                 return;
             }
-            saved.materials.close(&item);
+            self.set_material_rows(workspace.as_deref(), [item.clone()], true);
+            let saved = self.workspaces.saved.get_mut(workspace.as_deref().unwrap()).unwrap();
+            saved.materials.close(&item, shared);
             saved.materials.persist();
             cx.notify();
         } else {
@@ -1144,6 +1252,7 @@ impl Workbench {
         self.capture_material_positions(cx);
         self.material_navigation_changed();
         let item = Material::Deck { deck: deck.clone() };
+        self.reopen_material_row(&item);
         self.materials.open(item.clone(), &self.active, title);
         self.materials.tabs.chat = Some(item);
         self.materials.tabs.pdf = None;

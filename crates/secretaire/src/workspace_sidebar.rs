@@ -1,3 +1,5 @@
+pub(crate) mod rows;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,

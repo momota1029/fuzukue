@@ -214,6 +214,10 @@ pub(super) struct Sidebar {
     global_previous: Option<(bool, bool)>,
     pub(super) mobile_open: bool,
     preferences: SidebarPreferences,
+    server_rows: BTreeMap<String, fuzukue_proto::SidebarRows>,
+    default_workspace: Option<String>,
+    importing_rows: HashSet<String>,
+    checked_row_imports: HashSet<String>,
     pub(super) pending_attention: HashMap<String, BTreeMap<String, BTreeMap<String, i64>>>,
     pub(super) hovered_thread: Option<ThreadRowKey>,
     pub(super) thread_menu_owner: Option<ThreadRowKey>,
@@ -271,6 +275,7 @@ struct SidebarPreferences {
     group_open: HashMap<String, HashMap<String, bool>>,
     workspace_open: HashMap<String, bool>,
     closed_rows: HashMap<String, HashMap<String, ClosedRows>>,
+    imported_rows: HashMap<String, BTreeSet<String>>,
     #[serde(skip)]
     path: Option<PathBuf>,
     #[serde(skip)]
@@ -287,6 +292,7 @@ impl SidebarPreferences {
             preferences.group_open.extend(state.group_open);
             preferences.workspace_open.extend(state.workspace_open);
             preferences.closed_rows = state.closed_rows;
+            preferences.imported_rows = state.imported_rows;
         }
         preferences.path = state_path;
         preferences
@@ -539,6 +545,7 @@ impl Workbench {
             if version != preferences.state_version {
                 if let Some(state) = SidebarPreferences::read(path) {
                     preferences.closed_rows = state.closed_rows;
+                    preferences.imported_rows = state.imported_rows;
                 }
                 preferences.state_version = version;
             }
@@ -559,13 +566,124 @@ impl Workbench {
         }
     }
 
+    pub(super) fn syncs_sidebar_rows(&self) -> bool {
+        self.protocol >= fuzukue_proto::SIDEBAR_ROWS_PROTOCOL && self.sidebar.default_workspace.is_some()
+    }
+
+    pub(super) fn reset_server_sidebar_rows(&mut self) {
+        self.sidebar.server_rows.clear();
+        self.sidebar.default_workspace = None;
+        self.sidebar.importing_rows.clear();
+        self.sidebar.checked_row_imports.clear();
+        self.sidebar.pending_attention.clear();
+    }
+
+    pub(super) fn receive_server_sidebar_rows(
+        &mut self, default_workspace: String, rows: BTreeMap<String, fuzukue_proto::SidebarRows>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::replace(&mut self.sidebar.server_rows, rows);
+        self.sidebar.default_workspace = Some(default_workspace);
+        if self.sidebar.server_rows.iter().any(|(id, rows)| {
+            !rows.materials.is_empty() && previous.get(id).is_none_or(|old| rows.materials != old.materials)
+        }) {
+            self.apply_server_material_rows(cx);
+        }
+    }
+
+    fn server_sidebar_rows(&self, workspace: Option<&str>) -> Option<&fuzukue_proto::SidebarRows> {
+        self.sidebar.server_rows.get(workspace.or(self.workspaces.active.as_deref())?)
+    }
+
+    pub(super) fn server_material_rows(&self, workspace: Option<&str>) -> Option<&BTreeMap<String, bool>> {
+        self.server_sidebar_rows(workspace).map(|rows| &rows.materials)
+    }
+
+    pub(super) fn set_server_sidebar_rows(&self, workspace: Option<&str>, rows: Vec<fuzukue_proto::SidebarRow>, closed: bool) {
+        if self.syncs_sidebar_rows() && !rows.is_empty() {
+            if let Some(id) = workspace.or(self.workspaces.active.as_deref()) {
+                let _ = self.out.send(fuzukue_proto::ClientMsg::SetSidebarRows { id: id.into(), rows, closed });
+            }
+        }
+    }
+
+    fn migrate_sidebar_rows(&mut self) {
+        use fuzukue_proto::{ClientMsg, SidebarRow, SidebarRowImport};
+        let Some(default) = self.sidebar.default_workspace.clone().filter(|_| self.syncs_sidebar_rows()) else { return };
+        self.load_sidebar_preferences();
+        if self.sidebar.preferences.path.is_none() {
+            return;
+        }
+        let server = self.http.server_endpoint().to_owned();
+        let workspaces: BTreeSet<_> = self.workspaces.entries.iter().map(|entry| entry.id.clone())
+            .chain(self.workspaces.active.clone())
+            .chain([default.clone(), fuzukue_proto::DIARY_WORKSPACE.into()]).collect();
+        for id in workspaces {
+            if self.sidebar.checked_row_imports.contains(&id)
+                || self.sidebar.importing_rows.contains(&id)
+                || self.sidebar.preferences.imported_rows.get(&server).is_some_and(|imported| imported.contains(&id))
+            {
+                continue;
+            }
+            let mut rows = Vec::new();
+            for legacy in self.closed_rows(Some(&id)).into_iter()
+                .chain((id == default).then(|| self.closed_rows(Some(""))).flatten())
+            {
+                rows.extend(legacy.threads.iter().map(|key| {
+                    let close = legacy.thread_closes.get(key);
+                    SidebarRowImport {
+                        row: SidebarRow::Thread(key.clone()),
+                        closed_at: close.map(|close| close.at),
+                        pending: close.map(|close| close.pending.clone()).unwrap_or_default(),
+                    }
+                }));
+                rows.extend(legacy.memos.iter().map(|key| SidebarRowImport {
+                    row: SidebarRow::Memo(key.clone()), closed_at: None, pending: BTreeMap::new(),
+                }));
+            }
+            rows.extend(self.load_background_materials(&id).legacy_closed_materials().map(|key| SidebarRowImport {
+                row: SidebarRow::Material(key), closed_at: None, pending: BTreeMap::new(),
+            }));
+            if rows.is_empty() {
+                self.sidebar.checked_row_imports.insert(id);
+            } else if self.out.send(ClientMsg::ImportSidebarRows { id: id.clone(), rows }).is_ok() {
+                self.sidebar.importing_rows.insert(id);
+            }
+        }
+    }
+
+    pub(super) fn retry_sidebar_row_imports_after_reconnect(&mut self) {
+        self.sidebar.importing_rows.clear();
+        self.sidebar.checked_row_imports.clear();
+    }
+
+    pub(super) fn sidebar_rows_imported(&mut self, id: String) {
+        if !self.sidebar.importing_rows.remove(&id) {
+            return;
+        }
+        let server = self.http.server_endpoint().to_owned();
+        self.sidebar.preferences.imported_rows.entry(server.clone()).or_default().insert(id.clone());
+        self.save_sidebar_preference(move |sidebar| {
+            let servers = preference_table(sidebar, "imported_rows")?;
+            let mut workspaces: BTreeSet<String> = servers.get(&server).cloned()
+                .map(Value::try_into).transpose()?.unwrap_or_default();
+            workspaces.insert(id);
+            servers.insert(server, Value::try_from(workspaces)?);
+            Ok(())
+        });
+    }
+
     fn closed_rows(&self, workspace: Option<&str>) -> Option<&ClosedRows> {
         let workspace = workspace.or(self.workspaces.active.as_deref()).unwrap_or_default();
         self.sidebar.preferences.closed_rows.get(self.http.server_endpoint())?.get(workspace)
     }
 
     pub(super) fn thread_row_closed(&self, workspace: Option<&str>, id: &str) -> bool {
-        self.closed_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
+        if self.syncs_sidebar_rows() {
+            self.server_sidebar_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
+        } else {
+            self.closed_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
+        }
     }
 
     pub(super) fn close_thread_row(&mut self, workspace: Option<&str>, id: &str) {
@@ -574,6 +692,10 @@ impl Workbench {
             target_workspace == Some(workspace.as_str()) && thread == id
         }) {
             self.workspaces.pending_thread = None;
+        }
+        if self.syncs_sidebar_rows() {
+            self.set_server_sidebar_rows(workspace, vec![fuzukue_proto::SidebarRow::Thread(id.into())], true);
+            return;
         }
         let pending = workspace.or(self.workspaces.active.as_deref())
             .and_then(|workspace| self.sidebar.pending_attention.get(workspace))
@@ -589,7 +711,11 @@ impl Workbench {
     pub(super) fn reopen_selected_thread(&mut self, id: &str) {
         self.load_sidebar_preferences();
         if self.thread_row_closed(None, id) {
-            self.update_closed_rows(None, |rows| rows.reopen_thread(id));
+            if self.syncs_sidebar_rows() {
+                self.set_server_sidebar_rows(None, vec![fuzukue_proto::SidebarRow::Thread(id.into())], false);
+            } else {
+                self.update_closed_rows(None, |rows| rows.reopen_thread(id));
+            }
         }
     }
 
@@ -597,7 +723,7 @@ impl Workbench {
         &mut self, workspace: String, pending: BTreeMap<String, BTreeMap<String, i64>>,
     ) {
         self.load_sidebar_preferences();
-        let changes_closed_rows = self.closed_rows(Some(&workspace)).is_some_and(|rows| {
+        let changes_closed_rows = !self.syncs_sidebar_rows() && self.closed_rows(Some(&workspace)).is_some_and(|rows| {
             rows.threads.iter().any(|id| !rows.thread_closes.contains_key(id))
                 || pending.iter().any(|(id, actions)| rows.thread_closes.get(id).is_some_and(|close| {
                     actions.iter().any(|(key, since)| close.precedes(key, *since))
@@ -644,14 +770,28 @@ impl Workbench {
     }
 
     pub(super) fn memo_row_closed(&self, path: &str) -> bool {
-        self.closed_rows(None).is_some_and(|rows| rows.memos.contains(path))
+        if self.syncs_sidebar_rows() {
+            self.server_sidebar_rows(None).is_some_and(|rows| rows.memos.contains(path))
+        } else {
+            self.closed_rows(None).is_some_and(|rows| rows.memos.contains(path))
+        }
     }
 
     pub(super) fn close_memo_row(&mut self, path: &str) {
-        self.update_closed_rows(None, |rows| rows.memos.insert(path.to_owned()));
+        if self.syncs_sidebar_rows() {
+            self.set_server_sidebar_rows(None, vec![fuzukue_proto::SidebarRow::Memo(path.into())], true);
+        } else {
+            self.update_closed_rows(None, |rows| rows.memos.insert(path.to_owned()));
+        }
     }
 
     pub(super) fn reopen_memo_rows(&mut self) {
+        if self.syncs_sidebar_rows() {
+            if let Some(id) = &self.workspaces.active {
+                let _ = self.out.send(fuzukue_proto::ClientMsg::ReopenSidebarMemos { id: id.clone() });
+            }
+            return;
+        }
         self.update_closed_rows(None, |rows| {
             let changed = !rows.memos.is_empty();
             rows.memos.clear();
@@ -739,6 +879,7 @@ impl Workbench {
             return;
         }
         self.load_sidebar_preferences();
+        self.migrate_sidebar_rows();
         let mut ids: Vec<_> = self.workspaces.entries.iter()
             .filter(|entry| Some(&entry.id) != self.workspaces.active.as_ref()
                 && !self.workspaces.closed.contains(&entry.id)
@@ -754,7 +895,10 @@ impl Workbench {
         });
         for id in &ids {
             if id != fuzukue_proto::DIARY_WORKSPACE && !self.workspaces.saved.contains_key(id) {
-                let materials = self.load_background_materials(id);
+                let mut materials = self.load_background_materials(id);
+                if let Some(rows) = self.server_material_rows(Some(id)) {
+                    materials.restore_server_open_tabs(rows);
+                }
                 self.workspaces.saved.entry(id.clone()).or_default().materials = materials;
             }
         }

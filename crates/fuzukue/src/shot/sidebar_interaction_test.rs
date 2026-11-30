@@ -20,6 +20,7 @@ fn inactive_sidebar_close_buttons_preserve_active_view() {
                 runner.update(cx, |view, window, cx| {
                     view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
                     seed_workspace_sidebar(view, window, cx);
+                    view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
                     view.sidebar.destinations.extend([ViewDestination::Library, ViewDestination::Trash]);
                     view.files.add_sidebar_folder_fixture(FileEntry {
                         path: "notes".into(),
@@ -96,7 +97,7 @@ fn close_sidebar_row(runner: &Runner, cx: &mut AsyncApp, row: &str, button: &str
 #[test]
 fn closed_threads_survive_workbench_restart_and_reconnect() {
     use crate::conn::{ConnEvent, HttpTarget};
-    use fuzukue_proto::{Actor, ChatWaitReason, ChatWaiting, Question, TrashItem, TrashKind, PROTOCOL_VERSION};
+    use fuzukue_proto::{Actor, ChatWaitReason, ChatWaiting, Question, TrashItem, TrashKind, SIDEBAR_ATTENTION_PROTOCOL};
 
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -119,7 +120,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                 };
                 let attach = |view: &mut Workbench, http: HttpTarget, id: &str, window: &mut Window, cx: &mut Context<Workbench>| {
                     view.on_conn(ConnEvent::Reset(http), window, cx);
-                    view.protocol = PROTOCOL_VERSION;
+                    view.protocol = SIDEBAR_ATTENTION_PROTOCOL;
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: id.into(), replay: true }, window, cx);
                 };
 
@@ -246,7 +247,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
 
 #[test]
 fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
-    use fuzukue_proto::{LibraryHit, LibraryLocation, SidebarThreadActivity, DIARY_PROTOCOL, DIARY_WORKSPACE, PROTOCOL_VERSION};
+    use fuzukue_proto::{LibraryHit, LibraryLocation, SidebarThreadActivity, DIARY_PROTOCOL, DIARY_WORKSPACE, SIDEBAR_ATTENTION_PROTOCOL};
 
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -270,7 +271,7 @@ fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
                 let first = cx.update(open_sidebar_preferences_fixture)?;
                 first.update(cx, |view, window, cx| {
                     view.appearance.isolate_shot_settings(settings.clone());
-                    view.protocol = PROTOCOL_VERSION;
+                    view.protocol = SIDEBAR_ATTENTION_PROTOCOL;
                     sidebar_fixture_event(view, diary_rows(), window, cx);
                 })?;
                 close_sidebar_row(&first, cx, "thread-row-all-diary-entry", "thread-close-button-diary-entry")?;
@@ -292,7 +293,7 @@ fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
                 let restarted = cx.update(open_sidebar_preferences_fixture)?;
                 restarted.update(cx, |view, window, cx| {
                     view.appearance.isolate_shot_settings(settings);
-                    view.protocol = PROTOCOL_VERSION;
+                    view.protocol = SIDEBAR_ATTENTION_PROTOCOL;
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSidebarError {
                         id: DIARY_WORKSPACE.into(), message: "Temporarily unavailable".into(),
                     }, window, cx);
@@ -359,6 +360,7 @@ fn hovered_thread_controls_remain_clickable() {
                     window.resize(size(px(1480.), px(900.)));
                     view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
                     seed_workspace_sidebar(view, window, cx);
+                    view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
                 })?;
                 runner.frame(cx)?;
                 runner.hover_element(cx, "thread-row-title-idle")?;
@@ -408,6 +410,7 @@ fn removed_row_button_hides_its_tooltip() {
                     window.resize(size(px(1480.), px(900.)));
                     view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
                     seed_workspace_sidebar(view, window, cx);
+                    view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
                 })?;
                 runner.frame(cx)?;
                 runner.hover_element(cx, "thread-row-title-idle")?;
@@ -1476,6 +1479,105 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                         Ok::<_, anyhow::Error>(())
                     })??;
                 }
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn server_sidebar_rows_replace_legacy_marks_and_follow_updates() {
+    use fuzukue_proto::{ClientMsg, SidebarRow, SidebarRows, PROTOCOL_VERSION, SIDEBAR_ATTENTION_PROTOCOL};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                let runner = cx.update(open_sidebar_preferences_fixture)?;
+                let (out, messages) = std::sync::mpsc::channel();
+                let material = serde_json::to_string(&crate::materials::Material::File { path: "overview.md".into() })?;
+                let fixture_rows = |closed: bool| ServerEvent::SidebarRows {
+                    default_workspace: "alpha".into(),
+                    workspaces: [("alpha".into(), SidebarRows {
+                        threads: closed.then(|| "idle".into()).into_iter().collect(),
+                        memos: closed.then(|| "memo.md".into()).into_iter().collect(),
+                        materials: [(material.clone(), closed)].into(),
+                    })].into(),
+                };
+                runner.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    view.out = out.into();
+                    seed_workspace_sidebar(view, window, cx);
+                    view.protocol = SIDEBAR_ATTENTION_PROTOCOL;
+                })?;
+                runner.frame(cx)?;
+                let legacy_file = crate::materials::Material::File { path: "old.md".into() };
+                runner.update(cx, |view, window, cx| {
+                    view.close_thread_row(None, "idle");
+                    view.close_memo_row("memo.md");
+                    view.remember_source_material("old.md", false, cx);
+                    view.close_material(legacy_file.clone(), window, cx);
+                    view.flush_materials(cx);
+                    view.protocol = PROTOCOL_VERSION;
+                    sidebar_fixture_event(view, fixture_rows(true), window, cx);
+                    view.subscribe_workspace_sidebars();
+                })?;
+                let import = messages.try_iter().find_map(|message| match message {
+                    ClientMsg::ImportSidebarRows { id, rows } if id == "alpha" => Some(rows),
+                    _ => None,
+                }).context("legacy marks were not sent")?;
+                assert!(import.iter().any(|entry| entry.row == SidebarRow::Thread("idle".into()) && entry.closed_at.is_some()));
+                assert!(import.iter().any(|entry| entry.row == SidebarRow::Memo("memo.md".into())));
+                let legacy_key = serde_json::to_string(&legacy_file)?;
+                assert!(import.iter().any(|entry| entry.row == SidebarRow::Material(legacy_key.clone())));
+
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::SidebarRowsImported { id: "alpha".into() }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebarAttention {
+                        id: "alpha".into(),
+                        pending: [("idle".into(), [("question:new".into(), i64::MAX)].into())].into(),
+                    }, window, cx);
+                })?;
+                let state = crate::settings_file::read(&temp.path().join("settings.state.toml"))?;
+                assert!(state.get("sidebar").and_then(|sidebar| sidebar.get("imported_rows")).is_some(), "{state:?}");
+                runner.frame(cx)?;
+                runner.update(cx, |view, window, _| {
+                    assert!(view.thread_row_closed(None, "idle") && view.memo_row_closed("memo.md"));
+                    assert!(window.shot_element_bounds("thread-row-all-idle").is_none());
+                    assert!(window.shot_element_bounds("material-tab-0").is_none());
+                })?;
+
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, fixture_rows(false), window, cx);
+                })?;
+                runner.frame(cx)?;
+                runner.update(cx, |view, window, _| {
+                    assert!(!view.thread_row_closed(None, "idle") && !view.memo_row_closed("memo.md"));
+                    assert!(window.shot_element_bounds("thread-row-all-idle").is_some());
+                    assert!(window.shot_element_bounds("thread-busy-idle").is_some());
+                    assert!(window.shot_element_bounds("material-tab-0").is_some());
+                })?;
+                runner.update(cx, |view, window, cx| {
+                    view.sidebar = Default::default();
+                    sidebar_fixture_event(view, fixture_rows(false), window, cx);
+                    view.subscribe_workspace_sidebars();
+                    view.close_thread_row(None, "idle");
+                    view.close_material(crate::materials::Material::File { path: "overview.md".into() }, window, cx);
+                })?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("material-tab-0").is_some())?);
+                let sent: Vec<_> = messages.try_iter().collect();
+                assert!(!sent.iter().any(|msg| matches!(msg, ClientMsg::ImportSidebarRows { .. })), "{sent:?}");
+                assert!(sent.iter().any(|msg| matches!(msg, ClientMsg::SetSidebarRows { id, rows, closed: true }
+                    if id == "alpha" && rows == &[SidebarRow::Thread("idle".into())])));
+                assert!(sent.iter().any(|msg| matches!(msg, ClientMsg::SetSidebarRows { id, rows, closed: true }
+                    if id == "alpha" && rows == &[SidebarRow::Material(material.clone())])));
                 Ok(())
             })();
             result.send(outcome).unwrap();

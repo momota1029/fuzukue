@@ -52,6 +52,7 @@ pub struct App {
     pub distribution: crate::distribution::Distribution,
     pub workshop: crate::workshop::Workshop,
     pub(crate) workspace_requests: crate::workspace_requests::Store,
+    pub(crate) sidebar_rows: crate::workspace_sidebar::rows::Store,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -142,7 +143,13 @@ impl App {
             .map(|(id, entry)| (id.as_str(), entry.known.path.as_path()));
         let github_auth = Arc::new(crate::github_auth::Auth::new(&state_dir, github, &default, projects));
         let (changed, _) = watch::channel(());
+        let sidebar_rows = crate::workspace_sidebar::rows::Store::open(entries.keys().map(|id| {
+            let dir = if id == &default { state_dir.clone() } else { state_dir.join("workspaces").join(id) };
+            (id.as_str(), dir)
+        }).chain(std::iter::once((fuzukue_proto::DIARY_WORKSPACE,
+            state_dir.join("workspaces").join(fuzukue_proto::DIARY_WORKSPACE)))));
         let app = Arc::new(Self {
+            sidebar_rows,
             github_auth,
             home,
             tailnet_addr: Default::default(),
@@ -178,7 +185,9 @@ impl App {
         let id = workspace.id.clone();
         let notices = tokio::sync::broadcast::channel(128).0;
         workspace.hub.attach_notification_feed(&id, notices.clone());
-        Arc::new(Self {
+        let sidebar_rows = crate::workspace_sidebar::rows::Store::open([(id.as_str(), workspace.state_dir.clone())]);
+        let registry = Arc::new(Self {
+            sidebar_rows,
             home: path.parent().unwrap().to_owned(),
             github_auth: workspace.github_auth.clone(),
             tailnet_addr: Default::default(),
@@ -202,12 +211,14 @@ impl App {
                 id,
                 Entry {
                     known: known(path),
-                    loaded: Some(workspace),
+                    loaded: Some(workspace.clone()),
                 },
             )])),
             changed,
             notices,
-        })
+        });
+        crate::workspace_sidebar::rows::watch(&registry, &workspace);
+        registry
     }
 
     fn save(&self, entries: &BTreeMap<String, Entry>) -> Result<()> {
@@ -879,7 +890,11 @@ impl App {
         }
     }
 
-    fn workspace_state_dir(&self, id: &str) -> PathBuf {
+    pub(crate) fn default_workspace(&self) -> &str {
+        &self.default
+    }
+
+    pub(crate) fn workspace_state_dir(&self, id: &str) -> PathBuf {
         if id == self.default {
             self.state_dir.clone()
         } else {
@@ -972,6 +987,7 @@ impl App {
                 crate::diary::start_archive_task(&workspace);
             }
         }
+        crate::workspace_sidebar::rows::watch(self, &workspace);
         Ok(workspace)
     }
 }

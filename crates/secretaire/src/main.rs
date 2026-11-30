@@ -1598,6 +1598,19 @@ async fn serve_workspace(
 ) -> Option<Arc<Workspace>> {
     let locale_for_wire = || *locale.read().unwrap();
     let desktop_cards = client_version.0 != Some("android");
+    let diary_client = supports_diary(protocol, github_report_client, client_version.0);
+    let sidebar_rows_client = protocol >= fuzukue_proto::SIDEBAR_ROWS_PROTOCOL
+        && !client_version.0.is_some_and(|platform| platform.starts_with("android"));
+    let mut sidebar_rows = sidebar_rows_client.then(|| registry.sidebar_rows.subscribe());
+    let sidebar_rows_frame = |workspaces: &workspace_sidebar::rows::Snapshot| {
+        let event = ServerEvent::SidebarRows {
+            default_workspace: registry.default_workspace().to_owned(),
+            workspaces: workspaces.iter()
+                .filter(|(id, _)| diary_client || id.as_str() != fuzukue_proto::DIARY_WORKSPACE)
+                .map(|(id, rows)| (id.clone(), rows.clone())).collect(),
+        };
+        wire_event(&snapshot(event), protocol, None, locale_for_wire())
+    };
     let question_protocol = if desktop_cards { protocol } else { 0 };
     let _question_client = (question_protocol >= fuzukue_proto::QUESTION_PROTOCOL)
         .then(|| app.hub.register_question_client());
@@ -1672,6 +1685,14 @@ async fn serve_workspace(
             wire_event(&snapshot(event), protocol, None, locale_for_wire())
         };
         tx.send(welcome).await.ok()?;
+    }
+    if let Some(rows) = &mut sidebar_rows {
+        let (registry, app) = (registry.clone(), app.clone());
+        if let Ok(Err(error)) = tokio::task::spawn_blocking(move || registry.sidebar_rows.refresh_attention(&app)).await {
+            tracing::warn!(%error, "Could not refresh sidebar row state");
+        }
+        let frame = sidebar_rows_frame(&rows.borrow_and_update());
+        tx.send(frame).await.ok()?;
     }
     if let Some(work) = &shutdown_work {
         let event = ServerEvent::ShutdownWork { work: work.clone() };
@@ -2015,7 +2036,6 @@ async fn serve_workspace(
     }
     let (select_paper, mut paper_selections) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
     let project = app.project_dir.clone();
-    let diary_client = supports_diary(protocol, github_report_client, client_version.0);
     let (sidebar_selection, mut sidebar_selections) = tokio::sync::watch::channel(Vec::new());
     let (sidebar_updates, mut sidebar_events) = tokio::sync::mpsc::channel(32);
     let (stop_writer, mut stop) = tokio::sync::oneshot::channel::<()>();
@@ -2114,6 +2134,11 @@ async fn serve_workspace(
                     if let Some(event) = event {
                         if tx.send(send(&snapshot(event))).await.is_err() { break; }
                     }
+                    continue;
+                }
+                Ok(()) = async { sidebar_rows.as_mut().unwrap().changed().await }, if sidebar_rows.is_some() => {
+                    let frame = sidebar_rows_frame(&sidebar_rows.as_mut().unwrap().borrow_and_update());
+                    if tx.send(frame).await.is_err() { break; }
                     continue;
                 }
                 Ok(()) = sidebar_selections.changed() => {
@@ -2597,6 +2622,42 @@ async fn serve_workspace(
                         .await.map_err(anyhow::Error::from).and_then(|result| result)
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::WorkspaceCreated { request, result });
+                }
+                Ok(msg @ (ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. }
+                    | ClientMsg::ImportSidebarRows { .. })) if sidebar_rows_client =>
+                {
+                    let registry = registry.clone();
+                    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                        let id = match &msg {
+                            ClientMsg::SetSidebarRows { id, .. } | ClientMsg::ReopenSidebarMemos { id }
+                            | ClientMsg::ImportSidebarRows { id, .. } => id.clone(),
+                            _ => unreachable!(),
+                        };
+                        anyhow::ensure!(if id == fuzukue_proto::DIARY_WORKSPACE { diary_client }
+                            else { registry.has_workspace(&id) }, "Unknown sidebar workspace");
+                        let dir = registry.workspace_state_dir(&id);
+                        let workspace = registry.loaded(Some(&id)).ok();
+                        match msg {
+                            ClientMsg::SetSidebarRows { rows, closed, .. } => {
+                                registry.sidebar_rows.set(&id, &dir, rows, closed, workspace.as_deref())?;
+                            }
+                            ClientMsg::ReopenSidebarMemos { .. } => registry.sidebar_rows.reopen_memos(&id, &dir)?,
+                            ClientMsg::ImportSidebarRows { rows, .. } => {
+                                registry.sidebar_rows.import(&id, &dir, rows, workspace.as_deref())?;
+                                return Ok(Some(ServerEvent::SidebarRowsImported { id }));
+                            }
+                            _ => unreachable!(),
+                        }
+                        Ok(None)
+                    }).await.map_err(anyhow::Error::from).and_then(|result| result);
+                    match result {
+                        Ok(Some(event)) => { let _ = reply.send(event); }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not save sidebar row state");
+                            let _ = reply.send(ServerEvent::Error { message: "Could not save sidebar row state".into() });
+                        }
+                    }
                 }
                 Ok(ClientMsg::WatchWorkspaceSidebars { mut ids }) if protocol >= fuzukue_proto::WORKSPACE_SIDEBAR_PROTOCOL => {
                     ids.retain(|id| diary_client || id != fuzukue_proto::DIARY_WORKSPACE);
@@ -4225,6 +4286,7 @@ async fn handle_from_client(
         | ClientMsg::GetThreadToolDetails { .. } | ClientMsg::OpenSourceCards { .. } | ClientMsg::ReadSourceCards { .. } | ClientMsg::SourceCardDrafts { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
+        | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
         | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }

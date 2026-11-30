@@ -11307,3 +11307,103 @@ async fn stop_thread_preserves_records_and_only_cancels_the_target_queue() -> Re
     assert!(!app.hub.thread_active(&target));
     Ok(())
 }
+
+#[tokio::test]
+async fn sidebar_close_state_reaches_other_workspaces_and_new_connections() -> Result<()> {
+    use axum::{extract::ConnectInfo, Extension};
+    use futures_util::{SinkExt, StreamExt};
+    use fuzukue_proto::{Envelope, ServerEvent, SidebarRow, SidebarRows, PROTOCOL_VERSION};
+    use tokio::{io::{duplex, DuplexStream}, sync::mpsc, time::timeout};
+    use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+
+    type Socket = WebSocketStream<DuplexStream>;
+
+    async fn connect(incoming: &mpsc::Sender<DuplexStream>, protocol: u32, workspace: &str, platform: &str) -> Result<Socket> {
+        let (stream, peer) = duplex(64 * 1024);
+        incoming.send(peer).await?;
+        let (mut socket, _) = client_async("ws://localhost/ws", stream).await?;
+        let hello = json!({"type": "hello", "protocol": protocol, "workspace": workspace, "platform": platform});
+        socket.send(Message::Text(hello.to_string().into())).await?;
+        Ok(socket)
+    }
+
+    async fn event(socket: &mut Socket) -> Result<ServerEvent> {
+        let message = socket.next().await.context("sidebar connection ended")??;
+        Ok(serde_json::from_str::<Envelope>(message.to_text()?)?.event)
+    }
+
+    async fn rows(socket: &mut Socket, workspace: &str) -> Result<SidebarRows> {
+        loop {
+            if let ServerEvent::SidebarRows { mut workspaces, .. } = event(socket).await? {
+                return Ok(workspaces.remove(workspace).unwrap_or_default());
+            }
+        }
+    }
+
+    let home = tempfile::tempdir()?;
+    let state = home.path().join("state");
+    let primary = home.path().join("primary");
+    fs::create_dir(&primary)?;
+    fs::create_dir(home.path().join("other"))?;
+    let registry = crate::App::new(home.path().into(), primary, state.clone(), String::new(), None)?;
+    let workspace = registry.select(None)?;
+    let id = &workspace.id;
+    let other = registry.register("~/other")?;
+    let thread = workspace.hub.edit_threads(|store| store.create(None))?;
+    let _old_question = workspace.hub.ask_question(thread.clone(), Actor::Claude, json!("existing"), vec![]);
+    let (incoming, connections) = mpsc::channel(1);
+    let access = crate::remote::Access::new(&state, Default::default())?;
+    let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+    let router = crate::router(registry, Arc::new(access)).layer(Extension(ConnectInfo(peer)));
+    let server = tokio::spawn(async move { axum::serve(MemoryListener(connections), router).await });
+    let result = timeout(std::time::Duration::from_secs(10), async {
+        let mut first = connect(&incoming, PROTOCOL_VERSION, id, "linux").await?;
+        let mut second = connect(&incoming, PROTOCOL_VERSION, &other, "linux").await?;
+        assert_eq!(rows(&mut first, id).await?, SidebarRows::default());
+        assert_eq!(rows(&mut second, id).await?, SidebarRows::default());
+
+        let request = ClientMsg::SetSidebarRows {
+            id: id.clone(), closed: true,
+            rows: vec![SidebarRow::Thread(thread.clone()), SidebarRow::Memo("memo.md".into()),
+                SidebarRow::Material("document".into())],
+        };
+        first.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+        let closed = rows(&mut first, id).await?;
+        assert!(closed.threads.contains(&thread));
+        assert!(closed.memos.contains("memo.md"));
+        assert!(closed.materials["document"]);
+        assert_eq!(rows(&mut second, id).await?, closed);
+
+        let mut reconnected = connect(&incoming, PROTOCOL_VERSION, id, "linux").await?;
+        assert!(matches!(event(&mut reconnected).await?, ServerEvent::Welcome { .. }));
+        assert_eq!(rows(&mut reconnected, id).await?, closed);
+
+        for (version, platform) in [(fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL, "linux"),
+            (fuzukue_proto::DIARY_PROTOCOL, "android"), (PROTOCOL_VERSION, "android")]
+        {
+            let mut old = connect(&incoming, version, id, platform).await?;
+            assert!(matches!(event(&mut old).await?, ServerEvent::Welcome { protocol, .. } if protocol == version));
+            loop {
+                match event(&mut old).await? {
+                    ServerEvent::SidebarRows { .. } => panic!("unsupported sidebar state was sent to {platform}"),
+                    ServerEvent::Threads { threads } => {
+                        assert!(threads.iter().any(|entry| entry.id == thread));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let _new_question = workspace.hub.ask_question(thread.clone(), Actor::Claude, json!("new input"), vec![]);
+        for socket in [&mut first, &mut second, &mut reconnected] {
+            let updated = rows(socket, id).await?;
+            assert!(!updated.threads.contains(&thread));
+            assert_eq!(updated.memos, closed.memos);
+            assert_eq!(updated.materials, closed.materials);
+        }
+        Ok(())
+    }).await;
+    server.abort();
+    result?
+}

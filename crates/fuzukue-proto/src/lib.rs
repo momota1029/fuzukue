@@ -88,10 +88,37 @@ pub const SOURCE_CARDS_PROTOCOL: u32 = 83;
 pub const SOURCE_CARD_COMMENTS_PROTOCOL: u32 = 84;
 pub const SIDEBAR_ATTENTION_PROTOCOL: u32 = 85;
 pub const SOURCE_CARDS_PREVIEW_PROTOCOL: u32 = 86;
-pub const PROTOCOL_VERSION: u32 = SOURCE_CARDS_PREVIEW_PROTOCOL;
+pub const SIDEBAR_ROWS_PROTOCOL: u32 = 87;
+pub const PROTOCOL_VERSION: u32 = SIDEBAR_ROWS_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
+/// A stable identity for a row within a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "key", rename_all = "snake_case")]
+pub enum SidebarRow {
+    Thread(String),
+    Memo(String),
+    Material(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarRowImport {
+    pub row: SidebarRow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarRows {
+    pub threads: std::collections::BTreeSet<String>,
+    pub memos: std::collections::BTreeSet<String>,
+    /// Explicit open states also restore a locally known tab on another desktop.
+    pub materials: BTreeMap<String, bool>,
+}
+
 pub const DECK_PAGE_BYTES: usize = 1024 * 1024;
 pub const CARD_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1230,6 +1257,9 @@ pub enum ClientMsg {
     SwitchWorkspace { id: String },
     /// Replace the read-only sidebar subscriptions for this connection.
     WatchWorkspaceSidebars { ids: Vec<String> },
+    SetSidebarRows { id: String, rows: Vec<SidebarRow>, closed: bool },
+    ReopenSidebarMemos { id: String },
+    ImportSidebarRows { id: String, rows: Vec<SidebarRowImport> },
     CompleteWorkspacePath { prefix: String },
     BrowseWorkspace { request: u64, path: String, hidden: bool },
     ListFiles { request: u64, dir: String, hidden: bool },
@@ -2902,6 +2932,8 @@ pub enum ServerEvent {
     },
     /// Pending actions by thread and action ID, with their original Unix millisecond timestamps.
     WorkspaceSidebarAttention { id: String, pending: BTreeMap<String, BTreeMap<String, i64>> },
+    SidebarRows { default_workspace: String, workspaces: BTreeMap<String, SidebarRows> },
+    SidebarRowsImported { id: String },
     WorkspaceSidebarError { id: String, message: String },
     WorkspaceError { message: String },
     WorkspacePaths { prefix: String, paths: Vec<String> },
