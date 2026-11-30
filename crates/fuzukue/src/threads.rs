@@ -951,6 +951,15 @@ impl Workbench {
             v_flex().id(format!("thread-row-all-{id}")).relative().min_w_0().rounded_md()
                 .children(selected.then(|| crate::sidebar::tree_selection(nested, theme.muted)
                     .id(format!("thread-row-selection-{id}"))))
+                // Join the disclosure to the child guide across a wrapped title.
+                // Paint after the selection and stop at this row's bottom; the
+                // child guide continues from there to the last child's elbow.
+                .when(has_documents && open, |row| row.child(
+                    div().id(format!("thread-child-guide-{id}"))
+                        .absolute().left(crate::sidebar::TREE_CHILD_INDENT)
+                        .top(crate::sidebar::TREE_ROW_PITCH / 2.).bottom_0()
+                        .w(px(1.)).bg(theme.sidebar_border.opacity(0.55)),
+                ))
                 .when(is_dragged, |row| row.opacity(THREAD_DRAG_SOURCE_OPACITY))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if *hovering {
