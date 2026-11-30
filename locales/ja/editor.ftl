@@ -59,6 +59,7 @@ source-card-moved = 移動
 source-card-split = 分割
 source-card-merged = 結合
 source-card-raw = 未解釈の TeX
+source-card-stale-numbers = 前回の TeX ビルドの番号
 source-card-references = 参考文献
 source-card-references-empty = 参照できる文献データがありません。
 source-card-comment = コメントをつける

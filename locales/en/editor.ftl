@@ -62,6 +62,7 @@ source-card-moved = Moved
 source-card-split = Split
 source-card-merged = Merged
 source-card-raw = Unrecognised TeX
+source-card-stale-numbers = Numbers from an older TeX build
 source-card-references = References
 source-card-references-empty = No bibliography entries available.
 source-card-comment = Add a comment

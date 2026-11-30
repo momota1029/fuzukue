@@ -249,6 +249,7 @@ struct Reader<'a> {
     macros: &'a [(String, String)],
     manuscript_macros: Option<&'a MathMacros>,
     manuscript_text: Option<ManuscriptText<'a>>,
+    manuscript_numbers: Option<&'a [(usize, String)]>,
 }
 
 impl<'a> Reader<'a> {
@@ -273,7 +274,14 @@ impl<'a> Reader<'a> {
             cards,
             manuscript_macros,
             manuscript_text: None,
+            manuscript_numbers: None,
         }
+    }
+
+    fn number(&self, offset: usize) -> Option<&str> {
+        let numbers = self.manuscript_numbers?;
+        let index = numbers.binary_search_by_key(&offset, |(offset, _)| *offset).ok()?;
+        Some(numbers[index].1.as_str())
     }
 
     fn manuscript(&self) -> bool {
@@ -365,7 +373,11 @@ impl<'a> Reader<'a> {
                             next.arg('[');
                             next.arg('{').map(|title| {
                                 *input = next;
-                                Flow::Heading { level, title: self.runs(title) }
+                                let mut runs = self.runs(title);
+                                if let Some(number) = self.number(start) {
+                                    runs.insert(0, text(&format!("{number} "), start..title.pos));
+                                }
+                                Flow::Heading { level, title: runs }
                             })
                         }
                     }
@@ -752,6 +764,10 @@ impl<'a> Reader<'a> {
     }
 
     fn references(&self, command: &str, labels: &str, source: Range<usize>, runs: &mut Vec<Run>) {
+        if let Some(number) = self.number(source.start) {
+            runs.push(text(number, source));
+            return;
+        }
         for (index, key) in labels.split(',').map(str::trim).enumerate() {
             if index != 0 {
                 runs.push(text(", ", source.clone()));
@@ -846,8 +862,19 @@ impl<'a> Reader<'a> {
         if let Some(code) = cursor.next_code() {
             cursor.end = code.range.start;
         }
+        let standalone_tag = self.manuscript_numbers.is_some()
+            && matches!(close, "equation" | "equation*" | "displaymath" | r"\]");
         let mut math = String::new();
         while !cursor.rest().is_empty() {
+            let number = self.number(cursor.pos);
+            if let Some(number) = number {
+                if cursor.rest().starts_with(r"\\") || environment && cursor.rest().starts_with(r"\end") {
+                    if standalone_tag {
+                        math.push_str(r"\qquad");
+                    }
+                    math.push_str(&format!(r"\tag{{{number}}}"));
+                }
+            }
             if if environment {
                 cursor.environment_end(close)
             } else {
@@ -863,6 +890,33 @@ impl<'a> Reader<'a> {
                 if let Some(command) = cursor.control() {
                     if command == "label" && cursor.arg('{').is_some() {
                         continue;
+                    }
+                    if let Some(number) = number {
+                        if matches!(command, "ref" | "eqref" | "Cref" | "cref" | "autoref")
+                            && number.chars().all(|ch| ch.is_alphanumeric() || "()[] .,-".contains(ch))
+                        {
+                            let mut next = cursor;
+                            next.take("*");
+                            if next.arg('{').is_some() {
+                                cursor = next;
+                                math.push_str(&format!(r"\text{{{number}}}"));
+                                continue;
+                            }
+                        }
+                    }
+                    if command == "tag" {
+                        if standalone_tag {
+                            math.push_str(r"\qquad");
+                        }
+                        if let Some(number) = number {
+                            let mut next = cursor;
+                            let star = if next.take("*") { "*" } else { "" };
+                            if next.arg('{').is_some() {
+                                cursor = next;
+                                math.push_str(&format!(r"\tag{star}{{{number}}}"));
+                                continue;
+                            }
+                        }
                     }
                 } else {
                     cursor.char();
@@ -958,7 +1012,7 @@ impl<'a> Reader<'a> {
                 input.environment_end(name);
                 Flow::Theorem { heading, body }
             }
-            _ if theorem_kind(base).is_some() => {
+            _ if theorem_kind(base).is_some() || self.number(begin).is_some() => {
                 let heading_source = begin..input.pos;
                 let title = input
                     .arg('[')
@@ -991,6 +1045,7 @@ impl<'a> Reader<'a> {
                 } else {
                     heading_source.clone()
                 };
+                let heading = if let Some(number) = self.number(begin) { format!("{heading} {number}") } else { heading };
                 let mut heading = vec![text(&heading, number_source)];
                 if let Some(first) = title.first() {
                     let start = first.source.start;
@@ -1264,8 +1319,17 @@ pub fn read_manuscript_tex_with_macros(tex: &str, macros: &MathMacros) -> (TexMa
 pub fn read_manuscript_document(
     tex: &str, macros: &MathMacros, text: Option<ManuscriptText<'_>>,
 ) -> (TexMarkdown, bool) {
+    read_numbered_manuscript(tex, macros, text, None)
+}
+
+/// Render manuscript TeX with display numbers sorted by original byte offset.
+pub fn read_numbered_manuscript(
+    tex: &str, macros: &MathMacros, text: Option<ManuscriptText<'_>>,
+    numbers: Option<&[(usize, String)]>,
+) -> (TexMarkdown, bool) {
     let code = markdown_code::ranges(tex);
     let mut reader = Reader::new(None, &[], Some(macros));
+    reader.manuscript_numbers = numbers;
     reader.manuscript_text = text;
     let blocks = reader.blocks(&mut Input { tex, code: &code, pos: 0, end: tex.len() }, None, None);
     markdown::serialize_manuscript(tex, &blocks, text)

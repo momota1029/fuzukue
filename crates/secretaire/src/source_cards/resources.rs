@@ -99,7 +99,7 @@ pub(super) fn collect<'a>(
     Arc::new(resources)
 }
 
-fn candidate(repository: &Path, path: &Path, watch: &mut impl FnMut(&Path)) -> Option<PathBuf> {
+pub(super) fn candidate(repository: &Path, path: &Path, watch: &mut impl FnMut(&Path)) -> Option<PathBuf> {
     let absolute = super::dependency_candidate(repository, path)?;
     let allowed = |path: &Path| {
         path.strip_prefix(repository).is_ok_and(|path| !super::protected_path(path))
@@ -115,7 +115,7 @@ fn candidate(repository: &Path, path: &Path, watch: &mut impl FnMut(&Path)) -> O
     Some(resolved)
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     File::open(path).ok()?.take(FILE_LIMIT + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= FILE_LIMIT).then_some(())?;

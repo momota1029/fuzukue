@@ -1,7 +1,7 @@
 //! Import literal, multi-file LaTeX into an editable book deck.
 mod macros;
 mod reading;
-mod scan;
+pub mod scan;
 mod verify;
 
 pub use macros::{macro_events, MacroEvent};

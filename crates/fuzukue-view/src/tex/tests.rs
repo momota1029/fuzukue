@@ -575,6 +575,7 @@ See \cite{result}.
 \end{thebibliography}");
     let labels = entries.iter().map(|entry| (entry.key.clone(), entry.label.clone())).collect();
     let resources = SourceCardResources {
+        stale_numbers: false,
         title: metadata.title.unwrap().into(),
         author: metadata.author.unwrap().into(),
         bibliography: entries,
@@ -595,4 +596,43 @@ See \cite{result}.
     let (empty, raw) = super::read_manuscript_tex(r"\bibliographystyle{abbrv}\bibliography{absent}");
     assert!(!raw);
     assert_eq!(empty.markdown, "## References\n\nNo bibliography entries available.");
+}
+
+#[test]
+fn display_numbers_keep_original_selection_ranges() {
+    use super::read_numbered_manuscript;
+
+    let tex = r"\section{Bounds}
+
+\begin{theorem}[Estimate] The result holds. \end{theorem}
+
+\begin{align} x &= 1\\ y &= 2 \end{align}
+
+\begin{equation} x=3 \end{equation}
+
+See \eqref{eq:bound}.";
+    let numbers = [
+        (tex.find(r"\section").unwrap(), "A"),
+        (tex.find(r"\begin{theorem}").unwrap(), "A.1"),
+        (tex.find(r"\\ y").unwrap(), "A.1"),
+        (tex.find(r"\end{align}").unwrap(), "A.2"),
+        (tex.find(r"\end{equation}").unwrap(), "A.3"),
+        (tex.find(r"\eqref").unwrap(), "(A.1)"),
+    ].into_iter().map(|(offset, number)| (offset, number.to_owned())).collect::<Vec<_>>();
+
+    let (display, raw) = read_numbered_manuscript(tex, &Default::default(), None, Some(&numbers));
+    assert!(!raw, "{}", display.markdown);
+    assert!(display.markdown.contains("A Bounds"));
+    assert!(display.markdown.contains(r"Theorem A\.1"), "{}", display.markdown);
+    assert!(display.markdown.contains(r"\tag{A.1}\\"));
+    assert!(display.markdown.contains(r"\tag{A.2}\end{aligned}"));
+    assert!(display.markdown.contains(r"\qquad\tag{A.3}"));
+    let prose_text = r"The result holds\.";
+    let prose = display.markdown.find(prose_text).unwrap();
+    let quote = display.tex_range(prose..prose + prose_text.len()).unwrap();
+    assert_eq!(&tex[quote], "The result holds.");
+    let reference_text = r"\(A\.1\)";
+    let reference = display.markdown.rfind(reference_text).unwrap();
+    let quote = display.tex_range(reference..reference + reference_text.len()).unwrap();
+    assert_eq!(&tex[quote], r"\eqref{eq:bound}");
 }

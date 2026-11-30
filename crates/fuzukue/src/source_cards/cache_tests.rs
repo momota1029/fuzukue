@@ -34,7 +34,7 @@ fn rows(count: usize) -> Vec<Arc<SourceCardIndex>> {
     (0..count).map(|index| Arc::new(SourceCardIndex {
         key: format!("fixture-{index}"), id: Some(format!("fixture-{index}")), kind: SourceCardKind::Paragraph,
         section_path: Vec::new(), statuses: vec![SourceCardStatus::Added], entry_key: None,
-        content_hash: format!("content-{index}"), revision: format!("revision-{index}"), bytes: 25, first_span: None, extra_spans: Vec::new(),
+        content_hash: format!("content-{index}"), revision: format!("revision-{index}"), bytes: 25, first_span: None, extra_spans: Vec::new(), numbers: Default::default(),
     })).collect()
 }
 

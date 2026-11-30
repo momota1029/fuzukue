@@ -245,7 +245,7 @@ mod tests {
                 key: key.into(), id: Some(key.into()), kind: SourceCardKind::Paragraph,
                 section_path: Vec::new(), statuses: Vec::new(), entry_key: None,
                 content_hash: text.into(), bytes: text.len(),
-                revision: text.into(), first_span: None, extra_spans: Vec::new(),
+                revision: text.into(), first_span: None, extra_spans: Vec::new(), numbers: Default::default(),
             }),
             body: Arc::new(SourceCardBody { key: key.into(), text: text.into(), spans: Vec::new() }),
         }
@@ -273,6 +273,17 @@ mod tests {
         }
         assert_eq!(order, ["c", "d", "f", "a", "b"]);
         assert_eq!(bodies, ["d", "f"]);
+    }
+
+    #[test]
+    fn numbering_changes_only_send_an_index_update() {
+        let old = [unit("a", r"\ref{thm:a}")];
+        let mut new = [unit("a", r"\ref{thm:a}")];
+        Arc::make_mut(&mut new[0].index).numbers.push((0, "2.1".into()));
+        let updates = changes(&old, &new);
+        assert_eq!(updates, [Put { unit: new[0].index.clone() }]);
+        let json = serde_json::to_string(&updates).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<SourceCardsChange>>(&json).unwrap(), updates);
     }
 
     #[test]

@@ -89,6 +89,7 @@ struct Details {
 
 struct Body {
     source: Arc<SourceCardBody>,
+    numbers: Vec<(usize, String)>,
     display: TexMarkdown,
     view: Entity<TextViewState>,
     raw: bool,
@@ -278,7 +279,7 @@ impl Book {
         self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(offset) });
     }
 
-    fn install_index(&mut self) {
+    fn install_index(&mut self, cx: &mut Context<Workbench>) {
         let rows = std::mem::take(&mut self.incoming_index);
         let old: HashMap<_, _> = self.rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
         let new: HashMap<_, _> = rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
@@ -289,6 +290,7 @@ impl Book {
             revision.is_empty() || old.get(key.as_str()) != Some(&revision)
         }).cloned());
         self.replace_rows(rows);
+        self.refresh_numbered_bodies(cx);
     }
 
     fn replace_rows(&mut self, new: Vec<Arc<SourceCardIndex>>) {
@@ -325,7 +327,7 @@ impl Book {
     fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
         self.stale_bodies.remove(&source.key);
         if let Some(cached) = self.bodies.get_mut(&source.key) {
-            if cached.source.text == source.text {
+            if cached.source.text == source.text && cached.numbers == self.rows[offset].numbers {
                 cached.source = source;
                 return;
             }
@@ -334,12 +336,24 @@ impl Book {
     }
 
     fn layout_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
-        let (display, raw) = fuzukue_view::read_manuscript_document(
-            &source.text, &self.macros, Some(self.manuscript_text()),
+        let numbers = self.rows[offset].numbers.clone();
+        let (display, raw) = fuzukue_view::read_numbered_manuscript(
+            &source.text, &self.macros, Some(self.manuscript_text()), Some(&numbers),
         );
         let view = cx.new(|cx| TextViewState::markdown(&display.markdown, cx));
-        self.bodies.insert(source.key.clone(), Body { source, display, view, raw });
+        self.bodies.insert(source.key.clone(), Body { source, numbers, display, view, raw });
         self.list.remeasure_items(offset..offset + 1);
+    }
+
+    fn refresh_numbered_bodies(&mut self, cx: &mut Context<Workbench>) {
+        let changed: Vec<_> = self.rows.iter().enumerate().filter_map(|(offset, row)| {
+            let body = self.bodies.get(&row.key)?;
+            (body.numbers != row.numbers && !self.stale_bodies.contains(&row.key))
+                .then(|| (offset, body.source.clone()))
+        }).collect();
+        for (offset, body) in changed {
+            self.layout_body(offset, body, cx);
+        }
     }
 
     fn has_current_body(&self, key: &str) -> bool {
@@ -409,6 +423,7 @@ impl Book {
                 self.set_body(index, body, cx);
             }
         }
+        self.refresh_numbered_bodies(cx);
     }
 }
 
@@ -713,7 +728,7 @@ impl Workbench {
                     next = page.next.map(|offset| (SourceCardsList::Index, offset));
                     if next.is_none() {
                         book.bookmark = book.position().or(book.bookmark.take());
-                        book.install_index();
+                        book.install_index(cx);
                         book.ready = true;
                         book.restore_position();
                     }
@@ -959,6 +974,10 @@ impl Workbench {
             .occlude()
             .child(self.manuscript_view_button(true, cx))
             .child(div().id("manuscript-edit-name").flex_1().min_w_0().truncate().child(manuscript.name().to_owned()))
+            .when(self.source_cards.book.as_ref().is_some_and(|book| book.resources.stale_numbers), |header| {
+                header.child(div().id("source-card-stale-numbers").flex_none().text_xs()
+                    .text_color(cx.theme().muted_foreground).child(tr!("source-card-stale-numbers")))
+            })
             .children(self.render_source_card_status(cx).map(|status| {
                 div().min_w_0().max_w(px(320.)).child(status)
             })))
@@ -1512,7 +1531,7 @@ impl Workbench {
             Arc::new(SourceCardIndex {
                 id: Some(key.clone()), key, kind: SourceCardKind::Paragraph, section_path: vec![],
                 statuses: vec![], entry_key: None, content_hash: String::new(), bytes: text.len(),
-                revision: "revision".into(), first_span: None, extra_spans: Vec::new(),
+                revision: "revision".into(), first_span: None, extra_spans: Vec::new(), numbers: Default::default(),
             })
         }).collect();
         book.replace_rows(rows);

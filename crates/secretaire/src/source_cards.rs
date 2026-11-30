@@ -16,6 +16,7 @@ use crate::Workspace;
 
 mod drafts;
 mod manuscript_macros;
+mod numbers;
 mod resources;
 mod snapshot;
 mod tojihimo_state;

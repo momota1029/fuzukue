@@ -303,7 +303,17 @@ pub(super) fn refresh(
     let diagnostics = diagnostics.into_iter()
         .map(|item| wire_diagnostic(&repository, root_dir, item)).collect();
     let from_empty_map = map.units.is_empty() && map.retired.is_empty();
-    let mut view = project_view(&current, diagnostics, from_empty_map, &repository, root_dir);
+    let newest_source = macro_paths.iter()
+        .filter(|path| sources.contains(*path) || crate::tex_editor::is_source(path))
+        .filter_map(|path| path.metadata().ok()?.modified().ok())
+        .max();
+    let aux = super::numbers::Aux::load(root, build_bbl, &repository, newest_source, |path| {
+        if macro_paths.insert(path.to_owned()) {
+            watch(path);
+        }
+    });
+    let numbering = super::numbers::Numbering::collect(&current.snapshot, aux.as_ref());
+    let mut view = project_view(&current, diagnostics, from_empty_map, &repository, root_dir, &numbering);
     view.math_macros = macros;
     let source_texts = current.snapshot.sources.iter().map(|source| {
         (repository.join(&source.path), source.original_text.as_str())
@@ -314,6 +324,7 @@ pub(super) fn refresh(
             watch(path);
         }
     });
+    Arc::make_mut(&mut view.resources).stale_numbers = numbering.stale;
     let resources_ms = resources_started.elapsed().as_secs_f64() * 1000.0;
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
     let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, &current, root, root_dir);
@@ -374,7 +385,7 @@ fn incomplete_source_set(diagnostic: &TexDiagnostic) -> bool {
 
 fn project_view(
     current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, from_empty_map: bool,
-    repository: &Path, root_dir: &Path,
+    repository: &Path, root_dir: &Path, numbering: &super::numbers::Numbering,
 ) -> View {
     let source_paths: HashMap<_, _> = current.snapshot.sources.iter().map(|source| (
         source.path.as_str(),
@@ -410,6 +421,7 @@ fn project_view(
             revision: unit_revision(&text, &spans),
             first_span: spans.first().cloned(),
             extra_spans: spans.iter().skip(1).cloned().collect(),
+            numbers: numbering.for_card(&data.spans),
         };
         Unit { index: Arc::new(index), body: Arc::new(SourceCardBody { key, text, spans }) }
     }).collect();

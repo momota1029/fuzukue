@@ -9,7 +9,8 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\(?:[a-zA-Z@]+|[^\n])|%[^\n]*|[{}]|\r?\n(?:[ \t]*\r?\n)+").unwrap()
 });
 
-pub(super) fn tokens(tex: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+/// Find literal commands outside comments and verbatim.
+pub fn tokens(tex: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut offset = 0;
     std::iter::from_fn(move || loop {
         let m = TOKEN.find_at(tex, offset)?;
@@ -43,7 +44,8 @@ pub(super) fn tokens(tex: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-pub(super) fn whitespace(tex: &str, mut offset: usize) -> usize {
+/// Skip whitespace and comments.
+pub fn whitespace(tex: &str, mut offset: usize) -> usize {
     loop {
         let tail = tex[offset..].trim_start();
         offset = tex.len() - tail.len();
@@ -54,7 +56,8 @@ pub(super) fn whitespace(tex: &str, mut offset: usize) -> usize {
     }
 }
 
-pub(super) fn argument(tex: &str, offset: usize, open: char, close: char) -> Option<(&str, usize)> {
+/// Read a balanced literal argument and its end offset.
+pub fn argument(tex: &str, offset: usize, open: char, close: char) -> Option<(&str, usize)> {
     let start = whitespace(tex, offset);
     let tail = tex[start..].strip_prefix(open)?;
     let mut depth = 1;
@@ -86,7 +89,8 @@ pub(super) fn argument(tex: &str, offset: usize, open: char, close: char) -> Opt
     None
 }
 
-pub(super) fn starred(tex: &str, offset: usize) -> usize {
+/// Return the end of an optional command star.
+pub fn starred(tex: &str, offset: usize) -> usize {
     let next = whitespace(tex, offset);
     if tex[next..].starts_with('*') {
         next + 1
@@ -95,7 +99,8 @@ pub(super) fn starred(tex: &str, offset: usize) -> usize {
     }
 }
 
-pub(super) fn optional(tex: &str, offset: usize) -> usize {
+/// Skip an optional bracketed argument.
+pub fn optional(tex: &str, offset: usize) -> usize {
     argument(tex, offset, '[', ']').map_or(offset, |(_, end)| end)
 }
 

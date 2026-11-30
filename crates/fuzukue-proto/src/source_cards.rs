@@ -97,6 +97,8 @@ pub struct SourceCardResources {
     pub title: String,
     pub author: String,
     pub bibliography: Vec<SourceCardReference>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale_numbers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +144,9 @@ pub struct SourceCardIndex {
     /// Remaining source ranges of a unit that spans multiple source fragments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_spans: Vec<SourceCardSpan>,
+    /// Display numbers ordered by UTF-8 byte offset in the original card body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub numbers: Vec<(usize, String)>,
 }
 
 /// A slice of a single oversized body with independent text and span cursors.
