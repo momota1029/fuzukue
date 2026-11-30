@@ -17,6 +17,7 @@ $stage = Join-Path $output ('.windows-' + [Guid]::NewGuid().ToString('N'))
 $payload = Join-Path $stage 'payload'
 [IO.Directory]::CreateDirectory($payload) | Out-Null
 $oldBuildId = $env:FUZUKUE_CLIENT_BUILD_ID
+$oldFontDir = $env:FUZUKUE_MANUSCRIPT_FONT_DIR
 try {
     $commit = & git -C $repo rev-parse --verify 'HEAD^{commit}'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the source commit.' }
@@ -24,6 +25,12 @@ try {
     $targetDir = Join-Path $stage 'target'
     $target = 'x86_64-pc-windows-msvc'
     $manifest = Join-Path $repo 'crates/fuzukue/Cargo.toml'
+    $fontDir = Join-Path $stage 'manuscript-fonts'
+    $fetchFonts = Join-Path $PSScriptRoot 'fetch-pdf-fonts.sh'
+    $gitBash = Join-Path (& git --exec-path) '../../../bin/bash.exe'
+    & $gitBash --noprofile --norc ($fetchFonts.Replace('\', '/')) ($fontDir.Replace('\', '/'))
+    if ($LASTEXITCODE -ne 0) { throw 'The manuscript font download failed.' }
+    $env:FUZUKUE_MANUSCRIPT_FONT_DIR = $fontDir
     & cargo build --locked --release --manifest-path $manifest --target $target --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw 'The Windows client build failed.' }
     [IO.File]::Copy((Join-Path $targetDir "$target/release/fuzukue.exe"), (Join-Path $payload 'fuzukue.exe'))
@@ -31,6 +38,7 @@ try {
         'LICENSE-APACHE', 'LICENSE-MIT', 'NOTICE', 'THIRD_PARTY_NOTICES',
         'vendor/gpui-base/LICENSE-APACHE', 'vendor/gpui-pre/LICENSE-APACHE',
         'vendor/gpui-pre-windows/LICENSE-APACHE', 'vendor/gpui-pdf/LICENSE',
+        'vendor/gpui-pdf/LICENSE-HARANOAJI',
         'crates/fuzukue/assets/icons/LICENSE', 'crates/fuzukue/assets/icons/LICENSE-FEATHER'
     )
     foreach ($file in $notices) {
@@ -45,5 +53,6 @@ try {
     Move-Item -LiteralPath $zip -Destination (Join-Path $output $name) -Force
 } finally {
     $env:FUZUKUE_CLIENT_BUILD_ID = $oldBuildId
+    $env:FUZUKUE_MANUSCRIPT_FONT_DIR = $oldFontDir
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

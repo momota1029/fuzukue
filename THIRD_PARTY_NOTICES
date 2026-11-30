@@ -33,10 +33,14 @@ Vendored Rust crates
   Upstream: https://github.com/LaurenzV/hayro
   Copyright and license: vendor/gpui-pdf/LICENSE-HAYRO-MIT
   Adobe CMaps bundled by hayro-cmap: vendor/gpui-pdf/LICENSE-ADOBE-CMAPS
-* Harano Aji Mincho Regular and Gothic Medium, release 20250811, SIL OFL 1.1.
-  These unmodified fonts are embedded in the macOS release client.
+* Harano Aji Mincho and Gothic, Regular and Bold, release 20250811.
+  These unmodified fonts are embedded in the desktop release clients under
+  the SIL Open Font License 1.1. The macOS PDF renderer also embeds Gothic Medium.
   Upstream: https://github.com/trueroad/HaranoAjiFonts/tree/20250811
-  Copyright and license: vendor/gpui-pdf/LICENSE-HARANOAJI
+  Copyright (C) 2019-2025 Masamichi Hosoda, with Reserved Font Name 'Harano Aji'.
+  Copyright (C) 2017-2024 Adobe for Mincho and 2014-2025 Adobe for Gothic,
+  with Reserved Font Name 'Source'.
+  License: vendor/gpui-pdf/LICENSE-HARANOAJI
 
 The upstream gpui-pre SVG example used dragon.svg under CC BY-SA 3.0.
 The asset and its example are omitted from this distribution. Any separate

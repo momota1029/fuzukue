@@ -207,17 +207,16 @@ impl DirectWriteState {
         font: &Font,
     ) -> Option<FontId> {
         let select_font = |this: &mut DirectWriteState, font: &Font| -> Option<FontId> {
-            let info = [&this.custom_font_collection, &this.system_font_collection]
-                .into_iter()
-                .find_map(|font_collection| unsafe {
-                    DirectWriteState::make_font_from_font_collection(
-                        font,
-                        font_collection,
-                        &components.factory,
-                        &this.system_font_collection,
-                        &components.system_ui_font_name,
-                    )
-                })?;
+            let collections = [&this.custom_font_collection, &this.system_font_collection];
+            let info = collections.into_iter().find_map(|font_collection| unsafe {
+                DirectWriteState::make_font_from_font_collection(
+                    font,
+                    font_collection,
+                    &components.factory,
+                    collections,
+                    &components.system_ui_font_name,
+                )
+            })?;
 
             let font_id = FontId(this.fonts.len());
             let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();
@@ -290,7 +289,7 @@ impl DirectWriteState {
         weight: DWRITE_FONT_WEIGHT,
         style: DWRITE_FONT_STYLE,
         factory: &IDWriteFactory5,
-        system_font_collection: &IDWriteFontCollection1,
+        collections: [&IDWriteFontCollection1; 2],
     ) -> Result<Option<IDWriteFontFallback>> {
         let fallback_list = fallbacks.fallback_list();
         if fallback_list.is_empty() {
@@ -298,22 +297,22 @@ impl DirectWriteState {
         }
         unsafe {
             let builder = factory.CreateFontFallbackBuilder()?;
-            let font_set = &system_font_collection.GetFontSet()?;
+            let [custom, system] = collections;
+            let font_sets = [(custom, custom.GetFontSet()?), (system, system.GetFontSet()?)];
             let mut unicode_ranges = Vec::new();
             for family_name in fallback_list {
                 let family_name = HSTRING::from(family_name);
-                let Some(fonts) = font_set
-                    .GetMatchingFonts(
-                        &family_name,
-                        weight,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        style,
-                    )
-                    .log_err()
-                else {
-                    continue;
-                };
-                let Ok(font_face) = fonts.GetFontFaceReference(0) else {
+                let Some((collection, font_face)) = font_sets.iter().find_map(|(collection, set)| {
+                    let fonts = set
+                        .GetMatchingFonts(
+                            &family_name,
+                            weight,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            style,
+                        )
+                        .log_err()?;
+                    Some((*collection, fonts.GetFontFaceReference(0).ok()?))
+                }) else {
                     continue;
                 };
                 let font = font_face.CreateFontFace()?;
@@ -333,7 +332,7 @@ impl DirectWriteState {
                 builder.AddMapping(
                     &unicode_ranges,
                     &[family_name.as_ptr()],
-                    None,
+                    collection,
                     None,
                     None,
                     1.0,
@@ -364,7 +363,7 @@ impl DirectWriteState {
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
-        system_font_collection: &IDWriteFontCollection1,
+        fallback_collections: [&IDWriteFontCollection1; 2],
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
         const SYSTEM_UI_FONT_NAME: &str = ".SystemUIFont";
@@ -400,7 +399,7 @@ impl DirectWriteState {
                         requested_weight,
                         requested_style,
                         factory,
-                        system_font_collection,
+                        fallback_collections,
                     )
                     .log_err()
                     .flatten()

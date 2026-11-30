@@ -47,6 +47,9 @@ settings-listen-address = 待ち受けアドレス
 settings-local = ローカル
 settings-locked-by-fuzukue-theme = FUZUKUE_THEME={ $value } で固定中
 settings-math-scale = 数式の拡大率
+settings-manuscript-typeface = 原稿の書体
+settings-typeface-serif = 明朝体
+settings-typeface-sans-serif = ゴシック体
 settings-paper-line-height = 論文の行の高さ
 settings-paper-text-size = 論文の文字サイズ
 settings-project-absolute-path = プロジェクト（絶対パス）

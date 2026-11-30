@@ -32,6 +32,22 @@ fn embed_windows_icon() {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     embed_windows_icon();
+    println!("cargo:rustc-check-cfg=cfg(manuscript_fonts)");
+    println!("cargo:rerun-if-env-changed=FUZUKUE_MANUSCRIPT_FONT_DIR");
+    if let Some(dir) = std::env::var_os("FUZUKUE_MANUSCRIPT_FONT_DIR") {
+        let dir = std::path::absolute(dir).expect("locate the manuscript font directory");
+        for (name, file) in [
+            ("FUZUKUE_MANUSCRIPT_MINCHO", "HaranoAjiMincho-Regular.otf"),
+            ("FUZUKUE_MANUSCRIPT_MINCHO_BOLD", "HaranoAjiMincho-Bold.otf"),
+            ("FUZUKUE_MANUSCRIPT_GOTHIC", "HaranoAjiGothic-Regular.otf"),
+            ("FUZUKUE_MANUSCRIPT_GOTHIC_BOLD", "HaranoAjiGothic-Bold.otf"),
+        ] {
+            let path = dir.join(file);
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-env={name}={}", path.display());
+        }
+        println!("cargo:rustc-cfg=manuscript_fonts");
+    }
     println!("cargo:rerun-if-env-changed=FUZUKUE_CLIENT_BUILD_ID");
     println!("cargo:rerun-if-env-changed=LABO_CLIENT_BUILD_ID");
     if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {

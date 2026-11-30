@@ -239,13 +239,14 @@ def main():
     with (target / ".setup-unix.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         subprocess.run([*command, "-p", "secretaire"], cwd=ROOT, env=build_env, check=True)
-        with tempfile.TemporaryDirectory(prefix="fuzukue-pdf-", dir=target) as scratch:
+        with tempfile.TemporaryDirectory(prefix="fuzukue-fonts-", dir=target) as scratch:
+            font_dir = Path(scratch) / "fonts"
+            subprocess.run(
+                ["sh", str(ROOT / "scripts/release/fetch-pdf-fonts.sh"), str(font_dir)],
+                check=True,
+            )
+            build_env["FUZUKUE_MANUSCRIPT_FONT_DIR"] = str(font_dir)
             if macos:
-                font_dir = Path(scratch) / "fonts"
-                subprocess.run(
-                    ["sh", str(ROOT / "scripts/release/fetch-pdf-fonts.sh"), str(font_dir)],
-                    check=True,
-                )
                 build_env["FUZUKUE_PDF_FONT_DIR"] = str(font_dir)
             subprocess.run([*command, "--manifest-path", "crates/fuzukue/Cargo.toml"],
                            cwd=ROOT, env=build_env, check=True)

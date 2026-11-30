@@ -1,0 +1,17 @@
+Georgia
+Times New Roman
+DejaVu Serif
+Liberation Serif
+Noto Serif
+Nimbus Roman
+FreeSerif
+Harano Aji Mincho
+原ノ味明朝
+Yu Mincho
+游明朝
+Hiragino Mincho ProN
+Noto Serif CJK JP
+Noto Serif JP
+IPAexMincho
+IPAMincho
+MS PMincho

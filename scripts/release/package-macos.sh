@@ -24,7 +24,7 @@ trap 'rm -rf -- "$stage"' EXIT
 
 cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" -p secretaire
 sh "$root/scripts/release/fetch-pdf-fonts.sh" "$stage/pdf-fonts"
-FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" \
+FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" FUZUKUE_MANUSCRIPT_FONT_DIR="$stage/pdf-fonts" \
     cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$stage/target"
 notices=(LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_NOTICES)
 client_notices=(

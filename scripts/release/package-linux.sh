@@ -21,12 +21,14 @@ trap 'rm -rf -- "$stage"' EXIT
 
 target_dir=$(realpath -m -- "${CARGO_TARGET_DIR:-$stage/target}")
 cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$target_dir" -p secretaire
-RUST_FONTCONFIG_DLOPEN=1 cargo build --locked --release \
+sh "$root/scripts/release/fetch-pdf-fonts.sh" "$stage/manuscript-fonts"
+FUZUKUE_MANUSCRIPT_FONT_DIR="$stage/manuscript-fonts" RUST_FONTCONFIG_DLOPEN=1 cargo build --locked --release \
     --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$target_dir"
 
 notices=(LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_NOTICES)
 client_notices=(
     vendor/gpui-base/LICENSE-APACHE vendor/gpui-pre/LICENSE-APACHE vendor/gpui-pdf/LICENSE
+    vendor/gpui-pdf/LICENSE-HARANOAJI
     crates/fuzukue/assets/icons/LICENSE crates/fuzukue/assets/icons/LICENSE-FEATHER
 )
 for binary in secretaire fuzukue; do

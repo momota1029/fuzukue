@@ -120,6 +120,12 @@ enum DraftEdit {
 }
 
 impl SourceCards {
+    pub(super) fn remeasure_manuscripts(&self) {
+        for book in self.book.iter().chain(&self.cached) {
+            book.list.remeasure();
+        }
+    }
+
     pub(super) fn remember_origin(&mut self, thread: String) {
         self.origin = Some(thread);
     }

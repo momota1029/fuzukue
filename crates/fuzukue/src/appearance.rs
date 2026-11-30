@@ -27,7 +27,7 @@ use gpui_kit::{
 use gpui_pdf::PdfStyle;
 use fuzukue_view::appearance::{
     AccentChoice, AccentPreset, AppearanceSettings, DesktopColors, FontWeightChoice, MainWindowPlacement,
-    ThemePreference, ThemePreset, CODE_FONT_SIZE_PERCENT, MATH_SCALE, READING_FONT_SIZE, READING_LINE_HEIGHT,
+    ManuscriptTypeface, ThemePreference, ThemePreset, CODE_FONT_SIZE_PERCENT, MATH_SCALE, READING_FONT_SIZE, READING_LINE_HEIGHT,
     UI_FONT_SIZE,
 };
 use fuzukue_view::server::{ServerMode, ServerSettings};
@@ -37,6 +37,7 @@ use crate::pane_resize::PANE_INSET;
 
 mod font_picker;
 use font_picker::{FontCatalog, FontOptions, FontRole, FontSelect};
+use font_picker::register_manuscript_fonts;
 
 // Leave room for descenders and fallback glyphs at every UI font size.
 pub(super) const UI_LINE_HEIGHT: DefiniteLength = relative(1.6);
@@ -666,6 +667,7 @@ impl gpui_kit::base::RootPlugin for WindowTypography {
 }
 
 pub(super) fn register_window_typography(cx: &mut App) {
+    register_manuscript_fonts(cx);
     gpui_kit::base::Root::register_plugin(cx, |_, _| WindowTypography);
 }
 
@@ -896,9 +898,7 @@ impl Appearance {
             code_font: FontRole::Code.resolve(&fonts, &settings),
             ui_font: FontRole::Ui.resolve(&fonts, &settings),
             reading_font: FontRole::Reading.resolve(&fonts, &settings),
-            manuscript_font: fonts.resolve(
-                FontRole::Reading, "Noto Serif CJK JP, Noto Serif, Georgia, Times New Roman, DejaVu Serif",
-            ),
+            manuscript_font: fonts.manuscript(settings.manuscript_typeface),
             host_tailnet: settings.server.host_tailnet,
             keep_running: settings.server.keep_running,
             settings,
@@ -966,6 +966,7 @@ impl Appearance {
         self.ui_font = resolve(FontRole::Ui);
         self.reading_font = resolve(FontRole::Reading);
         self.code_font = resolve(FontRole::Code);
+        self.manuscript_font = self.fonts.manuscript(self.settings.manuscript_typeface);
         let ui_font = &self.ui_font.family;
         let code_font = &self.code_font.family;
         let ui_size = px(self.settings.ui_font_size);
@@ -1292,6 +1293,9 @@ impl Workbench {
             for chat in self.chats.values() {
                 chat.scroller.remeasure();
             }
+        }
+        if previous.manuscript_typeface != current.manuscript_typeface {
+            self.source_cards.remeasure_manuscripts();
         }
         self.read_list.remeasure();
         self.appearance.apply(window, cx);
@@ -1687,6 +1691,29 @@ impl Workbench {
                     )),
             );
         }
+        let typeface_label = tr!("settings-manuscript-typeface");
+        form = form.child(
+            v_flex().gap_1().child(typeface_label).child(h_flex().gap_2().flex_wrap().children(
+                [
+                    (ManuscriptTypeface::Serif, "manuscript-typeface-serif", tr!("settings-typeface-serif")),
+                    (ManuscriptTypeface::SansSerif, "manuscript-typeface-sans-serif", tr!("settings-typeface-sans-serif")),
+                ]
+                .map(|(typeface, id, label)| {
+                    let selected = self.appearance.settings.manuscript_typeface == typeface;
+                    Button::new(id)
+                        .line_height(UI_LINE_HEIGHT)
+                        .label(label)
+                        .accessibility_label(format!("{typeface_label} · {label}"))
+                        .toggled(selected)
+                        .when(selected, |button| button.primary())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.update_appearance(window, cx, |settings| {
+                                settings.manuscript_typeface = typeface;
+                            });
+                        }))
+                }),
+            )),
+        );
         let mut settings = self.appearance.settings.clone();
         for spec in NUMBERS {
             let value = *(spec.value)(&mut settings);

@@ -1,0 +1,18 @@
+Arial
+Helvetica Neue
+DejaVu Sans
+Liberation Sans
+Noto Sans
+Nimbus Sans
+FreeSans
+Harano Aji Gothic
+原ノ味角ゴシック
+Yu Gothic
+游ゴシック
+Hiragino Sans
+Hiragino Kaku Gothic ProN
+Noto Sans CJK JP
+Noto Sans JP
+Meiryo
+IPAexGothic
+IPAGothic

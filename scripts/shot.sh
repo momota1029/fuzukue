@@ -194,11 +194,18 @@ for font in \
     /usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf \
     /usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; do
     [[ -f $font ]] || { echo "Missing capture font $font. See docs/headless.md." >&2; exit 2; }
     ln -s "$font" "$run/fonts/"
+done
+for face in Sans-Oblique Sans-BoldOblique Serif-Italic Serif-BoldItalic; do
+    font=/usr/share/fonts/truetype/dejavu/DejaVu$face.ttf
+    if [[ -f $font ]]; then
+        ln -s "$font" "$run/fonts/"
+    fi
 done
 cat >"$run/fonts.conf" <<FONTS
 <?xml version="1.0"?>

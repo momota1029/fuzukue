@@ -98,7 +98,8 @@ reject 'missing or empty package' python3 "$root/scripts/release/make-manifest.p
     "$FUZUKUE_VERSION" example/fuzukue "$assets" --macos --with-app --include-intel
 
 mkdir -p "$tmp/invalid-pdf-fonts"
-for font in HaranoAjiMincho-Regular.otf HaranoAjiGothic-Medium.otf; do
+for font in HaranoAjiMincho-Regular.otf HaranoAjiMincho-Bold.otf \
+    HaranoAjiGothic-Regular.otf HaranoAjiGothic-Medium.otf HaranoAjiGothic-Bold.otf; do
     printf 'corrupt fixture\n' > "$tmp/invalid-pdf-fonts/$font"
 done
 reject 'FAILED' sh "$root/scripts/release/fetch-pdf-fonts.sh" --verify "$tmp/invalid-pdf-fonts"

@@ -300,6 +300,15 @@ pub enum FontWeightChoice {
     Medium,
 }
 
+/// Typeface for prose in the manuscript Edit view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManuscriptTypeface {
+    #[default]
+    Serif,
+    SansSerif,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccentPreset {
@@ -397,6 +406,7 @@ pub struct AppearanceSettings {
     pub code_font_weight: FontWeightChoice,
     pub code_font_size_percent: f32,
     pub reading_line_height: f32,
+    pub manuscript_typeface: ManuscriptTypeface,
     pub paper_font_size: f32,
     pub paper_line_height: f32,
     pub math_scale: f32,
@@ -426,6 +436,7 @@ impl Default for AppearanceSettings {
             code_font_weight: FontWeightChoice::default(),
             code_font_size_percent: DEFAULT_CODE_FONT_SIZE_PERCENT,
             reading_line_height: 1.6,
+            manuscript_typeface: ManuscriptTypeface::default(),
             paper_font_size: 18.0,
             paper_line_height: 1.8,
             math_scale: 1.0,
@@ -750,10 +761,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.paper_font_size, 18.0);
+        assert_eq!(settings.manuscript_typeface, ManuscriptTypeface::Serif);
         assert_eq!(settings.paper_line_height, 1.8);
 
-        let settings = AppearanceSettings::from_toml("paper_font_size = 99\npaper_line_height = 0")
-            .unwrap();
+        let settings = AppearanceSettings::from_toml(
+            "paper_font_size = 99\npaper_line_height = 0\nmanuscript_typeface = 'sans-serif'",
+        )
+        .unwrap();
+        assert_eq!(settings.manuscript_typeface, ManuscriptTypeface::SansSerif);
         assert_eq!(settings.paper_font_size, *READING_FONT_SIZE.end());
         assert_eq!(settings.paper_line_height, *READING_LINE_HEIGHT.start());
         assert_eq!(AppearanceSettings::from_toml(&settings.to_toml().unwrap()).unwrap(), settings);

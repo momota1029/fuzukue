@@ -4,6 +4,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IndexPath,
 };
 use gpui_kit::{div, prelude::*, px, App, Font, FontFallbacks, SharedString, Task, Window};
+use fuzukue_view::appearance::ManuscriptTypeface;
 
 pub(super) type FontSelect = SelectState<FontOptions>;
 const SYSTEM_FONT: &str = ".SystemUIFont";
@@ -38,6 +39,65 @@ const CODE_FONTS: &[&str] = &[
     "Liberation Mono",
     "monospace",
 ];
+
+// Use Latin faces with real bold and italic styles. The Japanese fallback
+// is matched at the same weight, and can serve as the primary family on its own.
+const MANUSCRIPT_SERIF: &str = include_str!("../../assets/fonts/manuscript-serif.txt");
+const MANUSCRIPT_SANS_SERIF: &str = include_str!("../../assets/fonts/manuscript-sans-serif.txt");
+
+#[cfg(manuscript_fonts)]
+pub(super) fn register_manuscript_fonts(cx: &App) {
+    use std::borrow::Cow;
+
+    let fonts: [&'static [u8]; 4] = [
+        include_bytes!(env!("FUZUKUE_MANUSCRIPT_MINCHO")),
+        include_bytes!(env!("FUZUKUE_MANUSCRIPT_MINCHO_BOLD")),
+        include_bytes!(env!("FUZUKUE_MANUSCRIPT_GOTHIC")),
+        include_bytes!(env!("FUZUKUE_MANUSCRIPT_GOTHIC_BOLD")),
+    ];
+    #[cfg(target_os = "macos")]
+    register_core_text_fallbacks(&fonts);
+    if let Err(error) = cx.text_system().add_fonts(fonts.into_iter().map(Cow::Borrowed).collect()) {
+        eprintln!("Could not register manuscript fonts: {error:#}");
+    }
+}
+
+#[cfg(not(manuscript_fonts))]
+pub(super) fn register_manuscript_fonts(_: &App) {}
+
+#[cfg(all(manuscript_fonts, target_os = "macos"))]
+fn register_core_text_fallbacks(fonts: &[&'static [u8]]) {
+    use objc2_core_foundation::{CFData, CFRetained};
+    use objc2_core_graphics::{CGDataProvider, CGFont};
+    use objc2_core_text::CTFontManagerError;
+    use std::{ptr::NonNull, sync::Once};
+
+    static REGISTER: Once = Once::new();
+    // Core Text matches cascade descriptors outside GPUI's private font collection.
+    REGISTER.call_once(|| {
+        for bytes in fonts {
+            let data = CFData::from_static_bytes(bytes);
+            let Some(font) = CGDataProvider::with_cf_data(Some(&data))
+                .and_then(|provider| CGFont::with_data_provider(&provider))
+            else {
+                eprintln!("Could not load a bundled manuscript face for Core Text");
+                continue;
+            };
+            let mut error = std::ptr::null_mut();
+            // Core Text retains the font for the process. Its byte slice is static.
+            #[allow(deprecated)]
+            let registered =
+                unsafe { objc2_core_text::CTFontManagerRegisterGraphicsFont(&font, &mut error) };
+            let error = NonNull::new(error).map(|error| unsafe { CFRetained::from_raw(error) });
+            let already_registered = error
+                .as_ref()
+                .is_some_and(|error| error.code() == CTFontManagerError::AlreadyRegistered.0);
+            if !registered && !already_registered {
+                eprintln!("Could not register a bundled manuscript face with Core Text: {error:?}");
+            }
+        }
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FontRole {
@@ -288,10 +348,25 @@ impl FontCatalog {
             FontRole::Reading => READING_FONTS,
             FontRole::Code => CODE_FONTS,
         };
+        self.resolve_chain(
+            saved_families(saved).chain(defaults.iter().copied()),
+            role == FontRole::Code,
+        )
+    }
+
+    pub(super) fn manuscript(&self, typeface: ManuscriptTypeface) -> Font {
+        let families = match typeface {
+            ManuscriptTypeface::Serif => MANUSCRIPT_SERIF,
+            ManuscriptTypeface::SansSerif => MANUSCRIPT_SANS_SERIF,
+        };
+        self.resolve_chain(families.lines(), false)
+    }
+
+    fn resolve_chain<'a>(&'a self, names: impl Iterator<Item = &'a str>, allow_monospace: bool) -> Font {
         let mut chain = Vec::new();
-        for name in saved_families(saved).chain(defaults.iter().copied()) {
+        for name in names {
             let family = self.installed(name).or_else(|| {
-                (name == SYSTEM_FONT || (role == FontRole::Code && name == "monospace"))
+                (name == SYSTEM_FONT || (allow_monospace && name == "monospace"))
                     .then_some(name)
             });
             if let Some(family) = family.filter(|family| !chain.contains(family)) {
@@ -332,6 +407,48 @@ mod tests {
                 _ => Some((3., 11.)),
             },
         )
+    }
+
+    #[test]
+    fn manuscript_prefers_styled_latin_and_bundled_japanese_faces() {
+        let fonts = FontCatalog::new(
+            [
+                "DejaVu Serif",
+                "DejaVu Sans",
+                "IPAexMincho",
+                "IPAexGothic",
+                "Harano Aji Mincho",
+                "Harano Aji Gothic",
+            ]
+            .map(str::to_owned)
+            .into(),
+            |_| None,
+        );
+        let serif = fonts.manuscript(ManuscriptTypeface::Serif);
+        let sans_serif = fonts.manuscript(ManuscriptTypeface::SansSerif);
+        assert_eq!(serif.family.as_str(), "DejaVu Serif");
+        assert_eq!(sans_serif.family.as_str(), "DejaVu Sans");
+        assert_eq!(
+            serif.fallbacks.unwrap().fallback_list(),
+            &["Harano Aji Mincho", "IPAexMincho"]
+        );
+        assert_eq!(
+            sans_serif.fallbacks.unwrap().fallback_list(),
+            &["Harano Aji Gothic", "IPAexGothic"]
+        );
+
+        let bundled = FontCatalog::new(
+            ["Harano Aji Mincho", "Harano Aji Gothic"].map(str::to_owned).into(),
+            |_| None,
+        );
+        assert_eq!(
+            bundled.manuscript(ManuscriptTypeface::Serif).family.as_str(),
+            "Harano Aji Mincho"
+        );
+        assert_eq!(
+            bundled.manuscript(ManuscriptTypeface::SansSerif).family.as_str(),
+            "Harano Aji Gothic"
+        );
     }
 
     #[test]

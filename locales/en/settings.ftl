@@ -47,6 +47,9 @@ settings-listen-address = Listen address
 settings-local = Local
 settings-locked-by-fuzukue-theme = Locked by FUZUKUE_THEME={ $value }
 settings-math-scale = Math scale
+settings-manuscript-typeface = Manuscript typeface
+settings-typeface-serif = Serif
+settings-typeface-sans-serif = Sans-serif
 settings-paper-line-height = Paper line height
 settings-paper-text-size = Paper text size
 settings-project-absolute-path = Project (absolute path)
