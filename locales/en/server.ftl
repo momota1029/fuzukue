@@ -135,6 +135,7 @@ server-canary-source-not-found = The self-update source could not be found.
 server-canary-source-changed = The source branch or commit changed after the canary was created (candidate { $commit }, current { $head }). Create a new canary.
 server-canary-stopped = The canary was stopped.{ "\u000A" }
 server-canary-connect-url = Connect to the canary at ws://{ $addr }/ws.{ "\u000A" }
+server-canary-chat-login = Chat in the canary may require a separate CLI login or an API key.{ "\u000A" }
 server-canary-temp-removed = Removed one canary temporary directory.{ "\u000A" }
 server-canary-stopped-with-server = Stopped the canary during server shutdown.{ "\u000A" }
 server-canary-swap-cancelled = The server replacement was cancelled.{ "\u000A" }

@@ -26,7 +26,38 @@ fn busy_ports_are_skipped_and_range_is_bounded() -> Result<()> {
 
 #[test]
 fn runtime_environment_and_config_are_isolated() -> Result<()> {
+    const TEST: &str = "self_update::canary::tests::runtime_environment_and_config_are_isolated";
+    const FIXTURE: &str = "FUZUKUE_TEST_CANARY_AUTH_ENV";
     let dir = tempfile::tempdir()?;
+    if std::env::var_os(FIXTURE).is_none() {
+        let home = dir.path().join("live-home");
+        let claude = home.join(".claude");
+        let codex = home.join(".codex");
+        fs::create_dir_all(&claude)?;
+        fs::create_dir_all(&codex)?;
+        fs::write(
+            claude.join(".credentials.json"),
+            br#"{"claudeAiOauth":{"accessToken":"synthetic-claude-login"}}"#,
+        )?;
+        fs::write(
+            codex.join("auth.json"),
+            br#"{"tokens":{"access_token":"synthetic-codex-login"}}"#,
+        )?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(FIXTURE, "1")
+            .env("HOME", home)
+            .env("CLAUDE_CONFIG_DIR", claude)
+            .env("CODEX_HOME", codex)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-claude-oauth")
+            .env("ANTHROPIC_AUTH_TOKEN", "synthetic-anthropic-token")
+            .env("ANTHROPIC_API_KEY", "synthetic-anthropic-key")
+            .env("OPENAI_API_KEY", "synthetic-openai-key")
+            .output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return Ok(());
+    }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, TEST_PORT));
     let cmd = runtime_command(
         Path::new("/bin/true"),
@@ -48,9 +79,21 @@ fn runtime_environment_and_config_are_isolated() -> Result<()> {
     };
     assert_eq!(value("FUZUKUE_CANARY"), "1");
     assert_eq!(Path::new(value("XDG_STATE_HOME")), dir.path().join("state"));
-    assert_eq!(Path::new(value("HOME")), dir.path().join("home"));
-    assert!(!env.contains_key(std::ffi::OsStr::new("FUZUKUE_SELF_UPDATE_SOURCE")));
-    assert!(!env.contains_key(std::ffi::OsStr::new("FUZUKUE_SERVICE")));
+    let home = Path::new(value("HOME"));
+    assert_eq!(home, dir.path().join("home"));
+    assert!(home.read_dir()?.next().is_none());
+    assert_eq!(value("ANTHROPIC_API_KEY"), "synthetic-anthropic-key");
+    assert_eq!(value("OPENAI_API_KEY"), "synthetic-openai-key");
+    for excluded in [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "FUZUKUE_SELF_UPDATE_SOURCE",
+        "FUZUKUE_SERVICE",
+    ] {
+        assert!(!env.contains_key(std::ffi::OsStr::new(excluded)));
+    }
     let config: toml::Value = fs::read_to_string(value("FUZUKUE_SERVER_CONFIG"))?.parse()?;
     assert!(config.get("self_update").is_none());
     assert_eq!(

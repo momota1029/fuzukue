@@ -300,6 +300,7 @@ impl Update {
             }
             self.read_canary_log(candidate);
             self.canary_log(&crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "server-canary-connect-url", &[("addr", addr.to_string())]));
+            self.canary_log(fuzukue_i18n::Locale::JAPANESE.text("server-canary-chat-login"));
             self.canary_status(|status| status.state = Phase::Running);
             self.save_canary_status();
             let requester = match self.await_promotion(app, candidate, stop, &mut promote, expires, &commit).await? {
@@ -663,8 +664,6 @@ fn runtime_command(
         "http_proxy",
         "no_proxy",
         "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
         "OPENAI_API_KEY",
         "FUZUKUE_ALLOWED_LOGINS",
         "LABO_ALLOWED_LOGINS",
@@ -690,72 +689,9 @@ fn runtime_command(
     cmd.env("FUZUKUE_CANARY", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("FUZUKUE_AUTO_REVIEW", "0");
-    #[cfg(not(test))]
-    copy_chat_credentials(&home, &mut cmd)?;
     #[cfg(target_os = "linux")]
     isolation::configure(&mut cmd, dir, project)?;
     Ok(cmd)
-}
-
-#[cfg(not(test))]
-fn copy_chat_credentials(home: &Path, cmd: &mut Command) -> Result<()> {
-    // Give interactive chats independent credential files and local histories.
-    let real_home = std::env::var_os("HOME").map(PathBuf::from);
-    let codex = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| real_home.as_ref().map(|home| home.join(".codex")));
-    let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| real_home.as_ref().map(|home| home.join(".claude")));
-    let load = |path: PathBuf| -> Result<Option<serde_json::Value>> {
-        match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("試運転用のチャット認証を用意できない"),
-        }
-    };
-    if let Some(source) = codex {
-        let target = home.join(".codex");
-        fs::create_dir(&target)?;
-        if let Some(mut auth) = load(source.join("auth.json"))? {
-            // Leave production refresh credentials with the production session.
-            if let Some(tokens) = auth
-                .get_mut("tokens")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                tokens.insert(
-                    "refresh_token".into(),
-                    serde_json::Value::String(String::new()),
-                );
-            }
-            use std::os::unix::fs::OpenOptionsExt;
-            let file = File::options()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(target.join("auth.json"))?;
-            serde_json::to_writer(file, &auth)?;
-        }
-        if let Some(models) = load(source.join("models_cache.json"))? {
-            serde_json::to_writer(File::create(target.join("models_cache.json"))?, &models)?;
-        }
-    }
-    if let Some(source) = claude.filter(|_| {
-        [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-        ]
-        .iter()
-        .all(|name| std::env::var_os(name).is_none())
-    }) {
-        if let Some(auth) = load(source.join(".credentials.json"))? {
-            if let Some(token) = auth["claudeAiOauth"]["accessToken"].as_str() {
-                cmd.env("CLAUDE_CODE_OAUTH_TOKEN", token);
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -138,6 +138,7 @@ server-canary-source-not-found = 自己更新のソースが見つからない
 server-canary-source-changed = 試運転を作ったあとに更新元のブランチまたはコミットが変わった（候補 { $commit }、現在 { $head }）。試運転を作り直してください
 server-canary-stopped = 試運転を終了した。{ "\u000A" }
 server-canary-connect-url = 試運転につなぐ URL は ws://{ $addr }/ws。{ "\u000A" }
+server-canary-chat-login = 試運転でチャットを使うには、試運転用の CLI ログインか API キーが必要になる場合があります。{ "\u000A" }
 server-canary-temp-removed = 試運転の一時ディレクトリを 1 件削除した。{ "\u000A" }
 server-canary-stopped-with-server = サーバーの終了に合わせて試運転を終了した。{ "\u000A" }
 server-canary-swap-cancelled = 入れ替えを中止した。{ "\u000A" }
