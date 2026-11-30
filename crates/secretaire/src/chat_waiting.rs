@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use fuzukue_proto::{
-    AgentBackend, ChatWaitReason, ChatWaiting, GoalProgress, SelfUpdateCanaryState,
+    AgentBackend, BackgroundWaitOnly, ChatWaitReason, ChatWaiting, GoalProgress, SelfUpdateCanaryState,
     SelfUpdateStatus, SelfUpdateStepKind as Step, SelfUpdateStepState,
 };
 
@@ -25,6 +25,12 @@ struct Waiting {
 }
 
 impl Waiting {
+    fn background_wait_only(self) -> bool {
+        (self.test || self.build) && !self.turn_running && !self.compacting
+            && self.usage.is_none() && self.update.is_none() && !self.worker
+            && !self.queued && !self.goal && !self.static_goal && !self.watch
+    }
+
     fn reason(self) -> Option<ChatWaitReason> {
         use ChatWaitReason::*;
 
@@ -84,20 +90,22 @@ impl Feed {
         update: Option<ChatWaitReason>,
     ) -> Option<ChatWaiting> {
         let (running, paused) = app.hub.chat_activity();
-        let watches = if crate::canary() {
-            HashSet::new()
-        } else {
-            app.watches.waiting_threads()
+        let test = app.has_running_tests();
+        let build = app.active_build().is_some();
+        let canary = crate::canary();
+        let watch_activity = (!canary || test || build).then(|| app.watches.thread_activity());
+        let (watches, stoppable_watches) = match watch_activity {
+            Some(Ok((waiting, stoppable))) => (waiting, Some(stoppable)),
+            _ => (HashSet::new(), None),
         };
-        let (watched_threads, unbound_watch) = app.hub.read_threads(|store| {
-            watches
-                .into_iter()
-                .partition::<Vec<_>, _>(|session| store.contains(session))
+        let watches = if canary { HashSet::new() } else { watches };
+        let (bound_watches, unbound_watch) = app.hub.read_threads(|store| {
+            watches.into_iter().partition::<HashSet<_>, _>(|session| store.contains(session))
         });
         let workspace = Waiting {
             update,
-            test: app.has_running_tests(),
-            build: app.active_build().is_some(),
+            test,
+            build,
             watch: !unbound_watch.is_empty(),
             ..Waiting::default()
         };
@@ -105,11 +113,16 @@ impl Feed {
         let mut goal_status = BTreeMap::new();
         // Sample Claude without waiting on its I/O. Keep the last queue state
         // while a turn transition holds the lock.
-        if let Ok(sessions) = app.sessions.try_lock() {
+        let mut stoppable_claude = HashSet::new();
+        let sampled_claude = if let Ok(sessions) = app.sessions.try_lock() {
             self.claude_queued
                 .retain(|session| sessions.contains_key(session));
             for (session, claude) in sessions.iter() {
-                match claude.swap_activity() {
+                let activity = claude.swap_activity();
+                if activity.is_none_or(|(active, queued, paused)| active || queued || paused) {
+                    stoppable_claude.insert(session.clone());
+                }
+                match activity {
                     Some((_, true, _)) => {
                         self.claude_queued.insert(session.clone());
                     }
@@ -119,7 +132,10 @@ impl Feed {
                     None => {}
                 }
             }
-        }
+            true
+        } else {
+            false
+        };
         for session in &self.claude_queued {
             threads.entry(session.clone()).or_insert(workspace).queued = true;
         }
@@ -151,8 +167,8 @@ impl Feed {
         for session in app.delegates.running_sessions() {
             threads.entry(session).or_insert(workspace).worker = true;
         }
-        for session in watched_threads {
-            threads.entry(session).or_insert(workspace).watch = true;
+        for session in &bound_watches {
+            threads.entry(session.clone()).or_insert(workspace).watch = true;
         }
         for session in running {
             goal_status.remove(&session);
@@ -174,9 +190,30 @@ impl Feed {
             waiting.test = false;
             waiting.build = false;
         }
+        // A workspace watch can supply a displayed reason for unrelated threads.
+        // Only a watch bound to the thread affects its stop action.
+        let background_wait_only = (sampled_claude
+            && Waiting { watch: false, ..workspace }.background_wait_only())
+            .then(|| {
+                let stoppable_watches = stoppable_watches?;
+                let mut other_effects = additional_stop_effects(app)?;
+                other_effects.extend(stoppable_watches);
+                other_effects.extend(stoppable_claude);
+                for (session, waiting) in &threads {
+                    let waiting = Waiting { watch: bound_watches.contains(session), ..*waiting };
+                    if !waiting.background_wait_only() {
+                        other_effects.insert(session.clone());
+                    }
+                }
+                Some(BackgroundWaitOnly {
+                    workspace: true,
+                    threads: other_effects.into_iter().map(|session| (session, false)).collect(),
+                })
+            }).flatten();
         let workspace = workspace.reason();
         let waiting = ChatWaiting {
             workspace,
+            background_wait_only,
             goal_status,
             threads: threads
                 .into_iter()
@@ -194,9 +231,45 @@ impl Feed {
     }
 }
 
+// These states can be affected by StopThread even when they have no waiting reason.
+fn additional_stop_effects(app: &Workspace) -> Option<HashSet<String>> {
+    let codex = app.codex.try_lock().ok()?.clone();
+    let sessions = app.hub.plan_sessions();
+    let mut affected: HashSet<_> = crate::planner::goals_affected_by_stop(app, &sessions)
+        .into_iter().collect();
+    affected.extend(app.delegates.stoppable_job_sessions());
+    affected.extend(app.drain.stoppable_sessions(&app.state_dir).ok()?);
+    if let Some(codex) = codex {
+        let interruptible = codex.interruptible_threads();
+        if !interruptible.is_empty() {
+            affected.extend(sessions.into_iter().filter(|session| {
+                crate::codex_partner_thread(app, session).is_some_and(|id| interruptible.contains(&id))
+            }));
+        }
+    }
+    Some(affected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_wait_only_excludes_other_thread_activity() {
+        let waiting = Waiting { test: true, ..Waiting::default() };
+        assert!(waiting.background_wait_only());
+        assert!(Waiting { test: false, build: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { test: false, ..waiting }.background_wait_only());
+        assert!(!Waiting { turn_running: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { compacting: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { usage: Some(None), ..waiting }.background_wait_only());
+        assert!(!Waiting { update: Some(ChatWaitReason::SelfUpdateCanaryApproval), ..waiting }.background_wait_only());
+        assert!(!Waiting { worker: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { queued: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { goal: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { static_goal: true, ..waiting }.background_wait_only());
+        assert!(!Waiting { watch: true, ..waiting }.background_wait_only());
+    }
 
     #[test]
     fn waiting_reason_priority_and_idle_state() {

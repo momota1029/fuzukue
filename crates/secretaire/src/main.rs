@@ -4190,10 +4190,14 @@ async fn interrupt_partner(app: &Workspace, session: &str) -> anyhow::Result<()>
     interrupt_codex_partner(app, session).await
 }
 
-async fn interrupt_codex_partner(app: &Workspace, session: &str) -> anyhow::Result<()> {
-    let partner = app.issue_threads.intake_codex(session).or_else(|| {
+fn codex_partner_thread(app: &Workspace, session: &str) -> Option<String> {
+    app.issue_threads.intake_codex(session).or_else(|| {
         app.session_records.lock().unwrap().get(session).and_then(|r| r.codex_thread_id.clone())
-    });
+    })
+}
+
+async fn interrupt_codex_partner(app: &Workspace, session: &str) -> anyhow::Result<()> {
+    let partner = codex_partner_thread(app, session);
     if let (Some(codex), Some(thread_id)) = (app.running_codex().await, partner) {
         codex.interrupt(&thread_id).await?;
     }

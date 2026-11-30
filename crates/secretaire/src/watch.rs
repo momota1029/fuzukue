@@ -96,13 +96,21 @@ impl Watches {
         }
     }
 
-    pub(crate) fn waiting_threads(&self) -> HashSet<String> {
-        let Ok(store) = self.lock() else { return HashSet::new() };
-        store.watches().filter_map(|watch| {
+    pub(crate) fn thread_activity(&self) -> Result<(HashSet<String>, HashSet<String>)> {
+        let store = self.lock()?;
+        let mut waiting = HashSet::new();
+        let mut stoppable = HashSet::new();
+        for watch in store.watches() {
             let runtime = store.state.runtime.get(&watch.id);
-            let paused = runtime.and_then(|runtime| runtime.paused).unwrap_or(watch.paused);
-            (!paused).then(|| runtime.map_or(watch.thread.as_str(), |runtime| runtime.thread(watch)).to_owned())
-        }).collect()
+            let session = runtime.map_or(watch.thread.as_str(), |runtime| runtime.thread(watch));
+            if !runtime.and_then(|runtime| runtime.paused).unwrap_or(watch.paused) {
+                waiting.insert(session.to_owned());
+            }
+            if !runtime.is_some_and(|runtime| runtime.stopped_by_thread) {
+                stoppable.insert(session.to_owned());
+            }
+        }
+        Ok((waiting, stoppable))
     }
 
     pub(crate) fn pause_thread(&self, session: &str) -> Result<()> {

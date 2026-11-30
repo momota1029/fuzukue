@@ -1,5 +1,6 @@
 threads-archive = Archive
 threads-archive-busy = Archive (stop the thread first)
+threads-archive-waiting = Archive (stop waiting first)
 threads-archive-drop-zone = Drop here to archive
 threads-cancel = Cancel
 threads-confirm-attach = Attach to “{ $title }”?

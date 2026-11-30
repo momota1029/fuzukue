@@ -1290,6 +1290,12 @@ impl Codex {
         }
     }
 
+    pub(crate) fn interruptible_threads(&self) -> std::collections::HashSet<String> {
+        self.threads.lock().unwrap().iter()
+            .filter(|(_, thread)| thread.current_turn.is_some() || thread.exec.is_some())
+            .map(|(id, _)| id.clone()).collect()
+    }
+
     pub async fn interrupt(&self, thread_id: &str) -> Result<()> {
         let turn = self.threads.lock().unwrap().get_mut(thread_id).and_then(|t| {
             t.trusted_approval_turn = false;

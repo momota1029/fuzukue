@@ -941,12 +941,28 @@ pub(crate) fn pause_goal(app: &Workspace, session: &str) -> Result<()> {
     Ok(())
 }
 
+fn can_pause_goal(plan: &Plan) -> bool {
+    matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser) || plan.verification.is_some()
+}
+
+pub(crate) fn goals_affected_by_stop(app: &Workspace, sessions: &[String]) -> Vec<String> {
+    let threads = app.plans.0.lock().unwrap().clone();
+    sessions.iter().filter(|session| {
+        if let Some(thread) = threads.get(*session) {
+            let state = thread.state.lock().unwrap();
+            return state.plan.as_ref().is_some_and(|plan| can_pause_goal(plan) && !plan.paused_by_user);
+        }
+        // StopThread also loads plans that have not been opened in this process.
+        read(app, session).map_or(true, |saved| {
+            saved.is_some_and(|(plan, ..)| can_pause_goal(&plan) && !plan.paused_by_user)
+        })
+    }).cloned().collect()
+}
+
 pub(crate) fn pause_thread_goal(app: &Workspace, session: &str) -> Result<bool> {
     let thread = app.plans.get(app, session)?;
     let mut state = thread.state.lock().unwrap();
-    let Some(mut plan) = state.plan.clone().filter(|plan| {
-        matches!(plan.status, PlanStatus::Active | PlanStatus::WaitingForUser) || plan.verification.is_some()
-    }) else { return Ok(false) };
+    let Some(mut plan) = state.plan.clone().filter(can_pause_goal) else { return Ok(false) };
     if plan.paused_by_user { return Ok(true); }
     plan.paused_by_user = true;
     save_plan(app, session, &thread, &mut state, plan)?;
@@ -2238,6 +2254,85 @@ mod tests {
 
     fn mark_running(ticket: &Ticket) {
         ticket.thread.state.lock().unwrap().jobs.get_mut(&ticket.id).unwrap().running = Some(AgentBackend::Claude);
+    }
+
+    #[tokio::test]
+    async fn background_wait_label_tracks_what_stop_thread_changes() -> Result<()> {
+        use crate::self_update::drain::Work;
+        use fuzukue_proto::{ChatWaitReason, TestState};
+
+        let directory = crate::test_support::TestDir::new();
+        let root = directory.path();
+        let workspace = || Arc::new(Workspace::new(
+            root.into(), String::new(), root.join("state"), Arc::new(crate::Hub::new()),
+        ));
+        let app = workspace();
+        let (idle, other, goal, watch, held, running, active_watch) = app.hub.edit_threads(|store| {
+            Ok((store.create(None)?, store.create(None)?, store.create(None)?,
+                store.create(None)?, store.create(None)?, store.create(None)?, store.create(None)?))
+        })?;
+        let (plan, ..) = parse_plan(saved_plan())?;
+        write(&app, &goal, &plan, false, None, &BTreeMap::new())?;
+        drop(app);
+        directory.write("fuzukue.toml", &format!(r#"
+[[watch]]
+name = "paused-fixture"
+repo = "."
+kind = "dots"
+thread = {watch:?}
+paused = true
+
+[[watch]]
+name = "active-fixture"
+repo = "."
+kind = "dots"
+thread = {active_watch:?}
+
+[tests.fixture]
+command = ["/bin/sh", "-c", "while [ ! -f finish ]; do sleep 0.03; done"]
+timeout = 10
+"#));
+        let app = workspace();
+        app.drain.enqueue(&app.state_dir, &held, "held-prompt".into(), Work::Prompt {
+            text: "Saved prompt".into(), paths: vec![], reply_blocks: false, reply_interactions: false,
+        })?;
+        app.hub.publish(ServerEvent::TurnActivity { session: running.clone(), running: true });
+        let mut jobs = app.run_tests(Some("fixture"), None).await?;
+        let mut feed = crate::chat_waiting::Feed::default();
+        let first = feed.latest(&app, None).unwrap();
+        assert_eq!(first.workspace, Some(ChatWaitReason::BackgroundTest));
+        for session in [&goal, &watch, &held] {
+            assert!(!first.threads.contains_key(session), "{session} has no displayed thread wait");
+        }
+        let only = first.background_wait_only.unwrap();
+        assert!(only.for_thread(&idle));
+        for session in [&goal, &watch, &held, &running, &active_watch] {
+            assert!(!only.for_thread(session), "{session}");
+        }
+
+        // The goal stays outside the displayed waiting states even after loading it.
+        let _ = app.plans.get(&app, &goal)?;
+        assert!(feed.latest(&app, None).is_none());
+
+        crate::stop_thread(&app, &idle).await?;
+        let stopped = feed.latest(&app, None).unwrap();
+        assert_eq!(stopped.threads[&idle], None);
+        let only = stopped.background_wait_only.unwrap();
+        assert!(!only.for_thread(&idle));
+        assert!(only.for_thread(&other));
+        assert!(app.has_running_tests());
+
+        crate::stop_thread(&app, &goal).await?;
+        assert!(is_paused(&app, &goal));
+        crate::stop_thread(&app, &watch).await?;
+        assert!(!app.watches.thread_activity()?.1.contains(&watch));
+        crate::stop_thread(&app, &held).await?;
+        assert!(app.drain.records(&app.state_dir)?[0].review.is_some());
+        assert!(app.has_running_tests());
+        directory.write("finish", "");
+        assert_eq!(jobs.pop().unwrap().await?.state, TestState::Passed);
+        assert!(feed.latest(&app, None).unwrap().background_wait_only.is_none());
+        Ok(())
     }
 
     #[tokio::test]

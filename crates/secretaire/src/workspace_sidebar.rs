@@ -238,12 +238,34 @@ fn activity(
             state.waiting = true;
         }
     }
+    if let Some(only) = &waiting.background_wait_only {
+        for (id, state) in &mut activity {
+            state.background_wait_only = !state.running && !state.needs_input
+                && only.for_thread(id);
+        }
+    }
     activity
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_preserves_background_only_wait_state() {
+        let fixture = crate::test_support::TestDir::new();
+        let app = Workspace::new(fixture.path().to_owned(), String::new(), fixture.path().join("state"), Arc::new(crate::Hub::new()));
+        let mut waiting = fuzukue_proto::ChatWaiting::default();
+        waiting.threads.insert("waiting".into(), Some(fuzukue_proto::ChatWaitReason::BackgroundTest));
+        waiting.threads.insert("mixed".into(), Some(fuzukue_proto::ChatWaitReason::BackgroundBuild));
+        waiting.background_wait_only = Some(fuzukue_proto::BackgroundWaitOnly {
+            workspace: true,
+            threads: BTreeMap::from([("mixed".into(), false)]),
+        });
+        let states = activity(&app, &waiting, &BTreeMap::new());
+        assert!(states["waiting"].background_wait_only);
+        assert!(!states["mixed"].background_wait_only);
+    }
 
     #[test]
     fn finished_verification_is_idle_but_questions_and_pauses_are_not() {

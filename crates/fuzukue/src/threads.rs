@@ -121,6 +121,37 @@ impl Render for ThreadDragPreview {
     }
 }
 
+fn thread_archive_label(archived: bool, blocked: bool, background_wait_only: bool) -> &'static str {
+    if archived {
+        tr!("threads-restore-from-archive")
+    } else if !blocked {
+        tr!("threads-archive")
+    } else if background_wait_only {
+        tr!("threads-archive-waiting")
+    } else {
+        tr!("threads-archive-busy")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_notice_names_the_stop_action() {
+        for (locale, expected) in [
+            ("ja", "アーカイブ（先に待つのをやめる）"),
+            ("en", "Archive (stop waiting first)"),
+        ] {
+            crate::i18n::set_test_locale(fuzukue_i18n::Locale::supported(locale).unwrap());
+            assert_eq!(thread_archive_label(false, true, true), expected);
+            assert_eq!(thread_archive_label(false, true, false), tr!("threads-archive-busy"));
+            assert_eq!(thread_archive_label(false, false, false), tr!("threads-archive"));
+            assert_eq!(thread_archive_label(true, false, false), tr!("threads-restore-from-archive"));
+        }
+    }
+}
+
 impl Workbench {
     pub(super) fn workbench_navigation_shortcut(
         &mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>,
@@ -401,8 +432,8 @@ impl Workbench {
         }
         if self.protocol >= 7 {
             let blocked = !archived && busy;
-            let label = if archived { tr!("threads-restore-from-archive") }
-                else if blocked { tr!("threads-archive-busy") } else { tr!("threads-archive") };
+            let label = thread_archive_label(archived, blocked,
+                blocked && self.sidebar_background_wait_only(None, &id, cx));
             items.push(menu_item("thread-archive", label, None, move |this, _, cx| {
                 if archived || !this.sidebar_thread_busy(None, &id, cx) {
                     let _ = this.out.send(ClientMsg::ArchiveThread { id: id.clone(), archived: !archived });
@@ -446,9 +477,9 @@ impl Workbench {
                 ClientMsg::PinThread { id: thread.id.clone(), pinned: !thread.pinned }));
         }
         let blocked = !thread.archived && self.sidebar_thread_busy(Some(workspace), &thread.id, cx);
-        commands.push((if thread.archived { tr!("threads-restore-from-archive") }
-            else if blocked { tr!("threads-archive-busy") } else { tr!("threads-archive") },
-            ClientMsg::ArchiveThread { id: thread.id.clone(), archived: !thread.archived }));
+        let label = thread_archive_label(thread.archived, blocked,
+            blocked && self.sidebar_background_wait_only(Some(workspace), &thread.id, cx));
+        commands.push((label, ClientMsg::ArchiveThread { id: thread.id.clone(), archived: !thread.archived }));
         for (label, command) in commands {
             let workspace = workspace.to_owned();
             let archive = matches!(command, ClientMsg::ArchiveThread { archived: true, .. });
@@ -676,6 +707,19 @@ impl Workbench {
             (status.running, status.waiting || needs_input)
         } else {
             (self.thread_working(id) && !self.thread_usage_paused(id), self.thread_waiting(id) || needs_input)
+        }
+    }
+
+    pub(super) fn sidebar_background_wait_only(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
+        if self.sidebar_thread_needs_input(workspace, id, cx) {
+            return false;
+        }
+        if let Some(workspace) = workspace.or_else(|| self.loading_sidebar_workspace()) {
+            let status = self.sidebar_thread_activity(workspace, id);
+            !status.running && status.background_wait_only
+        } else {
+            !self.thread_working(id) && !self.thread_usage_paused(id)
+                && self.chat_waiting.background_wait_only(id)
         }
     }
 

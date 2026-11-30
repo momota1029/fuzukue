@@ -1,7 +1,7 @@
 //! Durable admission records and recovery at the backend submission boundary.
 mod diagnostics;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -126,6 +126,12 @@ impl Record {
             id, session: session.into(), work, claimed: false, planner_retried: false,
             created_at: Some(delivery_now()), review: None, preparing: false, retry: None,
         }
+    }
+
+    fn can_stop(&self) -> bool {
+        self.review.is_none() && (!self.claimed || self.preparing)
+            && matches!(self.work, Work::Desk(_) | Work::Claude(_) | Work::Prompt { .. }
+                | Work::Compact { .. } | Work::Delegate(_) | Work::WatchWake { .. } | Work::GitHubWake { .. })
     }
 
     pub(crate) fn ready(&self, now: i64) -> bool {
@@ -415,15 +421,19 @@ impl Journal {
     pub(crate) fn stop_thread(&self, dir: &Path, session: &str) -> Result<()> {
         self.edit(dir, session, |records| {
             for record in records.iter_mut().filter(|record| {
-                record.session == session && record.review.is_none()
-                    && (!record.claimed || record.preparing)
-                    && matches!(record.work, Work::Desk(_) | Work::Claude(_) | Work::Prompt { .. }
-                        | Work::Compact { .. } | Work::Delegate(_) | Work::WatchWake { .. } | Work::GitHubWake { .. })
+                record.session == session && record.can_stop()
             }) {
                 record.preparing = false;
                 record.review = Some("Stopped by the user before delivery".into());
             }
         })
+    }
+
+    pub(crate) fn stoppable_sessions(&self, dir: &Path) -> Result<BTreeSet<String>> {
+        let mut state = self.0.lock().unwrap();
+        Self::load(dir, &mut state)?;
+        Ok(state.records.as_ref().unwrap().iter().filter(|record| record.can_stop())
+            .map(|record| record.session.clone()).collect())
     }
 
     pub fn finish(&self, dir: &Path, session: &str, id: &str, review: Option<String>) {

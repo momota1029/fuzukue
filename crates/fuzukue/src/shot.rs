@@ -572,7 +572,11 @@ fn seed_archive_fixture(view: &mut Workbench, cx: &mut Context<Workbench>) {
         listing.threads.push(archived);
     }
     view.on_event(ServerEvent::ChatWaiting { waiting: fuzukue_proto::ChatWaiting {
-        threads: [("archived-wait".into(), Some(fuzukue_proto::ChatWaitReason::QueuedTurn))].into(),
+        threads: [("archived-wait".into(), Some(fuzukue_proto::ChatWaitReason::BackgroundTest))].into(),
+        background_wait_only: Some(fuzukue_proto::BackgroundWaitOnly {
+            threads: [("archived-wait".into(), true)].into(),
+            ..Default::default()
+        }),
         ..Default::default()
     }}, cx);
 }
@@ -6549,6 +6553,7 @@ mod tests {
                                 workspace: Some(fuzukue_proto::ChatWaitReason::BackgroundTest),
                                 threads: Default::default(),
                                 goal_status: Default::default(),
+                                ..Default::default()
                             }},
                             cx,
                         ))?;

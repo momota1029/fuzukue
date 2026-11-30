@@ -1677,6 +1677,8 @@ pub struct SidebarThreadActivity {
     pub running: bool,
     pub waiting: bool,
     pub needs_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_wait_only: bool,
 }
 
 fn is_zero_timestamp(timestamp: &i64) -> bool {
@@ -2706,9 +2708,25 @@ pub struct ChatWaiting {
     pub workspace: Option<ChatWaitReason>,
     /// An absent entry inherits the workspace reason. A null entry suppresses it.
     pub threads: std::collections::BTreeMap<String, Option<ChatWaitReason>>,
+    /// Whether stopping each thread only dismisses a background wait.
+    /// An absent entry inherits the workspace value; absent data means unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_wait_only: Option<BackgroundWaitOnly>,
     /// Static goal status for clients that support it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub goal_status: std::collections::BTreeMap<String, GoalTail>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundWaitOnly {
+    pub workspace: bool,
+    pub threads: std::collections::BTreeMap<String, bool>,
+}
+
+impl BackgroundWaitOnly {
+    pub fn for_thread(&self, session: &str) -> bool {
+        self.threads.get(session).copied().unwrap_or(self.workspace)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

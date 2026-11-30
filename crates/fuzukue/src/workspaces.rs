@@ -136,6 +136,7 @@ impl Workbench {
                             waiting,
                             needs_input: self.thread_needs_input(&thread.id, cx),
                             has_plan: self.thread_info.plans.contains_key(&thread.id),
+                            background_wait_only: self.sidebar_background_wait_only(None, &thread.id, cx),
                         })
                     }).collect();
                     self.workspaces.sidebar_listings.insert(previous.clone(), SidebarListing {

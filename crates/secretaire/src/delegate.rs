@@ -435,6 +435,10 @@ impl Workers {
         }
     }
 
+    pub(crate) fn stoppable_job_sessions(&self) -> BTreeSet<String> {
+        self.running.lock().unwrap().values().map(|job| job.session.clone()).collect()
+    }
+
     pub(crate) fn running_sessions(&self) -> BTreeSet<String> {
         self.running.lock().unwrap().values()
             .filter(|job| job.started.load(std::sync::atomic::Ordering::Acquire))

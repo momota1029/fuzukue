@@ -169,6 +169,7 @@ pub(super) struct Chat {
 pub(super) struct ChatWaitingState {
     workspace: Option<TimedWait>,
     threads: BTreeMap<String, Option<TimedWait>>,
+    background_wait_only: Option<fuzukue_proto::BackgroundWaitOnly>,
     goal_status: BTreeMap<String, GoalTail>,
     background_commands: BTreeMap<String, Vec<BackgroundCommand>>,
 }
@@ -200,6 +201,11 @@ impl ChatWaitingState {
         self.workspace = waiting.workspace.map(|reason| TimedWait::update(self.workspace, reason, now));
         self.threads = threads;
         self.goal_status = waiting.goal_status;
+        self.background_wait_only = waiting.background_wait_only;
+    }
+
+    pub(super) fn background_wait_only(&self, session: &str) -> bool {
+        self.background_wait_only.as_ref().is_some_and(|state| state.for_thread(session))
     }
 
     fn reason(&self, session: &str) -> Option<TimedWait> {
@@ -3581,6 +3587,33 @@ fn composer_action(has_content: bool, running: bool, ime: bool, draining: bool) 
     }
 }
 
+fn composer_stop(
+    session: &str, protocol: u32, turn_running: bool, thread_waiting: bool,
+    worker: Option<(&str, &str)>, background_wait_only: bool,
+) -> (ClientMsg, String) {
+    let interrupt = || ClientMsg::Interrupt { session: session.into() };
+    if turn_running {
+        return (interrupt(), tr!("chat-stop-reply").to_owned());
+    }
+    if thread_waiting {
+        let label = if background_wait_only && worker.is_none() {
+            tr!("chat-stop-waiting")
+        } else {
+            tr!("chat-stop-thread")
+        };
+        return (ClientMsg::StopThread { session: session.into() }, label.to_owned());
+    }
+    if let Some((job, title)) = worker {
+        let command = if protocol >= 14 {
+            ClientMsg::StopWorker { session: session.into(), job: job.into() }
+        } else {
+            interrupt()
+        };
+        return (command, tr!("chat-stop-worker", title = title));
+    }
+    (interrupt(), tr!("chat-stop-reply").to_owned())
+}
+
 const COMPOSER_FOOTER_HEIGHT: Rems = rems(1.5);
 const COMPOSER_END_PADDING: Rems = rems(0.375);
 
@@ -4967,7 +5000,8 @@ impl Workbench {
         let worker_running = chat.active_worker().is_some();
         let is_command = self.protocol >= fuzukue_proto::SLASH_COMMAND_PROTOCOL && fuzukue_proto::slash::is_command(&text);
         let compacting = self.chat_waiting.reason(&self.active).is_some_and(|wait| wait.reason == ChatWaitReason::Compacting);
-        let turn_running = compacting || (chat.busy && !self.thread_usage_paused(&self.active));
+        let usage_paused = self.thread_usage_paused(&self.active);
+        let turn_running = compacting || (chat.busy && !usage_paused);
         let stoppable_job = chat.pending_jobs()
             .filter(|(_, _, job)| job.started_at_ms.is_some()
                 || self.protocol >= 14 && job.queued_at_ms.is_some())
@@ -4979,7 +5013,7 @@ impl Workbench {
         });
         let has_content = !text.trim().is_empty() || !chat.attachments.is_empty();
         let thread_waiting = self.protocol >= fuzukue_proto::STOP_THREAD_PROTOCOL && !turn_running
-            && (self.thread_usage_paused(&self.active) || self.chat_waiting.reason(&self.active).is_some_and(|wait| {
+            && (usage_paused || self.chat_waiting.reason(&self.active).is_some_and(|wait| {
                 matches!(wait.reason, ChatWaitReason::BackgroundTest | ChatWaitReason::BackgroundBuild
                     | ChatWaitReason::QueuedTurn | ChatWaitReason::Watch | ChatWaitReason::Goal | ChatWaitReason::UsagePaused { .. })
             }) || matches!(self.chat_waiting.goal_status.get(&self.active), Some(GoalTail::PendingVerification { .. })));
@@ -5096,25 +5130,10 @@ impl Workbench {
         let (disabled_fill, disabled_icon) = surfaces.composer_disabled(theme.is_dark());
         let (stop_fill, stop_icon) = surfaces.composer_stop(theme.is_dark());
         let stop = || {
-                let interrupt = || ClientMsg::Interrupt { session: self.active.clone() };
-                let (command, label) = match stoppable_job {
-                    _ if thread_waiting => (
-                        ClientMsg::StopThread { session: self.active.clone() },
-                        tr!("chat-stop-thread").to_owned(),
-                    ),
-                    Some((job, title)) if !turn_running => {
-                        let command = if self.protocol >= 14 {
-                            ClientMsg::StopWorker { session: self.active.clone(), job: job.to_owned() }
-                        } else {
-                            interrupt()
-                        };
-                        (command, tr!("chat-stop-worker", title = title))
-                    }
-                    _ => (
-                        interrupt(),
-                        tr!("chat-stop-reply").to_owned(),
-                    ),
-                };
+                let background_wait_only = !usage_paused && self.chat_waiting.background_wait_only(&self.active);
+                let (command, label) = composer_stop(
+                    &self.active, self.protocol, turn_running, thread_waiting, stoppable_job, background_wait_only,
+                );
                 Button::new("stop-prompt")
                     .icon(IconName::Square)
                     .accessibility_label(label.clone())
@@ -6276,6 +6295,39 @@ future_per_draft = 42
 #[cfg(test)]
 mod one_voice_tests {
     use super::*;
+
+    #[test]
+    fn composer_stop_wording_matches_the_action() {
+        let stop = |running, waiting, worker, background_only| {
+            composer_stop("thread", fuzukue_proto::PROTOCOL_VERSION, running, waiting, worker, background_only)
+        };
+        let worker = Some(("job", "Review"));
+        let state = ChatWaitingState::default();
+        for (locale, wait_label) in [("ja", "待つのをやめる"), ("en", "Stop waiting")] {
+            crate::i18n::set_test_locale(fuzukue_i18n::Locale::supported(locale).unwrap());
+            let (command, label) = stop(false, true, None, true);
+            assert!(matches!(command, ClientMsg::StopThread { session } if session == "thread"));
+            assert_eq!(label, wait_label);
+
+            // A goal, watch, or queued/paused turn stays a thread stop.
+            // An older server or a locally known worker also uses the generic label.
+            for (job, background_only) in [(None, false), (None, state.background_wait_only("thread")), (worker, true)] {
+                let (command, label) = stop(false, true, job, background_only);
+                assert!(matches!(command, ClientMsg::StopThread { session } if session == "thread"));
+                assert_eq!(label, tr!("chat-stop-thread"));
+            }
+
+            let (command, label) = stop(false, false, worker, false);
+            assert!(matches!(command, ClientMsg::StopWorker { session, job } if session == "thread" && job == "job"));
+            assert_eq!(label, tr!("chat-stop-worker", title = "Review"));
+
+            for (waiting, job) in [(false, None), (true, None), (true, worker)] {
+                let (command, label) = stop(true, waiting, job, waiting);
+                assert!(matches!(command, ClientMsg::Interrupt { session } if session == "thread"));
+                assert_eq!(label, tr!("chat-stop-reply"));
+            }
+        }
+    }
 
     #[test]
     fn composer_action_accounts_for_content_activity_ime_and_drain() {
