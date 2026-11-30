@@ -423,7 +423,7 @@ fn failed_source_cards_offer_diagnostics_and_keep_the_selected_view() {
         assert!(window.shot_element_bounds("source-editor").is_none());
         assert!(window.shot_element_bounds("source-cards-hide").is_some());
         let request = messages.try_iter().find_map(|message| match message {
-            ClientMsg::OpenSourceCards { request, path, root: Some(selected) } if path == root && selected == root => Some(request),
+            ClientMsg::OpenSourceCards { request, path, root: Some(selected), .. } if path == root && selected == root => Some(request),
             _ => None,
         }).expect("source cards did not request the resolved root");
         event(view, window, cx, ServerEvent::SourceCards {

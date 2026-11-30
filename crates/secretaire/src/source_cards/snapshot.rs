@@ -6,7 +6,10 @@ use fuzukue_proto::{
     SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage, SourceCardsRows, SourceCardsSummary,
 };
 
-pub(super) const PAGE_ROWS: usize = 128;
+use super::PAGE_ROWS;
+const MAX_INDEX_ROWS: usize = 1024;
+const PREVIEW_ROWS: usize = 16;
+const PREVIEW_BODIES: usize = 8;
 const PAGE_PAYLOAD: usize = DECK_PAGE_BYTES - 16 * 1024
     - super::manuscript_macros::WIRE_BUDGET - super::resources::WIRE_BUDGET;
 
@@ -79,7 +82,11 @@ impl Snapshot {
     }
 
     pub(super) fn page(&self, list: SourceCardsList, offset: usize, limit: usize) -> Result<SourceCardsPage, Issue> {
-        let limit = limit.clamp(1, PAGE_ROWS);
+        let max_rows = match list {
+            SourceCardsList::Index | SourceCardsList::Changes => MAX_INDEX_ROWS,
+            _ => PAGE_ROWS,
+        };
+        let limit = limit.clamp(1, max_rows);
         let view = &self.view;
         let (rows, next) = match list {
             SourceCardsList::Index => page(view.units.iter().skip(offset).map(|unit| unit.index.clone()), offset, limit, SourceCardsRows::Index),
@@ -93,6 +100,19 @@ impl Snapshot {
             }
         }.map_err(|()| Issue::TooLarge)?;
         Ok(SourceCardsPage { offset, next, rows })
+    }
+
+    pub(super) fn preview(&self) -> Result<SourceCardsPage, Issue> {
+        let mut page = self.page(SourceCardsList::Index, 0, PREVIEW_ROWS)?;
+        let Some(index_bytes) = crate::bounded_json_len(&page, PAGE_PAYLOAD) else { return Ok(page) };
+        let budget = PAGE_PAYLOAD.saturating_sub(index_bytes).min(64 * 1024);
+        let bodies = self.view.units.iter().take(PREVIEW_BODIES).map(|unit| unit.body.clone());
+        if let Ok((bodies, _)) = bounded_rows(bodies, 0, PREVIEW_BODIES, budget) {
+            if let SourceCardsRows::Index(index) = page.rows {
+                page.rows = SourceCardsRows::Preview { index, bodies };
+            }
+        }
+        Ok(page)
     }
 
     fn body_chunk(&self, unit: usize, text_offset: usize, span_offset: usize, limit: usize) -> Result<SourceCardsPage, Issue> {

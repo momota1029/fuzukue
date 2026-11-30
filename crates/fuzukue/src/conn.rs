@@ -1182,10 +1182,23 @@ impl Worker {
                 }
             }
             match ws.read() {
-                Ok(Message::Text(t)) => {
+                Ok(frame @ (Message::Text(_) | Message::Binary(_))) => {
                     let received = self.send_latency.as_ref().filter(|_| synced)
                         .map(|latency| (latency, Instant::now()));
-                    let env: Envelope = serde_json::from_str(&t)?;
+                    let decoded;
+                    let text = match &frame {
+                        Message::Text(text) => text.as_str(),
+                        Message::Binary(bytes) => {
+                            let Some(json) = fuzukue_proto::decompress_source_cards(bytes)? else { continue };
+                            decoded = json;
+                            &decoded
+                        }
+                        _ => unreachable!(),
+                    };
+                    let env: Envelope = serde_json::from_str(text)?;
+                    if matches!(frame, Message::Binary(_)) && !matches!(env.event, ServerEvent::SourceCards { .. }) {
+                        continue;
+                    }
                     if let Some((latency, at)) = received {
                         latency.record(&env, at);
                     }
@@ -1197,7 +1210,7 @@ impl Worker {
                                 cursor.seq = None;
                                 return Ok(Transfer::RetryLegacy);
                             }
-                            approval_queue = welcome_capabilities(&t)?.approval_queue;
+                            approval_queue = welcome_capabilities(text)?.approval_queue;
                             if !self.emit(ConnEvent::ApprovalQueueAvailable(approval_queue)) {
                                 return Ok(Transfer::Control(Control::Stop));
                             }

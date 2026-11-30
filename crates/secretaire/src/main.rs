@@ -1423,6 +1423,13 @@ fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fu
         _ => 12 * 1024 * 1024,
     };
     if let Some(frame) = bounded_wire(&Wire { seq: env.seq, workspace, event }, budget) {
+        if protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL && matches!(event, ServerEvent::SourceCards { .. }) {
+            if let Message::Text(text) = &frame {
+                if let Some(compressed) = fuzukue_proto::compress_source_cards(text.as_bytes()) {
+                    return Message::Binary(compressed.into());
+                }
+            }
+        }
         return frame;
     }
     let fallback = match event {
@@ -2885,14 +2892,16 @@ async fn serve_workspace(
                         let _ = reply.send(event);
                     });
                 }
-                Ok(ClientMsg::OpenSourceCards { request, path, root }) if protocol >= fuzukue_proto::SOURCE_CARDS_PROTOCOL => {
+                Ok(ClientMsg::OpenSourceCards { request, path, root, preview }) if protocol >= fuzukue_proto::SOURCE_CARDS_PROTOCOL => {
                     let (app, reply) = (app.clone(), reply.clone());
-                    tokio::spawn(async move { app.open_source_cards(request, path, root, reply).await });
+                    let preview = preview.filter(|_| protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL);
+                    tokio::spawn(async move { app.open_source_cards(request, path, root, preview, reply).await });
                 }
                 Ok(ClientMsg::ReadSourceCards { request, root, generation, list, offset, limit })
                     if protocol >= fuzukue_proto::SOURCE_CARDS_PROTOCOL =>
                 {
                     let (jobs, reply) = (app.source_cards.clone(), reply.clone());
+                    let limit = if protocol < fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL { limit.min(source_cards::PAGE_ROWS) } else { limit };
                     tokio::spawn(async move { jobs.read(request, root, generation, list, offset, limit, &reply).await });
                 }
                 Ok(ClientMsg::SourceCardDrafts { request, root, thread, op })

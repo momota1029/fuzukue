@@ -76,6 +76,10 @@ impl Workbench {
         }
     }
 
+    pub(super) fn tex_resolution_pending(&self, path: &str) -> bool {
+        self.source.tex.pending.contains_key(path)
+    }
+
     fn tex_resolution(&self) -> Option<&Resolution> {
         self.source.tex.resolved.get(self.source.active_path()?)
     }

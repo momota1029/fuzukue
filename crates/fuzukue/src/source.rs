@@ -50,7 +50,8 @@ struct SourceTab {
     id: u64,
     path: String,
     touched: std::time::Instant,
-    _load: Task<()>,
+    _load: Option<Task<()>>,
+    load_lines: Option<RangeInclusive<usize>>,
     _watch: Task<()>,
     refresh: Option<Task<()>>,
     focus_on_load: Option<(u64, bool)>,
@@ -78,6 +79,7 @@ enum SourceOpen {
     Editor,
     Peek,
     Focus { at_line: bool },
+    Manuscript,
     SyncedTex(SourceCenter),
     Preview,
     Background,
@@ -361,7 +363,7 @@ impl Workbench {
         &mut self, path: String, lines: Option<RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let mode = if crate::materials::is_tex(&path) { SourceOpen::Focus { at_line: false } } else { SourceOpen::Editor };
+        let mode = if crate::materials::is_tex(&path) { SourceOpen::Manuscript } else { SourceOpen::Editor };
         self.load_source_file(path, lines, mode, window, cx);
     }
 
@@ -428,6 +430,8 @@ impl Workbench {
             mode
         };
         let reveal = !matches!(mode, SourceOpen::Background);
+        let defer_source = matches!(mode, SourceOpen::Manuscript)
+            && crate::source_cards::source_cards_available(self.protocol);
         let center = match mode {
             SourceOpen::SyncedTex(center) => Some(center),
             _ => None,
@@ -479,7 +483,14 @@ impl Workbench {
             .find(|tab| tab.path == path && tab.error.is_none())
         {
             let id = tab.id;
+            let load = tab._load.is_none() && !defer_source;
             self.source.tab_mut(id).unwrap().touched = std::time::Instant::now();
+            if load {
+                if lines.is_some() {
+                    self.source.tab_mut(id).unwrap().load_lines = lines.clone();
+                }
+                self.begin_source_load(id, window, cx);
+            }
             if !matches!(mode, SourceOpen::Peek) {
                 self.source.tab_mut(id).unwrap().peek_only = false;
             }
@@ -487,7 +498,7 @@ impl Workbench {
                 self.source.tab_mut(id).unwrap().center = center;
             }
             match mode {
-                SourceOpen::Focus { .. } | SourceOpen::Editor | SourceOpen::SyncedTex(_) => self.select_source(id, window, cx),
+                SourceOpen::Focus { .. } | SourceOpen::Manuscript | SourceOpen::Editor | SourceOpen::SyncedTex(_) => self.select_source(id, window, cx),
                 SourceOpen::Preview | SourceOpen::Peek => self.source.active = Some(id),
                 SourceOpen::Background => return,
             }
@@ -514,6 +525,50 @@ impl Workbench {
             self.source.outline_open = true;
         }
         let id = self.source.id();
+        self.source.tabs.push(SourceTab {
+            id,
+            path,
+            touched: std::time::Instant::now(),
+            _load: None,
+            load_lines: lines,
+            _watch: Task::ready(()),
+            refresh: None,
+            focus_on_load: matches!(mode, SourceOpen::Focus { .. } | SourceOpen::Manuscript | SourceOpen::Editor | SourceOpen::SyncedTex(_))
+                .then(|| (window.focus_revision(), window.is_window_active())),
+            error: None,
+            document: None,
+            image: None,
+            closing: false,
+            return_to_library: false,
+            peek_only: matches!(mode, SourceOpen::Peek),
+            lsp_location: None,
+            reading: None,
+            reading_line: None,
+            center,
+        });
+        if reveal {
+            self.source.active = Some(id);
+        }
+        if !defer_source {
+            self.begin_source_load(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_deferred_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right != RightPane::Source || self.settings_open || self.source_cards_visible() {
+            return;
+        }
+        let Some(tab) = self.source.active_tab().filter(|tab| tab._load.is_none()) else { return };
+        if !self.tex_screen() || !self.tex_resolution_pending(&tab.path) {
+            self.begin_source_load(tab.id, window, cx);
+        }
+    }
+
+    fn begin_source_load(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.source.tab_mut(id).filter(|tab| tab._load.is_none()) else { return };
+        let lines = tab.load_lines.take();
+        let path = tab.path.clone();
         let http = self.http.clone();
         let request_path = path.clone();
         let editor_route = self.protocol >= EDITOR_PROTOCOL;
@@ -548,30 +603,14 @@ impl Workbench {
             });
         });
         let watch = self.watch_source_file(id, &path, window, cx);
-        self.source.tabs.push(SourceTab {
-            id,
-            path,
-            touched: std::time::Instant::now(),
-            _load: load,
-            _watch: watch,
-            refresh: None,
-            focus_on_load: matches!(mode, SourceOpen::Focus { .. } | SourceOpen::Editor | SourceOpen::SyncedTex(_))
-                .then(|| (window.focus_revision(), window.is_window_active())),
-            error: None,
-            document: None,
-            image: None,
-            closing: false,
-            return_to_library: false,
-            peek_only: matches!(mode, SourceOpen::Peek),
-            lsp_location: None,
-            reading: None,
-            reading_line: None,
-            center,
-        });
-        if reveal {
-            self.source.active = Some(id);
-        }
-        cx.notify();
+        let tab = self.source.tab_mut(id).unwrap();
+        tab._load = Some(load);
+        tab._watch = watch;
+    }
+
+    fn source_in_foreground(&self, id: u64) -> bool {
+        self.right == RightPane::Source && self.source.active == Some(id)
+            && !self.settings_open && !self.source_cards_visible()
     }
 
     fn watch_source_file(&self, id: u64, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
@@ -581,8 +620,10 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let snapshot = match this.update_in(cx, |this, _, _| {
+                let foreground = this.source_in_foreground(id);
                 this.source.tab_mut(id).and_then(|tab| {
-                    tab.document.as_ref().filter(|doc| doc.pending.is_none())
+                    tab.document.as_ref().filter(|doc| doc.pending.is_none()
+                        && (foreground || doc.dirty || !crate::tex_editor::is_tex_input(&tab.path)))
                         .map(|doc| doc.base.clone())
                 })
             }) {
@@ -612,7 +653,7 @@ impl Workbench {
         self.source_disconnected(cx);
         let mut source = std::mem::take(&mut self.source);
         self.source.next_id = source.next_id;
-        source.tabs.retain(|tab| tab.document.is_some() || tab.image.is_some() || tab.error.is_some());
+        source.tabs.retain(|tab| tab._load.is_none() || tab.document.is_some() || tab.image.is_some() || tab.error.is_some());
         for tab in source.tabs.iter_mut().chain(&mut source.parked) {
             tab._watch = Task::ready(());
             tab.refresh = None;
@@ -762,7 +803,7 @@ impl Workbench {
     pub(super) fn complete_source_image_for_test(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.source.active else { return };
         if let Some(tab) = self.source.tab_mut(id) {
-            tab._load = Task::ready(());
+            tab._load = Some(Task::ready(()));
             tab.error = None;
             let image = image::RgbaImage::new(32, 24);
             tab.image = Some(WorkspaceImage::new(crate::image_render::from_rgba(image)));
@@ -783,7 +824,7 @@ impl Workbench {
         };
         let path = tab.path.clone();
         // Replacing the pending task cancels the test's intentionally unserved HTTP request.
-        tab._load = Task::ready(());
+        tab._load = Some(Task::ready(()));
         let language = source_language_with_text(&path, text);
         let outline = source_outline::extract(language, text);
         self.install_source_document(id, text.to_owned(), language, outline, None, window, cx);
@@ -1103,15 +1144,18 @@ impl Workbench {
     }
 
     pub(super) fn refresh_watched_source(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.source.tabs.iter_mut().chain(&mut self.source.parked)
+        let Some(tab) = self.source.tabs.iter().chain(&self.source.parked)
             .find(|tab| tab.path == path) else { return };
         let Some(doc) = &tab.document else { return };
         let id = tab.id;
+        if crate::tex_editor::is_tex_input(path) && !doc.dirty && !self.source_in_foreground(id) {
+            return;
+        }
         let snapshot = doc.base.clone();
         let request_path = path.to_owned();
         let http = self.http.clone();
         let editor_route = self.protocol >= EDITOR_PROTOCOL;
-        tab.refresh = Some(cx.spawn_in(window, async move |this, cx| {
+        self.source.tab_mut(id).unwrap().refresh = Some(cx.spawn_in(window, async move |this, cx| {
             let latest = cx.background_executor().spawn(async move {
                 let bytes = http.fetch_preview(&request_path, editor_route).ok()?;
                 if !matches!(source_file::classify(&bytes), Ok(Kind::Text)) {

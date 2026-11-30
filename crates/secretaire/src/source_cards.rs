@@ -6,7 +6,8 @@ use std::{
 };
 
 use fuzukue_proto::{
-    ServerEvent, SourceCardsIssue, SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage, SourceCardsSummary,
+    ServerEvent, SourceCardsIssue, SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage,
+    SourceCardsPreviewRequest, SourceCardsSummary,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
@@ -18,7 +19,9 @@ mod manuscript_macros;
 mod resources;
 mod snapshot;
 mod tojihimo_state;
-use snapshot::{PAGE_ROWS, Snapshot};
+use snapshot::Snapshot;
+
+pub(crate) const PAGE_ROWS: usize = 128;
 use tojihimo_state::{Failure, Scan};
 
 type Reply = UnboundedSender<ServerEvent>;
@@ -45,15 +48,23 @@ struct Manuscript {
 struct Subscriber {
     reply: WeakUnboundedSender<ServerEvent>,
     root: String,
-    requests: Vec<u64>,
+    requests: Vec<OpenRequest>,
+}
+
+#[derive(Clone, Copy)]
+struct OpenRequest {
+    id: u64,
+    preview: Option<SourceCardsPreviewRequest>,
 }
 
 impl Workspace {
     pub(crate) async fn open_source_cards(
-        self: &Arc<Self>, request: u64, path: String, selected: Option<String>, reply: Reply,
+        self: &Arc<Self>, request: u64, path: String, selected: Option<String>,
+        preview: Option<SourceCardsPreviewRequest>, reply: Reply,
     ) {
+        let open = OpenRequest { id: request, preview };
         if selected.as_deref().is_none_or(|selected| selected == path)
-            && self.source_cards.reopen(&path, request, &reply)
+            && self.source_cards.reopen(&path, open, &reply)
         {
             return;
         }
@@ -75,7 +86,7 @@ impl Workspace {
                 let build_bbl = self.project_dir.join(&document.pdf).with_extension("bbl");
                 let project = self.project_dir.canonicalize().ok();
                 let hub = self.hub.clone();
-                self.source_cards.open_with(root, name, request, &reply, Some(build_bbl), Some(Arc::new(move |paths| {
+                self.source_cards.open_with(root, name, open, &reply, Some(build_bbl), Some(Arc::new(move |paths| {
                     let Some(project) = &project else { return };
                     for path in paths {
                         if let Ok(path) = path.strip_prefix(project) {
@@ -147,10 +158,10 @@ impl Jobs {
         self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
         build_bbl: Option<PathBuf>,
     ) {
-        self.open_with(root, name, request, reply, build_bbl, None);
+        self.open_with(root, name, OpenRequest { id: request, preview: None }, reply, build_bbl, None);
     }
 
-    fn reopen(self: &Arc<Self>, name: &str, request: u64, reply: &Reply) -> bool {
+    fn reopen(self: &Arc<Self>, name: &str, request: OpenRequest, reply: &Reply) -> bool {
         let mut manuscripts = self.0.lock().unwrap();
         let Some((root, job)) = manuscripts.iter_mut().find(|(_, job)| {
             job.subscribers.iter().any(|subscriber| subscriber.root == name)
@@ -160,7 +171,7 @@ impl Jobs {
     }
 
     fn open_with(
-        self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
+        self: &Arc<Self>, root: PathBuf, name: String, request: OpenRequest, reply: &Reply,
         build_bbl: Option<PathBuf>,
         publish_changes: Option<Arc<dyn Fn(&HashSet<PathBuf>) + Send + Sync>>,
     ) {
@@ -195,7 +206,7 @@ impl Jobs {
     }
 
     fn subscribe(
-        self: &Arc<Self>, root: &Path, job: &mut Manuscript, name: String, request: u64, reply: &Reply,
+        self: &Arc<Self>, root: &Path, job: &mut Manuscript, name: String, request: OpenRequest, reply: &Reply,
     ) {
         job.subscribers.retain(|subscriber| subscriber.reply.strong_count() > 0);
         match job.subscribers.iter_mut().find(|subscriber| subscriber.matches(&name, reply)) {
@@ -204,12 +215,13 @@ impl Jobs {
                 reply: reply.downgrade(), root: name, requests: vec![request],
             }),
         }
-        if job.snapshot.is_some() && job.issue.is_none() {
-            // A pending scan can still deliver its delta to this subscriber.
-            job.notify(false, None);
-        } else if !job.running {
-            job.running = true;
-            self.start(root.to_owned());
+        if !job.running {
+            if job.snapshot.is_some() && job.issue.is_none() {
+                job.notify(false, None);
+            } else {
+                job.running = true;
+                self.start(root.to_owned());
+            }
         }
     }
 
@@ -452,28 +464,47 @@ impl Manuscript {
     fn notify(&mut self, updated: bool, issue: Option<SourceCardsIssue>) {
         let issue_changed = self.issue != issue;
         self.issue = issue.clone();
+        let snapshot = self.snapshot.as_deref();
         let make_page = |list| {
-            self.snapshot.as_ref().map(|snapshot| snapshot.page(list, 0, PAGE_ROWS).map(Arc::new)).transpose()
+            snapshot.map(|snapshot| snapshot.page(list, 0, PAGE_ROWS).map(Arc::new)).transpose()
         };
-        let needs_index = self.subscribers.iter().any(|subscriber| !subscriber.requests.is_empty());
-        let index = needs_index.then(|| make_page(SourceCardsList::Index));
-        let needs_delta = updated && self.subscribers.iter().any(|subscriber| subscriber.requests.is_empty());
-        let delta = needs_delta.then(|| make_page(SourceCardsList::Changes));
-        let summary = self.snapshot.as_ref().map(|snapshot| snapshot.summary.clone());
+        let index = std::cell::OnceCell::new();
+        let preview = std::cell::OnceCell::new();
+        let delta = std::cell::OnceCell::new();
+        let summary = snapshot.map(|snapshot| &snapshot.summary);
         self.subscribers.retain_mut(|subscriber| {
             let Some(reply) = subscriber.reply.upgrade() else { return false };
-            let send = |request, page: Option<&Result<Option<Arc<SourceCardsPage>>, Issue>>| {
+            let send = |request, unchanged, page: Option<&Result<Option<Arc<SourceCardsPage>>, Issue>>| {
+                let summary = summary.cloned().map(|mut summary| {
+                    if unchanged {
+                        summary.math_macros = None;
+                        summary.resources = None;
+                    }
+                    summary
+                });
                 let _ = reply.send(ServerEvent::SourceCards {
-                    request, root: Some(subscriber.root.clone()), candidates: Vec::new(), summary: summary.clone(),
+                    request, root: Some(subscriber.root.clone()), candidates: Vec::new(), summary,
                     page: page.and_then(|page| page.as_ref().ok()).cloned().flatten(),
                     issue: issue.clone().or_else(|| page.and_then(|page| page.as_ref().err()).copied().map(self::issue)),
                 });
             };
             if subscriber.requests.is_empty() && (updated || issue_changed) {
-                send(None, delta.as_ref());
+                let page = updated.then(|| delta.get_or_init(|| make_page(SourceCardsList::Changes)));
+                send(None, false, page);
             }
-            for request in subscriber.requests.drain(..) {
-                send(Some(request), index.as_ref());
+            for open in subscriber.requests.drain(..) {
+                let known = open.preview.and_then(|preview| preview.generation);
+                let unchanged = known.is_some() && known == summary.map(|summary| summary.generation);
+                let page = if issue.is_some() || unchanged {
+                    None
+                } else if known.is_some() && known == summary.and_then(|summary| summary.delta_from) {
+                    Some(delta.get_or_init(|| make_page(SourceCardsList::Changes)))
+                } else if open.preview.is_some_and(|preview| preview.include_bodies) {
+                    Some(preview.get_or_init(|| snapshot.map(|snapshot| snapshot.preview().map(Arc::new)).transpose()))
+                } else {
+                    Some(index.get_or_init(|| make_page(SourceCardsList::Index)))
+                };
+                send(Some(open.id), unchanged, page);
             }
             true
         });

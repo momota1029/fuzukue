@@ -4,9 +4,10 @@ use anyhow::{Context as _, Result};
 use axum::{Extension, extract::ConnectInfo};
 use futures_util::{SinkExt, StreamExt};
 use fuzukue_proto::{
-    ClientMsg, DECK_PAGE_BYTES, DIARY_PROTOCOL, Envelope, SOURCE_CARDS_PROTOCOL, ServerEvent,
+    ClientMsg, DECK_PAGE_BYTES, DIARY_PROTOCOL, Envelope, SOURCE_CARDS_PREVIEW_PROTOCOL,
+    SOURCE_CARDS_PROTOCOL, ServerEvent,
     SourceCardKind, SourceCardStatus, SourceCardsChange, SourceCardsIssueKind, SourceCardsList,
-    SourceCardsRows, SourceEdit, SourceSaveOutcome,
+    SourceCardsPreviewRequest, SourceCardsRows, SourceEdit, SourceSaveOutcome,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::DuplexStream;
@@ -38,14 +39,22 @@ async fn next(
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let frame = socket.next().await.context("WebSocket closed")??;
-            if frame.is_text() {
-                let env: Envelope = serde_json::from_str(frame.to_text()?)?;
-                if matches(&env.event) {
-                    if matches!(env.event, ServerEvent::SourceCards { .. }) {
-                        assert!(frame.to_text()?.len() <= DECK_PAGE_BYTES);
-                    }
-                    return Ok(env.event);
+            let decoded;
+            let text = if frame.is_text() {
+                frame.to_text()?
+            } else if frame.is_binary() {
+                let Some(json) = fuzukue_proto::decompress_source_cards(frame.into_data().as_ref())? else { continue };
+                decoded = json;
+                &decoded
+            } else {
+                continue;
+            };
+            let env: Envelope = serde_json::from_str(text)?;
+            if matches(&env.event) {
+                if matches!(env.event, ServerEvent::SourceCards { .. }) {
+                    assert!(text.len() <= DECK_PAGE_BYTES);
                 }
+                return Ok(env.event);
             }
         }
     }).await?
@@ -64,7 +73,51 @@ async fn connect(incoming: &mpsc::Sender<DuplexStream>, protocol: u32) -> Result
 }
 
 fn open(request: u64) -> ClientMsg {
-    ClientMsg::OpenSourceCards { request, path: "draft/main.tex".into(), root: None }
+    ClientMsg::OpenSourceCards { request, path: "draft/main.tex".into(), root: None, preview: None }
+}
+
+#[tokio::test]
+async fn manuscript_preview_revalidates_a_complete_cached_generation() -> Result<()> {
+    let project = TempProject::new()?;
+    let root = project.path();
+    assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
+    fs::create_dir(root.join("draft"))?;
+    let paragraph = "A synthetic opening observation used to test manuscript preview paging.";
+    let source = format!("\\documentclass{{article}}\n\\begin{{document}}\n{}\\end{{document}}\n",
+        (0..24).map(|index| format!("{paragraph} Example {index}.\n\n")).collect::<String>());
+    fs::write(root.join("draft/main.tex"), source)?;
+
+    let preview = |request, generation| ClientMsg::OpenSourceCards {
+        request, path: "draft/main.tex".into(), root: None,
+        preview: Some(SourceCardsPreviewRequest { generation, include_bodies: generation.is_none() }),
+    };
+    let (incoming, server) = start(&project)?;
+    let mut client = connect(&incoming, SOURCE_CARDS_PREVIEW_PROTOCOL).await?;
+    send(&mut client, preview(1, None)).await?;
+    let opened = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(first), page: Some(page), issue: None, .. } = opened else {
+        panic!("{opened:?}");
+    };
+    assert_eq!((page.offset, page.next), (0, Some(16)));
+    let SourceCardsRows::Preview { index, bodies } = &page.rows else { panic!("{page:?}") };
+    assert_eq!((index.len(), bodies.len()), (16, 8));
+    assert!(index.iter().zip(bodies).all(|(row, body)| row.key == body.key));
+    assert!(bodies[0].text.contains(paragraph));
+
+    drop(client);
+    let mut client = connect(&incoming, SOURCE_CARDS_PREVIEW_PROTOCOL).await?;
+    send(&mut client, preview(2, Some(first.generation))).await?;
+    let reopened = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
+    assert!(matches!(reopened, ServerEvent::SourceCards { summary: Some(summary), page: None, issue: None, .. }
+        if summary.generation == first.generation && summary.math_macros.is_none() && summary.resources.is_none()));
+
+    let mut legacy = connect(&incoming, SOURCE_CARDS_PROTOCOL).await?;
+    send(&mut legacy, preview(3, Some(first.generation))).await?;
+    let reopened = next(&mut legacy, |event| matches!(event, ServerEvent::SourceCards { request: Some(3), .. })).await?;
+    assert!(matches!(reopened, ServerEvent::SourceCards { page: Some(page), issue: None, .. }
+        if matches!(page.rows, SourceCardsRows::Index(_))));
+    server.abort();
+    Ok(())
 }
 
 fn read(request: u64, generation: u64, list: SourceCardsList, offset: usize, limit: usize) -> ClientMsg {
@@ -399,7 +452,7 @@ async fn source_card_watcher_keeps_the_snapshot_on_a_missing_input_and_recovers(
     let patch = root.join(".fuzukue/tojihimo/draft~/main.patch");
     let before = (fs::metadata(&map)?.modified()?, fs::metadata(&patch)?.modified()?);
     send(&mut client, ClientMsg::OpenSourceCards {
-        request: 2, path: "draft/main.tex".into(), root: Some("draft/main.tex".into()),
+        request: 2, path: "draft/main.tex".into(), root: Some("draft/main.tex".into()), preview: None,
     }).await?;
     let reopened = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
     assert!(matches!(reopened, ServerEvent::SourceCards { summary: Some(summary), issue: None, .. }

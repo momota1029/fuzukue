@@ -223,7 +223,9 @@ pub(super) fn refresh(
         .map_err(|error| Failure::new(Issue::Storage, error))?;
     watch(&paths.map);
     watch(&paths.patch);
+    let locking = Instant::now();
     let _lock = MapLock::acquire(&paths.lock)?;
+    let lock_ms = locking.elapsed().as_secs_f64() * 1000.0;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
         (Some(map), Some(patch)) => {
             let map: ConfirmedMap = serde_json::from_reader(BufReader::new(map))
@@ -306,11 +308,13 @@ pub(super) fn refresh(
     let source_texts = current.snapshot.sources.iter().map(|source| {
         (repository.join(&source.path), source.original_text.as_str())
     });
+    let resources_started = Instant::now();
     view.resources = super::resources::collect(root, build_bbl, &repository, source_texts, |path| {
         if macro_paths.insert(path.to_owned()) {
             watch(path);
         }
     });
+    let resources_ms = resources_started.elapsed().as_secs_f64() * 1000.0;
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
     let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, &current, root, root_dir);
     if superseded(&sources) {
@@ -335,7 +339,7 @@ pub(super) fn refresh(
     }
 
     let persist_ms = saving.elapsed().as_secs_f64() * 1000.0;
-    tracing::debug!(units = view.units.len(), read_ms, current_ms, project_ms, persist_ms,
+    tracing::debug!(units = view.units.len(), read_ms, lock_ms, current_ms, project_ms, resources_ms, persist_ms,
         patch_written = initializing || changed, "source cards scan timings");
     Ok(Some(Scan { view, sources, macro_paths }))
 }

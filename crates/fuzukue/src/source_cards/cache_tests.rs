@@ -281,6 +281,20 @@ fn verify_navigation(
     let book = view.read(cx).source_cards.book.as_ref().unwrap();
     assert!(book.drafts_collapsed && book.editing.is_some());
     assert_eq!(book.input.read(cx).value(), COMMENT);
+    assert!(!book.can_anchor(), "cached content cannot be annotated before revalidation");
+    let request = book.open.unwrap();
+    let mut summary = book.summary.clone().unwrap();
+    summary.resources = None;
+    summary.math_macros = None;
+    assert!(messages.try_iter().map(unscoped).any(|message| matches!(message,
+        ClientMsg::OpenSourceCards { request: id, preview: Some(preview), .. }
+        if id == request && preview.generation == Some(summary.generation))));
+    event(view, window, cx, ServerEvent::SourceCards {
+        request: Some(request), root: Some(ROOT.into()), candidates: vec![], summary: Some(summary),
+        page: None, issue: None,
+    });
+    assert!(view.read(cx).source_cards.book.as_ref().unwrap().can_anchor());
+    assert_cards(view, window, cx, expected);
 
     click(window, cx, "source-cards-hide");
     assert_eq!(view.read(cx).source.active_editor(), Some(editor));

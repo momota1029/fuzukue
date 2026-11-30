@@ -87,7 +87,8 @@ pub const DIARY_WORKSPACE: &str = "diary";
 pub const SOURCE_CARDS_PROTOCOL: u32 = 83;
 pub const SOURCE_CARD_COMMENTS_PROTOCOL: u32 = 84;
 pub const SIDEBAR_ATTENTION_PROTOCOL: u32 = 85;
-pub const PROTOCOL_VERSION: u32 = SIDEBAR_ATTENTION_PROTOCOL;
+pub const SOURCE_CARDS_PREVIEW_PROTOCOL: u32 = 86;
+pub const PROTOCOL_VERSION: u32 = SOURCE_CARDS_PREVIEW_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
@@ -1359,7 +1360,13 @@ pub enum ClientMsg {
     SaveFile { path: String, text: String },
     SaveSource { request: u64, edit: SourceEdit },
     ResolveTex { request: u64, path: String, root: Option<String> },
-    OpenSourceCards { request: u64, path: String, root: Option<String> },
+    OpenSourceCards {
+        request: u64,
+        path: String,
+        root: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<SourceCardsPreviewRequest>,
+    },
     ReadSourceCards {
         request: u64,
         root: String,

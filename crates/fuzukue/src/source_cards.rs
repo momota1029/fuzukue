@@ -1,10 +1,10 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::Arc};
 
 use fuzukue_proto::{
-    ClientMsg, MathMacro, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
+    ClientMsg, MathMacro, SOURCE_CARDS_PREVIEW_PROTOCOL, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
     SourceCardAnchorStatus, SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
     SourceCardIndex, SourceCardKind, SourceCardResources, SourceCardStatus, SourceCardsChange,
-    SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsRows,
+    SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsPreviewRequest, SourceCardsRows,
     SourceCardsSummary, SourceRange,
 };
 use fuzukue_view::{MathMacros, TexMarkdown};
@@ -155,6 +155,8 @@ impl SourceCards {
             book.open = None;
             book.loads.clear();
             book.draft_request = None;
+            book.selection = None;
+            book.selecting = None;
         }
     }
 
@@ -248,6 +250,10 @@ impl Book {
 
     fn generation(&self) -> Option<u64> {
         self.summary.as_ref().map(|summary| summary.generation)
+    }
+
+    fn can_anchor(&self) -> bool {
+        self.ready && !self.reconnect && self.open.is_none() && self.issue.is_none()
     }
 
     fn position(&self) -> Option<Bookmark> {
@@ -450,7 +456,8 @@ impl Workbench {
             }
             self.trim_manuscript_cache();
         }
-        if !self.receiving_backlog && matches!(self.status, crate::ConnectionStatus::Connected)
+        if self.source_cards_visible() && !self.receiving_backlog
+            && matches!(self.status, crate::ConnectionStatus::Connected)
             && self.source_cards.book.as_ref().is_some_and(|book| book.reconnect)
         {
             self.open_source_cards(cx);
@@ -498,8 +505,12 @@ impl Workbench {
         let Some(book) = &mut self.source_cards.book else { return };
         book.reconnect = false;
         let request = self.source.id();
+        let preview = (self.protocol >= SOURCE_CARDS_PREVIEW_PROTOCOL).then(|| SourceCardsPreviewRequest {
+            generation: book.generation().filter(|_| book.ready),
+            include_bodies: book.rows.is_empty() && book.bookmark.is_none(),
+        });
         if self.out.send(ClientMsg::OpenSourceCards {
-            request, path: book.root.clone(), root: Some(book.root.clone()),
+            request, path: book.root.clone(), root: Some(book.root.clone()), preview,
         }).is_ok() {
             book.open = Some(request);
             book.loads.clear();
@@ -517,7 +528,11 @@ impl Workbench {
         let Some(book) = &mut self.source_cards.book else { return };
         let Some(generation) = book.generation() else { return };
         let request = self.source.id();
-        let limit = if list == SourceCardsList::Bodies { BODY_PAGE } else { 128 };
+        let limit = match list {
+            SourceCardsList::Bodies => BODY_PAGE,
+            SourceCardsList::Index | SourceCardsList::Changes if self.protocol >= SOURCE_CARDS_PREVIEW_PROTOCOL => 1024,
+            _ => 128,
+        };
         if self.out.send(ClientMsg::ReadSourceCards {
             request, root: book.root.clone(), generation, list, offset, limit,
         }).is_ok() {
@@ -637,7 +652,8 @@ impl Workbench {
                     next = Some((SourceCardsList::Changes, 0));
                 }
             } else {
-                reload = page.as_ref().is_none_or(|page| !matches!(page.rows, SourceCardsRows::Index(_)));
+                reload = page.as_ref().is_none_or(|page| !matches!(page.rows,
+                    SourceCardsRows::Index(_) | SourceCardsRows::Preview { .. }));
             }
         }
         let definitions = summary.math_macros.take().filter(|defs| defs != &book.definitions);
@@ -666,11 +682,23 @@ impl Workbench {
         } else if let Some(page) = page.filter(|_| next.is_none()) {
             let book = self.source_cards.book.as_mut().unwrap();
             match &page.rows {
-                SourceCardsRows::Index(rows) if book.streaming_index && page.offset == book.rows.len() => {
+                SourceCardsRows::Index(_) | SourceCardsRows::Preview { .. }
+                    if book.streaming_index && page.offset == book.rows.len() =>
+                {
+                    let (rows, bodies) = match &page.rows {
+                        SourceCardsRows::Index(rows) => (rows, &[][..]),
+                        SourceCardsRows::Preview { index, bodies } => (index, bodies.as_slice()),
+                        _ => unreachable!(),
+                    };
                     let position = book.list.logical_scroll_top();
                     book.list.splice_with_height_estimates(page.offset..page.offset,
                         std::iter::repeat_n(px(CARD_HEIGHT_ESTIMATE), rows.len()));
                     book.rows.extend(rows.iter().cloned());
+                    for (index, body) in (page.offset..).zip(bodies) {
+                        if book.rows.get(index).is_some_and(|row| row.key == body.key) {
+                            book.set_body(index, body.clone(), cx);
+                        }
+                    }
                     if page.offset == 0 {
                         book.list.scroll_to(ListOffset::default());
                     } else if position.item_ix == page.offset {
@@ -848,7 +876,7 @@ impl Workbench {
                 };
                 if range.is_none() && selected.trim().is_empty() { return; }
                 let target = range.and_then(|range| book.rows.iter().find(|row| row.key == key)
-                    .filter(|row| book.open.is_none() && book.issue.is_none() && book.ready
+                    .filter(|row| book.can_anchor()
                         && book.has_current_body(&row.key) && !row.revision.is_empty()
                         && !row.statuses.contains(&SourceCardStatus::Blocked))
                     .and_then(|row| {
@@ -872,7 +900,7 @@ impl Workbench {
 
     fn start_source_card_draft(&mut self, target: SourceCardAnchor, window: &mut Window, cx: &mut Context<Self>) {
         let Some(book) = &mut self.source_cards.book else { return };
-        if book.draft_request.is_some() || book.editing.is_some() {
+        if !book.can_anchor() || book.draft_request.is_some() || book.editing.is_some() {
             return;
         }
         let reanchor = book.reanchor.take().zip(book.generation());
@@ -901,14 +929,14 @@ impl Workbench {
             return;
         }
         let op = match &book.editing {
-            Some(DraftEdit::Add(anchor)) => {
+            Some(DraftEdit::Add(anchor)) if book.can_anchor() => {
                 let Some(generation) = book.generation() else { return };
                 SourceCardDraftOp::Add { generation, anchor: anchor.clone(), text }
             }
             Some(DraftEdit::Edit(item)) => SourceCardDraftOp::Edit {
                 id: item.id.clone(), previous: item.text.clone(), text,
             },
-            None => return,
+            Some(DraftEdit::Add(_)) | None => return,
         };
         self.source_card_draft_request(op);
         cx.notify();

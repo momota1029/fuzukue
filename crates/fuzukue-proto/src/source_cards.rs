@@ -2,7 +2,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::{MathMacro, SourceRange};
 
-use std::sync::Arc;
+use std::{io::{self, Read, Write}, sync::Arc};
+
+const COMPRESSED_SOURCE_CARDS: &[u8] = b"FZSC\x01";
+
+/// Compress a bounded source-card envelope when the resulting frame is smaller.
+pub fn compress_source_cards(json: &[u8]) -> Option<Vec<u8>> {
+    if !(2048..=crate::DECK_PAGE_BYTES).contains(&json.len()) {
+        return None;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(
+        COMPRESSED_SOURCE_CARDS.to_vec(), flate2::Compression::fast(),
+    );
+    encoder.write_all(json).ok()?;
+    let frame = encoder.finish().ok()?;
+    (frame.len() < json.len()).then_some(frame)
+}
+
+/// Decode one compressed source-card envelope, subject to the regular page limit.
+pub fn decompress_source_cards(frame: &[u8]) -> io::Result<Option<String>> {
+    let Some(gzip) = frame.strip_prefix(COMPRESSED_SOURCE_CARDS) else { return Ok(None) };
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(gzip).take(crate::DECK_PAGE_BYTES as u64 + 1).read_to_string(&mut json)?;
+    if json.len() > crate::DECK_PAGE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Source cards exceed the WebSocket size limit"));
+    }
+    Ok(Some(json))
+}
 
 /// A versioned, byte- and count-bounded page of a manuscript's source cards.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,12 +42,21 @@ pub struct SourceCardsPage {
 #[serde(tag = "list", content = "items", rename_all = "snake_case")]
 pub enum SourceCardsRows {
     Index(Vec<Arc<SourceCardIndex>>),
+    Preview { index: Vec<Arc<SourceCardIndex>>, bodies: Vec<Arc<SourceCardBody>> },
     Bodies(Vec<Arc<SourceCardBody>>),
     Missing(Vec<SourceCardMissing>),
     Blocked(Vec<SourceCardBlock>),
     Diagnostics(Vec<SourceCardDiagnostic>),
     Changes(Vec<SourceCardsChange>),
     BodyChunk(SourceCardBodyChunk),
+}
+
+/// A subscriber's complete cached generation and whether its viewport starts at the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsPreviewRequest {
+    pub generation: Option<u64>,
+    #[serde(default)]
+    pub include_bodies: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -548,6 +548,7 @@ impl Workbench {
                 self.materials.tabs.pdf = Some(item);
             }
         }
+        self.sync_deferred_source(window, cx);
         self.sync_source_cards(window, cx);
         if self.document_view_selected() && !self.source_cards_visible()
             && self.pdf_path.as_deref() != self.tex_pdf_path()
