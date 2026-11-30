@@ -3099,6 +3099,11 @@ impl TextSelection {
         })
     }
 
+    /// Returns the resolved endpoints of the current window selection.
+    pub fn snapshot(window: &Window, cx: &App) -> Option<TextSelectionSnapshot> {
+        WindowSelectionState::existing(window, cx)?.read(cx).snapshot()
+    }
+
     /// Returns the currently selected text in logical document order.
     pub fn selected_text(window: &mut Window, cx: &mut App) -> String {
         let Some(state) = live_text_selection_state(window, cx) else {

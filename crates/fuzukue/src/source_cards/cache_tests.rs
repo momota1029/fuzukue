@@ -202,8 +202,11 @@ fn verify_navigation(
         book.failure_details = false;
         book.drafts_collapsed = true;
         book.editing = Some(DraftEdit::Add(SourceCardAnchor {
-            unit: expected.key.clone(), revision: "fixture".into(),
-            range: SourceRange { start: 0, end: 3 }, quote: "One".into(),
+            location: SourceCardAnchorLocation::Single(SourceCardAnchorPart {
+                unit: expected.key.clone(), revision: "fixture".into(),
+                range: SourceRange { start: 0, end: 3 },
+            }),
+            quote: "One".into(),
         }));
         book.input.update(cx, |input, cx| input.set_value(COMMENT, window, cx));
     });

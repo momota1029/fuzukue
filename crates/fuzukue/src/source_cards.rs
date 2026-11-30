@@ -1,8 +1,10 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::Arc};
 
 use fuzukue_proto::{
-    ClientMsg, MathMacro, SOURCE_CARDS_PREVIEW_PROTOCOL, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
-    SourceCardAnchorStatus, SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
+    ClientMsg, MAX_SOURCE_CARD_QUOTE_BYTES, MathMacro, SOURCE_CARD_COMMENTS_PROTOCOL,
+    SOURCE_CARD_SPAN_COMMENTS_PROTOCOL, SOURCE_CARDS_PREVIEW_PROTOCOL, SOURCE_CARDS_PROTOCOL,
+    SourceCardAnchor, SourceCardAnchorLocation, SourceCardAnchorPart, SourceCardAnchorStatus,
+    SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
     SourceCardIndex, SourceCardKind, SourceCardResources, SourceCardStatus, SourceCardsChange,
     SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsPreviewRequest, SourceCardsRows,
     SourceCardsSummary, SourceRange,
@@ -70,7 +72,8 @@ struct Book {
     drafts: Vec<SourceCardDraft>,
     input: Entity<TextareaState>,
     editing: Option<DraftEdit>,
-    draft_request: Option<(u64, bool)>,
+    draft_request: Option<(u64, bool, Option<u64>)>,
+    draft_generation: Option<u64>,
     draft_refresh: bool,
     draft_issue: Option<SourceCardDraftIssue>,
     drafts_collapsed: bool,
@@ -156,6 +159,7 @@ impl SourceCards {
             book.open = None;
             book.loads.clear();
             book.draft_request = None;
+            book.draft_generation = None;
             book.selection = None;
             book.selecting = None;
         }
@@ -233,6 +237,7 @@ impl Book {
             drafts: Vec::new(),
             editing: None,
             draft_request: None,
+            draft_generation: None,
             draft_refresh: false,
             draft_issue: None,
             drafts_collapsed: false,
@@ -255,6 +260,77 @@ impl Book {
 
     fn can_anchor(&self) -> bool {
         self.ready && !self.reconnect && self.open.is_none() && self.issue.is_none()
+    }
+
+    fn anchor_part(
+        &self, row: &SourceCardIndex, range: std::ops::Range<usize>,
+    ) -> Option<(SourceCardAnchorPart, &str)> {
+        if !self.has_current_body(&row.key) || row.revision.is_empty()
+            || row.statuses.contains(&SourceCardStatus::Blocked)
+        {
+            return None;
+        }
+        let unit = row.id.clone()?;
+        let text = self.bodies.get(&row.key)?.source.text.get(range.clone())?;
+        if text.is_empty() || text.len() > MAX_SOURCE_CARD_QUOTE_BYTES {
+            return None;
+        }
+        Some((SourceCardAnchorPart {
+            unit, revision: row.revision.clone(),
+            range: SourceRange { start: range.start, end: range.end },
+        }, text))
+    }
+
+    fn anchor_span(&self, start: usize, end: usize, cx: &App) -> Option<SourceCardAnchor> {
+        let rows = self.rows.get(start..=end)?;
+        let mut parts = Vec::new();
+        let mut quote = String::new();
+        for (index, row) in rows.iter().enumerate() {
+            let body = self.bodies.get(&row.key)?;
+            let endpoint_range = || {
+                body.display.tex_range(body.view.read(cx).selected_source_range()?)
+            };
+            let range = if index == 0 {
+                endpoint_range()?.start..body.source.text.len()
+            } else if index == rows.len() - 1 {
+                0..endpoint_range()?.end
+            } else {
+                0..body.source.text.len()
+            };
+            let (part, text) = self.anchor_part(row, range)?;
+            if index > 0 {
+                quote.push_str("\n\n");
+            }
+            if quote.len() + text.len() > MAX_SOURCE_CARD_QUOTE_BYTES {
+                return None;
+            }
+            quote.push_str(text);
+            parts.push(part);
+        }
+        (!quote.trim().is_empty()).then_some(SourceCardAnchor {
+            location: SourceCardAnchorLocation::Span { parts }, quote,
+        })
+    }
+
+    fn comment_ranges(&self, index: usize, row: &SourceCardIndex) -> Vec<SourceRange> {
+        if !self.can_anchor() || self.draft_generation != self.generation()
+            || !self.has_current_body(&row.key)
+        {
+            return Vec::new();
+        }
+        self.drafts.iter().filter(|item| item.status == SourceCardAnchorStatus::Current)
+            .filter_map(|item| {
+                let parts = item.anchor.parts();
+                let part_index = parts.iter().position(|part| row.id.as_ref() == Some(&part.unit))?;
+                let start = index.checked_sub(part_index)?;
+                let rows = self.rows.get(start..start + parts.len())?;
+                rows.iter().zip(parts).all(|(row, part)| {
+                    row.id.as_ref() == Some(&part.unit)
+                        && row.revision == part.revision
+                        && !row.statuses.contains(&SourceCardStatus::Blocked)
+                }).then_some(parts[part_index].range)
+            })
+            .collect()
     }
 
     fn position(&self) -> Option<Bookmark> {
@@ -801,12 +877,19 @@ impl Workbench {
             }
             return;
         }
+        if self.protocol < SOURCE_CARD_SPAN_COMMENTS_PROTOCOL
+            && matches!(&op, SourceCardDraftOp::Add { anchor, .. } | SourceCardDraftOp::Reanchor { anchor, .. }
+                if anchor.spans_units())
+        {
+            book.draft_issue = Some(SourceCardDraftIssue::Unavailable);
+            return;
+        }
         let close_editor = matches!(op, SourceCardDraftOp::Add { .. } | SourceCardDraftOp::Edit { .. });
         let request = self.source.id();
         if self.out.send(ClientMsg::SourceCardDrafts {
             request, root: book.root.clone(), thread: book.thread.clone(), op,
         }).is_ok() {
-            book.draft_request = Some((request, close_editor));
+            book.draft_request = Some((request, close_editor, book.generation()));
             book.draft_issue = None;
         } else {
             book.draft_issue = Some(SourceCardDraftIssue::Unavailable);
@@ -834,11 +917,13 @@ impl Workbench {
         window: &mut Window, cx: &mut Context<Self>,
     ) {
         let Some(book) = &mut self.source_cards.book else { return };
-        let Some((_, close_editor)) = book.draft_request.filter(|(current, _)| *current == request) else { return };
+        let Some((_, close_editor, generation)) = book.draft_request
+            .filter(|(current, ..)| *current == request) else { return };
         book.draft_request = None;
         match result {
             Ok(drafts) => {
                 book.drafts = drafts;
+                book.draft_generation = generation;
                 book.reanchor = None;
                 book.draft_issue = None;
                 if close_editor {
@@ -865,49 +950,70 @@ impl Workbench {
         let Some((key, start)) = book.selecting.take() else { return };
         let Some(index) = book.rows.iter().position(|row| row.key == key) else { return };
         let root = book.root.clone();
+        let generation = book.generation();
         let workbench = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
             let selected = TextSelection::selected_text(window, cx);
             let region = format!("source-card-body-{index}").into();
             let within_unit = !TextSelection::quote_text(&region, window, cx).is_empty();
+            let snapshot = TextSelection::snapshot(window, cx).filter(|snapshot| !snapshot.is_selecting());
             let _ = workbench.update(cx, |this, cx| {
-                let Some(book) = this.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
+                let Some(book) = this.source_cards.book.as_mut().filter(|book| {
+                    book.root == root && book.generation() == generation
+                }) else { return };
+                let Some(row) = book.rows.get(index).filter(|row| row.key == key) else { return };
                 let Some(body) = book.bodies.get(&key) else { return };
                 let state = body.view.read(cx);
-                let bounds = state.bounds();
-                let distance = position - start;
-                let click = distance.x.abs() <= px(3.) && distance.y.abs() <= px(3.);
-                let range = if within_unit && !selected.trim().is_empty() && selected.trim() == state.selected_text().trim() {
-                    state.selected_source_range()
-                } else if selected.is_empty() && click {
-                    state.source_range_at(position).filter(|range| {
-                        body.display.markdown.get(range.clone()).is_some_and(|source| {
-                            let source = source.trim();
-                            source.starts_with('$') && source.ends_with('$') && source.len() > 2
+                let mut bounds = state.bounds();
+                let mut popup_key = key;
+                let cross = snapshot.and_then(|snapshot| {
+                    let anchor = snapshot.anchor().entity_id()?;
+                    let cursor = snapshot.cursor().entity_id()?;
+                    if anchor == cursor { return None; }
+                    let row_for = |id| book.rows.iter().position(|row| {
+                        book.bodies.get(&row.key).is_some_and(|body| {
+                            body.view.read(cx).selection_participant_id() == id
                         })
-                    })
+                    });
+                    row_for(anchor).zip(row_for(cursor))
+                });
+                let target = if let Some((anchor, cursor)) = cross {
+                    let cursor_row = &book.rows[cursor];
+                    popup_key = cursor_row.key.clone();
+                    bounds = book.bodies[&popup_key].view.read(cx).bounds();
+                    if selected.trim().is_empty() { return; }
+                    (this.protocol >= SOURCE_CARD_SPAN_COMMENTS_PROTOCOL && book.can_anchor())
+                        .then(|| book.anchor_span(anchor.min(cursor), anchor.max(cursor), cx)).flatten()
                 } else {
-                    None
-                };
-                if range.is_none() && selected.trim().is_empty() { return; }
-                let target = range.and_then(|range| book.rows.iter().find(|row| row.key == key)
-                    .filter(|row| book.can_anchor()
-                        && book.has_current_body(&row.key) && !row.revision.is_empty()
-                        && !row.statuses.contains(&SourceCardStatus::Blocked))
-                    .and_then(|row| {
-                        let unit = row.id.clone()?;
-                        let range = body.display.tex_range(range)?;
-                        let quote = body.source.text.get(range.clone())?;
-                        (!quote.trim().is_empty() && quote.len() <= 8 * 1024).then(|| SourceCardAnchor {
-                            unit, revision: row.revision.clone(),
-                            range: SourceRange { start: range.start, end: range.end },
-                            quote: quote.to_owned(),
+                    let distance = position - start;
+                    let click = distance.x.abs() <= px(3.) && distance.y.abs() <= px(3.);
+                    let range = if within_unit && !selected.trim().is_empty()
+                        && selected.trim() == state.selected_text().trim()
+                    {
+                        state.selected_source_range()
+                    } else if selected.is_empty() && click {
+                        state.source_range_at(position).filter(|range| {
+                            body.display.markdown.get(range.clone()).is_some_and(|source| {
+                                let source = source.trim();
+                                source.starts_with('$') && source.ends_with('$') && source.len() > 2
+                            })
                         })
-                    }));
+                    } else {
+                        None
+                    };
+                    if range.is_none() && selected.trim().is_empty() { return; }
+                    range.filter(|_| book.can_anchor())
+                        .and_then(|range| body.display.tex_range(range))
+                        .and_then(|range| book.anchor_part(row, range))
+                        .filter(|(_, quote)| !quote.trim().is_empty())
+                        .map(|(part, quote)| SourceCardAnchor {
+                            location: SourceCardAnchorLocation::Single(part), quote: quote.to_owned(),
+                        })
+                };
                 let mut offset = position - bounds.origin;
                 offset.x = offset.x.clamp(px(0.), (bounds.size.width - px(180.)).max(px(0.)));
                 offset.y = (offset.y - px(33.)).clamp(px(0.), (bounds.size.height - px(24.)).max(px(0.)));
-                book.selection = Some((key, Selection { target, offset }));
+                book.selection = Some((popup_key, Selection { target, offset }));
                 cx.notify();
             });
         });
@@ -1057,13 +1163,25 @@ impl Workbench {
             if let Some((book, row)) = this.source_cards.book.as_ref().filter(|book| book.root == root)
                 .and_then(|book| book.rows.get(index).map(|row| (book, row)))
             {
-                let card = this.render_source_card_row(book, row, index, &entity, cx);
-                return if index == 0 && book.title.is_some() {
+                let ranges = book.comment_ranges(index, row);
+                let highlights = book.bodies.get(&row.key).map(|body| {
+                    let color = cx.theme().link.alpha(0.18);
+                    let highlights = ranges.iter().filter_map(|range| {
+                        Some((body.display.markdown_range(range.start..range.end)?, color))
+                    }).collect();
+                    (body.view.clone(), highlights)
+                });
+                let card = this.render_source_card_row(book, row, index, !ranges.is_empty(), &entity, cx);
+                let card = if index == 0 && book.title.is_some() {
                     v_flex().min_w_0().w_full()
                         .children(this.render_source_title(book, cx)).child(card).into_any_element()
                 } else {
                     card
                 };
+                if let Some((view, highlights)) = highlights {
+                    TextViewState::set_source_highlights(&view, highlights, cx);
+                }
+                return card;
             }
             div().h(tail).into_any_element()
         }).with_height_estimates(0, move |_, _| px(CARD_HEIGHT_ESTIMATE));
@@ -1178,7 +1296,7 @@ impl Workbench {
     }
 
     fn render_source_card_row(
-        &self, book: &Book, row: &SourceCardIndex, index: usize,
+        &self, book: &Book, row: &SourceCardIndex, index: usize, has_comment: bool,
         entity: &Entity<Self>, cx: &App,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -1272,7 +1390,12 @@ impl Workbench {
                 .when(index == 0 && book.title.is_none(), |row| row.pt_6())
                 .when(row.kind == SourceCardKind::Heading && index != 0, |row| row.pt_3())
                 .when(row.kind == SourceCardKind::Figure, |row| row.pt_2())
-                .pb_2().child(content).children(status))
+                .pb_2().child(content).children(status)
+                .when(has_comment, |row| row.child(
+                    div().id(format!("source-card-comment-mark-{index}"))
+                        .absolute().right_1().top_1().bottom_2().w(px(2.))
+                        .rounded_sm().bg(theme.link.alpha(0.55)),
+                )))
             .into_any_element()
     }
 }
@@ -1318,19 +1441,7 @@ impl Workbench {
             content = content.child(v_flex().id("source-card-draft-editor").w_full().gap_1()
                 .child(div().text_sm().text_color(theme.muted_foreground)
                     .child(fuzukue_view::truncate(quote, 160)))
-                .child(Textarea::new(&book.input).aria_label(tr!("workbench-write-a-comment")))
-                .child(h_flex().justify_end().gap_1()
-                    .child(Button::new("source-card-cancel").ghost().label(tr!("source-card-cancel"))
-                        .disabled(busy).on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(book) = &mut this.source_cards.book {
-                                book.editing = None;
-                                book.remeasure_tail();
-                                book.input.update(cx, |input, cx| input.clean(window, cx));
-                            }
-                            cx.notify();
-                        })))
-                    .child(Button::new("source-card-save-draft").primary().label(tr!("source-card-save"))
-                        .disabled(busy).on_click(cx.listener(|this, _, window, cx| this.save_source_card_draft(window, cx))))));
+                .child(Textarea::new(&book.input).aria_label(tr!("workbench-write-a-comment"))));
         }
         if let Some(issue) = book.draft_issue {
             let message = match issue {
@@ -1404,17 +1515,32 @@ impl Workbench {
                             })),
                     ))));
         }
-        pane.child(div().relative().w_full().min_h_0().flex_1().child(content)
-            .vertical_scrollbar(&book.draft_scroll)).child(
+        let footer = if book.editing.is_some() {
+            h_flex().justify_end().gap_1().flex_none()
+                .child(Button::new("source-card-cancel").ghost().label(tr!("source-card-cancel"))
+                    .disabled(busy).on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(book) = &mut this.source_cards.book {
+                            book.editing = None;
+                            book.remeasure_tail();
+                            book.input.update(cx, |input, cx| input.clean(window, cx));
+                        }
+                        cx.notify();
+                    })))
+                .child(Button::new("source-card-save-draft").primary().label(tr!("source-card-save"))
+                    .disabled(busy).on_click(cx.listener(|this, _, window, cx| this.save_source_card_draft(window, cx))))
+                .into_any_element()
+        } else {
             Button::new("source-card-send").primary().label(tr!("source-card-send")).w_full().flex_none()
-                .disabled(busy || !has_thread || book.drafts.is_empty() || book.editing.is_some())
+                .disabled(busy || !has_thread || book.drafts.is_empty())
                 .on_click(cx.listener(|this, _, _, cx| {
                     let Some(book) = &this.source_cards.book else { return };
                     let expected = book.drafts.clone();
                     this.source_card_draft_request(SourceCardDraftOp::Send { expected });
                     cx.notify();
-                })),
-        ).into_any_element()
+                })).into_any_element()
+        };
+        pane.child(div().relative().w_full().min_h_0().flex_1().overflow_hidden().child(content)
+            .vertical_scrollbar(&book.draft_scroll)).child(footer).into_any_element()
     }
 }
 
@@ -1541,8 +1667,11 @@ impl Workbench {
             }), cx);
         }
         let anchor = SourceCardAnchor {
-            unit: book.rows[0].key.clone(), revision: "revision".into(),
-            range: SourceRange { start: 0, end: text.len() }, quote: text.to_owned(),
+            location: SourceCardAnchorLocation::Single(SourceCardAnchorPart {
+                unit: book.rows[0].key.clone(), revision: "revision".into(),
+                range: SourceRange { start: 0, end: text.len() },
+            }),
+            quote: text.to_owned(),
         };
         let list = book.list.clone();
         self.set_manuscript_cards_selected(root.to_owned(), true, cx);

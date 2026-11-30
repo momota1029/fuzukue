@@ -296,12 +296,42 @@ pub enum SourceCardsIssueKind {
     InvalidRange,
 }
 
+pub const MAX_SOURCE_CARD_QUOTE_BYTES: usize = 8 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCardAnchor {
+    #[serde(flatten)]
+    pub location: SourceCardAnchorLocation,
+    pub quote: String,
+}
+
+/// A single unit keeps its original flat representation. A span records the
+/// identity, revision, and selected range of every unit in document order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SourceCardAnchorLocation {
+    Span { parts: Vec<SourceCardAnchorPart> },
+    Single(SourceCardAnchorPart),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardAnchorPart {
     pub unit: String,
     pub revision: String,
     pub range: SourceRange,
-    pub quote: String,
+}
+
+impl SourceCardAnchor {
+    pub fn parts(&self) -> &[SourceCardAnchorPart] {
+        match &self.location {
+            SourceCardAnchorLocation::Single(part) => std::slice::from_ref(part),
+            SourceCardAnchorLocation::Span { parts } => parts,
+        }
+    }
+
+    pub fn spans_units(&self) -> bool {
+        matches!(self.location, SourceCardAnchorLocation::Span { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -151,7 +151,7 @@ enum Step {
     OpenFileLink { target: String },
     MeasureSourceCards { path: String, units: usize },
     WaitSourceCard { row: usize, text: String },
-    DragSourceCardText { row: usize, start: f32, end: f32 },
+    DragSourceCardText { row: usize, end_row: Option<usize>, start: f32, end: f32 },
     AssertSourceCardDrafts { quotes: Vec<String> },
     WaitSourceCardDelivery { thread: String, notes: Vec<String> },
     SeedChatReply {
@@ -1092,12 +1092,16 @@ impl Runner {
                         && window.shot_element_bounds("tex-composer-viewport").is_some()
                 }).await?;
             }
-            Step::DragSourceCardText { row, start, end } => {
-                let id = format!("source-card-body-{row}");
-                let bounds = self.update(cx, |_, window, _| window.shot_element_bounds(&id))?
-                    .context("source card text is not visible")?;
-                let point_at = |x| bounds.origin + point(px(x), px(10.));
-                self.drag(cx, point_at(start), point_at(end))?;
+            Step::DragSourceCardText { row, end_row, start, end } => {
+                let (from, to) = self.update(cx, |_, window, _| {
+                    let point_at = |row, x| {
+                        window.shot_element_bounds(&format!("source-card-body-{row}"))
+                            .map(|bounds| bounds.origin + point(px(x), px(10.)))
+                            .context("source card text is not visible")
+                    };
+                    Ok::<_, anyhow::Error>((point_at(row, start)?, point_at(end_row.unwrap_or(row), end)?))
+                })??;
+                self.drag(cx, from, to)?;
             }
             Step::AssertSourceCardDrafts { quotes } => {
                 self.wait_for(cx, "source card drafts", TIMEOUT_MS, |view, _| {

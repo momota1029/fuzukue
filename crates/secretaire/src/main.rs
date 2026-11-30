@@ -2984,7 +2984,8 @@ async fn serve_workspace(
                     if protocol >= fuzukue_proto::SOURCE_CARD_COMMENTS_PROTOCOL =>
                 {
                     let (app, reply) = (app.clone(), reply.clone());
-                    tokio::spawn(async move { app.source_card_drafts(request, root, thread, op, reply).await });
+                    let spans = protocol >= fuzukue_proto::SOURCE_CARD_SPAN_COMMENTS_PROTOCOL;
+                    tokio::spawn(async move { app.source_card_drafts(request, root, thread, op, spans, reply).await });
                 }
                 Ok(ClientMsg::SaveSource { request, edit }) if protocol >= fuzukue_proto::EDITOR_PROTOCOL => {
                     let guard = app.file_save.clone().lock_owned().await;

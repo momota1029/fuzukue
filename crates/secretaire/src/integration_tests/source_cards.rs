@@ -258,8 +258,8 @@ A small result.
 #[tokio::test]
 async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<()> {
     use fuzukue_proto::{
-        SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor, SourceCardAnchorStatus,
-        SourceCardDraftIssue, SourceCardDraftOp, SourceRange,
+        SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor, SourceCardAnchorLocation,
+        SourceCardAnchorPart, SourceCardAnchorStatus, SourceCardDraftIssue, SourceCardDraftOp, SourceRange,
     };
 
     let project = TempProject::new()?;
@@ -291,15 +291,20 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     assert_eq!(row.first_span.as_ref(), bodies[0].spans.first());
     let quote = "$x^2$";
     let offset = bodies[0].text.find(quote).unwrap();
-    let anchor = SourceCardAnchor {
+    let part = SourceCardAnchorPart {
         unit: row.id.clone().unwrap(), revision: row.revision.clone(),
-        range: SourceRange { start: offset, end: offset + quote.len() }, quote: quote.into(),
+        range: SourceRange { start: offset, end: offset + quote.len() },
+    };
+    let anchor = SourceCardAnchor {
+        location: SourceCardAnchorLocation::Single(part.clone()), quote: quote.into(),
     };
     let drafts = |request, op| ClientMsg::SourceCardDrafts {
         request, root: "draft/main.tex".into(), thread: String::new(), op,
     };
     let mut bad = anchor.clone();
-    bad.range.start += 1;
+    let mut invalid_part = part;
+    invalid_part.range.start += 1;
+    bad.location = SourceCardAnchorLocation::Single(invalid_part);
     send(&mut client, drafts(3, SourceCardDraftOp::Add {
         generation: summary.generation, anchor: bad, text: "Check the exponent.".into(),
     })).await?;
@@ -333,6 +338,158 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     send(&mut client, drafts(7, SourceCardDraftOp::Send { expected: stored.clone() })).await?;
     let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 7, .. })).await?;
     assert!(matches!(event, ServerEvent::SourceCardDrafts { result: Err(SourceCardDraftIssue::NoThread), .. }));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_card_drafts_validate_and_reload_cross_unit_ranges() -> Result<()> {
+    use fuzukue_proto::{
+        SIDEBAR_ROWS_PROTOCOL, SOURCE_CARD_SPAN_COMMENTS_PROTOCOL, SourceCardAnchor,
+        SourceCardAnchorLocation, SourceCardAnchorPart, SourceCardAnchorStatus,
+        SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp, SourceRange,
+    };
+
+    async fn draft(
+        client: &mut WebSocketStream<DuplexStream>, request: u64, op: SourceCardDraftOp,
+    ) -> Result<Result<Vec<SourceCardDraft>, SourceCardDraftIssue>> {
+        send(client, ClientMsg::SourceCardDrafts {
+            request, root: "draft/main.tex".into(), thread: String::new(), op,
+        }).await?;
+        let event = next(client, |event| matches!(event,
+            ServerEvent::SourceCardDrafts { request: id, .. } if *id == request)).await?;
+        let ServerEvent::SourceCardDrafts { result, .. } = event else { unreachable!() };
+        Ok(result)
+    }
+
+    let project = TempProject::new()?;
+    let root = project.path();
+    assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
+    fs::write(root.join("harness.toml"), "[build]\nauto = false\n")?;
+    fs::create_dir(root.join("draft"))?;
+    let main = r"\documentclass{article}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+First paragraph あ before the theorem.
+
+\input{middle}
+
+Final paragraph after Theorem \ref{thm:span}.
+\end{document}
+";
+    let middle = "\\begin{theorem}\\label{thm:span}\nA numbered unit contains $x^2$.\n\\end{theorem}\n";
+    fs::write(root.join("draft/main.tex"), main)?;
+    fs::write(root.join("draft/middle.tex"), middle)?;
+    let (incoming, server) = start(&project)?;
+    let mut client = connect(&incoming, SOURCE_CARD_SPAN_COMMENTS_PROTOCOL).await?;
+    send(&mut client, open(1)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(summary), page: Some(index), issue: None, .. } = event
+        else { panic!("{event:?}") };
+    let SourceCardsRows::Index(rows) = &index.rows else { panic!("{index:?}") };
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].kind, SourceCardKind::Theorem);
+    assert!(rows[1].numbers.iter().any(|(_, label)| label == "1"));
+    assert!(rows[2].numbers.iter().any(|(_, label)| label == "1"));
+    send(&mut client, read(2, summary.generation, SourceCardsList::Bodies, 0, 3)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
+    let ServerEvent::SourceCards { page: Some(page), .. } = event else { panic!("{event:?}") };
+    let SourceCardsRows::Bodies(bodies) = &page.rows else { panic!("{page:?}") };
+
+    let make_part = |index: usize, start, end| SourceCardAnchorPart {
+        unit: rows[index].id.clone().unwrap(), revision: rows[index].revision.clone(),
+        range: SourceRange { start, end },
+    };
+    let first = &bodies[0].text;
+    let last = &bodies[2].text;
+    let parts = vec![
+        make_part(0, first.find('あ').unwrap(), first.len()),
+        make_part(1, 0, bodies[1].text.len()),
+        make_part(2, 0, last.find('}').unwrap() + 1),
+    ];
+    let quote = parts.iter().zip(bodies).map(|(part, body)| {
+        &body.text[part.range.start..part.range.end]
+    }).collect::<Vec<_>>().join("\n\n");
+    let anchor = SourceCardAnchor {
+        location: SourceCardAnchorLocation::Span { parts: parts.clone() }, quote,
+    };
+    let add = |anchor| SourceCardDraftOp::Add {
+        generation: summary.generation, anchor, text: "Check the transition.".into(),
+    };
+
+    // Read a draft written in the original flat format, with the default status.
+    let path = root.join("draft/.fuzukue/main.tex.source-comments.json");
+    fs::create_dir(path.parent().unwrap())?;
+    fs::write(&path, serde_json::to_vec(&serde_json::json!({
+        "": [{
+            "id": "old", "text": "Earlier comment",
+            "anchor": {
+                "unit": parts[0].unit,
+                "revision": parts[0].revision,
+                "range": { "start": 0, "end": 5 },
+                "quote": "First",
+            },
+        }],
+    }))?)?;
+
+    let mut legacy = connect(&incoming, SIDEBAR_ROWS_PROTOCOL).await?;
+    send(&mut legacy, open(3)).await?;
+    next(&mut legacy, |event| matches!(event, ServerEvent::SourceCards { request: Some(3), .. })).await?;
+    assert_eq!(draft(&mut legacy, 4, add(anchor.clone())).await?, Err(SourceCardDraftIssue::Unavailable));
+
+    let mut skipped = anchor.clone();
+    skipped.location = SourceCardAnchorLocation::Span { parts: vec![parts[0].clone(), parts[2].clone()] };
+    assert_eq!(draft(&mut client, 5, add(skipped)).await?, Err(SourceCardDraftIssue::Invalid));
+    let mut invalid = anchor.clone();
+    invalid.quote.push('!');
+    assert_eq!(draft(&mut client, 6, add(invalid)).await?, Err(SourceCardDraftIssue::Invalid));
+    let mut invalid = anchor.clone();
+    let mut split = parts.clone();
+    split[0].range.start += 1;
+    invalid.location = SourceCardAnchorLocation::Span { parts: split };
+    assert_eq!(draft(&mut client, 7, add(invalid)).await?, Err(SourceCardDraftIssue::Invalid));
+
+    let saved = draft(&mut client, 8, add(anchor.clone())).await?.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].anchor.quote, "First");
+    assert_eq!(saved[1].anchor, anchor);
+    assert!(saved.iter().all(|item| item.status == SourceCardAnchorStatus::Current));
+
+    let legacy_drafts = draft(&mut legacy, 9, SourceCardDraftOp::Load).await?.unwrap();
+    assert_eq!(legacy_drafts, saved[..1]);
+    assert_eq!(draft(&mut legacy, 10, SourceCardDraftOp::Delete {
+        id: saved[1].id.clone(), previous: saved[1].text.clone(),
+    }).await?, Err(SourceCardDraftIssue::Conflict));
+    assert_eq!(draft(&mut legacy, 11, SourceCardDraftOp::Edit {
+        id: "old".into(), previous: "Earlier comment".into(), text: "Edited by the older client.".into(),
+    }).await?.unwrap().len(), 1);
+
+    drop(client);
+    let mut client = connect(&incoming, SOURCE_CARD_SPAN_COMMENTS_PROTOCOL).await?;
+    send(&mut client, open(12)).await?;
+    next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(12), .. })).await?;
+    let restored = draft(&mut client, 13, SourceCardDraftOp::Load).await?.unwrap();
+    assert_eq!(restored[0].text, "Edited by the older client.");
+    assert_eq!(restored[1], saved[1]);
+
+    // A change limited to the middle unit invalidates the entire span.
+    send(&mut client, ClientMsg::SaveSource { request: 14, edit: SourceEdit {
+        path: "draft/middle.tex".into(), base_hash: format!("{:x}", Sha256::digest(middle)),
+        text: middle.replace("x^2", "y^3"), range: None,
+    }}).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(current), issue: None, .. } = event else { panic!("{event:?}") };
+    assert!(current.generation > summary.generation);
+    let stale = draft(&mut client, 15, SourceCardDraftOp::Load).await?.unwrap();
+    assert_eq!(stale[0].status, SourceCardAnchorStatus::Current);
+    assert_eq!(stale[1].anchor, anchor);
+    assert_eq!(stale[1].status, SourceCardAnchorStatus::NeedsCheck);
+    let reanchored = draft(&mut client, 16, SourceCardDraftOp::Reanchor {
+        id: stale[1].id.clone(), previous: anchor, generation: current.generation,
+        anchor: stale[0].anchor.clone(),
+    }).await?.unwrap();
+    assert_eq!(reanchored[1].status, SourceCardAnchorStatus::Current);
+    assert_eq!(reanchored[1].anchor.quote, "First");
     server.abort();
     Ok(())
 }

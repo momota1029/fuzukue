@@ -450,6 +450,10 @@ impl TextViewSelectionAdapter {
         )
     }
 
+    pub(super) fn entity_id(&self) -> EntityId {
+        self.selection.entity_id()
+    }
+
     pub(super) fn selection_points(&self, cx: &App) -> Option<(Point<Pixels>, Point<Pixels>)> {
         let points = self.selection.snapshot(cx)?.window_points()?;
         Some((points.anchor(), points.cursor()))

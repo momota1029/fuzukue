@@ -13,7 +13,7 @@ use std::{
 use web_time::Instant;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, CursorStyle, EntityId, FocusHandle, IntoElement,
+    App, AppContext as _, Bounds, Context, CursorStyle, Entity, EntityId, FocusHandle, Hsla, IntoElement,
     KeyBinding, ListState, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
     Task, Window, prelude::FluentBuilder as _, px,
 };
@@ -176,6 +176,7 @@ pub struct TextViewState {
     /// The rendered text of `parsed_content`, built when first read.
     rendered_index: Arc<OnceLock<RenderedIndex>>,
     range_highlights: Option<Arc<RangeHighlightFrame>>,
+    source_highlights: Vec<(Range<usize>, Hsla)>,
     pub(super) pending_reveal: Option<PendingReveal>,
     pub(super) selection_revision: usize,
     compatible_layout_update: bool,
@@ -291,6 +292,7 @@ impl TextViewState {
             full_update_revision: 0,
             rendered_index: Arc::default(),
             range_highlights: None,
+            source_highlights: Vec::new(),
             pending_reveal: None,
             selection_revision: 0,
             compatible_layout_update: false,
@@ -439,6 +441,11 @@ impl TextViewState {
             let text = self.text.clone();
             self.increment_update(&text, false, cx);
         }
+    }
+
+    /// Identity of this view's participant in a window text selection.
+    pub fn selection_participant_id(&self) -> EntityId {
+        self.selection_adapter.entity_id()
     }
 
     /// Return the selected text, in the view's [`SelectionFormat`].
@@ -763,6 +770,19 @@ impl TextViewState {
             self.parsed_content.document.clone(),
             self.rendered_index.clone(),
         )
+    }
+
+    /// Paint backgrounds over ranges of the Markdown source. The offsets
+    /// must address the same document that the view is rendering.
+    pub fn set_source_highlights(
+        view: &Entity<Self>, highlights: Vec<(Range<usize>, Hsla)>, cx: &mut App,
+    ) {
+        if view.read(cx).source_highlights != highlights {
+            view.update(cx, |state, cx| {
+                state.source_highlights = highlights;
+                cx.notify();
+            });
+        }
     }
 
     /// Replace the range highlights, whose ranges index the current rendered text.
@@ -1253,6 +1273,15 @@ impl Render for TextViewState {
             }));
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
+        let range_highlights = if self.source_highlights.is_empty() {
+            self.range_highlights.clone()
+        } else {
+            let rendered = self.rendered_text();
+            let highlights = self.source_highlights.iter().filter_map(|(range, color)| {
+                Some(RangeHighlight::new(rendered.range_for_source(range.clone())?, *color))
+            });
+            RangeHighlightFrame::new(&rendered, highlights).ok().flatten().map(Arc::new)
+        };
         // Built every frame, so everything in it is shared, not copied.
         let node_cx = NodeContext {
             offset: self.parsed_content.node_cx.offset,
@@ -1267,7 +1296,7 @@ impl Render for TextViewState {
             image_source: self.image_source.clone(),
             markdown_extensions: self.markdown_extensions.clone(),
             stream_fade,
-            range_highlights: self.range_highlights.clone(),
+            range_highlights,
             foregrounds: Default::default(),
             reveal,
             body_font_size,

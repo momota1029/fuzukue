@@ -47,26 +47,39 @@ fn manuscript_selection_backward_and_long_press() {
                 let anchor = runner.update(cx, |view, _, _| view.source_card_selection_test_result())?
                     .context("backward selection popup")?.context("backward anchor")?;
                 ensure!(anchor == forward, "forward {forward:?}, backward {anchor:?}");
-                ensure!(anchor.range.start < anchor.range.end && !anchor.quote.is_empty(), "invalid backward anchor {anchor:?}");
-                ensure!("A synthetic passage for keyboard navigation.".get(anchor.range.start..anchor.range.end) == Some(anchor.quote.as_str()));
+                let text = "A synthetic passage for keyboard navigation.";
+                let [part] = anchor.parts() else { anyhow::bail!("invalid backward anchor {anchor:?}") };
+                ensure!(!anchor.quote.is_empty() && text.get(part.range.start..part.range.end) == Some(anchor.quote.as_str()));
 
                 let other = second.origin + point(px(100.), px(10.));
                 runner.drag(cx, other, left)?;
                 runner.frame(cx)?;
+                let backward = runner.update(cx, |view, _, _| view.source_card_selection_test_result())?
+                    .context("cross-unit popup")?.context("cross-unit anchor")?;
+                let [start, end] = backward.parts() else { anyhow::bail!("invalid span {backward:?}") };
+                ensure!(start.unit == "passage-0" && end.unit == "passage-1");
+                ensure!(start.range.end == text.len() && end.range.start == 0);
+                ensure!(backward.quote == format!("{}\n\n{}", &text[start.range.start..], &text[..end.range.end]));
+
+                runner.update(cx, |view, _, _| view.protocol = fuzukue_proto::SIDEBAR_ROWS_PROTOCOL)?;
+                runner.drag(cx, other, left)?;
+                runner.frame(cx)?;
                 ensure!(runner.update(cx, |view, _, _| view.source_card_selection_test_result())? == Some(None),
-                    "cross-unit selection must not create an incomplete anchor");
+                    "a legacy connection cannot anchor a cross-unit selection");
+                runner.update(cx, |view, _, _| view.protocol = fuzukue_proto::PROTOCOL_VERSION)?;
 
                 cx.update_window(runner.handle, |_, window, cx| {
                     for phase in [gpui_kit::TouchPhase::Started, gpui_kit::TouchPhase::Ended] {
                         window.dispatch_event(PlatformInput::LongPress(gpui_kit::LongPressEvent {
-                            phase, start_position: right, position: right,
+                            phase, start_position: other, position: other,
                         }), cx);
                     }
                 })?;
                 runner.frame(cx)?;
                 let anchor = runner.update(cx, |view, _, _| view.source_card_selection_test_result())?
                     .context("long-press selection popup")?.context("long-press anchor")?;
-                ensure!(!anchor.quote.is_empty(), "empty long-press quote");
+                let [part] = anchor.parts() else { anyhow::bail!("invalid long-press anchor {anchor:?}") };
+                ensure!(part.unit == "passage-1" && !anchor.quote.is_empty());
                 Ok(())
             })();
             done.send(outcome).unwrap();
