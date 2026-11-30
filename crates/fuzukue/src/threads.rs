@@ -956,7 +956,7 @@ impl Workbench {
                 // child guide continues from there to the last child's elbow.
                 .when(has_documents && open, |row| row.child(
                     div().id(format!("thread-child-guide-{id}"))
-                        .absolute().left(crate::sidebar::TREE_CHILD_INDENT)
+                        .absolute().left(crate::sidebar::TREE_CHILD_INDENT - px(1.))
                         .top(crate::sidebar::TREE_ROW_PITCH / 2.).bottom_0()
                         .w(px(1.)).bg(theme.sidebar_border.opacity(0.55)),
                 ))

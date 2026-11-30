@@ -8261,7 +8261,7 @@ mod tests {
                         assert_eq!(idle.left(), guide(workspace_arrow));
                         assert_eq!(material.left(), guide(thread_arrow));
                         let parent_guide = window.shot_element_bounds("thread-child-guide-selected").unwrap();
-                        assert_eq!(parent_guide.left(), material.left());
+                        assert_eq!(parent_guide.left() + px(1.), material.left());
                         assert_eq!(parent_guide.top(), selected.top() + crate::sidebar::TREE_ROW_PITCH / 2.);
                         assert_eq!(parent_guide.bottom(), selected.bottom());
                         assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_PITCH);
