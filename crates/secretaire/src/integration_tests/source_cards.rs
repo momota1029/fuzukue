@@ -480,14 +480,29 @@ Final paragraph after Theorem \ref{thm:span}.
     let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
     let ServerEvent::SourceCards { summary: Some(current), issue: None, .. } = event else { panic!("{event:?}") };
     assert!(current.generation > summary.generation);
-    let stale = draft(&mut client, 15, SourceCardDraftOp::Load).await?.unwrap();
-    assert_eq!(stale[0].status, SourceCardAnchorStatus::Current);
-    assert_eq!(stale[1].anchor, anchor);
-    assert_eq!(stale[1].status, SourceCardAnchorStatus::NeedsCheck);
-    let reanchored = draft(&mut client, 16, SourceCardDraftOp::Reanchor {
-        id: stale[1].id.clone(), previous: anchor, generation: current.generation,
-        anchor: stale[0].anchor.clone(),
-    }).await?.unwrap();
+    // The filesystem watcher can start a second scan for the same editor save.
+    // Wait for the unchanged single-unit draft to be verified again.
+    let reanchored = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut request = 15;
+        loop {
+            let stale = draft(&mut client, request, SourceCardDraftOp::Load).await?.unwrap();
+            request += 1;
+            assert_eq!(stale[1].anchor, anchor);
+            assert_eq!(stale[1].status, SourceCardAnchorStatus::NeedsCheck);
+            if stale[0].status == SourceCardAnchorStatus::Current {
+                let result = draft(&mut client, request, SourceCardDraftOp::Reanchor {
+                    id: stale[1].id.clone(), previous: anchor.clone(), generation: current.generation,
+                    anchor: stale[0].anchor.clone(),
+                }).await?;
+                match result {
+                    Ok(items) => return Ok::<_, anyhow::Error>(items),
+                    Err(SourceCardDraftIssue::Stale) => request += 1,
+                    Err(issue) => panic!("reanchor failed: {issue:?}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await??;
     assert_eq!(reanchored[1].status, SourceCardAnchorStatus::Current);
     assert_eq!(reanchored[1].anchor.quote, "First");
     server.abort();
