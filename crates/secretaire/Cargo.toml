@@ -28,7 +28,7 @@ futures-util = "0.3"
 fuzukue-cards = { path = "../fuzukue-cards" }
 fuzukue-reading = { path = "../fuzukue-reading" }
 fuzukue-view = { path = "../fuzukue-view" }
-tojihimo = { git = "https://github.com/momota1029/tojihimo", rev = "6f698b4514ee33d7389254bd32d74faaf0e2d407" }
+tojihimo = { git = "https://github.com/momota1029/tojihimo", rev = "569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b" }
 shlex = "2"
 notify = "8"
 walkdir = "2"

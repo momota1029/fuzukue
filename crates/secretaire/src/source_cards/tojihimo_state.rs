@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tojihimo::{
     ByteRange, UnitKind,
     publication::{StagedJson, sync_directory},
-    tex::{DiagnosticKind, Severity, TexDiagnostic, scan_tex},
+    tex::{DiagnosticKind, ScanOptions, Severity, TexDiagnostic, scan_tex_with_options},
     v3::{self, Block, BlockReason, ConfirmedMap, CurrentView, Patch, UnitStatus},
 };
 
@@ -134,11 +134,13 @@ fn ignored_root(repository: &Path, root: &Path) -> anyhow::Result<bool> {
     }
 }
 
-fn scan_failure(root: &Path, detail: impl std::fmt::Display) -> Failure {
-    let scan = scan_tex(root, "diagnostics");
+fn scan_failure(root: &Path, repository: &Path, options: &ScanOptions, detail: impl std::fmt::Display) -> Failure {
+    let scan = scan_tex_with_options(root, "diagnostics", options);
+    let root_dir = root.parent().unwrap().strip_prefix(repository).unwrap();
     let mut failure = Failure::new(Issue::Scan, detail);
     failure.issue.diagnostics = scan.diagnostics.iter()
-        .map(|item| wire_diagnostic(root.parent().unwrap(), item)).collect();
+        .filter(|item| item.path.strip_prefix(repository).is_ok_and(|path| !super::protected_path(path)))
+        .map(|item| wire_diagnostic(repository, root_dir, item)).collect();
     failure
 }
 
@@ -175,9 +177,15 @@ pub(super) fn refresh(
 ) -> Result<Option<Scan>, Failure> {
     let started = Instant::now();
     let repository = repository(root).map_err(|error| Failure::new(Issue::Repository, error))?;
-    if ignored_root(&repository, root).map_err(|error| Failure::new(Issue::Repository, error))? {
-        return Err(scan_failure(root, "Source cards are unavailable for a Git-ignored manuscript root."));
+    let relative = root.strip_prefix(&repository).map_err(|error| Failure::new(Issue::Repository, error))?;
+    if super::protected_path(relative) {
+        return Err(Failure::new(Issue::Scan, "the manuscript root is protected workspace data"));
     }
+    if ignored_root(&repository, root).map_err(|error| Failure::new(Issue::Repository, error))? {
+        return Err(Failure::new(Issue::Scan, "Source cards are unavailable for a Git-ignored manuscript root."));
+    }
+    let root_dir = relative.parent().unwrap();
+    let options = ScanOptions { base: Some(repository.clone()) };
     let paths = PairPaths::for_root(root, &repository).map_err(|error| Failure::new(Issue::Storage, error))?;
     let _lock = MapLock::acquire(&paths.lock)?;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
@@ -220,32 +228,27 @@ pub(super) fn refresh(
         }
     });
     let reconciling = Instant::now();
-    // This pinned API runs v3::refresh internally and returns C and its patch from one scan.
-    let current = v3::current(&map, &saved, root).map_err(|error| scan_failure(root, error))?;
+    let current = v3::current_with_options(&map, &saved, root, &options)
+        .map_err(|error| scan_failure(root, &repository, &options, error))?;
     let current_ms = reconciling.elapsed().as_secs_f64() * 1000.0;
+    let mut sources = HashSet::new();
+    for source in &current.snapshot.sources {
+        let path = Path::new(&source.path);
+        if super::protected_path(path) {
+            return Err(Failure::new(Issue::Scan, "the scan included protected workspace data"));
+        }
+        let path = repository.join(path);
+        if macro_paths.insert(path.clone()) {
+            watch(&path);
+        }
+        sources.insert(path);
+    }
     for diagnostic in &current.diagnostics {
         tracing::debug!(path = %root.display(), %diagnostic, "Tojihimo reconciliation");
     }
-    let base = root.parent().unwrap();
-    let sources: HashSet<_> = current.snapshot.sources.iter().map(|source| base.join(&source.path)).collect();
     let diagnostics: Vec<_> = current.procedure.as_ref().and_then(|procedure| procedure.tex_scan.as_ref())
-        .into_iter().flat_map(|scan| &scan.diagnostics).filter(|diagnostic| {
-            // Tojihimo limits positions to its root directory. A verified
-            // macro-only input outside that directory can still supply definitions.
-            diagnostic.severity != Severity::Info
-                && (diagnostic.kind != DiagnosticKind::InvalidInput
-                    || !macros.outside_inputs.contains(&(
-                        diagnostic.path.clone(), diagnostic.range.start..diagnostic.range.end,
-                    )))
-        }).collect();
-    for source in &current.snapshot.sources {
-        let path = Path::new(&source.path);
-        if path.iter().any(|part| [".git", ".fuzukue", ".tojihimo"].iter().any(|reserved| part == *reserved))
-            || path.starts_with("threads") || fuzukue_proto::is_thread_save_artifact(path)
-        {
-            return Err(Failure::new(Issue::Scan, "the scan included protected workspace data"));
-        }
-    }
+        .into_iter().flat_map(|scan| &scan.diagnostics)
+        .filter(|diagnostic| diagnostic.severity != Severity::Info).collect();
     // A malformed construct can be shown as an unassigned unit. An incomplete
     // manuscript would instead make absent units look like deletions.
     if !sources.contains(root) || diagnostics.iter().any(|item| {
@@ -253,21 +256,23 @@ pub(super) fn refresh(
             || item.kind == DiagnosticKind::Incomplete && item.message == r"missing \begin{document}"
     }) {
         let mut failure = Failure::new(Issue::Scan, "Tojihimo did not read a complete manuscript.");
-        failure.issue.diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
+        failure.issue.diagnostics = diagnostics.into_iter()
+            .map(|item| wire_diagnostic(&repository, root_dir, item)).collect();
         return Err(failure);
     }
     let projecting = Instant::now();
-    let diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
+    let diagnostics = diagnostics.into_iter()
+        .map(|item| wire_diagnostic(&repository, root_dir, item)).collect();
     let from_empty_map = map.units.is_empty() && map.retired.is_empty();
-    let mut view = project_view(&current, diagnostics, from_empty_map);
-    view.math_macros = macros.definitions;
+    let mut view = project_view(&current, diagnostics, from_empty_map, &repository, root_dir);
+    view.math_macros = macros;
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
+    let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, &current, root, root_dir);
     if superseded(&sources) {
         return Ok(None);
     }
 
     let saving = Instant::now();
-    let changed = saved != current.patch;
     if initializing {
         // Stage both before exposing either. A crash between the two publishes
         // leaves an incomplete pair, which a later open reports without repair.
@@ -287,17 +292,42 @@ pub(super) fn refresh(
     Ok(Some(Scan { view, sources, macro_paths }))
 }
 
+// Keep an unchanged pre-base patch byte-for-byte. The legacy scan only
+// compares patches when it saw the same source files as the worktree scan.
+fn unchanged_legacy_patch(
+    map: &ConfirmedMap, saved: &Patch, current: &CurrentView, root: &Path, root_dir: &Path,
+) -> bool {
+    if !saved.path_prefix.is_empty() || current.patch.path_prefix.is_empty()
+        || current.snapshot.sources.iter().any(|source| !Path::new(&source.path).starts_with(root_dir))
+    {
+        return false;
+    }
+    let Ok((legacy, patch)) = v3::refresh(map, saved, root) else { return false };
+    patch == *saved && legacy.snapshot().sources.len() == current.snapshot.sources.len()
+        && legacy.snapshot().sources.iter().zip(&current.snapshot.sources).all(|(old, new)| {
+            root_dir.join(&old.path) == Path::new(&new.path) && old.original_text == new.original_text
+        })
+        && legacy.procedure().and_then(|procedure| procedure.tex_scan.as_ref()).is_some_and(|scan| {
+            !scan.diagnostics.iter().any(incomplete_source_set)
+        })
+}
+
 fn incomplete_source_set(diagnostic: &TexDiagnostic) -> bool {
     diagnostic.severity == Severity::Error && matches!(
         diagnostic.kind,
         DiagnosticKind::Io | DiagnosticKind::InvalidUtf8 | DiagnosticKind::InvalidInput
-            | DiagnosticKind::InputCycle | DiagnosticKind::Limit
+            | DiagnosticKind::InvalidBase | DiagnosticKind::InputCycle | DiagnosticKind::Limit
     )
 }
 
-fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, from_empty_map: bool) -> View {
-    let text_by_source: HashMap<_, _> = current.snapshot.sources.iter()
-        .map(|source| (source.path.as_str(), source.original_text.as_str())).collect();
+fn project_view(
+    current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, from_empty_map: bool,
+    repository: &Path, root_dir: &Path,
+) -> View {
+    let source_paths: HashMap<_, _> = current.snapshot.sources.iter().map(|source| (
+        source.path.as_str(),
+        (source.original_text.as_str(), manuscript_relative(root_dir, Path::new(&source.path))),
+    )).collect();
     let mut unassigned = HashMap::new();
     let units: Vec<_> = current.units.iter().map(|unit| {
         let data = &current.snapshot.units[unit.unit_index];
@@ -309,9 +339,11 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, f
             format!("unassigned/{hash}/{count}")
         });
         let text: String = unit.positions.iter().map(|span| {
-            &text_by_source[span.source_path.as_str()][span.range.start..span.range.end]
+            &source_paths[span.source_path.as_str()].0[span.range.start..span.range.end]
         }).collect();
-        let spans: Vec<_> = unit.positions.iter().map(|span| wire_span(&span.source_path, &span.range)).collect();
+        let spans: Vec<_> = unit.positions.iter().map(|span| {
+            wire_span(&source_paths[span.source_path.as_str()].1, &span.range)
+        }).collect();
         let index = SourceCardIndex {
             key: key.clone(), id, kind: wire_kind(data.kind),
             section_path: unit.section_path.iter().map(|section| SourceCardSection {
@@ -341,14 +373,14 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, f
         .chain(current.patch.unkeyed.iter().map(|block| wire_block(None, block))).collect();
     let pending_count = current.patch.entries.len() + current.patch.unkeyed.len()
         + current.units.iter().filter(|unit| unit.id.is_none() && unit.blocks.is_empty()).count();
-    let source_revisions = text_by_source.into_iter().map(|(path, text)| (
-        path.to_owned(),
+    let source_revisions = source_paths.into_values().map(|(text, path)| (
+        path,
         SourceRevision { bytes: text.len(), hash: Sha256::digest(text.as_bytes()).into() },
     )).collect();
     let initial_additions = from_empty_map && !units.is_empty() && pending_count == units.len()
         && units.iter().all(|unit| unit.index.statuses == [SourceCardStatus::Added]);
     View { units, missing, blocked, diagnostics, pending_count, initial_additions, source_revisions,
-        math_macros: Arc::default() }
+        repository: repository.to_owned(), math_macros: Arc::default() }
 }
 
 fn unit_revision(text: &str, spans: &[SourceCardSpan]) -> String {
@@ -383,15 +415,25 @@ fn wire_span(path: &str, range: &ByteRange) -> SourceCardSpan {
     SourceCardSpan { path: path.to_owned(), range: SourceRange { start: range.start, end: range.end } }
 }
 
-fn wire_diagnostic(base: &Path, item: &TexDiagnostic) -> SourceCardDiagnostic {
-    let path = item.path.strip_prefix(base).unwrap_or(&item.path);
+fn manuscript_relative(root_dir: &Path, source: &Path) -> String {
+    let (depth, suffix) = root_dir.ancestors().enumerate()
+        .find_map(|(depth, dir)| source.strip_prefix(dir).ok().map(|suffix| (depth, suffix)))
+        .expect("worktree-relative paths share the worktree");
+    "../".repeat(depth) + &super::wire_path(suffix)
+}
+
+fn wire_diagnostic(repository: &Path, root_dir: &Path, item: &TexDiagnostic) -> SourceCardDiagnostic {
+    let path = item.path.strip_prefix(repository).map_or_else(
+        |_| String::new(),
+        |source| manuscript_relative(root_dir, source),
+    );
     SourceCardDiagnostic {
-        span: wire_span(&super::wire_path(path), &item.range),
+        span: wire_span(&path, &item.range),
         message: item.message.clone(),
         kind: match item.kind {
             DiagnosticKind::Io => SourceCardDiagnosticKind::Io,
             DiagnosticKind::InvalidUtf8 => SourceCardDiagnosticKind::InvalidUtf8,
-            DiagnosticKind::InvalidInput => SourceCardDiagnosticKind::InvalidInput,
+            DiagnosticKind::InvalidInput | DiagnosticKind::InvalidBase => SourceCardDiagnosticKind::InvalidInput,
             DiagnosticKind::InputCycle => SourceCardDiagnosticKind::InputCycle,
             DiagnosticKind::Incomplete => SourceCardDiagnosticKind::Incomplete,
             DiagnosticKind::Unsupported => SourceCardDiagnosticKind::Unsupported,

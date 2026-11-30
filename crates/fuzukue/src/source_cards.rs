@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
+use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, sync::Arc};
 
 use fuzukue_proto::{
     ClientMsg, MathMacro, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
@@ -181,14 +181,15 @@ impl Book {
             return;
         }
         let Some((path, offset)) = self.source_cursor.take() else { return };
-        let Some(relative) = source_path_in_root(&self.root, &path) else { return };
         let previous = self.list.logical_scroll_top().item_ix;
         let nearest = self.rows.iter().enumerate().filter_map(|(index, row)| {
             let spans = self.bodies.get(&row.key).map_or_else(
                 || row.first_span.as_slice(),
                 |body| body.source.spans.as_slice(),
             );
-            let distance = spans.iter().filter(|span| span.path == relative).map(|span| {
+            let distance = spans.iter().filter(|span| {
+                source_card_workspace_path(&self.root, &span.path).as_deref() == Some(path.as_str())
+            }).map(|span| {
                 span.range.start.saturating_sub(offset)
                     .max(offset.saturating_sub(span.range.end.saturating_sub(1)))
             }).min()?;
@@ -318,7 +319,8 @@ impl Workbench {
 
     pub(super) fn refresh_source_cards_on_disk_change(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.source_cards.book.as_ref().is_some_and(|book| {
-            book.open.is_none() && source_path_in_root(&book.root, path).is_some()
+            book.open.is_none() && Path::new(&book.root).parent()
+                .is_some_and(|dir| Path::new(path).starts_with(dir))
         }) {
             self.open_source_cards(cx);
         }
@@ -706,8 +708,8 @@ impl Workbench {
                 let body = book.bodies.get(&row.key)?;
                 let span = body.source.spans.first()?.clone();
                 let text = body.source.text.get(..span.range.end.checked_sub(span.range.start)?)?.to_owned();
-                let path = Path::new(&root).parent()?.join(&span.path);
-                Some(SourceJump { span: SourceCardSpan { path: path.to_str()?.replace('\\', "/"), ..span }, text })
+                let path = source_card_workspace_path(&root, &span.path)?;
+                Some(SourceJump { span: SourceCardSpan { path, ..span }, text })
             });
             if let Some(jump) = jump {
                 self.materials.narrow_tex = false;
@@ -966,8 +968,17 @@ pub(super) fn source_cards_available(protocol: u32) -> bool {
     protocol >= SOURCE_CARDS_PROTOCOL
 }
 
-fn source_path_in_root<'a>(root: &str, path: &'a str) -> Option<&'a str> {
-    Path::new(path).strip_prefix(Path::new(root).parent()?).ok()?.to_str()
+fn source_card_workspace_path(root: &str, source: &str) -> Option<String> {
+    let mut path = PathBuf::new();
+    for component in Path::new(root).parent()?.components().chain(Path::new(source).components()) {
+        match component {
+            Component::Normal(part) => path.push(part),
+            Component::CurDir => {}
+            Component::ParentDir if path.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(path.to_str()?.replace('\\', "/"))
 }
 
 
@@ -1223,5 +1234,28 @@ impl Workbench {
             })
         });
         (book.rows.len(), book.bodies.len(), first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_card_workspace_path;
+
+    #[test]
+    fn source_card_positions_resolve_parent_inputs_inside_the_workspace() {
+        assert_eq!(
+            source_card_workspace_path("writing/topic/main.tex", "../part.tex").as_deref(),
+            Some("writing/part.tex"),
+        );
+        assert_eq!(
+            source_card_workspace_path("papers/topic/source/paper.tex", "../cards/result.tex").as_deref(),
+            Some("papers/topic/cards/result.tex"),
+        );
+        assert_eq!(
+            source_card_workspace_path("writing/topic/main.tex", "local.tex").as_deref(),
+            Some("writing/topic/local.tex"),
+        );
+        assert_eq!(source_card_workspace_path("topic/main.tex", "../../outside.tex"), None);
+        assert_eq!(source_card_workspace_path("topic/main.tex", "/absolute.tex"), None);
     }
 }

@@ -118,6 +118,8 @@ pub struct SourceCardSection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCardSpan {
+    /// Slash-separated path relative to the manuscript root's directory.
+    /// Parent components can lead to files elsewhere in the same Git worktree.
     pub path: String,
     pub range: SourceRange,
 }

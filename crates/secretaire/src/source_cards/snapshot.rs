@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use fuzukue_proto::{
     DECK_PAGE_BYTES, MathMacro, SourceCardBlock, SourceCardBody, SourceCardBodyChunk, SourceCardDiagnostic,
@@ -19,6 +19,7 @@ pub(super) struct View {
     pub(super) pending_count: usize,
     pub(super) initial_additions: bool,
     pub(super) source_revisions: HashMap<String, SourceRevision>,
+    pub(super) repository: PathBuf,
 }
 
 #[derive(PartialEq, Eq)]
@@ -254,7 +255,7 @@ mod tests {
         let snapshot = Snapshot::advance(None, View {
             units: vec![unit("large", &text)], missing: vec![], blocked: vec![], diagnostics: vec![], pending_count: 1,
             initial_additions: false,
-            source_revisions: HashMap::new(),
+            source_revisions: HashMap::new(), repository: PathBuf::new(),
             math_macros: Arc::default(),
         }).unwrap();
         assert_eq!(snapshot.page(SourceCardsList::Bodies, 0, 1), Err(Issue::TooLarge));

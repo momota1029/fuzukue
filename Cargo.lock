@@ -3011,7 +3011,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tojihimo"
 version = "0.1.0"
-source = "git+https://github.com/momota1029/tojihimo?rev=6f698b4514ee33d7389254bd32d74faaf0e2d407#6f698b4514ee33d7389254bd32d74faaf0e2d407"
+source = "git+https://github.com/momota1029/tojihimo?rev=569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b#569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b"
 dependencies = [
  "getrandom 0.3.4",
  "serde",

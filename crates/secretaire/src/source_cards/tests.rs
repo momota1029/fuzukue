@@ -186,7 +186,7 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
 }
 
 #[tokio::test]
-async fn ignored_deck_master_reports_parent_inputs_without_creating_state() {
+async fn ignored_deck_master_has_no_state_but_a_source_master_can_read_cards() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
     let paper = base.join("papers/topic");
@@ -203,19 +203,20 @@ async fn ignored_deck_master_reports_parent_inputs_without_creating_state() {
     jobs.open(root.clone(), "papers/topic/build/paper.tex".into(), 1, &tx);
     let issue = receive(&mut rx).await.issue.unwrap();
     assert!(issue.message.contains("Git-ignored"));
-    assert!(issue.diagnostics.iter().any(|diagnostic| {
-        diagnostic.span.path == "paper.tex"
-            && diagnostic.message.contains("expected a literal relative TeX path")
-            && diagnostic.message.contains("../cards/result/statement.tex")
-    }), "{issue:?}");
-    assert!(!base.join(".tojihimo").exists());
-
-    manuscript(&root, "A valid but generated manuscript.");
-    jobs.open(root, "papers/topic/build/paper.tex".into(), 2, &tx);
-    let issue = receive(&mut rx).await.issue.unwrap();
-    assert!(issue.message.contains("Git-ignored"));
     assert!(issue.diagnostics.is_empty());
     assert!(!base.join(".tojihimo").exists());
+
+    let source = paper.join("source/paper.tex");
+    fs::create_dir(source.parent().unwrap()).unwrap();
+    manuscript(&source, r"\include{../cards/result/statement}");
+    jobs.open(source.clone(), "papers/topic/source/paper.tex".into(), 2, &tx);
+    let update = receive(&mut rx).await;
+    assert!(update.issue.is_none(), "{:?}", update.issue);
+    let current = snapshot(&jobs, &source);
+    let body = &current.view.units[0].body;
+    assert_eq!(body.text, "An observed result.");
+    assert_eq!(body.spans[0].path, "../cards/result/statement.tex");
+    assert!(!base.join(".tojihimo/papers~/topic~/build~").exists());
 }
 
 #[tokio::test]
@@ -229,10 +230,10 @@ async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
     let missing = directory.join("missing.tex");
     manuscript(&missing, r"\input{absent}");
     let outside = directory.join("outside.tex");
-    fs::write(base.join("writing/part.tex"), r"\newcommand{\examplename}{Example}
-
-An observed result.").unwrap();
-    manuscript(&outside, r"\input{../part.tex}");
+    let external = tempfile::tempdir_in(base.parent().unwrap()).unwrap();
+    fs::write(external.path().join("part.tex"), "Outside the worktree.").unwrap();
+    let name = external.path().file_name().unwrap().to_str().unwrap();
+    manuscript(&outside, &format!(r"\input{{../../../{name}/part.tex}}"));
     let math = directory.join("math.tex");
     manuscript(&math, "A formula $x with a missing delimiter.");
     let jobs = Arc::new(Jobs::default());
@@ -241,7 +242,7 @@ An observed result.").unwrap();
     for (name, root, fragment) in [
         ("preamble", preamble, r"missing \begin{document}"),
         ("missing", missing, "absent"),
-        ("outside", outside, "expected a literal relative TeX path"),
+        ("outside", outside, "inside the base directory"),
     ] {
         jobs.open(root, format!("writing/topic/{name}.tex"), 1, &tx);
         let issue = receive(&mut rx).await.issue.unwrap();
@@ -346,4 +347,70 @@ fn superseded_scan_does_not_publish_its_patch() {
     manuscript(&root, "The body changed during scanning.");
     assert!(matches!(tojihimo_state::refresh(&root, true, |_| {}, |sources| sources.contains(&root)), Ok(None)));
     assert_eq!(fs::read(patch_path).unwrap(), first);
+}
+
+#[test]
+fn legacy_pair_stays_intact_until_parent_inputs_change_the_patch() {
+    // Produced by Tojihimo 6f698b4: map new, refresh, apply --all, edit part.tex, refresh.
+    let legacy_map = include_bytes!("fixtures/legacy.map");
+    let legacy_patch = include_bytes!("fixtures/legacy.patch");
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("writing/example/main.tex");
+    let pair = base.join(".tojihimo/writing~/example~");
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    fs::create_dir_all(&pair).unwrap();
+    fs::write(pair.join("main.map"), legacy_map).unwrap();
+    fs::write(pair.join("main.patch"), legacy_patch).unwrap();
+    fs::write(root.with_file_name("part.tex"), "The revised included paragraph.\n").unwrap();
+    let body = "An unchanged confirmed paragraph.\n\n\\input{part}";
+    manuscript(&root, body);
+
+    let scan = || tojihimo_state::refresh(&root, false, |_| {}, |_| false)
+        .map_err(|failure| failure.issue).unwrap().unwrap();
+    let first = scan();
+    assert_eq!(first.view.units[0].index.id.as_deref(), Some("p-322b3a4ade60"));
+    assert_eq!(first.view.units[0].index.statuses, [SourceCardStatus::Confirmed]);
+    assert_eq!(first.view.units[1].index.id.as_deref(), Some("p-9432eb25f78b"));
+    assert_eq!(first.view.units[1].index.statuses, [SourceCardStatus::Changed]);
+    assert_eq!(fs::read(pair.join("main.map")).unwrap(), legacy_map.as_slice());
+    assert_eq!(fs::read(pair.join("main.patch")).unwrap(), legacy_patch.as_slice());
+
+    let shared = base.join("writing/shared.tex");
+    fs::write(&shared, "A new paragraph outside the root directory.\n").unwrap();
+    manuscript(&root, &format!("{body}\n\n\\input{{../shared}}"));
+    let second = scan();
+    assert!(second.sources.contains(&shared));
+    assert_eq!(second.view.units[0].index, first.view.units[0].index);
+    assert_eq!(second.view.units[1].index, first.view.units[1].index);
+    assert_eq!(second.view.units[2].body.spans[0].path, "../shared.tex");
+    assert_eq!(fs::read(pair.join("main.map")).unwrap(), legacy_map.as_slice());
+    let saved = fs::read(pair.join("main.patch")).unwrap();
+    let patch: Patch = serde_json::from_slice(&saved).unwrap();
+    let map: ConfirmedMap = serde_json::from_slice(legacy_map).unwrap();
+    patch.validate(&map).unwrap();
+    assert_eq!(patch.path_prefix, "writing/example");
+    assert_eq!(v3::compose(&map, &patch).unwrap().units.len(), 3);
+    assert_eq!(scan().view.units[2].index.id, second.view.units[2].index.id);
+    assert_eq!(fs::read(pair.join("main.patch")).unwrap(), saved);
+}
+
+#[test]
+fn worktree_protected_inputs_cannot_publish_cards_or_state() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("writing/example/main.tex");
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    for path in [".git", ".fuzukue", ".tojihimo", "threads"] {
+        fs::create_dir_all(base.join(path)).unwrap();
+        fs::write(base.join(path).join("dummy.tex"), "Synthetic protected content.\n").unwrap();
+        manuscript(&root, &format!(r"\input{{../../{path}/dummy}}"));
+        let Err(failure) = tojihimo_state::refresh(&root, false, |_| {}, |_| false) else {
+            panic!("source cards accepted a protected input: {path}");
+        };
+        assert_eq!(failure.issue.kind, Issue::Scan);
+        assert!(failure.issue.message.contains("protected workspace data"));
+        assert!(!base.join(".tojihimo/writing~/example~/main.map").exists());
+        assert!(!base.join(".tojihimo/writing~/example~/main.patch").exists());
+    }
 }

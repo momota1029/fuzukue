@@ -1,0 +1,29 @@
+{
+  "format_version": 3,
+  "units": [
+    {
+      "id": "p-322b3a4ade60",
+      "kind": "paragraph",
+      "fragments": [
+        {
+          "source_path": "main.tex",
+          "text": "An unchanged confirmed paragraph."
+        }
+      ],
+      "content_hash": "sha256:33e4dbe935a525b22964bad624dcb76569cd351675cc8056bfc59a58ceed03c5"
+    },
+    {
+      "id": "p-9432eb25f78b",
+      "kind": "paragraph",
+      "fragments": [
+        {
+          "source_path": "part.tex",
+          "text": "The original included paragraph."
+        }
+      ],
+      "content_hash": "sha256:2605e6c7d6b9f0aeab8d4ac818f3eb9ba9de4114f33315cd4d6f9b4e0a79fe96"
+    }
+  ],
+  "retired": [],
+  "merged_into": {}
+}

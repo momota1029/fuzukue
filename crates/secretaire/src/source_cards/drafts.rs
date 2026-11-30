@@ -174,7 +174,13 @@ fn changed_sources(root: &Path, snapshot: &Snapshot, units: &HashSet<String>) ->
     paths.into_iter().filter(|relative| {
         let expected = snapshot.view.source_revisions.get(relative.as_str());
         let matches = expected.is_some_and(|expected| {
-            let Ok(path) = crate::safe_join(root.parent().unwrap(), relative) else { return false };
+            let repository = &snapshot.view.repository;
+            let requested = root.parent().unwrap().join(relative);
+            let Some(requested) = requested.strip_prefix(repository).ok().and_then(Path::to_str) else { return false };
+            let Ok(path) = crate::safe_join(repository, requested) else { return false };
+            if path.strip_prefix(repository).map_or(true, super::protected_path) {
+                return false;
+            }
             let Ok(file) = fs::File::open(path) else { return false };
             if !file.metadata().is_ok_and(|info| info.is_file() && info.len() == expected.bytes as u64) {
                 return false;

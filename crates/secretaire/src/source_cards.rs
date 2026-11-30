@@ -86,6 +86,12 @@ fn wire_path(path: &Path) -> String {
     path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+fn protected_path(path: &Path) -> bool {
+    path.iter().any(|part| [".git", ".fuzukue", ".tojihimo", "threads", ".local"].iter()
+        .any(|reserved| part == *reserved))
+        || fuzukue_proto::is_thread_save_artifact(path)
+}
+
 impl Jobs {
     fn open(self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply) {
         let mut manuscripts = self.0.lock().unwrap();
@@ -150,11 +156,7 @@ impl Jobs {
         for (root, job) in self.0.lock().unwrap().iter_mut() {
             // The scan can discover a new input before it becomes a known dependency.
             if job.running {
-                if job.sources.contains(path) || job.macro_candidates.contains(path)
-                    || root.parent().is_some_and(|parent| path.starts_with(parent))
-                {
-                    job.saves.insert(path.to_owned());
-                }
+                job.saves.insert(path.to_owned());
             } else if job.sources.contains(path) || job.macro_candidates.contains(path) {
                 job.running = true;
                 self.start(root.clone());

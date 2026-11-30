@@ -1,0 +1,33 @@
+{
+  "format_version": 3,
+  "base": "sha256:da182ada8816e9027ec5a5a585beb8ac8a22540192bcb6f79870a3953be39857",
+  "target_order": [
+    "p-322b3a4ade60",
+    "p-9432eb25f78b"
+  ],
+  "entries": {
+    "p-9432eb25f78b": {
+      "kind": "change",
+      "before": [
+        {
+          "id": "p-9432eb25f78b",
+          "content_hash": "sha256:2605e6c7d6b9f0aeab8d4ac818f3eb9ba9de4114f33315cd4d6f9b4e0a79fe96"
+        }
+      ],
+      "after": [
+        {
+          "id": "p-9432eb25f78b",
+          "kind": "paragraph",
+          "fragments": [
+            {
+              "source_path": "part.tex",
+              "text": "The revised included paragraph."
+            }
+          ],
+          "content_hash": "sha256:05cb4a2987eccbbc153b3b2208d9a529b1b878b862e0f5bb16d73f331d601e59"
+        }
+      ],
+      "after_anchor": "p-322b3a4ade60"
+    }
+  }
+}

@@ -213,9 +213,11 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
     fs::write(root.join("harness.toml"), "[build]\nauto = false\n")?;
     fs::create_dir(root.join("draft"))?;
-    let before = "\\documentclass{article}\n\\begin{document}\nA precise formula $x^2$ in the text.\n\\end{document}\n";
+    let main = "\\documentclass{article}\n\\begin{document}\n\\input{../formula}\n\\end{document}\n";
+    let before = "A precise formula $x^2$ in the text.\n";
     let after = before.replace("x^2", "y^3");
-    fs::write(root.join("draft/main.tex"), before)?;
+    fs::write(root.join("draft/main.tex"), main)?;
+    fs::write(root.join("formula.tex"), before)?;
 
     let (incoming, server) = start(&project)?;
     let mut client = connect(&incoming, SOURCE_CARD_COMMENTS_PROTOCOL).await?;
@@ -231,6 +233,8 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
     let ServerEvent::SourceCards { page: Some(body), .. } = event else { panic!("{event:?}") };
     let SourceCardsRows::Bodies(bodies) = &body.rows else { panic!("{body:?}") };
+    assert_eq!(bodies[0].spans[0].path, "../formula.tex");
+    assert_eq!(row.first_span.as_ref(), bodies[0].spans.first());
     let quote = "$x^2$";
     let offset = bodies[0].text.find(quote).unwrap();
     let anchor = SourceCardAnchor {
@@ -254,11 +258,12 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCardDrafts { request: 4, .. })).await?;
     let ServerEvent::SourceCardDrafts { result: Ok(added), .. } = event else { panic!("{event:?}") };
     assert_eq!(added[0].status, SourceCardAnchorStatus::Current);
-    assert_eq!(fs::read_to_string(root.join("draft/main.tex"))?, before);
+    assert_eq!(fs::read_to_string(root.join("draft/main.tex"))?, main);
+    assert_eq!(fs::read_to_string(root.join("formula.tex"))?, before);
     assert!(root.join("draft/.fuzukue/main.tex.source-comments.json").is_file());
 
     send(&mut client, ClientMsg::SaveSource { request: 5, edit: SourceEdit {
-        path: "draft/main.tex".into(), base_hash: format!("{:x}", Sha256::digest(before)),
+        path: "formula.tex".into(), base_hash: format!("{:x}", Sha256::digest(before)),
         text: after, range: None,
     }}).await?;
     let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
