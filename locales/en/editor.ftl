@@ -51,18 +51,9 @@ source-card-view = Cards
 source-card-source-and-pdf = Source + PDF
 source-card-load-error = Could not load cards
 source-card-loading = Loading cards
-source-card-updating = Updating cards
-source-card-stale = Showing an earlier view
-source-card-nearby = Showing the nearest available position
+source-card-stale = Showing the last loaded cards
 source-card-empty = No manuscript content to display
 source-card-retry = Retry
-source-card-pending = { $count ->
-    [one] Unprocessed · { $count } change
-   *[other] Unprocessed · { $count } changes
-}
-source-card-missing-count = Missing: { $count }
-source-card-blocked-count = Needs review: { $count }
-source-card-diagnostic-count = Diagnostics: { $count }
 source-card-review = Needs attention
 source-card-added = Added
 source-card-deleted = Deleted
@@ -104,6 +95,7 @@ source-card-details-open = Details
 source-card-missing-items = Missing items
 source-card-blocked-items = Blocked items
 source-card-diagnostics = Diagnostics
+source-card-problem = Some cards need attention
 source-card-close = Close
 source-card-more = Load more
 source-card-diagnostic-io = Could not read source
@@ -113,9 +105,5 @@ source-card-diagnostic-cycle = Circular input
 source-card-diagnostic-incomplete = Incomplete TeX
 source-card-diagnostic-latexdiff = Skipped latexdiff markup
 source-card-diagnostic-limit = Scan limit reached
-source-card-new = { $count ->
-    [one] Unprocessed · { $count } new unit
-   *[other] Unprocessed · { $count } new units
-}
 source-card-destination = Thread: { $thread }
-source-card-unsaved = Showing the saved source · Unsaved edits are in the source editor
+source-card-unsaved = Save the source to update the cards

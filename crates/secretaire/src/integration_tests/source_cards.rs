@@ -192,7 +192,8 @@ A small result.
     let ServerEvent::SourceCards { request: Some(6), summary: Some(reopened), page: Some(index), issue: None, .. } = event
         else { panic!("{event:?}") };
     assert_eq!((reopened.units, reopened.pending_count), (updated.units, updated.pending_count));
-    assert_eq!((reopened.generation, reopened.delta_from), (1, None));
+    assert_ne!(reopened.generation, updated.generation);
+    assert_eq!(reopened.delta_from, None);
     let SourceCardsRows::Index(units) = &index.rows else { panic!("{index:?}") };
     assert_eq!(&units[2], expected_put);
     assert_eq!(fs::read(&map)?, initial_map);
@@ -369,6 +370,61 @@ A second paragraph with $\Included$.
     assert!(last.math_macros.unwrap().iter().any(|definition| {
         definition.name == "Outer" && definition.body == "#1!"
     }));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_card_watcher_keeps_the_snapshot_on_a_missing_input_and_recovers() -> Result<()> {
+    let project = TempProject::new()?;
+    let root = project.path();
+    assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
+    fs::create_dir_all(root.join("draft"))?;
+    fs::create_dir_all(root.join("shared"))?;
+    let part = root.join("shared/part.tex");
+    fs::write(&part, "The original observation.")?;
+    fs::write(root.join("draft/main.tex"), r"\documentclass{article}
+\begin{document}
+\input{../shared/part}
+\end{document}
+")?;
+
+    let (incoming, server) = start(&project)?;
+    let mut client = connect(&incoming, SOURCE_CARDS_PROTOCOL).await?;
+    send(&mut client, open(1)).await?;
+    let original = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(original), issue: None, .. } = original else { panic!("{original:?}") };
+
+    let map = root.join(".tojihimo/draft~/main.map");
+    let patch = root.join(".tojihimo/draft~/main.patch");
+    let before = (fs::metadata(&map)?.modified()?, fs::metadata(&patch)?.modified()?);
+    send(&mut client, ClientMsg::OpenSourceCards {
+        request: 2, path: "draft/main.tex".into(), root: Some("draft/main.tex".into()),
+    }).await?;
+    let reopened = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
+    assert!(matches!(reopened, ServerEvent::SourceCards { summary: Some(summary), issue: None, .. }
+        if summary.generation == original.generation));
+    assert_eq!(before, (fs::metadata(&map)?.modified()?, fs::metadata(&patch)?.modified()?));
+
+    fs::remove_file(&part)?;
+    let changed = next(&mut client, |event| matches!(event, ServerEvent::FileChanged { path } if path == "shared/part.tex")).await?;
+    assert!(matches!(changed, ServerEvent::FileChanged { .. }));
+    let failure = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    assert!(matches!(failure, ServerEvent::SourceCards { summary: Some(summary), issue: Some(_), .. }
+        if summary.generation == original.generation));
+
+    let replacement = part.with_extension("tmp");
+    fs::write(&replacement, "The replacement observation.")?;
+    fs::rename(replacement, part)?;
+    let changed = next(&mut client, |event| matches!(event, ServerEvent::FileChanged { path } if path == "shared/part.tex")).await?;
+    assert!(matches!(changed, ServerEvent::FileChanged { .. }));
+    let recovered = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(summary), page: Some(page), issue: None, .. } = recovered
+        else { panic!("{recovered:?}") };
+    assert_eq!(summary.delta_from, Some(original.generation));
+    let SourceCardsRows::Changes(delta) = &page.rows else { panic!("{page:?}") };
+    assert!(delta.iter().any(|change| matches!(change, SourceCardsChange::Body { body }
+        if body.text.contains("replacement"))));
     server.abort();
     Ok(())
 }

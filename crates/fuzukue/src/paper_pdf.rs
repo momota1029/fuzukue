@@ -232,6 +232,10 @@ pub(super) struct PdfPopup {
     position: Point<Pixels>,
 }
 
+pub(super) fn loaded_pdf_digest(view: &Entity<PdfView>, cx: &gpui_kit::App) -> Option<String> {
+    view.read(cx).loaded_bytes().map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+}
+
 impl Workbench {
     pub(super) fn paper_pdf_visible(&self) -> bool {
         self.right == RightPane::Read
@@ -434,6 +438,16 @@ impl Workbench {
         (self.pdf_digest.as_ref()? == digest).then_some(regions.as_slice())
     }
 
+    pub(super) fn activate_loaded_pdf(&mut self, path: &str, digest: Option<String>, cx: &mut Context<Self>) {
+        self.pdf_digest = digest;
+        self.paper_pdf.selection_comment = None;
+        self.paper_pdf.point = None;
+        self.paper_pdf.quote = None;
+        self.highlight_pdf_popup(cx);
+        self.ensure_standalone_pdf_map(path, cx);
+        cx.notify();
+    }
+
     pub(super) fn on_pdf_event(
         &mut self,
         path: &str,
@@ -443,16 +457,7 @@ impl Workbench {
     ) {
         match event {
             PdfEvent::LockChanged => {
-                self.pdf_digest = view
-                    .read(cx)
-                    .loaded_bytes()
-                    .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
-                self.paper_pdf.selection_comment = None;
-                self.paper_pdf.point = None;
-                self.paper_pdf.quote = None;
-                self.highlight_pdf_popup(cx);
-                self.ensure_standalone_pdf_map(path, cx);
-                cx.notify();
+                self.activate_loaded_pdf(path, loaded_pdf_digest(view, cx), cx);
             }
             PdfEvent::ReadingPositionChanged => {
                 self.capture_material_positions(cx);

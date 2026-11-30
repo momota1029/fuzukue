@@ -38,7 +38,7 @@ fn manuscript_card_editors_keep_text_keys_and_ime() {
                     assert!(window.shot_element_bounds("source-card-draft-editor").is_some());
                 })?;
 
-                let draft = runner.update(cx, |view, _, _| view.source_card_input.clone())?;
+                let draft = runner.update(cx, |view, _, _| view.source_card_input().unwrap().clone())?;
                 let composer = runner.update(cx, |view, _, _| view.input.clone())?;
                 let press = |cx: &mut AsyncApp, key: &str| -> Result<()> {
                     runner.key(cx, key)?;

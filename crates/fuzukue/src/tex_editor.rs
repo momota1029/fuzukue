@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fuzukue_proto::{ClientMsg, TEX_EDITOR_PROTOCOL, TexBuildStatus, TexDocument};
-use gpui_kit::{Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui_kit::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::Sizable as _;
@@ -17,10 +17,12 @@ pub(super) fn is_tex_input(path: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct TexEditor {
-    pending: Option<(u64, String)>,
+    pending: HashMap<String, u64>,
     forward: Option<(u64, u64)>,
     resolved: HashMap<String, Resolution>,
     builds: HashMap<String, TexBuildStatus>,
+    stale_pdfs: HashSet<String>,
+    build_details: bool,
 }
 
 struct Resolution {
@@ -29,14 +31,28 @@ struct Resolution {
     cards: Vec<fuzukue_proto::TexCardLink>,
 }
 
+impl TexEditor {
+    pub(super) fn disconnect(&mut self) {
+        self.pending.clear();
+        self.forward = None;
+    }
+}
+
 impl Workbench {
     pub(super) fn resolve_tex_source(&mut self, path: String, root: Option<String>) {
-        if self.protocol < TEX_EDITOR_PROTOCOL {
+        if root.is_none() && (self.source.tex.resolved.contains_key(&path)
+            || self.source.tex.pending.contains_key(&path))
+        {
             return;
         }
+        self.request_tex_resolution(path, root);
+    }
+
+    fn request_tex_resolution(&mut self, path: String, root: Option<String>) {
+        if self.protocol < TEX_EDITOR_PROTOCOL { return; }
         let request = self.source.id();
         if self.out.send(ClientMsg::ResolveTex { request, path: path.clone(), root }).is_ok() {
-            self.source.tex.pending = Some((request, path));
+            self.source.tex.pending.insert(path, request);
         }
     }
 
@@ -44,12 +60,14 @@ impl Workbench {
         if let Some(resolution) = self.source.tex.resolved.get_mut(&path) {
             resolution.cards.retain(|link| link.lines.is_none());
         }
-        self.resolve_tex_source(path, None);
+        self.request_tex_resolution(path, None);
     }
 
     pub(super) fn on_tex_resolved(&mut self, request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<fuzukue_proto::TexCardLink>) {
-        if self.source.tex.pending.as_ref().is_some_and(|(current, _)| *current == request) {
-            let (_, path) = self.source.tex.pending.take().unwrap();
+        let Some(path) = self.source.tex.pending.iter()
+            .find(|(_, current)| **current == request).map(|(path, _)| path.clone()) else { return };
+        self.source.tex.pending.remove(&path);
+        if message.is_none() || !self.source.tex.resolved.contains_key(&path) {
             self.source.tex.resolved.insert(path, Resolution { roots, message, cards });
         }
     }
@@ -76,6 +94,7 @@ impl Workbench {
 
     pub(super) fn on_tex_build(&mut self, root: String, status: TexBuildStatus, replaying: bool, cx: &mut Context<Self>) {
         if let TexBuildStatus::Built { pdf } = &status {
+            self.source.tex.stale_pdfs.remove(&root);
             let pdf = crate::materials::relative_path(pdf).unwrap_or_else(|| pdf.clone());
             if self.tex_screen() {
                 if let Some(previous) = self.tex_document().filter(|doc| doc.root == root && doc.pdf == pdf)
@@ -125,65 +144,102 @@ impl Workbench {
         self.source.tex.builds.get(&self.tex_document()?.root)
     }
 
-    pub(super) fn render_tex_build_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tex_dependency_changed(&mut self, path: &str) {
+        if let Some(resolution) = self.source.tex.resolved.get(path) {
+            self.source.tex.stale_pdfs.extend(resolution.roots.iter().map(|doc| doc.root.clone()));
+        }
+        if let Some(doc) = self.tex_document().filter(|doc| doc.root == path) {
+            self.mark_tex_pdf_stale(&doc.root.clone());
+        }
+    }
+
+    pub(super) fn mark_tex_pdf_stale(&mut self, root: &str) {
+        self.source.tex.stale_pdfs.insert(root.to_owned());
+    }
+
+    pub(super) fn render_tex_build_indicator(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let doc = self.tex_document()?;
+        let (label, details) = match self.tex_build_status() {
+            Some(TexBuildStatus::Building) => (tr!("tex-editor-building"), false),
+            Some(TexBuildStatus::Failed { .. }) => (tr!("tex-editor-failed"), true),
+            _ if doc.existing_pdf.is_some() && self.source.tex.stale_pdfs.contains(&doc.root) => {
+                (tr!("tex-editor-pdf-stale"), false)
+            }
+            _ => return None,
+        };
+        Some(h_flex().id("tex-editor-build-status").gap_1().min_w_0().text_xs()
+            .text_color(cx.theme().muted_foreground).child(div().truncate().child(label))
+            .when(details, |status| status.child(Button::new("tex-build-details").ghost().xsmall()
+                .label(tr!("source-card-details-open")).on_click(cx.listener(|this, _, _, cx| {
+                    this.source.tex.build_details = !this.source.tex.build_details;
+                    cx.notify();
+                }))))
+            .into_any_element())
+    }
+
+    pub(super) fn render_tex_status_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let path = self.source.active_path().unwrap_or_default();
-        let mut panel = v_flex().id("tex-editor-build-status").w_full().min_w_0().flex_none().px_3().py_1().gap_1()
-            .border_b_1().border_color(theme.sidebar_border).text_xs();
-        let Some(resolution) = self.tex_resolution() else {
-            return panel.child(div().text_color(theme.muted_foreground).child(tr!("tex-editor-resolving")));
-        };
-        if let Some(message) = &resolution.message {
-            return panel.child(div().child(message.clone()));
-        }
-        let Some(doc) = self.tex_document() else {
-            if resolution.roots.is_empty() {
-                return panel.child(tr!("tex-editor-no-root"));
+        let mut panel = v_flex().id("tex-editor-status-overlay").absolute().right_3().top_2().occlude()
+            .w_full().max_w(px(470.)).max_h(px(240.)).overflow_y_scroll()
+            .px_3().py_2().gap_1().rounded_lg().border_1().border_color(theme.border)
+            .bg(theme.background).shadow_lg().text_xs();
+        if self.tex_document().is_none() {
+            let Some(resolution) = self.tex_resolution() else {
+                return Some(panel.child(div().text_color(theme.muted_foreground).child(tr!("tex-editor-resolving"))).into_any_element());
+            };
+            if let Some(message) = &resolution.message {
+                return Some(panel.child(div().child(message.clone())).into_any_element());
             }
-            panel = panel.child(tr!("tex-editor-choose-root"));
-            for (index, document) in resolution.roots.iter().enumerate() {
-                let (path, root) = (path.to_owned(), document.root.clone());
-                panel = panel.child(Button::new(SharedString::from(format!("tex-root-{index}")))
-                    .ghost().h(px(32.)).min_w(px(32.)).label(root.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.resolve_tex_source(path.clone(), Some(root.clone()));
-                        cx.notify();
-                    })));
-            }
-            return panel;
-        };
-        match self.tex_build_status() {
-            Some(TexBuildStatus::Building) => panel.child(tr!("tex-editor-building")),
-            Some(TexBuildStatus::Built { .. }) => panel.child(tr!("tex-editor-built")),
-            Some(TexBuildStatus::Failed { message, diagnostics, log }) => {
-                panel = panel.child(div().font_semibold().child(tr!("tex-editor-failed")));
-                if diagnostics.is_empty() {
-                    panel = panel.child(div().max_h_16().overflow_hidden().child(crate::truncate(message, 600).to_owned()));
+                if resolution.roots.is_empty() {
+                    return Some(panel.child(tr!("tex-editor-no-root")).into_any_element());
                 }
-                for (index, diagnostic) in diagnostics.iter().enumerate() {
-                    let (target, line) = (diagnostic.path.clone(), diagnostic.line);
-                    let label = format!("{}:{} · {}", target, line, diagnostic.message);
-                    panel = panel.child(h_flex().id(SharedString::from(format!("tex-error-{index}")))
-                        .h(px(32.)).min_w(px(32.)).px_2().rounded_md()
-                        .cursor_pointer().text_color(theme.link)
-                        .hover(|row| row.bg(theme.muted))
-                        .child(div().min_w_0().truncate().child(label))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_tex_related_source(target.clone(), Some(line..=line), window, cx);
+                panel = panel.child(tr!("tex-editor-choose-root"));
+                for (index, document) in resolution.roots.iter().enumerate() {
+                    let (path, root) = (path.to_owned(), document.root.clone());
+                    panel = panel.child(Button::new(SharedString::from(format!("tex-root-{index}")))
+                        .ghost().h(px(32.)).min_w(px(32.)).label(root.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.resolve_tex_source(path.clone(), Some(root.clone()));
+                            cx.notify();
                         })));
                 }
-                if let Some(path) = log.clone() {
-                    panel = panel.child(Button::new("tex-build-log")
-                        .secondary().h(px(32.)).min_w(px(32.)).self_start().label(tr!("tex-editor-log"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_workspace_source(path.clone(), None, window, cx);
-                        })));
-                }
-                panel
-            }
-            None if doc.existing_pdf.is_none() => panel.child(tr!("tex-editor-no-preview")),
-            None => panel.child(div().truncate().text_color(theme.muted_foreground).child(doc.root.clone())),
+                return Some(panel.into_any_element());
         }
+        let inline = crate::source_cards::source_cards_available(self.protocol);
+        let Some(TexBuildStatus::Failed { message, diagnostics, log }) = self.tex_build_status()
+            .filter(|_| self.source.tex.build_details) else {
+                return if inline { None } else {
+                    self.render_tex_build_indicator(cx).map(|status| panel.child(status).into_any_element())
+                };
+            };
+        if !inline {
+            panel = panel.children(self.render_tex_build_indicator(cx));
+        }
+        panel = panel.child(div().font_semibold().child(tr!("tex-editor-failed")));
+        if diagnostics.is_empty() {
+            panel = panel.child(div().max_h_16().overflow_hidden().child(crate::truncate(message, 600).to_owned()));
+        }
+        for (index, diagnostic) in diagnostics.iter().enumerate() {
+            let (target, line) = (diagnostic.path.clone(), diagnostic.line);
+            let label = format!("{}:{} · {}", target, line, diagnostic.message);
+            panel = panel.child(h_flex().id(SharedString::from(format!("tex-error-{index}")))
+                .h(px(32.)).min_w(px(32.)).px_2().rounded_md()
+                .cursor_pointer().text_color(theme.link)
+                .hover(|row| row.bg(theme.muted))
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_tex_related_source(target.clone(), Some(line..=line), window, cx);
+                })));
+        }
+        if let Some(path) = log.clone() {
+            panel = panel.child(Button::new("tex-build-log")
+                .secondary().h(px(32.)).min_w(px(32.)).self_start().label(tr!("tex-editor-log"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_workspace_source(path.clone(), None, window, cx);
+                })));
+        }
+        Some(panel.into_any_element())
     }
 
     pub(super) fn sync_tex_forward(&mut self, cx: &mut Context<Self>) {

@@ -201,9 +201,11 @@ struct Workbench {
     pdf: Option<(String, Entity<PdfView>)>,
     materials: materials::Materials,
     retired_pdfs: Vec<Entity<PdfView>>,
+    cached_pdfs: VecDeque<materials::CachedPdf>,
     pdf_status: Option<SharedString>,
     pdf_path: Option<String>,
     pdf_request: u64,
+    pdf_refreshes: HashMap<gpui_kit::EntityId, u64>,
     pdf_digest: Option<String>,
     http: HttpTarget,
     connection_epoch: u64,
@@ -284,7 +286,6 @@ struct Workbench {
     comment_target: Option<CommentTarget>,
     comment_input: Entity<TextareaState>,
     source_cards: source_cards::SourceCards,
-    source_card_input: Entity<TextareaState>,
     comment_popup: Option<(CommentTarget, Point<Pixels>)>,
     comment_selection: Option<ReadPart>,
     /// The manuscript passage where a text selection started
@@ -689,13 +690,6 @@ impl Workbench {
         })
         .detach();
 
-        let source_card_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 4)
-            .placeholder(tr!("workbench-write-a-comment")));
-        cx.subscribe_in(&source_card_input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, shift: false } = event {
-                this.save_source_card_draft(window, cx);
-            }
-        }).detach();
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(tr!("workbench-enter-a-message")));
         composer_markdown::observe(&input, window, cx);
         cx.subscribe(&input, |this, _, event: &gpui_kit::base::input::InputEditsEvent, _| {
@@ -779,9 +773,11 @@ impl Workbench {
             pdf: None,
             materials: Default::default(),
             retired_pdfs: Vec::new(),
+            cached_pdfs: VecDeque::new(),
             pdf_status: None,
             pdf_path: None,
             pdf_request: 0,
+            pdf_refreshes: HashMap::new(),
             pdf_digest: None,
             http: HttpTarget::default(),
             connection_epoch: 0,
@@ -814,7 +810,6 @@ impl Workbench {
             comment_input,
             comment_popup: None,
             source_cards: Default::default(),
-            source_card_input,
             comment_selection: None,
             prose_selection: None,
             prose_popup: None,
@@ -1697,6 +1692,8 @@ impl Workbench {
                 self.approvals = Default::default();
                 self.question_drafts.clear();
                 self.workspaces = Default::default();
+                self.retired_pdfs.extend(self.cached_pdfs.drain(..).map(|pdf| pdf.view));
+                self.pdf_refreshes.clear();
                 self.out.select_workspace(None);
                 self.protocol = 0;
                 self.transcripts.scoped = false;
@@ -1860,6 +1857,11 @@ impl Workbench {
                         ServerEvent::LspResult { request, outcome } => self.on_lsp_result(request, outcome),
                         ServerEvent::TexForwardLocation { request, pdf, location } => self.on_tex_forward(request, pdf, location, cx),
                         ServerEvent::TexResolved { request, roots, message, cards } => self.on_tex_resolved(request, roots, message, cards),
+                        ServerEvent::FileChanged { path } => {
+                            self.refresh_watched_source(&path, window, cx);
+                            self.tex_dependency_changed(&path);
+                            self.on_event(ServerEvent::FileChanged { path }, cx);
+                        }
                         ServerEvent::SourceCards { request, root, summary, page, issue, .. } => {
                             self.on_source_cards(request, root, summary, page, issue, cx);
                         }
@@ -1948,7 +1950,6 @@ impl Workbench {
         self.clear_materials(cx);
         self.source.clear(window);
         self.source_cards = Default::default();
-        self.source_card_input.update(cx, |input, cx| input.clean(window, cx));
         self.tests = Default::default();
         self.symbols.clear();
         self.library.clear();
@@ -2550,6 +2551,11 @@ impl Workbench {
                 self.notice = Some(tr!("workbench-saved", path = path.to_string()).into());
             }
             ServerEvent::FileChanged { path } => {
+                for pdf in &mut self.cached_pdfs {
+                    if pdf.workspace == self.workspaces.active && pdf.path == path {
+                        pdf.refresh = true;
+                    }
+                }
                 if self.pdf_path.as_ref() == Some(&path) && !self.tex_pdf_building(&path) {
                     self.invalidate_material_pdf_map(&path);
                     if self.protocol >= 10 && self.paper_pdf_visible() {
@@ -2747,7 +2753,7 @@ impl Render for Workbench {
                 // IME の確定は OS に任せ、変換中の Enter をアプリの操作に渡さない。
                 if focused_composition(&this.input, window, cx)
                     || focused_composition(&this.comment_input, window, cx)
-                    || focused_composition(&this.source_card_input, window, cx)
+                    || this.source_card_input().is_some_and(|input| focused_composition(input, window, cx))
                     || this.palette.as_ref().is_some_and(|input| focused_composition(input, window, cx))
                     || this.editing.as_ref().is_some_and(|editor| focused_composition(&editor.input, window, cx))
                 {
@@ -2999,7 +3005,19 @@ impl Workbench {
         self.load_pdf(path, window, cx);
     }
 
-    fn load_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn park_pdf(&mut self) {
+        let Some((path, view)) = self.pdf.take() else { return };
+        let workspace = self.workspaces.active.clone();
+        self.cached_pdfs.retain(|pdf| pdf.workspace != workspace || pdf.path != path);
+        self.cached_pdfs.push_back(materials::CachedPdf {
+            workspace, path, view, digest: self.pdf_digest.take(), refresh: false,
+        });
+        if self.cached_pdfs.len() > source_cards::MANUSCRIPT_CACHE_LIMIT {
+            self.retired_pdfs.push(self.cached_pdfs.pop_front().unwrap().view);
+        }
+    }
+
+    fn load_pdf(&mut self, path: String, _window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some((_, view)) = self.pdf.as_ref().filter(|(current, view)| {
             current == &path && view.read(cx).load_error().is_none()
         }) {
@@ -3008,18 +3026,27 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let old = self.pdf.take();
-        if let Some((_, old)) = old {
-            if let Some(window) = window {
-                old.update(cx, |v, cx| v.release(window, cx));
-            } else {
-                self.retired_pdfs.push(old);
-            }
-        }
+        self.park_pdf();
         self.pdf_digest = None;
         self.pdf_path = Some(path.clone());
         self.pdf_request += 1;
         let request = self.pdf_request;
+        if let Some(index) = self.cached_pdfs.iter().position(|pdf| {
+            pdf.workspace == self.workspaces.active && pdf.path == path && pdf.view.read(cx).load_error().is_none()
+        }) {
+            let cached = self.cached_pdfs.remove(index).unwrap();
+            if let Some((_, page)) = self.pdf_goto.take().filter(|(target, _)| target == &path) {
+                cached.view.update(cx, |view, cx| view.reveal_highlight(page, cx));
+            }
+            self.pdf = Some((path.clone(), cached.view));
+            self.pdf_status = None;
+            self.activate_loaded_pdf(&path, cached.digest, cx);
+            if cached.refresh {
+                self.reload_pdf(path, cx);
+            }
+            cx.notify();
+            return;
+        }
         let fit_width = self.paper_pdf_visible() || self.material_pdf_loaded(&path);
         self.pdf_status = Some(tr!("workbench-fetching", path = path.to_string()).into());
         cx.notify();
@@ -3048,6 +3075,10 @@ impl Workbench {
                         cx.subscribe(&view, move |this, view, ev: &gpui_pdf::PdfEvent, cx| {
                             if this.pdf.as_ref().is_some_and(|(_, active)| active == &view) {
                                 this.on_pdf_event(&pdf_path, &view, ev, cx);
+                            } else if matches!(ev, gpui_pdf::PdfEvent::LockChanged) {
+                                if let Some(cached) = this.cached_pdfs.iter_mut().find(|pdf| pdf.view == view) {
+                                    cached.digest = paper_pdf::loaded_pdf_digest(&view, cx);
+                                }
                             }
                         })
                         .detach();
@@ -3069,25 +3100,27 @@ impl Workbench {
 
     /// 開いている PDF が書き換わった。スクロール位置と拡大率を保ったまま中身だけ替える。
     fn reload_pdf(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some((_, view)) = self.pdf.as_ref().filter(|(current, _)| *current == path) else { return };
+        let id = view.entity_id();
+        let view = view.downgrade();
         self.pdf_request += 1;
         let request = self.pdf_request;
-        let epoch = self.connection_epoch;
+        self.pdf_refreshes.insert(id, request);
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
-            let p = path.clone();
-            let got = cx.background_executor().spawn(async move { http.fetch(&p) }).await;
+            let got = cx.background_executor().spawn(async move { http.fetch(&path) }).await;
             let _ = this.update(cx, |this, cx| {
-                if this.connection_epoch != epoch || this.pdf_request != request {
+                if this.pdf_refreshes.get(&id) != Some(&request) {
                     return;
                 }
-                if let (Ok(bytes), Some((cur, view))) = (got, this.pdf.as_ref()) {
-                    if *cur == path {
-                        view.update(cx, |v, cx| v.replace_bytes(bytes, cx));
+                this.pdf_refreshes.remove(&id);
+                if let (Ok(bytes), Some(view)) = (got, view.upgrade()) {
+                    if view.read(cx).loaded_bytes() != Some(bytes.as_slice()) {
+                        view.update(cx, |pdf, cx| pdf.replace_bytes(bytes, cx));
                     }
                 }
             });
-        })
-        .detach();
+        }).detach();
     }
 
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {

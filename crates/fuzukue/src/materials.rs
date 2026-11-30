@@ -223,6 +223,22 @@ struct Tabs {
     editing: bool,
     active_thread: String,
     tex_pdf_pinned: bool,
+    manuscripts: std::collections::BTreeMap<String, ManuscriptPosition>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct ManuscriptPosition {
+    cards: bool,
+    bookmark: Option<crate::source_cards::Bookmark>,
+}
+
+pub(super) struct CachedPdf {
+    pub(super) workspace: Option<String>,
+    pub(super) path: String,
+    pub(super) view: gpui_kit::Entity<gpui_pdf::PdfView>,
+    pub(super) digest: Option<String>,
+    pub(super) refresh: bool,
 }
 
 #[derive(Default)]
@@ -333,6 +349,15 @@ impl Workbench {
         self.materials = saved;
     }
 
+    pub(super) fn restore_cached_manuscript(&mut self) {
+        if self.materials.tabs.editing && self.tex_document().is_some()
+            && self.materials.tabs.tex.as_ref().is_some_and(|item| self.source.active_path() == Some(item.location()))
+        {
+            self.right = RightPane::Source;
+            self.settings_open = false;
+        }
+    }
+
     pub(super) fn has_material_tabs(&self) -> bool {
         !self.materials.tabs.open.is_empty()
     }
@@ -413,6 +438,19 @@ impl Workbench {
         self.materials.persist();
     }
 
+    pub(super) fn manuscript_cards_selected(&self, root: &str) -> bool {
+        self.materials.tabs.manuscripts.get(root).is_some_and(|position| position.cards)
+    }
+
+    pub(super) fn set_manuscript_cards_selected(&mut self, root: String, cards: bool, cx: &mut Context<Self>) {
+        self.materials.tabs.manuscripts.entry(root).or_default().cards = cards;
+        self.schedule_material_save(cx);
+    }
+
+    pub(super) fn manuscript_bookmark(&self, root: &str) -> Option<crate::source_cards::Bookmark> {
+        self.materials.tabs.manuscripts.get(root)?.bookmark.clone()
+    }
+
     pub(super) fn capture_material_positions(&mut self, cx: &mut Context<Self>) {
         if self.materials.restore {
             return;
@@ -435,6 +473,9 @@ impl Workbench {
                     }
                 }
             }
+        }
+        if let Some((root, bookmark)) = self.source_cards_position() {
+            self.materials.tabs.manuscripts.entry(root.to_owned()).or_default().bookmark = Some(bookmark);
         }
         for (path, line) in self.source.material_lines(cx) {
             if let Some(tab) = self.materials.tab_mut(&Material::tex(path)) {
@@ -501,7 +542,10 @@ impl Workbench {
                 self.materials.tabs.pdf = Some(item);
             }
         }
-        if self.document_view_selected() && self.pdf_path.as_deref() != self.tex_pdf_path() {
+        self.sync_source_cards(window, cx);
+        if self.document_view_selected() && !self.source_cards_visible()
+            && self.pdf_path.as_deref() != self.tex_pdf_path()
+        {
             if let Some(path) = self.tex_pdf_path().map(str::to_owned) {
                 if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
                     let item = Material::pdf(&path);
@@ -768,7 +812,7 @@ impl Workbench {
                 let line = self.materials.tab(&Material::tex(&path)).or_else(|| {
                     self.materials.tabs.closed.iter().find(|tab| tab.item == Material::tex(&path))
                 }).and_then(|tab| tab.tex_line);
-                let lines = (!self.source.has_open_path(&path)).then_some(line).flatten().map(|line| line..=line);
+                let lines = (!self.source.has_cached_path(&path)).then_some(line).flatten().map(|line| line..=line);
                 self.open_source_file(path, lines, window, cx);
             }
         }
@@ -824,7 +868,7 @@ impl Workbench {
     pub(super) fn close_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
         self.capture_material_positions(cx);
         if let Material::Tex { path } | Material::File { path } = &item {
-            if self.source.material_dirty(path) {
+            if !crate::tex_editor::is_tex_input(path) && self.source.material_dirty(path) {
                 self.open_sidebar_material(item.clone(), window, cx);
             }
             if self.close_source_path(path, window, cx) {
@@ -852,9 +896,7 @@ impl Workbench {
             }
         }
         if matches!(&item, Material::Pdf { path } if self.pdf_path.as_ref() == Some(path)) {
-            if let Some((_, pdf)) = self.pdf.take() {
-                pdf.update(cx, |pdf, cx| pdf.release(window, cx));
-            }
+            self.park_pdf();
             self.pdf_path = None;
             self.pdf_digest = None;
             self.pdf_request += 1;

@@ -174,8 +174,12 @@ fn existing_file(path: &Path) -> Result<Option<File>, Failure> {
 pub(super) fn refresh(
     root: &Path, build_bbl: Option<&Path>, has_pair: bool, mut watch: impl FnMut(&Path),
     superseded: impl FnOnce(&HashSet<PathBuf>) -> bool,
+    mut published: impl FnMut(&Path),
 ) -> Result<Option<Scan>, Failure> {
     let started = Instant::now();
+    if root.canonicalize().ok().as_deref() != Some(root) {
+        return Err(Failure::new(Issue::Scan, "The manuscript file is missing or has moved."));
+    }
     let repository = repository(root).map_err(|error| Failure::new(Issue::Repository, error))?;
     let relative = root.strip_prefix(&repository).map_err(|error| Failure::new(Issue::Repository, error))?;
     if super::protected_path(relative) {
@@ -187,6 +191,8 @@ pub(super) fn refresh(
     let root_dir = relative.parent().unwrap();
     let options = ScanOptions { base: Some(repository.clone()) };
     let paths = PairPaths::for_root(root, &repository).map_err(|error| Failure::new(Issue::Storage, error))?;
+    watch(&paths.map);
+    watch(&paths.patch);
     let _lock = MapLock::acquire(&paths.lock)?;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
         (Some(map), Some(patch)) => {
@@ -201,6 +207,7 @@ pub(super) fn refresh(
                 StagedJson::new(&paths.map, &recovered)
                     .and_then(StagedJson::publish_synced)
                     .map_err(|error| Failure::new(Issue::Storage, error))?;
+                published(&paths.map);
                 recovered
             } else {
                 map
@@ -220,7 +227,7 @@ pub(super) fn refresh(
     };
 
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut macro_paths = HashSet::from([root.to_owned()]);
+    let mut macro_paths = HashSet::from([root.to_owned(), paths.map.clone(), paths.patch.clone()]);
     watch(root);
     let macros = manuscript_macros::collect(root, &repository, |path| {
         if macro_paths.insert(path.to_owned()) {
@@ -287,11 +294,14 @@ pub(super) fn refresh(
         let map = StagedJson::new(&paths.map, &map).map_err(|error| Failure::new(Issue::Storage, error))?;
         let patch = StagedJson::new(&paths.patch, &current.patch).map_err(|error| Failure::new(Issue::Storage, error))?;
         map.publish_new().map_err(|error| Failure::new(Issue::Storage, error))?;
+        published(&paths.map);
         patch.publish_new().map_err(|error| Failure::new(Issue::Storage, error))?;
+        published(&paths.patch);
     } else if changed {
         StagedJson::new(&paths.patch, &current.patch)
             .and_then(StagedJson::publish_synced)
             .map_err(|error| Failure::new(Issue::Storage, error))?;
+        published(&paths.patch);
     }
 
     let persist_ms = saving.elapsed().as_secs_f64() * 1000.0;

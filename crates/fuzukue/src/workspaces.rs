@@ -35,6 +35,7 @@ pub(super) struct SavedWorkspace {
     pub tabs: Vec<fuzukue_proto::TabView>,
     pub files: crate::file_browser::Files,
     pub source: crate::source::SourcePane,
+    pub source_cards: crate::source_cards::SourceCards,
     editing: Option<crate::source::card::CardFileEditor>,
     card_editor: Option<crate::paper_edit::CardEditor>,
     question_drafts: HashMap<String, Entity<crate::chat_question::QuestionCard>>,
@@ -196,13 +197,21 @@ impl Workbench {
                 positions.insert(id.clone(), position);
             }
         }
+        self.park_pdf();
+        for pdf in &mut self.cached_pdfs {
+            if pdf.workspace.as_ref() == Some(&id) {
+                pdf.refresh = true;
+            }
+        }
         let source = self.suspend_source(cx);
+        self.source_cards.suspend();
         let saved = SavedWorkspace {
             sidebar: self.take_workspace_items(),
             materials: std::mem::take(&mut self.materials),
             tabs: self.tabs.clone(),
             files: self.files.take_workspace_items(),
             source,
+            source_cards: std::mem::take(&mut self.source_cards),
             editing: self.editing.take(),
             card_editor: self.card_editor.take(),
             question_drafts: std::mem::take(&mut self.question_drafts),
@@ -218,6 +227,10 @@ impl Workbench {
             self.tabs = saved.tabs;
             self.files.restore_workspace_items(saved.files);
             self.restore_source(saved.source, window, cx);
+            self.source_cards = saved.source_cards;
+            if self.workspaces.pending_thread.is_none() && self.workspaces.pending_navigation.is_none() {
+                self.restore_cached_manuscript();
+            }
             self.editing = saved.editing;
             self.card_editor = saved.card_editor;
             self.question_drafts = saved.question_drafts;

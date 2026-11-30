@@ -1,8 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use fuzukue_proto::{
@@ -32,11 +32,13 @@ struct Manuscript {
     saves: HashSet<PathBuf>,
     macro_candidates: HashSet<PathBuf>,
     watched_dirs: HashSet<PathBuf>,
+    owned_writes: HashMap<PathBuf, (SystemTime, u64)>,
     watcher: Option<RecommendedWatcher>,
     sources: HashSet<PathBuf>,
     snapshot: Option<Arc<Snapshot>>,
     has_pair: bool,
-    had_issue: bool,
+    issue: Option<SourceCardsIssue>,
+    publish_changes: Option<Arc<dyn Fn(&HashSet<PathBuf>) + Send + Sync>>,
     subscribers: Vec<Subscriber>,
 }
 
@@ -50,6 +52,11 @@ impl Workspace {
     pub(crate) async fn open_source_cards(
         self: &Arc<Self>, request: u64, path: String, selected: Option<String>, reply: Reply,
     ) {
+        if selected.as_deref().is_none_or(|selected| selected == path)
+            && self.source_cards.reopen(&path, request, &reply)
+        {
+            return;
+        }
         let documents = match self.tex_documents(path, selected).await {
             Ok(documents) => documents,
             Err(error) => {
@@ -66,7 +73,18 @@ impl Workspace {
         match crate::safe_join(&self.project_dir, &name) {
             Ok(root) => {
                 let build_bbl = self.project_dir.join(&document.pdf).with_extension("bbl");
-                self.source_cards.open(root, name, request, &reply, Some(build_bbl));
+                let project = self.project_dir.canonicalize().ok();
+                let hub = self.hub.clone();
+                self.source_cards.open_with(root, name, request, &reply, Some(build_bbl), Some(Arc::new(move |paths| {
+                    let Some(project) = &project else { return };
+                    for path in paths {
+                        if let Ok(path) = path.strip_prefix(project) {
+                            if !protected_path(path) {
+                                hub.publish_snapshot(ServerEvent::FileChanged { path: wire_path(path) });
+                            }
+                        }
+                    }
+                })));
             }
             Err(error) => {
                 tracing::debug!(%error, "source cards manuscript path");
@@ -97,26 +115,88 @@ fn protected_path(path: &Path) -> bool {
         || fuzukue_proto::is_thread_save_artifact(path)
 }
 
+fn dependency_candidate(repository: &Path, requested: &Path) -> Option<PathBuf> {
+    let allowed = |path: &Path| {
+        path.strip_prefix(repository).is_ok_and(|relative| !protected_path(relative))
+    };
+    let mut lexical = PathBuf::new();
+    for part in requested.components() {
+        if part == Component::ParentDir {
+            lexical.pop();
+        } else {
+            lexical.push(part.as_os_str());
+        }
+    }
+    if !allowed(&lexical) {
+        return None;
+    }
+    let parent = requested.parent()?;
+    if let Ok(directory) = parent.canonicalize() {
+        let candidate = directory.join(requested.file_name()?);
+        return allowed(&candidate).then_some(candidate);
+    }
+
+    // Register missing dependencies against the nearest existing directory.
+    let ancestor = lexical.parent()?.ancestors().find_map(|path| path.canonicalize().ok())?;
+    allowed(&ancestor).then_some(lexical)
+}
+
 impl Jobs {
+    #[cfg(test)]
     fn open(
         self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
         build_bbl: Option<PathBuf>,
     ) {
+        self.open_with(root, name, request, reply, build_bbl, None);
+    }
+
+    fn reopen(self: &Arc<Self>, name: &str, request: u64, reply: &Reply) -> bool {
         let mut manuscripts = self.0.lock().unwrap();
-        let job = manuscripts.entry(root.clone()).or_insert_with(|| Manuscript {
-            build_bbl: build_bbl.clone(),
-            running: false,
-            saves: HashSet::new(),
-            macro_candidates: HashSet::new(),
-            watched_dirs: HashSet::new(),
-            watcher: self.macro_watcher(&root),
-            sources: HashSet::from([root.clone()]),
-            snapshot: None,
-            has_pair: false,
-            had_issue: false,
-            subscribers: Vec::new(),
+        let Some((root, job)) = manuscripts.iter_mut().find(|(_, job)| {
+            job.subscribers.iter().any(|subscriber| subscriber.root == name)
+        }) else { return false };
+        self.subscribe(root, job, name.to_owned(), request, reply);
+        true
+    }
+
+    fn open_with(
+        self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
+        build_bbl: Option<PathBuf>,
+        publish_changes: Option<Arc<dyn Fn(&HashSet<PathBuf>) + Send + Sync>>,
+    ) {
+        let mut manuscripts = self.0.lock().unwrap();
+        let job = manuscripts.entry(root.clone()).or_insert_with(|| {
+            let mut job = Manuscript {
+                build_bbl: build_bbl.clone(),
+                running: false,
+                saves: HashSet::new(),
+                macro_candidates: HashSet::new(),
+                watched_dirs: HashSet::new(),
+                owned_writes: HashMap::new(),
+                watcher: self.dependency_watcher(&root),
+                sources: HashSet::from([root.clone()]),
+                snapshot: None,
+                has_pair: false,
+                issue: None,
+                publish_changes,
+                subscribers: Vec::new(),
+            };
+            job.watch_path(&root);
+            job
         });
-        job.build_bbl = build_bbl;
+        if job.build_bbl != build_bbl {
+            job.build_bbl = build_bbl;
+            if !job.running {
+                job.running = true;
+                self.start(root.clone());
+            }
+        }
+        self.subscribe(&root, job, name, request, reply);
+    }
+
+    fn subscribe(
+        self: &Arc<Self>, root: &Path, job: &mut Manuscript, name: String, request: u64, reply: &Reply,
+    ) {
         job.subscribers.retain(|subscriber| subscriber.reply.strong_count() > 0);
         match job.subscribers.iter_mut().find(|subscriber| subscriber.matches(&name, reply)) {
             Some(subscriber) => subscriber.requests.push(request),
@@ -124,9 +204,12 @@ impl Jobs {
                 reply: reply.downgrade(), root: name, requests: vec![request],
             }),
         }
-        if !job.running {
+        if job.snapshot.is_some() && job.issue.is_none() {
+            // A pending scan can still deliver its delta to this subscriber.
+            job.notify(false, None);
+        } else if !job.running {
             job.running = true;
-            self.start(root);
+            self.start(root.to_owned());
         }
     }
 
@@ -169,13 +252,14 @@ impl Jobs {
             if job.running {
                 job.saves.insert(path.to_owned());
             } else if job.sources.contains(path) || job.macro_candidates.contains(path) {
+                job.saves.insert(path.to_owned());
                 job.running = true;
                 self.start(root.clone());
             }
         }
     }
 
-    fn macro_watcher(self: &Arc<Self>, root: &Path) -> Option<RecommendedWatcher> {
+    fn dependency_watcher(self: &Arc<Self>, root: &Path) -> Option<RecommendedWatcher> {
         let jobs = Arc::downgrade(self);
         let root = root.to_owned();
         let runtime = tokio::runtime::Handle::current();
@@ -191,13 +275,29 @@ impl Jobs {
             runtime.spawn(async move {
                 let mut manuscripts = jobs.0.lock().unwrap();
                 let Some(job) = manuscripts.get_mut(&root) else { return };
-                let changed = event.paths.into_iter().filter(|path| job.macro_candidates.contains(path))
-                    .collect::<Vec<_>>();
-                if job.running {
+                if matches!(event.kind, notify::EventKind::Remove(_)
+                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))
+                {
+                    for path in &event.paths {
+                        if job.watched_dirs.remove(path) {
+                            if let Some(watcher) = &mut job.watcher {
+                                let _ = watcher.unwatch(path);
+                            }
+                        }
+                    }
+                }
+                let changed: HashSet<_> = event.paths.into_iter()
+                    .filter(|path| {
+                        job.macro_candidates.iter().any(|candidate| candidate.starts_with(path))
+                            && !job.owned_writes.get(path).is_some_and(|stamp| file_stamp(path) == Some(*stamp))
+                    })
+                    .collect();
+                if !changed.is_empty() {
                     job.saves.extend(changed);
-                } else if !changed.is_empty() {
-                    job.running = true;
-                    jobs.start(root);
+                    if !job.running {
+                        job.running = true;
+                        jobs.start(root);
+                    }
                 }
             });
         }).map_err(|error| tracing::warn!(%error, "source cards dependency watcher")).ok()
@@ -229,21 +329,32 @@ impl Jobs {
 
     // Returns true when a save superseded this pass.
     fn pass(&self, root: &Path) -> bool {
-        let (has_pair, previous, build_bbl) = {
+        let (has_pair, previous, build_bbl, changed, publish) = {
             let mut manuscripts = self.0.lock().unwrap();
             let job = manuscripts.get_mut(root).unwrap();
-            job.saves.clear();
-            (job.has_pair, job.snapshot.clone(), job.build_bbl.clone())
+            (job.has_pair, job.snapshot.clone(), job.build_bbl.clone(),
+                std::mem::take(&mut job.saves), job.publish_changes.clone())
         };
+        if let Some(publish) = publish {
+            publish(&changed);
+        }
         let result = tojihimo_state::refresh(
             root,
             build_bbl.as_deref(),
             has_pair,
-            |path| self.0.lock().unwrap().get_mut(root).unwrap().watch_macro_path(path),
+            |path| self.0.lock().unwrap().get_mut(root).unwrap().watch_path(path),
             |sources| {
                 let manuscripts = self.0.lock().unwrap();
                 let job = &manuscripts[root];
                 job.build_bbl != build_bbl || job.superseded(sources)
+            },
+            |path| {
+                if let Some(stamp) = file_stamp(path) {
+                    let mut manuscripts = self.0.lock().unwrap();
+                    let job = manuscripts.get_mut(root).unwrap();
+                    job.owned_writes.insert(path.to_owned(), stamp);
+                    job.saves.remove(path);
+                }
             },
         );
         let result = match result {
@@ -292,6 +403,11 @@ impl Jobs {
     }
 }
 
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let info = std::fs::metadata(path).ok()?;
+    Some((info.modified().ok()?, info.len()))
+}
+
 impl Subscriber {
     fn matches(&self, root: &str, reply: &Reply) -> bool {
         self.root == root && self.reply.upgrade().is_some_and(|tx| tx.same_channel(reply))
@@ -299,9 +415,9 @@ impl Subscriber {
 }
 
 impl Manuscript {
-    fn watch_macro_path(&mut self, path: &Path) {
+    fn watch_path(&mut self, path: &Path) {
         self.macro_candidates.insert(path.to_owned());
-        let directory = path.parent().unwrap();
+        let Some(directory) = path.ancestors().skip(1).find(|parent| parent.is_dir()) else { return };
         if let Some(watcher) = &mut self.watcher {
             if !self.watched_dirs.contains(directory) {
                 match watcher.watch(directory, RecursiveMode::NonRecursive) {
@@ -313,7 +429,9 @@ impl Manuscript {
     }
 
     fn retain_macro_paths(&mut self, paths: HashSet<PathBuf>) {
-        let directories: HashSet<_> = paths.iter().filter_map(|path| path.parent()).collect();
+        let directories: HashSet<_> = paths.iter().filter_map(|path| {
+            path.ancestors().skip(1).find(|parent| parent.is_dir())
+        }).collect();
         if let Some(watcher) = &mut self.watcher {
             self.watched_dirs.retain(|path| {
                 if directories.contains(path.as_path()) {
@@ -328,12 +446,12 @@ impl Manuscript {
 
     fn superseded(&self, sources: &HashSet<PathBuf>) -> bool {
         self.saves.iter().any(|path| self.sources.contains(path) || sources.contains(path)
-            || self.macro_candidates.contains(path))
+            || self.macro_candidates.iter().any(|candidate| candidate.starts_with(path)))
     }
 
     fn notify(&mut self, updated: bool, issue: Option<SourceCardsIssue>) {
-        let issue_cleared = self.had_issue && issue.is_none();
-        self.had_issue = issue.is_some();
+        let issue_changed = self.issue != issue;
+        self.issue = issue.clone();
         let make_page = |list| {
             self.snapshot.as_ref().map(|snapshot| snapshot.page(list, 0, PAGE_ROWS).map(Arc::new)).transpose()
         };
@@ -351,7 +469,7 @@ impl Manuscript {
                     issue: issue.clone().or_else(|| page.and_then(|page| page.as_ref().err()).copied().map(self::issue)),
                 });
             };
-            if subscriber.requests.is_empty() && (updated || issue.is_some() || issue_cleared) {
+            if subscriber.requests.is_empty() && (updated || issue_changed) {
                 send(None, delta.as_ref());
             }
             for request in subscriber.requests.drain(..) {

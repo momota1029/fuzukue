@@ -30,12 +30,18 @@ fn documents() -> [(String, Vec<u8>); 5] {
 }
 
 fn serve_documents() -> (SocketAddr, mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let documents = documents();
+    serve_files(move |path| documents.iter().find(|(name, _)| name == path).map(|(_, body)| body.clone()))
+}
+
+fn serve_files(
+    read: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static,
+) -> (SocketAddr, mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopping) = mpsc::channel();
     let server = std::thread::spawn(move || {
-        let documents = documents();
         while matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             let (mut stream, _) = match listener.accept() {
                 Ok(pair) => pair,
@@ -48,8 +54,8 @@ fn serve_documents() -> (SocketAddr, mpsc::Sender<()>, std::thread::JoinHandle<(
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let request = BufReader::new(&mut stream).lines().next().unwrap().unwrap();
             let path = request.split_whitespace().nth(1).unwrap().split('?').next().unwrap();
-            let body = documents.iter().find(|(name, _)| name == path).map(|(_, body)| body);
-            let (status, body) = body.map_or(("404 Not Found", b"".as_slice()), |body| ("200 OK", body.as_slice()));
+            let body = read(path);
+            let (status, body) = body.as_deref().map_or(("404 Not Found", b"".as_slice()), |body| ("200 OK", body));
             if write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).is_ok() {
                 let _ = stream.write_all(body);
             }
@@ -394,6 +400,64 @@ fn deck_folder_and_legacy_card_tabs_open_one_document_with_its_pdf() {
                 Ok(())
             }.await;
             result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    let _ = stop.send(());
+    server.join().unwrap();
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn manuscript_source_receives_external_changes_without_replacing_a_draft() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("section.tex");
+    std::fs::write(&source, "An original observation.\n").unwrap();
+    let served = source.clone();
+    let (address, stop, server) = serve_files(move |path| {
+        (path == "/editor/section.tex").then(|| std::fs::read(&served).ok()).flatten()
+    });
+    let (result, completed) = mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench(cx).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner { handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new() };
+            let outcome: Result<()> = async {
+                seed(&runner, address, &scratch.path().join("settings.toml"), cx)?;
+                runner.update(cx, |view, window, cx| {
+                    view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                    view.open_source_file("section.tex".into(), None, window, cx);
+                })?;
+                runner.wait_for(cx, "initial source", TIMEOUT_MS, |view, _| view.source.active_editor().is_some()).await?;
+                let editor = runner.update(cx, |view, _, _| view.source.active_editor().unwrap().clone())?;
+                let publish = |view: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+                    view.on_conn(crate::ConnEvent::Event(fuzukue_proto::Envelope {
+                        workspace: view.workspaces.active.clone(), seq: 0,
+                        event: ServerEvent::FileChanged { path: "section.tex".into() },
+                    }), window, cx);
+                };
+
+                std::fs::write(&source, "An external observation.\n")?;
+                runner.update(cx, publish)?;
+                runner.wait_for_with_context(cx, "source watcher update", 1400, |_, _, cx| {
+                    editor.read(cx).text().to_string() == "An external observation.\n"
+                }).await?;
+
+                runner.update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.set_value("My unsaved observation.\n", window, cx));
+                })?;
+                std::fs::write(&source, "A second external observation.\n")?;
+                runner.update(cx, publish)?;
+                runner.wait_for(cx, "source conflict", 1400, |_, window| {
+                    window.shot_element_bounds("source-reload").is_some()
+                }).await?;
+                assert_eq!(runner.update(cx, |_, _, cx| editor.read(cx).text().to_string())?, "My unsaved observation.\n");
+                assert!(runner.update(cx, |view, _, _| view.source.material_dirty("section.tex"))?);
+                Ok(())
+            }.await;
+            let _ = result.send(outcome);
             cx.update(|cx| cx.quit());
         }).detach();
     });

@@ -29,6 +29,16 @@ async fn receive(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ServerEvent>) -> 
     Update { request, summary, issue }
 }
 
+async fn stop_watching(jobs: Arc<Jobs>) {
+    let previous = Arc::downgrade(&jobs);
+    drop(jobs);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while previous.strong_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+}
+
 fn snapshot(jobs: &Jobs, root: &Path) -> Arc<Snapshot> {
     jobs.0.lock().unwrap()[root].snapshot.clone().unwrap()
 }
@@ -121,28 +131,36 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
     assert_eq!(fs::read(&patch).unwrap(), b"{bad json");
 
     fs::remove_file(&patch).unwrap();
-    let restarted = Arc::new(Jobs::default());
-    restarted.open(root.clone(), "main.tex".into(), 3, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
+    assert_eq!(result.summary.unwrap(), first);
     assert_eq!(fs::read(&map).unwrap(), original);
     assert!(!patch.exists());
 
     fs::remove_file(&map).unwrap();
-    jobs.saved(&root);
+    jobs.open(root.clone(), "main.tex".into(), 3, &tx, None);
     let result = receive(&mut rx).await;
+    assert_eq!(result.request, Some(3));
     assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
     assert_eq!(result.summary.unwrap(), first);
     assert!(!map.exists() && !patch.exists());
+    stop_watching(jobs).await;
 
     fs::write(&map, original).unwrap();
+    let restarted = Arc::new(Jobs::default());
+    restarted.open(root.clone(), "main.tex".into(), 4, &tx, None);
+    let result = receive(&mut rx).await;
+    assert_eq!(result.request, Some(4));
+    assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
+    assert!(result.summary.is_none());
+    stop_watching(restarted).await;
     fs::write(&patch, saved_patch).unwrap();
     assert!(Command::new("git").args(["add", "--", ".tojihimo/main.map", ".tojihimo/main.patch"])
         .current_dir(&base).status().unwrap().success());
     fs::remove_file(&map).unwrap();
     fs::remove_file(&patch).unwrap();
     let restarted = Arc::new(Jobs::default());
-    restarted.open(root, "main.tex".into(), 4, &tx, None);
+    restarted.open(root, "main.tex".into(), 5, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
     assert!(!map.exists() && !patch.exists());
@@ -162,6 +180,7 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
     assert!(receive(&mut rx).await.issue.is_none());
     let first = snapshot(&initial_jobs, &root);
     let id = first.view.units[0].index.id.as_deref().unwrap();
+    stop_watching(initial_jobs).await;
 
     let old_map_bytes = fs::read(&map_path).unwrap();
     let old_map: ConfirmedMap = serde_json::from_slice(&old_map_bytes).unwrap();
@@ -342,10 +361,10 @@ fn superseded_scan_does_not_publish_its_patch() {
     let root = base.join("main.tex");
     let patch_path = base.join(".tojihimo/main.patch");
     manuscript(&root, "The initial body.");
-    assert!(matches!(tojihimo_state::refresh(&root, None, false, |_| {}, |_| false), Ok(Some(_))));
+    assert!(matches!(tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {}), Ok(Some(_))));
     let first = fs::read(&patch_path).unwrap();
     manuscript(&root, "The body changed during scanning.");
-    assert!(matches!(tojihimo_state::refresh(&root, None, true, |_| {}, |sources| sources.contains(&root)), Ok(None)));
+    assert!(matches!(tojihimo_state::refresh(&root, None, true, |_| {}, |sources| sources.contains(&root), |_| {}), Ok(None)));
     assert_eq!(fs::read(patch_path).unwrap(), first);
 }
 
@@ -366,7 +385,7 @@ fn legacy_pair_stays_intact_until_parent_inputs_change_the_patch() {
     let body = "An unchanged confirmed paragraph.\n\n\\input{part}";
     manuscript(&root, body);
 
-    let scan = || tojihimo_state::refresh(&root, None, false, |_| {}, |_| false)
+    let scan = || tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {})
         .map_err(|failure| failure.issue).unwrap().unwrap();
     let first = scan();
     assert_eq!(first.view.units[0].index.id.as_deref(), Some("p-322b3a4ade60"));
@@ -405,7 +424,7 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
         fs::create_dir_all(base.join(path)).unwrap();
         fs::write(base.join(path).join("dummy.tex"), "Synthetic protected content.\n").unwrap();
         manuscript(&root, &format!(r"\input{{../../{path}/dummy}}"));
-        let Err(failure) = tojihimo_state::refresh(&root, None, false, |_| {}, |_| false) else {
+        let Err(failure) = tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {}) else {
             panic!("source cards accepted a protected input: {path}");
         };
         assert_eq!(failure.issue.kind, Issue::Scan);

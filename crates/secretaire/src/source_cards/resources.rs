@@ -100,15 +100,12 @@ pub(super) fn collect<'a>(
 }
 
 fn candidate(repository: &Path, path: &Path, watch: &mut impl FnMut(&Path)) -> Option<PathBuf> {
-    let absolute = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+    let absolute = super::dependency_candidate(repository, path)?;
     let allowed = |path: &Path| {
         path.strip_prefix(repository).is_ok_and(|path| !super::protected_path(path))
     };
-    if !allowed(&absolute) {
-        return None;
-    }
     watch(&absolute);
-    let resolved = absolute.canonicalize().ok()?;
+    let resolved = path.canonicalize().ok()?;
     if !allowed(&resolved) || !resolved.is_file() {
         return None;
     }
@@ -138,7 +135,6 @@ mod tests {
         let repository = dir.path().canonicalize().unwrap();
         let root = repository.join("main.tex");
         let output = repository.join("build");
-        fs::create_dir(&output).unwrap();
         let compiled = output.join("main.bbl");
         let bib = repository.join("catalog.bib");
         let source = r"\title{Sample Work}\author{A. Researcher}
@@ -149,6 +145,13 @@ A result \cite{key}.
 \printbibliography
 \end{document}";
         fs::write(&bib, "@book{key, title={From the database}, year={2026}}").unwrap();
+        let mut watched = HashSet::new();
+        let before_build = collect(&root, Some(&compiled), &repository, [(root.clone(), source)], |path| {
+            watched.insert(path.to_owned());
+        });
+        assert_eq!(before_build.bibliography[0].label, "1");
+        assert!(watched.contains(&compiled));
+        fs::create_dir(&output).unwrap();
         fs::write(&compiled, r"\begin{thebibliography}{1}
 \bibitem[Key]{key} From the compiled bibliography.
 \end{thebibliography}").unwrap();

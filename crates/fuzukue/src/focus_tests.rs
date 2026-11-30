@@ -8,7 +8,7 @@ use gpui_kit::{
 const WORKSPACE: &str = "focus-fixture";
 const THREAD: &str = "thread-a";
 
-fn with_workbench(test: impl FnOnce(&Entity<Workbench>, &mut Window, &mut App) + 'static) {
+pub(super) fn with_workbench(test: impl FnOnce(&Entity<Workbench>, &mut Window, &mut App) + 'static) {
     run_workbench(move |view, handle, cx| {
         handle.update(cx, |_, window, cx| test(view, window, cx)).unwrap();
     });
@@ -42,7 +42,7 @@ fn run_workbench(
     });
 }
 
-fn draw(window: &mut Window, cx: &mut App) {
+pub(super) fn draw(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
@@ -50,7 +50,7 @@ fn composer(view: &Entity<Workbench>, cx: &App) -> FocusHandle {
     view.read(cx).input.read(cx).focus_handle(cx)
 }
 
-fn event(view: &Entity<Workbench>, window: &mut Window, cx: &mut App, event: ServerEvent) {
+pub(super) fn event(view: &Entity<Workbench>, window: &mut Window, cx: &mut App, event: ServerEvent) {
     view.update(cx, |view, cx| view.on_conn(ConnEvent::Event(Envelope {
         workspace: Some(WORKSPACE.into()),
         seq: 0,
@@ -63,7 +63,7 @@ fn point_at(window: &Window, id: &str) -> Point<Pixels> {
     window.shot_element_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center()
 }
 
-fn click(window: &mut Window, cx: &mut App, id: &str) {
+pub(super) fn click(window: &mut Window, cx: &mut App, id: &str) {
     let position = point_at(window, id);
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
         position, ..Default::default()
@@ -394,7 +394,7 @@ fn workspace_flyout_expands_deck_directories_and_opens_their_real_files() {
 }
 
 #[test]
-fn failed_source_cards_show_diagnostics_and_reopening_lands_in_source() {
+fn failed_source_cards_offer_diagnostics_and_keep_the_selected_view() {
     use fuzukue_proto::{
         SourceCardDiagnostic, SourceCardDiagnosticKind, SourceCardSeverity, SourceCardSpan,
         SourceCardsIssue, SourceCardsIssueKind, SourceRange, TexDocument,
@@ -404,6 +404,7 @@ fn failed_source_cards_show_diagnostics_and_reopening_lands_in_source() {
         let (out, messages) = std::sync::mpsc::channel();
         view.update(cx, |view, cx| {
             view.out = out.into();
+            view.status = ConnectionStatus::Connected;
             view.open_thread_artifact(root.into(), window, cx);
             view.complete_source_load_for_shot(view.source.active_id().unwrap(),
                 r"\documentclass{article}\begin{document}\input{../cards/result/statement}\end{document}", window, cx);
@@ -435,13 +436,17 @@ fn failed_source_cards_show_diagnostics_and_reopening_lands_in_source() {
                 }],
             }),
         });
-        assert!(window.shot_element_bounds("source-card-failure-details").is_some());
+        assert!(window.shot_element_bounds("source-card-failure-details").is_none());
         assert!(window.shot_element_bounds("source-card-retry").is_some());
+        click(window, cx, "source-card-details");
+        assert!(window.shot_element_bounds("source-card-failure-details").is_some());
 
         view.update(cx, |view, cx| view.open_thread_artifact(root.into(), window, cx));
-        event(view, window, cx, resolved(resolve()));
-        assert!(window.shot_element_bounds("source-editor").is_some());
-        assert!(!view.read(cx).source_cards_visible());
+        draw(window, cx);
+        assert!(view.read(cx).source_cards_visible());
+        assert!(!messages.try_iter().any(|message| matches!(message,
+            ClientMsg::OpenSourceCards { .. } | ClientMsg::ResolveTex { .. }
+        )));
     });
 }
 

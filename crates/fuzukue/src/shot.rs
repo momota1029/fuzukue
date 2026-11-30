@@ -2233,6 +2233,9 @@ mod xml_components_test;
 mod issue_intake_test;
 
 #[cfg(test)]
+pub(super) use tests::test_pdf_pages;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::Pixels;
@@ -7319,7 +7322,7 @@ mod tests {
         test_pdf_pages(&[(label, 2100, 1840)])
     }
 
-    pub(super) fn test_pdf_pages(pages: &[(&str, u32, u32)]) -> Vec<u8> {
+    pub(crate) fn test_pdf_pages(pages: &[(&str, u32, u32)]) -> Vec<u8> {
         let kids = (0..pages.len()).map(|i| format!("{} 0 R", 4 + 2 * i)).collect::<Vec<_>>().join(" ");
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
@@ -7440,6 +7443,8 @@ mod tests {
                         } }, cx);
                         assert_eq!(view.pdf.as_ref().unwrap().1, previous);
                     })?;
+                    runner.frame(cx)?;
+                    runner.step(Step::Click { id: Some("tex-build-details".into()), x: None, y: None }, cx).await?;
                     runner.frame(cx)?;
                     runner.update(cx, |_, window, _| {
                         for id in ["tex-error-0", "tex-build-log"] {

@@ -1,4 +1,4 @@
-use std::{ops::RangeInclusive, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::VecDeque, ops::RangeInclusive, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 pub(super) mod card;
 pub(super) mod editing;
@@ -37,6 +37,7 @@ use crate::source_outline::{self, OutlineEntry};
 #[derive(Default)]
 pub(super) struct SourcePane {
     tabs: Vec<SourceTab>,
+    parked: VecDeque<SourceTab>,
     active: Option<u64>,
     next_id: u64,
     outline_open: bool,
@@ -48,8 +49,10 @@ pub(super) struct SourcePane {
 struct SourceTab {
     id: u64,
     path: String,
+    touched: std::time::Instant,
     _load: Task<()>,
     _watch: Task<()>,
+    refresh: Option<Task<()>>,
     focus_on_load: Option<(u64, bool)>,
     error: Option<PreviewError>,
     document: Option<SourceDocument>,
@@ -138,11 +141,29 @@ impl SourcePane {
     }
 
     fn tab_mut(&mut self, id: u64) -> Option<&mut SourceTab> {
-        self.tabs.iter_mut().find(|tab| tab.id == id)
+        self.tabs.iter_mut().chain(&mut self.parked).find(|tab| tab.id == id)
     }
 
     fn document_mut(&mut self, id: u64) -> Option<&mut SourceDocument> {
         self.tab_mut(id)?.document.as_mut()
+    }
+
+    fn clean_tex_tabs(&self) -> impl Iterator<Item = &SourceTab> {
+        self.tabs.iter().chain(&self.parked).filter(|tab| {
+            crate::tex_editor::is_tex_input(&tab.path)
+                && tab.document.as_ref().is_some_and(|doc| !doc.dirty && doc.pending.is_none())
+        })
+    }
+
+    fn evict_cached_tex(&mut self, id: u64) {
+        let tab = self.parked.iter().position(|tab| tab.id == id).and_then(|index| self.parked.remove(index))
+            .or_else(|| self.tabs.iter().position(|tab| tab.id == id).map(|index| self.tabs.remove(index)));
+        if self.active == Some(id) {
+            self.active = None;
+        }
+        if let Some(doc) = tab.and_then(|tab| tab.document) {
+            doc.lsp.close();
+        }
     }
 
     fn active_tab(&self) -> Option<&SourceTab> {
@@ -166,8 +187,7 @@ impl SourcePane {
     }
 
     pub(super) fn has_unsaved(&self) -> bool {
-        self.tabs
-            .iter()
+        self.tabs.iter().chain(&self.parked)
             .filter_map(|tab| tab.document.as_ref())
             .any(|doc| doc.dirty || doc.pending.is_some())
     }
@@ -188,16 +208,6 @@ impl SourcePane {
         })
     }
 
-    pub(super) fn card_source_position(&self, cx: &gpui_kit::App) -> Option<(&str, usize)> {
-        let tab = self.active_tab()?;
-        let doc = tab.document.as_ref()?;
-        if doc.dirty || doc.pending.is_some() {
-            return None;
-        }
-        let begin = doc.focus.as_ref().map_or(0, |(range, _)| range.start);
-        Some((&tab.path, begin + doc.editor.read(cx).cursor()))
-    }
-
     pub(super) fn material_dirty(&self, path: &str) -> bool {
         self.tabs.iter().any(|tab| tab.path == path && tab.document.as_ref().is_some_and(|doc| doc.dirty))
     }
@@ -210,9 +220,13 @@ impl SourcePane {
         self.tabs.iter().any(|tab| tab.path == path)
     }
 
+    pub(super) fn has_cached_path(&self, path: &str) -> bool {
+        self.has_open_path(path) || self.parked.iter().any(|tab| tab.path == path)
+    }
+
     fn stop_lsp(&self) {
         self.lsp_requests.clear();
-        for doc in self.tabs.iter().filter_map(|tab| tab.document.as_ref()) {
+        for doc in self.tabs.iter().chain(&self.parked).filter_map(|tab| tab.document.as_ref()) {
             doc.lsp.offline();
         }
     }
@@ -379,7 +393,6 @@ impl Workbench {
             }
             self.remember_tex_material(&path, reveal, cx);
             if reveal {
-                self.source_cards.hide();
                 self.resolve_tex_source(path.clone(), None);
             }
             path
@@ -400,6 +413,10 @@ impl Workbench {
             };
             self.right = RightPane::Source;
         }
+        if let Some(index) = self.source.parked.iter().position(|tab| tab.path == path) {
+            let tab = self.source.parked.remove(index).unwrap();
+            self.source.tabs.push(tab);
+        }
         if let Some(tab) = self
             .source
             .tabs
@@ -407,6 +424,7 @@ impl Workbench {
             .find(|tab| tab.path == path && tab.error.is_none())
         {
             let id = tab.id;
+            self.source.tab_mut(id).unwrap().touched = std::time::Instant::now();
             if !matches!(mode, SourceOpen::Peek) {
                 self.source.tab_mut(id).unwrap().peek_only = false;
             }
@@ -454,6 +472,7 @@ impl Workbench {
                         this.install_source_document(
                             id, base, language, outline, lines, window, cx,
                         );
+                        this.trim_manuscript_sources();
                     }
                     Ok(SourcePreview::Image(render)) => {
                         if let Some(tab) = this.source.tab_mut(id) {
@@ -473,8 +492,10 @@ impl Workbench {
         self.source.tabs.push(SourceTab {
             id,
             path,
+            touched: std::time::Instant::now(),
             _load: load,
             _watch: watch,
+            refresh: None,
             focus_on_load: matches!(mode, SourceOpen::Focus | SourceOpen::Editor)
                 .then(|| (window.focus_revision(), window.is_window_active())),
             error: None,
@@ -532,8 +553,9 @@ impl Workbench {
         let mut source = std::mem::take(&mut self.source);
         self.source.next_id = source.next_id;
         source.tabs.retain(|tab| tab.document.is_some() || tab.image.is_some() || tab.error.is_some());
-        for tab in &mut source.tabs {
+        for tab in source.tabs.iter_mut().chain(&mut source.parked) {
             tab._watch = Task::ready(());
+            tab.refresh = None;
             tab.focus_on_load = None;
             if let Some(doc) = &mut tab.document {
                 doc.outline_task = None;
@@ -544,7 +566,7 @@ impl Workbench {
 
     pub(super) fn restore_source(&mut self, mut saved: SourcePane, window: &mut Window, cx: &mut Context<Self>) {
         saved.next_id = saved.next_id.max(self.source.next_id);
-        for tab in &mut saved.tabs {
+        for tab in saved.tabs.iter_mut().chain(&mut saved.parked) {
             if let Some(doc) = &tab.document {
                 tab._watch = self.watch_source_file(tab.id, &tab.path, window, cx);
                 if self.protocol >= LSP_PROTOCOL {
@@ -553,19 +575,13 @@ impl Workbench {
             }
         }
         self.source = saved;
-    }
-
-    pub(super) fn apply_source_card_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(jump) = &self.source_cards.jump else { return };
-        let Some(tab) = self.source.active_tab().filter(|tab| tab.path == jump.span.path) else { return };
-        let Some(doc) = tab.document.as_ref() else { return };
-        let range = &jump.span.range;
-        if !doc.dirty && doc.pending.is_none() && doc.focus.is_none()
-            && doc.base.get(range.start..range.end) == Some(jump.text.as_str())
-        {
-            jump_offset(&doc.editor, range.start, window, cx);
+        self.trim_manuscript_sources();
+        let paths: Vec<_> = self.source.tabs.iter().chain(&self.source.parked)
+            .filter(|tab| crate::tex_editor::is_tex_input(&tab.path))
+            .map(|tab| tab.path.clone()).collect();
+        for path in paths {
+            self.refresh_watched_source(&path, window, cx);
         }
-        self.source_cards.jump = None;
     }
 
     fn install_source_document(
@@ -629,7 +645,6 @@ impl Workbench {
         if let Some(line) = tab.reading_line.take() {
             self.show_lean_reading(id, Some(line), cx);
         }
-        self.apply_source_card_jump(window, cx);
     }
 
     #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
@@ -661,6 +676,7 @@ impl Workbench {
         let language = source_language_with_text(&path, text);
         let outline = source_outline::extract(language, text);
         self.install_source_document(id, text.to_owned(), language, outline, None, window, cx);
+        self.trim_manuscript_sources();
     }
 
     fn make_source_editor(
@@ -736,6 +752,11 @@ impl Workbench {
 
     fn select_source(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.source.active = Some(id);
+        if self.source_cards_visible() {
+            self.paper_focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.source.tab_mut(id) {
             if let Some(doc) = &tab.document {
                 doc.editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -761,7 +782,7 @@ impl Workbench {
         let Some(id) = self.source.tabs.iter().find(|tab| tab.path == path).map(|tab| tab.id) else {
             return false;
         };
-        self.close_source(id, false, window, cx);
+        self.close_source_tab(id, false, true, window, cx);
         true
     }
 
@@ -769,6 +790,17 @@ impl Workbench {
         &mut self,
         id: u64,
         discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_source_tab(id, discard, false, window, cx);
+    }
+
+    fn close_source_tab(
+        &mut self,
+        id: u64,
+        discard: bool,
+        preserve_draft: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -780,27 +812,35 @@ impl Workbench {
         let visible = self.right == RightPane::Source && !self.settings_open;
         let return_to_conversation = self.tex_card_path() == Some(tab.path.as_str())
             || (active && visible && (self.tex_screen() || self.source_editor_view() || tab.image.is_some()));
+        let park = crate::tex_editor::is_tex_input(&self.source.tabs[index].path) && !discard;
         let tab = &mut self.source.tabs[index];
         if let Some(doc) = &tab.document {
             if doc.pending.is_some() {
                 return;
             }
-            if doc.dirty && !discard {
+            if doc.dirty && !discard && !(park && preserve_draft) {
                 tab.closing = true;
                 self.source.active = Some(id);
                 cx.notify();
                 return;
             }
-            doc.lsp.close();
-            if doc.edited && self.protocol >= EDITOR_PROTOCOL {
+            if !park {
+                doc.lsp.close();
+            }
+            if !park && doc.edited && self.protocol >= EDITOR_PROTOCOL {
                 let _ = self.out.send(ClientMsg::EditorClosed {
                     path: tab.path.clone(),
                 });
             }
         }
         self.capture_material_positions(cx);
-        let tab = self.source.tabs.remove(index);
-        if let Some(image) = tab.image {
+        let mut tab = self.source.tabs.remove(index);
+        let path = tab.path.clone();
+        let return_to_library = tab.return_to_library;
+        if park && tab.document.is_some() {
+            tab.focus_on_load = None;
+            self.source.parked.push_back(tab);
+        } else if let Some(image) = tab.image {
             let _ = window.drop_image(image.render);
         }
         if return_to_conversation {
@@ -814,12 +854,13 @@ impl Workbench {
             } else if next.is_none() && self.right == RightPane::Source {
                 self.close_right_pane(cx);
             }
-            if visible && tab.return_to_library && matches!(self.right, RightPane::Source | RightPane::None) {
+            if visible && return_to_library && matches!(self.right, RightPane::Source | RightPane::None) {
                 self.right = RightPane::Library;
                 self.reset_library_search(false, cx);
             }
         }
-        self.close_source_material(&tab.path, window, cx);
+        self.close_source_material(&path, window, cx);
+        self.trim_manuscript_sources();
         cx.notify();
     }
 
@@ -851,6 +892,7 @@ impl Workbench {
 
     pub(super) fn source_disconnected(&mut self, cx: &mut Context<Self>) {
         self.source.stop_lsp();
+        self.source.tex.disconnect();
         for doc in self
             .source
             .tabs
@@ -925,6 +967,55 @@ impl Workbench {
         cx.notify();
     }
 
+    fn trim_manuscript_sources(&mut self) {
+        const LIMIT: usize = 3 * crate::source_cards::MANUSCRIPT_CACHE_LIMIT;
+        loop {
+            let current = self.source.clean_tex_tabs();
+            let saved = self.workspaces.saved.values().flat_map(|saved| saved.source.clean_tex_tabs());
+            if current.count() + saved.count() <= LIMIT {
+                break;
+            }
+            let current = self.source.clean_tex_tabs().filter(|tab| self.source.active != Some(tab.id))
+                .min_by_key(|tab| tab.touched).map(|tab| (tab.touched, tab.id));
+            let saved = self.workspaces.saved.values_mut().filter_map(|saved| {
+                let (used, id) = saved.source.clean_tex_tabs().min_by_key(|tab| tab.touched)
+                    .map(|tab| (tab.touched, tab.id))?;
+                Some((used, id, &mut saved.source))
+            }).min_by_key(|(used, _, _)| *used);
+            match (current, saved) {
+                (Some((now, id)), Some((then, _, _))) if now < then => self.source.evict_cached_tex(id),
+                (_, Some((_, id, source))) => source.evict_cached_tex(id),
+                (Some((_, id)), None) => self.source.evict_cached_tex(id),
+                (None, None) => break,
+            }
+        }
+    }
+
+    pub(super) fn refresh_watched_source(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.source.tabs.iter_mut().chain(&mut self.source.parked)
+            .find(|tab| tab.path == path) else { return };
+        let Some(doc) = &tab.document else { return };
+        let id = tab.id;
+        let snapshot = doc.base.clone();
+        let request_path = path.to_owned();
+        let http = self.http.clone();
+        let editor_route = self.protocol >= EDITOR_PROTOCOL;
+        tab.refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            let latest = cx.background_executor().spawn(async move {
+                let bytes = http.fetch_preview(&request_path, editor_route).ok()?;
+                if !matches!(source_file::classify(&bytes), Ok(Kind::Text)) {
+                    return None;
+                }
+                String::from_utf8(bytes).ok()
+            }).await;
+            if let Some(latest) = latest {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.refresh_source_from_disk(id, &snapshot, latest, window, cx);
+                });
+            }
+        }));
+    }
+
     pub(super) fn refresh_source_from_disk(
         &mut self, id: u64, snapshot: &str, latest: String,
         window: &mut Window, cx: &mut Context<Self>,
@@ -936,8 +1027,6 @@ impl Workbench {
             if conflict.latest != latest {
                 conflict.latest = latest;
                 conflict.diff = None;
-                let path = tab.path.clone();
-                self.refresh_source_cards_on_disk_change(&path, cx);
                 cx.notify();
             }
         } else if doc.base != latest {
@@ -961,8 +1050,6 @@ impl Workbench {
                 Self::reset_source(doc, &tab.path, latest, focus, window, cx);
                 doc.lsp.sync(doc.base.clone(), false);
             }
-            let path = tab.path.clone();
-            self.refresh_source_cards_on_disk_change(&path, cx);
             cx.notify();
         }
     }
@@ -1530,7 +1617,9 @@ impl Workbench {
                         tr!("editor-source-editor"), !editable || saving || doc.conflict.is_some(),
                     ),
                 ),
-        ).child(editing::status(&doc.editor, doc.language, doc.dirty, saving, cx))
+        ).when(!self.tex_screen(), |pane| {
+            pane.child(editing::status(&doc.editor, doc.language, doc.dirty, saving, cx))
+        })
     }
 }
 

@@ -61,7 +61,8 @@ impl Snapshot {
             (None, Vec::new(), SourceCardsDetailsChanged::default())
         };
         let summary = SourceCardsSummary {
-            generation: delta_from.unwrap_or(0) + 1,
+            // A reconnect must distinguish a fresh server snapshot from its old cache.
+            generation: delta_from.map_or_else(|| rand::random_range(1..1_u64 << 52), |generation| generation + 1),
             units: view.units.len(),
             pending_count: view.pending_count,
             initial_additions: view.initial_additions,
@@ -178,6 +179,8 @@ fn changes(old: &[Unit], new: &[Unit]) -> Vec<SourceCardsChange> {
             } else {
                 changes.push(SourceCardsChange::BodyChanged { key: unit.index.key.clone() });
             }
+        } else if previous.is_some_and(|old| old.index.revision != unit.index.revision) {
+            changes.push(SourceCardsChange::BodyChanged { key: unit.index.key.clone() });
         }
         predecessor = Some(&unit.index.key);
     }

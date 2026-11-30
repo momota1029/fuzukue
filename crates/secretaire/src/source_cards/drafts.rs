@@ -42,7 +42,7 @@ impl Workspace {
             let (path, job) = jobs.iter().find(|(_, job)| {
                 job.subscribers.iter().any(|subscriber| subscriber.matches(root, reply))
             }).ok_or(Issue::Unavailable)?;
-            (path.clone(), job.snapshot.clone(), !job.running && !job.had_issue)
+            (path.clone(), job.snapshot.clone(), !job.running && job.issue.is_none())
         };
         let storage = storage_path(&path).map_err(storage_error)?;
         let mut drafts = read(&storage).map_err(storage_error)?;

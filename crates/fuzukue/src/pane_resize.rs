@@ -240,16 +240,16 @@ impl Workbench {
             } else {
                 self.render_source_pane(cx).into_any_element()
             };
-            let document = v_flex().size_full().min_h_0()
+            let document = v_flex().size_full().min_h_0().relative()
                 .child(self.render_tex_switch(cx))
-                .child(self.render_tex_build_status(cx))
-                .child(div().flex_1().min_h_0().child(document));
+                .child(div().flex_1().min_h_0().child(document))
+                .children(self.render_tex_status_overlay(cx));
             return row.child(self.render_editor_column(document.into_any_element(), true, window, cx));
         }
         let editor = self.render_tex_column(window, cx);
-        let preview = v_flex().size_full().min_w_0()
-            .child(self.render_tex_build_status(cx))
-            .child(div().flex_1().min_h_0().child(self.render_pdf_pane(cx)));
+        let preview = div().size_full().min_w_0().relative()
+            .child(self.render_pdf_pane(cx))
+            .children(self.render_tex_status_overlay(cx));
         self.split_columns(row, editor, preview, PaneLayout {
             kind: SplitKind::RightPane, available, default_width: available * 0.5,
         }, cx)
@@ -318,7 +318,6 @@ impl Workbench {
             if !crate::source_cards::source_cards_available(self.protocol) {
                 return self.render_tex_editor_columns(row, available, window, cx);
             }
-            self.sync_source_cards(cx);
             let switch = self.render_source_cards_switch(cx).into_any_element();
             let editor = if self.source_cards_visible() {
                 self.cancel_hidden_pane_drag(None);

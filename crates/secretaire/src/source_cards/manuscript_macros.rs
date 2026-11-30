@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use fuzukue_cards::latex_book::{macro_events, MacroEvent};
+use fuzukue_cards::latex_book::{document_dependencies, macro_events, MacroEvent};
 use fuzukue_proto::MathMacro;
 
 pub(super) const WIRE_BUDGET: usize = 128 * 1024;
@@ -66,6 +66,11 @@ impl<F: FnMut(&Path)> Loader<'_, F> {
         let Some(text) = text else { return };
         let Some(remaining) = self.remaining.checked_sub(text.len()) else { return };
         self.remaining = remaining;
+        for (name, extension) in document_dependencies(&text).inputs {
+            if extension == "bib" {
+                self.resolve(path, &name, extension);
+            }
+        }
         self.active.insert(path.to_owned());
         for event in macro_events(&text) {
             match event {
@@ -99,13 +104,9 @@ impl<F: FnMut(&Path)> Loader<'_, F> {
         let repository = (extension != "tex").then_some(self.repository);
         for directory in [self.base, source.parent()?].into_iter().chain(repository) {
             let requested = directory.join(&name);
-            let Some(parent) = requested.parent().and_then(|path| path.canonicalize().ok()) else { continue };
-            let candidate = parent.join(requested.file_name()?);
-            if !in_repository(self.repository, &candidate) {
-                continue;
-            }
+            let Some(candidate) = super::dependency_candidate(self.repository, &requested) else { continue };
             (self.watch)(&candidate);
-            let Ok(path) = candidate.canonicalize() else { continue };
+            let Ok(path) = requested.canonicalize() else { continue };
             if in_repository(self.repository, &path) && fs::metadata(&path).is_ok_and(|info| info.is_file()) {
                 if path != candidate {
                     (self.watch)(&path);
