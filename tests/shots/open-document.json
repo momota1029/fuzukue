@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {"action": "size", "width": 1280, "height": 900},
+    {"action": "theme", "theme": "light"},
+    {"action": "connect"},
+    {"action": "new_thread"},
+    {"action": "click", "id": "chat-input"},
+    {"action": "type", "text": "Open the sample book from the left list"},
+    {"action": "key", "key": "Ctrl+Enter"},
+    {"action": "wait_event", "event": "open_document"},
+    {"action": "wait_element", "id": "material-tab-0"},
+    {"action": "wait_element", "id": "paper-viewport"},
+    {"action": "screenshot", "name": "open-document"}
+  ]
+}

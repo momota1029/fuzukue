@@ -5,6 +5,58 @@ use markdown::{mdast::Node, Constructs, ParseOptions};
 
 use super::{group, link_card_refs_with, tex_to_markdown, tex_to_markdown_with_refs};
 
+/// Find the title used for a document in the workspace sidebar.
+pub fn document_title<'a>(tabs: &'a [fuzukue_proto::TabView], deck: &str) -> Option<&'a str> {
+    tabs.iter().find(|tab| tab.deck.as_deref() == Some(deck)).map(|tab| tab.title.as_str())
+        .or_else(|| tabs.iter().flat_map(|tab| &tab.papers)
+            .find(|paper| paper.decks.iter().any(|path| path == deck)).map(|paper| paper.name.as_str()))
+}
+
+/// Convert inline TeX in a document title to the sidebar label.
+pub fn plain_document_title(title: &str) -> String {
+    let mut parts = title.split('$');
+    let mut label = parts.next().unwrap_or_default().to_owned();
+    while let Some(math) = parts.next() {
+        let Some(prose) = parts.next() else {
+            label.push('$');
+            label.push_str(math);
+            break;
+        };
+        let mut chars = math.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    let mut command = String::new();
+                    while chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                        command.push(chars.next().unwrap());
+                    }
+                    label.push_str(match command.as_str() {
+                        "ell" => "ℓ", "alpha" => "α", "beta" => "β", "gamma" => "γ",
+                        "lambda" => "λ", "pi" => "π", "infty" => "∞", "times" => "×",
+                        _ => &command,
+                    });
+                }
+                script @ ('^' | '_') => {
+                    let grouped = chars.next_if_eq(&'{').is_some();
+                    while let Some(ch) = chars.next() {
+                        if grouped && ch == '}' { break; }
+                        let digits = if ch.is_ascii_digit() {
+                            let symbols = if script == '^' { "⁰¹²³⁴⁵⁶⁷⁸⁹" } else { "₀₁₂₃₄₅₆₇₈₉" };
+                            symbols.chars().nth((ch as u8 - b'0') as usize)
+                        } else { None };
+                        label.push(digits.unwrap_or(ch));
+                        if !grouped { break; }
+                    }
+                }
+                '{' | '}' => {}
+                _ => label.push(ch),
+            }
+        }
+        label.push_str(prose);
+    }
+    label
+}
+
 /// The printed name of a theorem-like card kind.
 pub(super) fn theorem_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {

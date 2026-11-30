@@ -91,7 +91,8 @@ pub const SIDEBAR_ATTENTION_PROTOCOL: u32 = 85;
 pub const SOURCE_CARDS_PREVIEW_PROTOCOL: u32 = 86;
 pub const SIDEBAR_ROWS_PROTOCOL: u32 = 87;
 pub const SOURCE_CARD_SPAN_COMMENTS_PROTOCOL: u32 = 88;
-pub const PROTOCOL_VERSION: u32 = SOURCE_CARD_SPAN_COMMENTS_PROTOCOL;
+pub const OPEN_DOCUMENT_PROTOCOL: u32 = 89;
+pub const PROTOCOL_VERSION: u32 = OPEN_DOCUMENT_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
@@ -2947,6 +2948,7 @@ pub enum ServerEvent {
     WorkspaceCreated { request: u64, result: Result<String, String> },
     Threads { threads: Vec<ThreadView> },
     OpenPaper { session: String, deck: String, card: Option<String> },
+    OpenDocument { session: String, deck: String, title: String },
     /// The partner asked to show a project file in the user's editor; `lines` is 1-based and inclusive.
     OpenFile { session: String, path: String, lines: Option<(u32, u32)> },
     CardSaveResult { request: u64, outcome: CardSaveOutcome },
@@ -3290,7 +3292,7 @@ impl ServerEvent {
 
     /// Whether the event is only meaningful to a connected client.
     pub fn is_live_only(&self) -> bool {
-        matches!(self, Self::OpenFile { .. } | Self::OpenPaper { .. } | Self::ClientCommand { .. }
+        matches!(self, Self::OpenFile { .. } | Self::OpenPaper { .. } | Self::OpenDocument { .. } | Self::ClientCommand { .. }
             | Self::Notify { .. } | Self::IssueIntakeMove { .. }
             | Self::ApprovalQueue { .. } | Self::ApprovalQueueChanged { .. } | Self::ApprovalDecisionResult { .. }
             | Self::FolderGrants { .. } | Self::FolderGrantsChanged { .. }

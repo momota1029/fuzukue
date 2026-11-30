@@ -315,12 +315,10 @@ impl Workbench {
         self.navigate_workspace(workspace, move |this, window, cx| {
             if let Some(session) = session {
                 this.select_thread(session.clone(), cx);
-                this.sidebar.closed_threads.remove(&session);
                 if let Some(title) = title {
-                    let deck = entry.path;
-                    this.open_titled_deck_material(deck.clone(), title, cx);
-                    this.assign_material_to_thread(&Material::Deck { deck }, cx);
+                    this.open_sidebar_document(entry.path, title, cx);
                 } else {
+                    this.sidebar.closed_threads.remove(&session);
                     this.open_workspace_tree_file(entry.path, window, cx, true);
                 }
             } else if entry.kind == FileKind::Directory {

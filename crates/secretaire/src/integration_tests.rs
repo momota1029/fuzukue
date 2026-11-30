@@ -1129,6 +1129,55 @@ async fn open_paper_attaches_and_emits_a_live_event_for_the_calling_thread() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn open_document_opens_a_unique_sidebar_entry_and_asks_about_ambiguous_names() -> Result<()> {
+    let project = TempProject::new()?;
+    let book = "books/math/notes";
+    let other_book = "books/physics/notes";
+    let title = "Lecture notes";
+    for path in [book, other_book, "books/.hidden/notes"] {
+        let dir = project.path().join(path);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("deck.toml"), format!("kind = 'book'\ntitle = '{title}'\n"))?;
+    }
+    let paper = "papers/bounds";
+    let dir = project.path().join(paper);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("harness.toml"), "structure = 'outline.yml'\n")?;
+    fs::write(dir.join("outline.yml"), "title: 'Bounds on $\\ell^1$'\nsections: []\n")?;
+
+    let app = mcp_app(&project);
+    let id = app.hub.edit_threads(|store| store.create(None))?;
+    let (_, mut live) = app.hub.subscribe_client(u64::MAX, true);
+    let call = |name| mcp_request_for(&app, &id, "tools/call", json!({
+        "name": "open_document", "arguments": { "name": name },
+    }));
+
+    let result = call("lecture NOTES").await;
+    let result = mcp_data(&result);
+    assert_eq!(result["opened"], false);
+    assert_eq!(result["candidates"], json!([
+        { "path": book, "title": title }, { "path": other_book, "title": title },
+    ]));
+    assert!(result["instruction"].as_str().is_some_and(|text| text.contains("open_document")));
+    assert!(live.try_recv().is_err());
+
+    let result = call("unknown title").await;
+    assert_eq!(mcp_data(&result)["candidates"], json!([]));
+    assert!(mcp_data(&result).get("instruction").is_none());
+    assert!(live.try_recv().is_err());
+
+    for (name, path, label) in [(book, book, title), ("ℓ¹", paper, "Bounds on ℓ¹")] {
+        assert_eq!(mcp_data(&call(name).await), &json!({ "opened": true, "path": path, "title": label }));
+        assert!(matches!(live.try_recv()?.event, ServerEvent::OpenDocument { session, deck, title }
+            if session == id && deck == path && title == label));
+    }
+    assert!(app.hub.thread_attachments(&id).is_empty());
+    let (history, _) = app.hub.subscribe_client(0, true);
+    assert!(!history.iter().any(|env| matches!(env.event, ServerEvent::OpenDocument { .. })));
+    Ok(())
+}
+
 #[test]
 fn card_save_replaces_the_source_atomically_and_rejects_stale_versions() -> Result<()> {
     use fuzukue_proto::{CardEditPart, CardSaveOutcome};
@@ -2100,6 +2149,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
         ("attach_thread", &[("decks", "array")], &["decks"]),
         ("rename_thread", &[("title", "string")], &["title"]),
         ("open_paper", &[("deck", "string"), ("card", "string")], &["deck"]),
+        ("open_document", &[("name", "string")], &["name"]),
         ("open_file", &[("path", "string"), ("line", "integer"), ("end_line", "integer")], &["path"]),
         ("detach_thread", &[("deck", "string")], &["deck"]),
         ("list_tests", &[("dir", "string")], &[]),
@@ -2367,7 +2417,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
     let confirming_writes: Vec<_> = mcp::claude_tool_names(false, true).collect();
     assert!(confirming_writes.iter().any(|name| name == "mcp__fuzukue__list_review_findings"));
     assert!(confirming_writes.iter().any(|name| name == "mcp__fuzukue__exec"));
-    for tool in ["mcp__fuzukue__attach_thread", "mcp__fuzukue__rename_thread", "mcp__fuzukue__open_paper", "mcp__fuzukue__detach_thread",
+    for tool in ["mcp__fuzukue__attach_thread", "mcp__fuzukue__rename_thread", "mcp__fuzukue__open_paper", "mcp__fuzukue__open_document", "mcp__fuzukue__detach_thread",
         "mcp__fuzukue__card_edit", "mcp__fuzukue__import_latex_book", "mcp__fuzukue__add_memo", "mcp__fuzukue__self_update", "mcp__fuzukue__watch",
         "mcp__fuzukue__export_reading_page", "mcp__fuzukue__generate_reading_page",
         "mcp__fuzukue__record_review_finding", "mcp__fuzukue__update_review_finding",

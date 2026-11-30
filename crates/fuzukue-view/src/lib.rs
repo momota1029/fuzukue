@@ -15,7 +15,7 @@ pub mod ui_kit;
 pub mod usage;
 pub mod xml_components;
 
-pub use paper::{paper_markdown, theorem_heading, theorem_heading_with_label};
+pub use paper::{document_title, paper_markdown, plain_document_title, theorem_heading, theorem_heading_with_label};
 pub use tex::{
     manuscript_bibitems, manuscript_resources, math_markdown, read_card_tex, read_manuscript_document, read_numbered_manuscript,
     read_manuscript_tex, read_manuscript_tex_with_macros, ManuscriptResources, ManuscriptText, MathMacros,

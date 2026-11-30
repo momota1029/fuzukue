@@ -35,6 +35,7 @@ scripts/shot.sh examples/lab tests/shots/review-reports.json
 scripts/shot.sh examples/lab tests/shots/ledger.json
 scripts/shot.sh examples/lab tests/shots/paper.json
 scripts/shot.sh examples/lab tests/shots/open-paper.json
+scripts/shot.sh examples/lab tests/shots/open-document.json
 scripts/shot.sh examples/lab tests/shots/card-edit.json
 scripts/shot.sh examples/lab tests/shots/change-history.json
 scripts/shot.sh tests/shots/fixtures/editor tests/shots/editor.json /tmp/lab-shots/editor

@@ -386,6 +386,19 @@ while line := (queued or sys.stdin.readline()):
         emit("result", is_error=False, session_id=session, result=report,
              usage={"input_tokens": 850, "output_tokens": 150})
         continue
+    if "Open the sample book from the left list" in prompt:
+        tool_id = f"open-document-{number}"
+        args = {"name": "噛み砕くノート"}
+        emit("assistant", message={"id": f"open-{number}", "content": [
+            {"type": "tool_use", "id": tool_id, "name": "mcp__fuzukue__open_document", "input": args},
+        ]})
+        result = call_labo("open_document", args)
+        emit("user", message={"content": [{
+            "type": "tool_result", "tool_use_id": tool_id,
+            "content": result["content"], "is_error": result["isError"],
+        }]})
+        emit("result", is_error=result["isError"], session_id=session)
+        continue
     if "球面集中の定理を開いて" in prompt:
         tool_id = f"open-paper-{number}"
         args = {"deck": "papers/levy-families", "card": "thm-sphere-concentration"}

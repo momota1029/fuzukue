@@ -76,6 +76,7 @@ pub(crate) enum Tool {
     AttachThread,
     RenameThread,
     OpenPaper,
+    OpenDocument,
     OpenFile,
     ListTests,
     RunTests,
@@ -159,7 +160,7 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 68] = [
+    const ALL: [Self; 69] = [
         Self::CodexRun,
         Self::BuildPaper,
         Self::BuildPapers,
@@ -210,6 +211,7 @@ impl Tool {
         Self::AttachThread,
         Self::RenameThread,
         Self::OpenPaper,
+        Self::OpenDocument,
         Self::OpenFile,
         Self::DetachThread,
         Self::ListTests,
@@ -260,7 +262,7 @@ impl Tool {
 
     fn in_canary(self) -> bool {
         matches!(self, Self::ListWorkspaces | Self::AttachThread | Self::DetachThread
-            | Self::RenameThread | Self::OpenPaper | Self::OpenFile | Self::ListDecks
+            | Self::RenameThread | Self::OpenPaper | Self::OpenDocument | Self::OpenFile | Self::ListDecks
             | Self::CardContext | Self::LocatePdf | Self::ListReferences | Self::SearchReferences
             | Self::SearchLibrary | Self::ListLedger | Self::ReadLedgerAttempts | Self::ReadReference
             | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::ListBranches | Self::BranchDiff)
@@ -293,6 +295,7 @@ impl Tool {
             Self::AttachThread => "attach_thread",
             Self::RenameThread => "rename_thread",
             Self::OpenPaper => "open_paper",
+            Self::OpenDocument => "open_document",
             Self::OpenFile => "open_file",
             Self::ListTests => "list_tests",
             Self::RunTests => "run_tests",
@@ -384,7 +387,7 @@ impl Tool {
         if let Self::Research(tool) = self { return tool.writes(); }
         matches!(self, Self::WorkspaceWrite(_) | Self::HarnessCandidates(harness_candidates::Tool::Propose)) ||
         matches!(self, Self::Graph(tool) if tool.writes()) ||
-        matches!(self, Self::CreateWorkspace | Self::CreateResearch | Self::AttachThread | Self::RenameThread | Self::OpenPaper | Self::DetachThread | Self::CodexRun | Self::Delegate | Self::BuildPaper | Self::BuildPapers | Self::RunTests | Self::RequestReview | Self::RegisterSectionReviewFinding
+        matches!(self, Self::CreateWorkspace | Self::CreateResearch | Self::AttachThread | Self::RenameThread | Self::OpenPaper | Self::OpenDocument | Self::DetachThread | Self::CodexRun | Self::Delegate | Self::BuildPaper | Self::BuildPapers | Self::RunTests | Self::RequestReview | Self::RegisterSectionReviewFinding
             | Self::RefreshReferences | Self::FetchReference | Self::ProposeLedger | Self::FetchLedger | Self::FileInbox | Self::ImportLatexBook | Self::UpdateRules
             | Self::UpdateReviewPoint | Self::WriteReviewResponse | Self::SelfUpdate | Self::Watch
             | Self::ExportReadingPage | Self::GenerateReadingPage
@@ -548,6 +551,17 @@ impl Tool {
                 harness_text!("Attach this conversation to existing decks and tell the user where it was attached.", "この会話のスレッドを既存のデッキに付ける。付けたらユーザーに伝える。"),
                 json!({ "decks": { "type": "array", "minItems": 1, "items": { "type": "string" } } }),
                 &["decks"],
+            ),
+            Self::OpenDocument => (
+                harness_text!(
+                    "Open a document or book from the left list as a tab. If multiple entries match, ask the user to choose and call again with the selected path.",
+                    "左の一覧にある文書や本をタブで開く。複数の項目が一致する場合は利用者に選んでもらい、選ばれたパスで呼び直す。",
+                ),
+                json!({ "name": { "type": "string", "description": harness_text!(
+                    "Full or partial display title, or the exact project-relative path.",
+                    "表示名の全体または一部、もしくは正確なプロジェクト相対パス。",
+                ) } }),
+                &["name"],
             ),
             Self::OpenPaper => (
                 harness_text!("Attach a paper to the thread and open it on the user’s screen. Pass a card ID to show that location.", "このスレッドに論文を付けて利用者の画面で開く。カード ID を指定するとその位置を表示する。"),
@@ -2396,6 +2410,34 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let attached = app.hub.edit_threads(|store| store.attach(session, &decks))?;
             let context = app.thread_context(session).await?;
             json!({ "attached": attached, "context": context })
+        }
+        Tool::OpenDocument => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args { name: String }
+            let Args { name } = parse_args(args)?;
+            ensure!(!name.trim().is_empty(), harness_text!("A document name is required.", "文書名を指定する。"));
+            let project = project.clone();
+            let matches = tokio::task::spawn_blocking(move || crate::file_browser::matching_documents(&project, &name)).await??;
+            match matches.as_slice() {
+                [document] => {
+                    app.hub.publish_snapshot(ServerEvent::OpenDocument {
+                        session: session.to_owned(), deck: document.deck.clone(), title: document.title.clone(),
+                    });
+                    json!({ "opened": true, "path": document.path, "title": document.title })
+                }
+                [] => json!({
+                    "opened": false, "candidates": [],
+                    "message": harness_text!("No matching document or book in the left list.", "左の一覧に一致する文書や本がない。"),
+                }),
+                candidates => json!({
+                    "opened": false, "candidates": candidates,
+                    "instruction": harness_text!(
+                        "Ask the user which entry to open, then call open_document with its exact path as name.",
+                        "どの項目を開くか利用者に聞き、選ばれた項目の正確な path を name に指定して open_document を呼び直す。",
+                    ),
+                }),
+            }
         }
         Tool::OpenPaper => {
             let OpenPaperArgs { deck, card } = parse_args(args)?;

@@ -1827,6 +1827,7 @@ async fn serve_workspace(
             ServerEvent::PaperPdfMap { .. } => protocol >= 10,
             ServerEvent::OpenPaper { .. } | ServerEvent::CardSaveResult { .. } => protocol >= 9,
             ServerEvent::OpenFile { .. } => protocol >= fuzukue_proto::OPEN_FILE_PROTOCOL,
+            ServerEvent::OpenDocument { .. } => desktop_cards && protocol >= fuzukue_proto::OPEN_DOCUMENT_PROTOCOL,
             ServerEvent::TestSuites { .. } | ServerEvent::TestRun { .. } =>
                 protocol >= fuzukue_proto::TESTS_PROTOCOL,
             ServerEvent::CodexModels { .. } | ServerEvent::CodexPartner { .. }

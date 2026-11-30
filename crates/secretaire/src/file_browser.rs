@@ -241,29 +241,29 @@ fn material_listing_keeps_deck_directories_and_their_contents() -> Result<()> {
     Ok(())
 }
 
+fn material_title(root: &Root, path: &str, physical: &Path) -> Option<String> {
+    let dir = root.path.join(physical);
+    let config = ["deck.toml", "harness.toml", "cards.toml"].iter().any(|name| {
+        std::fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_file())
+    }).then(|| fuzukue_cards::DeckConfig::read(&dir).ok()).flatten();
+    let legacy = path.starts_with("research/") && dir.join("plan.md").is_file();
+    match config {
+        Some(config) if config.meta.kind != crate::memos::DECK =>
+            Some(crate::workspace::deck_title(&dir, Some(&config))),
+        None if legacy => Some(crate::workspace::deck_title(&dir, None)),
+        _ => None,
+    }
+}
+
 pub(crate) fn list_materials(project: &Path, dir: &str, hidden: bool) -> Result<FilePage> {
     let root = Root::new(project)?;
-    let mut page = list(project, dir, hidden)?;
-    let config = |path: &Path| -> Option<fuzukue_cards::DeckConfig> {
-        ["deck.toml", "harness.toml", "cards.toml"].iter().any(|name| {
-            std::fs::symlink_metadata(path.join(name)).is_ok_and(|meta| meta.is_file())
-        }).then(|| fuzukue_cards::DeckConfig::read(path).ok()).flatten()
-    };
+    let physical = root.resolve(dir, hidden)?;
+    let mut page = list_directory(&root, dir, &physical, hidden)?;
     for entry in page.entries.iter_mut().filter(|entry| entry.kind == FileKind::Directory) {
         let Ok(path) = root.resolve(&entry.path, hidden) else { continue };
-        let path = root.path.join(path);
-        if let Some(cfg) = config(&path) {
-            if cfg.meta.kind != crate::memos::DECK {
-                entry.document = Some(crate::workspace::deck_title(&path, Some(&cfg)));
-            }
-        } else if entry.path.starts_with("research/") && path.join("plan.md").is_file() {
-            entry.document = Some(crate::workspace::deck_title(&path, None));
-        }
+        entry.document = material_title(&root, &entry.path, &path);
     }
-    let path = root.path.join(root.resolve(dir, hidden)?);
-    let cfg = config(&path).filter(|cfg| cfg.meta.kind != crate::memos::DECK);
-    if cfg.is_some() || dir.starts_with("research/") && path.join("plan.md").is_file() {
-        let title = crate::workspace::deck_title(&path, cfg.as_ref());
+    if let Some(title) = material_title(&root, dir, &physical) {
         page.entries.insert(0, FileEntry {
             path: dir.to_owned(), name: title.clone(), document: Some(title),
             kind: FileKind::Directory, size: 0, modified_ms: None,
@@ -272,11 +272,86 @@ pub(crate) fn list_materials(project: &Path, dir: &str, hidden: bool) -> Result<
     Ok(page)
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct DocumentMatch {
+    pub path: String,
+    pub title: String,
+    #[serde(skip)]
+    pub deck: String,
+}
+
+/// Find documents offered by the sidebar picker with hidden files off.
+pub(crate) fn matching_documents(project: &Path, name: &str) -> Result<Vec<DocumentMatch>> {
+    struct Search<'a> {
+        root: Root,
+        tabs: Vec<fuzukue_proto::TabView>,
+        name: &'a str,
+        query: String,
+        ancestors: Vec<PathBuf>,
+        matches: Vec<DocumentMatch>,
+    }
+
+    impl Search<'_> {
+        fn visit(&mut self, path: String, physical: PathBuf) -> Option<DocumentMatch> {
+            let title = material_title(&self.root, &path, &physical)
+                .or_else(|| fuzukue_view::document_title(&self.tabs, &path).map(str::to_owned));
+            if let Some(title) = title {
+                let selector = if path.is_empty() { "." } else { &path };
+                let label = fuzukue_view::plain_document_title(&title);
+                let exact = selector == self.name;
+                if exact || label.to_lowercase().contains(&self.query) || title.to_lowercase().contains(&self.query) {
+                    let document = DocumentMatch {
+                        path: selector.to_owned(),
+                        title: label,
+                        deck: if physical.as_os_str().is_empty() { ".".into() } else { physical.to_string_lossy().into_owned() },
+                    };
+                    if exact {
+                        return Some(document);
+                    }
+                    self.matches.push(document);
+                }
+            }
+            // Directory links are visible in the picker. Stop at cycles within the current branch.
+            if self.ancestors.contains(&physical) {
+                return None;
+            }
+            let entries = list_directory(&self.root, &path, &physical, false).ok()?.entries;
+            self.ancestors.push(physical);
+            for entry in entries.into_iter().filter(|entry| entry.kind == FileKind::Directory) {
+                let Ok(physical) = self.root.resolve(&entry.path, false) else { continue };
+                if let Some(exact) = self.visit(entry.path, physical) {
+                    return Some(exact);
+                }
+            }
+            self.ancestors.pop();
+            None
+        }
+    }
+
+    let mut search = Search {
+        root: Root::new(project)?,
+        tabs: crate::workspace::scan(project, &[]),
+        name,
+        query: name.trim().to_lowercase(),
+        ancestors: Vec::new(),
+        matches: Vec::new(),
+    };
+    if let Some(exact) = search.visit(String::new(), PathBuf::new()) {
+        return Ok(vec![exact]);
+    }
+    search.matches.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(search.matches)
+}
+
 pub(crate) fn list(project: &Path, dir: &str, hidden: bool) -> Result<FilePage> {
     let root = Root::new(project)?;
     let physical = root.resolve(dir, hidden)?;
+    list_directory(&root, dir, &physical, hidden)
+}
+
+fn list_directory(root: &Root, dir: &str, physical: &Path, hidden: bool) -> Result<FilePage> {
     let mut entries: Vec<_> = root
-        .entries(dir, &physical, hidden)?
+        .entries(dir, physical, hidden)?
         .take(LIST_LIMIT + 1)
         .collect();
     let truncated = entries.len() > LIST_LIMIT;

@@ -55,11 +55,7 @@ impl Material {
 
 }
 
-pub(super) fn document_title<'a>(tabs: &'a [fuzukue_proto::TabView], deck: &str) -> Option<&'a str> {
-    tabs.iter().find(|tab| tab.deck.as_deref() == Some(deck)).map(|tab| tab.title.as_str())
-        .or_else(|| tabs.iter().flat_map(|tab| &tab.papers)
-            .find(|paper| paper.decks.iter().any(|path| path == deck)).map(|paper| paper.name.as_str()))
-}
+pub(super) use fuzukue_view::{document_title, plain_document_title};
 
 fn document_material(item: &Material, tabs: &[fuzukue_proto::TabView]) -> Option<Material> {
     let deck = match item {
@@ -76,50 +72,6 @@ fn document_material(item: &Material, tabs: &[fuzukue_proto::TabView]) -> Option
         _ => return None,
     };
     Some(Material::Deck { deck: deck.into() })
-}
-
-pub(super) fn plain_document_title(title: &str) -> String {
-    let mut parts = title.split('$');
-    let mut label = parts.next().unwrap_or_default().to_owned();
-    while let Some(math) = parts.next() {
-        let Some(prose) = parts.next() else {
-            label.push('$');
-            label.push_str(math);
-            break;
-        };
-        let mut chars = math.chars().peekable();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => {
-                    let mut command = String::new();
-                    while chars.peek().is_some_and(char::is_ascii_alphabetic) {
-                        command.push(chars.next().unwrap());
-                    }
-                    label.push_str(match command.as_str() {
-                        "ell" => "ℓ", "alpha" => "α", "beta" => "β", "gamma" => "γ",
-                        "lambda" => "λ", "pi" => "π", "infty" => "∞", "times" => "×",
-                        _ => &command,
-                    });
-                }
-                script @ ('^' | '_') => {
-                    let grouped = chars.next_if_eq(&'{').is_some();
-                    while let Some(ch) = chars.next() {
-                        if grouped && ch == '}' { break; }
-                        let digits = if ch.is_ascii_digit() {
-                            let symbols = if script == '^' { "⁰¹²³⁴⁵⁶⁷⁸⁹" } else { "₀₁₂₃₄₅₆₇₈₉" };
-                            symbols.chars().nth((ch as u8 - b'0') as usize)
-                        } else { None };
-                        label.push(digits.unwrap_or(ch));
-                        if !grouped { break; }
-                    }
-                }
-                '{' | '}' => {}
-                _ => label.push(ch),
-            }
-        }
-        label.push_str(prose);
-    }
-    label
 }
 
 pub(super) fn relative_path(path: &str) -> Option<String> {
@@ -1248,7 +1200,14 @@ impl Workbench {
         self.open_titled_deck_material(deck, title, cx);
     }
 
-    pub(crate) fn open_titled_deck_material(&mut self, deck: String, title: String, cx: &mut Context<Self>) {
+    pub(super) fn open_sidebar_document(&mut self, deck: String, title: String, cx: &mut Context<Self>) {
+        let deck = crate::wire_deck(&deck).to_owned();
+        self.sidebar.closed_threads.remove(&self.active);
+        self.open_titled_deck_material(deck.clone(), title, cx);
+        self.assign_material_to_thread(&Material::Deck { deck }, cx);
+    }
+
+    fn open_titled_deck_material(&mut self, deck: String, title: String, cx: &mut Context<Self>) {
         self.capture_material_positions(cx);
         self.material_navigation_changed();
         let item = Material::Deck { deck: deck.clone() };

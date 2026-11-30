@@ -2212,6 +2212,9 @@ impl Workbench {
             ServerEvent::CompactStatus { session, state, message } => {
                 self.thread_info.compaction.insert(session, (state, message));
             }
+            ServerEvent::OpenDocument { session, deck, title } if session == self.active => {
+                self.open_sidebar_document(deck, title, cx);
+            }
             ServerEvent::OpenPaper { session, deck, card } if session == self.active => {
                 if card.as_ref().is_some_and(|id| self.active_material_closed(&materials::Material::Card {
                     deck: wire_deck(&deck).into(), id: id.clone(),
