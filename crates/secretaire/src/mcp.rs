@@ -1496,7 +1496,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                     let scope = app.delegates.workspace_read_scope(job)?.with_results(spill_owner.clone())
                         .with_host_access(exec::worker_allow_all(&app, &q.session, job));
                     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    Ok(data_result(call_read_tool(&app, &q.session, Some(job), tool, scope, &args).await?, false))
+                    let scope = scope.with_attachments(attachment_roots(&app, &q.session).await?);
+                    Ok(read_result(tool, call_read_tool(&app, &q.session, Some(job), tool, scope, &args).await?))
                 }.await
             } else if let Some(tool) = harness_candidates::Tool::named(name) {
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -1893,6 +1894,15 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
+fn read_result(tool: workspace_read::Tool, mut data: Value) -> Value {
+    if matches!(tool, workspace_read::Tool::Read) {
+        if let Some(image) = data.as_object_mut().and_then(|fields| fields.remove("_image")) {
+            return json!({"content": [image], "isError": false});
+        }
+    }
+    data_result(data, false)
+}
+
 fn data_result(data: Value, is_error: bool) -> Value {
     let mut result = text_result(data.to_string(), is_error);
     result["structuredContent"] = data;
@@ -1926,6 +1936,21 @@ fn import_paths(project: &Path, args: &ImportLatexArgs) -> Result<(PathBuf, Path
     let output = parent.join(name);
     ensure!(parent.is_dir() && !cards::is_ignored(project, &output), "out_deck にデッキとして開ける出力先を指定する");
     Ok((main, output))
+}
+
+async fn attachment_roots(app: &Workspace, session: &str) -> Result<Vec<(PathBuf, bool)>> {
+    let project = app.project_dir.clone();
+    let state = app.state_dir.clone();
+    let paths = app.hub.thread_inbox_paths(session);
+    Ok(tokio::task::spawn_blocking(move || {
+        let inbox = state.join("inbox").canonicalize().ok();
+        paths.iter().filter_map(|path| {
+            let root = crate::attachment_read_path(&project, &state, path).ok()?;
+            let stored = !path.starts_with("inbox/folders/ref-")
+                && inbox.as_ref().is_some_and(|inbox| root.starts_with(inbox));
+            Some((root, stored))
+        }).collect()
+    }).await?)
 }
 
 async fn call_read_tool(
@@ -2225,24 +2250,13 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                 return Ok(data_result(workspace_read::read_home_memo(
                     app.memo_home.clone(), path.to_owned(), args.clone()).await?, false));
             }
-            let project_dir = app.project_dir.clone();
-            let state = app.state_dir.clone();
-            let paths = app.hub.thread_inbox_paths(session);
-            let attachments = tokio::task::spawn_blocking(move || {
-                let inbox = state.join("inbox").canonicalize().ok();
-                paths.iter().filter_map(|path| {
-                    let root = crate::attachment_read_path(&project_dir, &state, path).ok()?;
-                    let stored = !path.starts_with("inbox/folders/ref-")
-                        && inbox.as_ref().is_some_and(|inbox| root.starts_with(inbox));
-                    Some((root, stored))
-                }).collect()
-            }).await?;
+            let attachments = attachment_roots(app, session).await?;
             let scope = workspace_read::ReadScope::new(project, &app.state_dir, None)?
                 .with_attachments(attachments)
                 .with_host_access(allow_all)
                 .with_results(result_spill::Owner::thread(session))
                 .with_grants(crate::folder_grants::Access { hub: app.hub.clone(), session: session.into(), worker_grants: None });
-            Box::pin(call_read_tool(app, session, None, tool, scope, args)).await?
+            return Ok(read_result(tool, Box::pin(call_read_tool(app, session, None, tool, scope, args)).await?));
         }
         Tool::HarnessCandidates(tool) => Box::pin(tool.call(app, None, args)).await?,
         Tool::WorkspaceWrite(_) => unreachable!("Workspace writes use the authenticated worker route"),

@@ -2448,13 +2448,19 @@ mod tests {
             Arc::new(Usage::new(hub.clone())), Default::default()).await?;
         let thread = start_worker_fixture(&codex, "delegate:fixture").await?;
         let mut requests = hub.subscribe(u64::MAX).1;
-        let action = json!({"threadId": thread, "command": "cat README.md", "cwd": project.path()});
+        let state = tempfile::tempdir()?;
+        let attachment = state.path().join("inbox/2026-12-01/clipboard-synthetic.png");
+        std::fs::create_dir_all(attachment.parent().unwrap())?;
+        image::DynamicImage::new_rgba8(1, 1).save(&attachment)?;
+        let command = format!("file -- '{}'", attachment.display());
+        let action = json!({"threadId": thread, "command": command, "cwd": project.path()});
         let method = "item/commandExecution/requestApproval";
         let backend_id = json!(91);
         codex.on_server_request(method, backend_id.clone(), &action).await;
-        let ServerEvent::ApprovalRequested { request_id: first, actor, .. } = requests.recv().await?.event else {
+        let ServerEvent::ApprovalRequested { request_id: first, actor, summary, .. } = requests.recv().await?.event else {
             bail!("expected a live Codex approval");
         };
+        assert!(summary.contains(&command), "{summary}");
         assert!(matches!(actor, Actor::Codex { parent_tool_use: Some(job), .. } if job == "delegate:fixture"));
         assert!(hub.live_approval_threads().contains("owner"));
         assert!(!codex.resolve(&first, "accept", true).await?);

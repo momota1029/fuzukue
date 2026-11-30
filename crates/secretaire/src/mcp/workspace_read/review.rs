@@ -134,14 +134,15 @@ pub(in crate::mcp) async fn dispatch(
                 Some(tool) => {
                     tool.call(scope, params.get("arguments").unwrap_or(&json!({})))
                         .await
+                        .map(|data| super::super::read_result(tool, data))
                 }
                 None => Err(anyhow::anyhow!("Tool is not allowed for workspace review")),
             };
             match result {
-                Ok(data) => crate::mcp::result_spill::limit(
+                Ok(response) => crate::mcp::result_spill::limit(
                     &app.project_dir,
                     crate::mcp::result_spill::Owner::review(session, job),
-                    super::super::data_result(data, false),
+                    response,
                 ).await,
                 Err(error) => super::super::text_result(format!("{error:#}"), true),
             }

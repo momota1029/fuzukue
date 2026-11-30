@@ -4910,6 +4910,7 @@ async fn front_desk_hands_off_asks_only_for_guarded_requests_and_redirects_unver
 
     for (mode, script, cards) in [
         (PermissionMode::BypassPermissions, r#"
+ask("Read", {"file_path": attachment}, "deny")
 ask("WebFetch", {"url": "https://example.test"}, "allow")
 ask("Bash", {"command": "cargo build && git commit -m x"}, "allow")
 ask("Bash", {"command": "git push"}, "deny")
@@ -4917,20 +4918,26 @@ ask("Monitor", {"command": "tail -f log"}, "allow")
 ask("Monitor", {"command": "true # it's\ngit push"}, "deny")
 ask("SendMessage", {"to": "x", "message": "y"}, "deny")
 ask("mcp__outside__send", {"text": "x"}, "deny")
-"#, vec!["Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
+"#, vec!["Read: ", "Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
         (PermissionMode::Default, r#"
+ask("Read", {"file_path": attachment}, "deny")
 for _ in range(2):
     assert "fs_search" in ask("Bash", {"command": "rg -n 'a|b' . ; rg c ."}, "deny")
 ask("Bash", {"command": "rg -n 'a|b' . ; rg c ."}, "deny")
 ask("Bash", {"command": "rg -n x . > out"}, "deny")
-"#, vec!["rg -n 'a|b' . ; rg c .", "rg -n x . > out"]),
+"#, vec!["Read: ", "rg -n 'a|b' . ; rg c .", "rg -n x . > out"]),
     ] {
         let project = TempProject::new()?;
         let state = tempfile::tempdir()?;
+        let attachment = state.path().join("inbox/2026-12-01/clipboard-synthetic.png");
+        fs::create_dir_all(attachment.parent().unwrap())?;
+        image::DynamicImage::new_rgba8(1, 1).save(&attachment)?;
+        let attachment = serde_json::to_string(&attachment)?;
         let launcher = project.path().join("claude-fixture");
         fs::write(&launcher, format!(r#"#!/usr/bin/python3
 import json, sys
 json.loads(sys.stdin.readline())
+attachment = {attachment}
 count = 0
 def ask(tool, input, expected):
     global count

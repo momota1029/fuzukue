@@ -21,10 +21,11 @@ pub(crate) use review::{ReviewLease, claude_config as review_claude_config, is_r
 pub(super) use review::{dispatch as dispatch_review, is_review};
 
 use anyhow::{Context, Result, ensure};
+use base64::prelude::{Engine, BASE64_STANDARD};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, de::{DeserializeOwned, value::MapDeserializer}};
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -56,7 +57,7 @@ const LIST_RESULTS: IntegerRange = IntegerRange::new(1, DEFAULT_LIST_RESULTS);
 const DEADLINE: Duration = Duration::from_secs(5);
 const TRUNCATED: &str = "… [truncated]";
 
-pub(crate) const GUIDANCE: &str = "\n\nUse fuzukue fs_read (start_line/end_line or tail_lines), fs_list, fs_search, and git_show instead of head/tail/sed/cat, ls/find, rg/grep, and git show in the shell. When available, use fuzukue jq to filter JSON and JSON Lines files.";
+pub(crate) const GUIDANCE: &str = "\n\nUse fuzukue fs_read (start_line/end_line or tail_lines), fs_list, fs_search, and git_show instead of head/tail/sed/cat, ls/find, rg/grep, and git show in the shell. Use fs_read to view PNG, JPEG, GIF, and WebP images, including attachments. When available, use fuzukue jq to filter JSON and JSON Lines files.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Tool {
@@ -113,8 +114,8 @@ impl Tool {
                 ));
                 (
                     harness_text!(
-                        "Use instead of head, tail, sed -n, or cat. Pass path alone for a numbered preview of the first 400 UTF-8 lines, end_line=20 for the first 20, start_line=40 and end_line=60 for an inclusive range, or tail_lines=20 for the last 20. Returns total_lines when the file fits the 16 MiB scan limit, which is required for end-relative reads.",
-                        "head、tail、sed -n、cat の代わりに使う。path だけで先頭から最大 400 行の UTF-8 テキストを行番号付きで読み、end_line=20 で先頭 20 行、start_line=40 と end_line=60 で両端を含む範囲、tail_lines=20 で末尾 20 行を読む。16 MiB の走査上限内で全体を読めた場合は total_lines を返す。末尾からの指定には全体の読み取りが必要。"
+                        "Read PNG, JPEG, GIF, and WebP images as image content. For text, use instead of head, tail, sed -n, or cat. Pass path alone for a numbered preview of the first 400 UTF-8 lines, end_line=20 for the first 20, start_line=40 and end_line=60 for an inclusive range, or tail_lines=20 for the last 20. Returns total_lines when the file fits the 16 MiB scan limit, which is required for end-relative reads.",
+                        "PNG、JPEG、GIF、WebP は画像として返す。テキストの読み取りでは head、tail、sed -n、cat の代わりに使う。path だけで先頭から最大 400 行の UTF-8 テキストを行番号付きで読み、end_line=20 で先頭 20 行、start_line=40 と end_line=60 で両端を含む範囲、tail_lines=20 で末尾 20 行を読む。16 MiB の走査上限内で全体を読めた場合は total_lines を返す。末尾からの指定には全体の読み取りが必要。"
                     ),
                     json!({"path": {"type": "string", "description": scoped_path},
                         "start_line": start_line, "end_line": end_line, "tail_lines": tail_lines,
@@ -212,8 +213,24 @@ fn open_scoped_text(scope: &ReadScope, requested: &Path) -> Result<std::fs::File
 }
 
 fn read(scope: &ReadScope, args: ReadArgs) -> Result<Value> {
-    let file = open_scoped_text(scope, &args.path)?;
-    read_file(file, args)
+    let path = scope.resolve(&args.path)?;
+    let file = paths::open(&path)?;
+    ensure!(!file.metadata()?.is_dir(), "Use fs_list to list a directory");
+    paths::regular(&file)?;
+    let mut reader = BufReader::new(file);
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    if let Ok(format @ (Png | Jpeg | Gif | WebP)) = image::guess_format(reader.fill_buf()?) {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        return Ok(json!({"_image": {
+            "type": "image",
+            "mimeType": format.to_mime_type(),
+            "data": BASE64_STANDARD.encode(bytes),
+        }}));
+    }
+    paths::media(&args.path)?;
+    paths::media(&path)?;
+    read_file(reader, args)
 }
 
 pub(super) async fn read_home_memo(home: PathBuf, path: String, args: Value) -> Result<Value> {
@@ -227,7 +244,7 @@ pub(super) async fn read_home_memo(home: PathBuf, path: String, args: Value) -> 
     }).await?
 }
 
-fn read_file(file: std::fs::File, args: ReadArgs) -> Result<Value> {
+fn read_file(file: impl Read, args: ReadArgs) -> Result<Value> {
     let from_end = args.tail_lines.is_some() || args.start_line.is_some_and(|start| start < 0);
     let max_bytes = READ_BYTES.resolve(args.max_bytes, MAX_BYTES);
     ensure!(

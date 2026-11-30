@@ -551,6 +551,39 @@ async fn plan_status_clamps_its_list_limit() -> Result<()> {
 }
 
 #[tokio::test]
+async fn image_reads_use_the_same_scope_for_desk_and_worker() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(1, 1).write_to(&mut png, image::ImageFormat::Png)?;
+    let image = png.into_inner();
+    let attachment = f.state.join("clipboard.png");
+    fs::write(&attachment, &image)?;
+    fs::write(f.outside.join("image.png"), &image)?;
+    for scope in [f.front_desk()?, f.worker()?] {
+        let scope = scope.with_attachments(vec![(attachment.clone(), true)]);
+        let data = Tool::Read.call(scope.clone(), &json!({"path": attachment})).await?;
+        let result = mcp::read_result(Tool::Read, data);
+        assert_eq!(result["content"][0]["type"], "image");
+        assert_eq!(result["content"][0]["mimeType"], "image/png");
+        assert_eq!(BASE64_STANDARD.decode(result["content"][0]["data"].as_str().unwrap())?, image);
+        assert!(Tool::Read.call(scope, &json!({"path": f.outside.join("image.png")})).await.is_err());
+    }
+    for (format, mime) in [
+        (image::ImageFormat::Png, "image/png"),
+        (image::ImageFormat::Jpeg, "image/jpeg"),
+        (image::ImageFormat::Gif, "image/gif"),
+        (image::ImageFormat::WebP, "image/webp"),
+    ] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1).write_to(&mut bytes, format)?;
+        fs::write(f.worktree.join("image"), bytes.into_inner())?;
+        let data = Tool::Read.call(f.worker()?, &json!({"path": "image"})).await?;
+        assert_eq!(data["_image"]["mimeType"], mime);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn numbered_read_paginates_and_refuses_binary_and_media() -> Result<()> {
     let f = Fixture::new()?;
     let scope = f.worker()?;

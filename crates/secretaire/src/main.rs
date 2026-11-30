@@ -4023,8 +4023,8 @@ fn with_attachments(project: &Path, state: &Path, text: &str, paths: &[String]) 
     let images = screenshots::png_attachments(&files)?;
     let entries = serde_json::to_string(&entries)?;
     let prompt = harness_format!(
-        "{text}\n\n(secretaire) Attachments: {entries}\nUse read_path with the filesystem read tools. For read-only folders, list a small part at a time and leave the folder unchanged. Use path with file_inbox for individual files.",
-        "{text}\n\n(secretaire) 添付: {entries}\n読み取りツールには read_path を使う。読み取り専用フォルダは必要な範囲だけを一覧し、変更しない。個別ファイルを file_inbox で整理するときは path を使う。"
+        "{text}\n\n(secretaire) Attachments: {entries}\nUse read_path with the filesystem read tools, including fs_read for images. For read-only folders, list a small part at a time and leave the folder unchanged. Use path with file_inbox for individual files.",
+        "{text}\n\n(secretaire) 添付: {entries}\n読み取りツールには read_path を使う。画像は fs_read で読む。読み取り専用フォルダは必要な範囲だけを一覧し、変更しない。個別ファイルを file_inbox で整理するときは path を使う。"
     );
     Ok((prompt, images))
 }

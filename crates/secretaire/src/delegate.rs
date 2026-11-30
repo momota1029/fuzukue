@@ -3585,12 +3585,26 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
         project.path().join("state"),
         Arc::new(crate::Hub::new()),
     ));
-    let session = "reading-test";
+    use fuzukue_proto::PermissionMode;
+    use std::fs;
+
+    let session_id = app.hub.edit_threads(|store| store.create(None))?;
+    let session = session_id.as_str();
     let job = "delegate:reading-test";
     let key = "test-worker-key";
+    let attachment = "inbox/2026-12-01/clipboard-synthetic.png";
+    let image_path = app.state_dir.join(attachment);
+    fs::create_dir_all(image_path.parent().unwrap())?;
+    image::DynamicImage::new_rgba8(1, 1).save(&image_path)?;
+    app.hub.publish(ServerEvent::UserPrompt {
+        session: session.into(), item: "user:synthetic".into(), text: "View the attachment".into(),
+        paths: vec![attachment.into()], to_worker: false,
+    });
+    let scope = crate::mcp::workspace_read::ReadScope::new(&app.project_dir, &app.state_dir, None)?;
     let readers = [
         "check_step_ledger",
         "reading_sync_check",
+        "fs_read",
     ];
     let writers = [
         "export_reading_page",
@@ -3621,23 +3635,22 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
             started: true.into(),
             drain_notice: Default::default(),
             capture_scope: Default::default(),
-        exec: Default::default(),
-        exec_revoked: false.into(),
-            workspace_read_scope: Default::default(),
+            exec: Default::default(),
+            exec_revoked: false.into(),
+            workspace_read_scope: Mutex::new(Some(scope)),
             workspace_write_scope: Default::default(),
         }),
     );
-    let request = async |token: &str, method: &str, params: serde_json::Value| {
+    let request = async |token: Option<&str>, method: &str, params: serde_json::Value| {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            format!("Bearer {token}").parse().unwrap(),
-        );
+        if let Some(token) = token {
+            headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        }
         crate::mcp::handler(
             State(app.clone()),
             Query(crate::mcp::McpQuery {
                 session: session.into(),
-                job: Some(job.into()),
+                job: token.map(|_| job.into()),
                 workspace: None,
                 backend: None,
             }),
@@ -3647,10 +3660,10 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
         .await
     };
     assert_eq!(
-        request("invalid", "tools/list", json!({})).await.status(),
+        request(Some("invalid"), "tools/list", json!({})).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    let listed = request(key, "tools/list", json!({})).await;
+    let listed = request(Some(key), "tools/list", json!({})).await;
     assert_eq!(listed.status(), StatusCode::OK);
     let listed: serde_json::Value =
         serde_json::from_slice(&to_bytes(listed.into_body(), usize::MAX).await?)?;
@@ -3663,7 +3676,7 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
     for name in writers {
         assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
         let refused = request(
-            key,
+            Some(key),
             "tools/call",
             json!({
                 "name": name,
@@ -3680,5 +3693,25 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
             .contains(&format!("作業役にツール {name} は許可されていない")));
     }
     assert!(!project.path().join("website").exists());
+
+    let mut events = app.hub.subscribe(u64::MAX).1;
+    for mode in PermissionMode::LEVELS.into_iter().chain([PermissionMode::BypassPermissions]) {
+        app.hub.edit_threads(|store| store.set_partner_permission(session, mode))?;
+        for token in [None, Some(key)] {
+            let response = request(token, "tools/call", json!({
+                "name": "fs_read", "arguments": {"path": image_path},
+            })).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &to_bytes(response.into_body(), usize::MAX).await?,
+            )?;
+            assert_eq!(body["result"]["isError"], false, "{mode:?}: {body}");
+            assert_eq!(body["result"]["content"][0]["type"], "image");
+            assert_eq!(body["result"]["content"][0]["mimeType"], "image/png");
+        }
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event.event, ServerEvent::ApprovalRequested { .. }));
+    }
     Ok(())
 }
