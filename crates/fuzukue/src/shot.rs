@@ -3532,7 +3532,8 @@ mod tests {
             assert!(!cx.is_action_available(action(quote)));
             let keymap = cx.key_bindings();
             assert_eq!(keymap.borrow().bindings_for_action(action(quote)).count(), 1);
-            named(&groups[4].items, tr!("menu-no-thread"));
+            let create = named(&groups[4].items, tr!("menu-new-thread"));
+            assert!(matches!(create, OwnedMenuItem::Action { .. }));
 
             let (out, messages) = std::sync::mpsc::channel();
             handle.update(cx, |_, window, cx| {
@@ -3542,6 +3543,8 @@ mod tests {
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                     view.threads = sidebar_fixture_threads(&[("first", "First"), ("second", "Second")]);
                     view.active = "first".into();
+                    view.close_thread_row(None, "first");
+                    view.close_thread_row(None, "second");
                     view.tabs.push(serde_json::from_value(serde_json::json!({
                         "id": "paper", "title": "Paper", "summary": "", "status": "", "next": "",
                         "deck": "paper", "kind": "paper", "papers": [], "notes": [], "lean": [], "related": [],
@@ -3553,6 +3556,13 @@ mod tests {
             let stop = named(&groups[1].items, tr!("menu-stop-server"));
             assert!(matches!(stop, OwnedMenuItem::Action { disabled: false, .. }));
             assert!(cx.is_action_available(action(stop)));
+            let create = named(&groups[4].items, tr!("menu-new-thread"));
+            assert!(matches!(create, OwnedMenuItem::Action { disabled: false, .. }));
+            assert_eq!(groups[4].items.iter().filter(|item| matches!(item,
+                OwnedMenuItem::Action { name, .. } if name == tr!("menu-new-thread"))).count(), 1);
+            assert!(!groups[4].items.iter().any(|item| matches!(item,
+                OwnedMenuItem::Action { name, .. } if name == "First" || name == "Second")));
+            let create = action(create).boxed_clone();
             for destination in [crate::sidebar::ViewDestination::Library, crate::sidebar::ViewDestination::Overview,
                 crate::sidebar::ViewDestination::BranchReview, crate::sidebar::ViewDestination::Trash]
             {
@@ -3572,6 +3582,8 @@ mod tests {
                 });
             }).unwrap();
             cx.spawn(async move |cx| {
+                cx.update(|cx| cx.dispatch_action(create.as_ref()));
+                assert!(matches!(messages.try_recv(), Ok(fuzukue_proto::ClientMsg::NewThread)));
                 cx.update(|cx| cx.dispatch_action(attach.as_ref()));
                 assert!(matches!(messages.try_recv(), Ok(fuzukue_proto::ClientMsg::AttachThread { id, decks })
                     if id == "second" && decks == ["paper"]));
