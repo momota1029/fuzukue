@@ -138,6 +138,33 @@ impl ParsedDocument {
         self.selected_text_with_options(SelectionFormat::Plain, blocks, false, true)
     }
 
+    /// Return literal code only when the selection occupies one code block.
+    pub(super) fn selected_single_code(
+        &self,
+        blocks: Option<RangeInclusive<usize>>,
+        all: bool,
+    ) -> Option<String> {
+        let painted: Vec<_> = self.blocks.iter().map(BlockNode::has_selection).collect();
+        let range = if all {
+            0..=self.blocks.len().checked_sub(1)?
+        } else {
+            self.selection_blocks(blocks.as_ref(), &painted)?
+        };
+        if range.start() != range.end() {
+            return None;
+        }
+        let ix = *range.start();
+        if let BlockNode::CodeBlock(block) = &self.blocks[ix] {
+            let text = if all || !painted[ix] { block.text() } else { block.selected_text() };
+            return (!text.is_empty()).then(|| text.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+        if !all {
+            let range = self.selected_source_range()?;
+            return self.blocks[ix].selected_code_at_source_range(&range);
+        }
+        None
+    }
+
     /// Plain selections that include code keep literal whitespace at their edges.
     pub(super) fn plain_clipboard_with_code(
         &self,

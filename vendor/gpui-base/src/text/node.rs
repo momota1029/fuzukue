@@ -631,6 +631,26 @@ impl BlockNode {
         self.text_by_kind(BlockTextKind::Selected, escape_dollars, false)
     }
 
+    /// Find a code selection whose source range is the entire selected range.
+    pub(super) fn selected_code_at_source_range(&self, range: &Range<usize>) -> Option<String> {
+        match self {
+            BlockNode::Root { children, .. }
+            | BlockNode::Blockquote { children, .. }
+            | BlockNode::Surface { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. } => children
+                .iter()
+                .find_map(|child| child.selected_code_at_source_range(range)),
+            BlockNode::CodeBlock(block) => match block.selected_source_range() {
+                SourceRangeSelection::Mapped(selected) if &selected == range => {
+                    Some(block.selected_text().replace("\r\n", "\n").replace('\r', "\n"))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Appends plain clipboard text and reports whether it contains literal code.
     /// Each leaf adds one separator after its content, even if it ends in LF.
     pub(super) fn append_plain_clipboard(
@@ -6512,6 +6532,29 @@ mod tests {
         // Select entirely inside the bold run -> still wrapped.
         set_paragraph_selection(&paragraph, 10..12);
         assert_eq!(paragraph.selected_source(), "**ol**");
+    }
+
+    #[test]
+    fn partial_source_selection_in_link_and_table_cell() {
+        let link = TextMark::default().link(LinkMark {
+            url: "https://example.com".into(),
+            ..Default::default()
+        });
+        let paragraph = paragraph_with_children(vec![
+            InlineNode::new("the docs").marks(vec![(0..8, link)]),
+        ]);
+        set_paragraph_selection(&paragraph, 1..4);
+        assert_eq!(paragraph.selected_source(), "[he ](https://example.com)");
+
+        let cell = paragraph_with_children(vec![
+            InlineNode::new("Alice").marks(vec![(0..5, TextMark::default())]),
+        ]);
+        set_paragraph_selection(&cell, 1..4);
+        let table = table_of(
+            vec![vec![TableCell { children: cell, width: None }, plain_cell("30")]],
+            vec![ColumnumnAlign::Left, ColumnumnAlign::Right],
+        );
+        assert_eq!(BlockNode::Table(table).selected_text(SelectionFormat::Source), "lic\n");
     }
 
     #[test]

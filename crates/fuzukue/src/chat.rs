@@ -22,7 +22,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::Textarea,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::ProgressCircle,
     scroll::ScrollableElement as _,
@@ -2382,7 +2382,7 @@ impl Workbench {
 
     fn style_chat_markdown(&self, view: TextView, workspace: Option<String>, cx: &gpui_kit::App) -> TextView {
         self.chat_code_style(view, cx)
-            .selection_format(SelectionFormat::PlainWithSourceSelectAll)
+            .selection_format(SelectionFormat::Source)
             .on_link_click(self.markdown_link_handler_in(workspace))
     }
 
@@ -3313,6 +3313,7 @@ impl Workbench {
         };
         let background = cx.theme().background;
         let disclosure_press = chat.disclosure_press.clone();
+        let copy_region = chat_transcript_id(&self.active);
         div()
             .child(cancel_disclosure_drag(disclosure_press))
             .on_children_prepainted(move |_, window, cx| {
@@ -3427,6 +3428,18 @@ impl Workbench {
                             this.quote_reply(window, cx);
                         })))
             }))
+            .context_menu(move |menu, window, cx| {
+                if TextSelection::quote_bounds(&copy_region, window, cx).is_none() {
+                    return menu;
+                }
+                let selected = TextSelection::clipboard_text(window, cx);
+                if selected.is_empty() {
+                    return menu;
+                }
+                menu.item(PopupMenuItem::new(tr!("menu-copy")).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(selected.clone()));
+                }))
+            })
             .text_selection_region(chat.selection_scope)
     }
 

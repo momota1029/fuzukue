@@ -670,6 +670,8 @@ pub(crate) enum CopyPurpose {
 
 pub(crate) enum SelectionCopy {
     Text(String),
+    Markdown(String),
+    CodeOrMarkdown { code: String, markdown: String },
     Verbatim(String),
 }
 
@@ -701,32 +703,53 @@ fn resolve_copy_items(items: Vec<CopyItem>, cx: &mut App) -> String {
 
 fn resolve_selection_items(mut items: Vec<CopyItem>, purpose: CopyPurpose, cx: &mut App) -> String {
     items.sort_by_key(|item| item.document_order);
-    let mut parts = items
+    let copies = items.into_iter().map(|item| match item.callback {
+        Some(callback) => callback(purpose, cx),
+        None => SelectionCopy::Text(item.fallback),
+    }).collect::<Vec<_>>();
+    resolve_selection_copies(copies, purpose)
+}
+
+fn resolve_selection_copies(copies: Vec<SelectionCopy>, purpose: CopyPurpose) -> String {
+    let count = copies.iter().filter(|copy| match copy {
+        SelectionCopy::Text(text) | SelectionCopy::Markdown(text) => !text.trim().is_empty(),
+        SelectionCopy::Verbatim(text) => !text.is_empty(),
+        SelectionCopy::CodeOrMarkdown { code, .. } => !code.is_empty(),
+    }).count();
+    let mut parts = copies
         .into_iter()
-        .filter_map(|item| {
-            let copy = match item.callback {
-                Some(callback) => callback(purpose, cx),
-                None => SelectionCopy::Text(item.fallback),
-            };
+        .filter_map(|copy| {
             match copy {
-                SelectionCopy::Text(text) => (!text.trim().is_empty()).then_some((text, false)),
-                SelectionCopy::Verbatim(text) => (!text.is_empty()).then_some((text, true)),
+                SelectionCopy::CodeOrMarkdown { code, markdown } => {
+                    if count == 1 { Some((code, true, false)) } else { Some((markdown, false, true)) }
+                }
+                SelectionCopy::Text(text) => (!text.trim().is_empty()).then_some((text, false, false)),
+                SelectionCopy::Markdown(text) => (!text.trim().is_empty()).then_some((text, false, true)),
+                SelectionCopy::Verbatim(text) => (!text.is_empty()).then_some((text, true, false)),
             }
         })
         .collect::<Vec<_>>();
     if purpose == CopyPurpose::Clipboard {
-        if let Some((text, false)) = parts.first_mut() {
+        if let Some((text, false, _)) = parts.first_mut() {
             *text = text.trim_start().to_owned();
         }
-        if let Some((text, false)) = parts.last_mut() {
+        if let Some((text, false, _)) = parts.last_mut() {
             text.truncate(text.trim_end().len());
         }
     }
-    parts
-        .into_iter()
-        .map(|(text, _)| text)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut result = String::new();
+    let mut previous_markdown = false;
+    for (text, _, markdown) in parts {
+        if !result.is_empty() {
+            result.push('\n');
+            if previous_markdown && markdown {
+                result.push('\n');
+            }
+        }
+        result.push_str(&text);
+        previous_markdown = markdown;
+    }
+    result
 }
 
 fn dispatch_clear_handlers(handlers: Vec<ClearHandler>, cx: &mut App) {
@@ -3949,6 +3972,22 @@ pub(crate) fn clear_window_text_selection(window_id: gpui::WindowId, cx: &mut Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_selection_uses_markdown_when_another_message_is_selected() {
+        let code = || SelectionCopy::CodeOrMarkdown {
+            code: "  code\n".into(),
+            markdown: "```\n  code\n```".into(),
+        };
+        assert_eq!(resolve_selection_copies(vec![code()], CopyPurpose::Clipboard), "  code\n");
+        assert_eq!(
+            resolve_selection_copies(
+                vec![code(), SelectionCopy::Markdown("other message".into())],
+                CopyPurpose::Clipboard,
+            ),
+            "```\n  code\n```\n\nother message"
+        );
+    }
     use crate::ElementExt as _;
     #[cfg(feature = "gpui-fast")]
     use gpui::StatefulInteractiveElement as _;

@@ -3,11 +3,11 @@ use gpui_kit::base::TextSelection;
 
 use super::*;
 
-const CHAT: &str = "あなたに確認したいこと\n\n`~/research` の処理を見た\n\n次の段落";
-const CHAT_LAST: &str = "OKです．";
+const CHAT: &str = "# First heading\n\n`inline code` and [link](https://example.com) $x$\n\n| Name | Value |\n| --- | --- |\n| A | B |\n\nLast paragraph";
+const CHAT_LAST: &str = "Final message";
 const CARD: &str =
     "`client-a` のクライアントから `~/research` のサーバーへ\n\n1. スレッドの題が見える\n2. カードの最後";
-const CHAT_COPY: &str = "あなたに確認したいこと\n~/research の処理を見た\n次の段落\n\nOKです．";
+const CHAT_COPY: &str = "# First heading\n\n`inline code` and [link](https://example.com) $x$\n\n| Name | Value |\n| --- | --- |\n| A | B |\n\nLast paragraph\n\nFinal message";
 const CARD_COPY: &str =
     "client-a のクライアントから ~/research のサーバーへ\nスレッドの題が見える\nカードの最後";
 
@@ -132,7 +132,7 @@ impl Runner {
                 cx,
             );
         })?;
-        check_copy(cx, "あなたに確認したいこと", "card-detail")?;
+        check_copy(cx, "# First heading", "card-detail")?;
 
         self.click(
             cx,

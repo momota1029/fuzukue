@@ -5804,7 +5804,23 @@ mod tests {
                         })?;
                         runner.frame(cx)?;
                         runner.key(cx, "ctrl-c")?;
+                        let crlf_code = expected.replace('\n', "\r\n");
+                        let fenced = format!("```sh\n{}\n```", crlf_code.trim_end_matches('\n'));
                         ensure!(clipboard(cx)?.as_deref() == Some(expected.as_str()), "unexpected selection copy: {:?}", clipboard(cx)?);
+
+                        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
+                        cx.update_window(handle, |_, window, cx| {
+                            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                                button: gpui_kit::MouseButton::Right, position, click_count: 1, ..Default::default()
+                            }), cx);
+                            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                                button: gpui_kit::MouseButton::Right, position, click_count: 1, ..Default::default()
+                            }), cx);
+                        })?;
+                        runner.frame(cx)?;
+                        runner.key(cx, "down")?;
+                        runner.key(cx, "enter")?;
+                        ensure!(clipboard(cx)?.as_deref() == Some(expected.as_str()), "unexpected context menu copy: {:?}", clipboard(cx)?);
 
                         let bubble = runner.update(cx, |_, window, _| {
                             window.shot_element_bounds("chat-message-bubble-0")
@@ -5816,7 +5832,7 @@ mod tests {
                         )?;
                         runner.frame(cx)?;
                         runner.key(cx, "ctrl-c")?;
-                        let mixed = format!("{expected}\nEnd of message");
+                        let mixed = format!("{fenced}\n\nEnd of message");
                         ensure!(clipboard(cx)?.as_deref() == Some(mixed.as_str()), "unexpected mixed copy: {:?}", clipboard(cx)?);
 
                         runner.key(cx, "ctrl-a")?;
@@ -5905,7 +5921,7 @@ mod tests {
                         ensure!(bounds.is_some(), "selection should expose its ending caret");
                         ensure!(quoted.trim() == "First paragraph\n\nlist one\nlist two\n\n~~~\nlet n = 1;\n~~~\n\nLast message",
                             "unexpected quote selection: {quoted:?}");
-                        ensure!(copied.trim() == "First paragraph\nlist one\nlist two\nlet n = 1;\n\nLast message",
+                        ensure!(copied.trim() == "**First** paragraph\n\n- list one\n- list two\n\n```rust\nlet n = 1;\n```\nLast message",
                             "unexpected clipboard selection: {copied:?}");
                         runner.wait_for(cx, "quote action", TIMEOUT_MS, pill_visible).await?;
                         runner.key(cx, "ctrl-c")?;

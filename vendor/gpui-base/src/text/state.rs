@@ -582,7 +582,19 @@ impl TextViewState {
         {
             return SelectionCopy::Verbatim(code);
         }
-        SelectionCopy::Text(self.selected_text_in(blocks))
+        let code = (self.effective_format() == SelectionFormat::Source)
+            .then(|| {
+                self.parsed_content.document.selected_single_code(blocks.clone(), self.select_all)
+            })
+            .flatten();
+        let text = self.selected_text_in(blocks);
+        if let Some(code) = code {
+            SelectionCopy::CodeOrMarkdown { code, markdown: text }
+        } else if self.effective_format() == SelectionFormat::Source {
+            SelectionCopy::Markdown(text)
+        } else {
+            SelectionCopy::Text(text)
+        }
     }
 
     /// Force a full re-measure of the block list after the document has been
