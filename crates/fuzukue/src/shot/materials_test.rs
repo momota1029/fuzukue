@@ -374,6 +374,18 @@ fn deck_folder_and_legacy_card_tabs_open_one_document_with_its_pdf() {
                     cx.notify();
                 })?;
                 click(&mut runner, cx, "workspace-flyout-supplement").await?;
+                let request = messages.try_iter().find_map(|message| match message {
+                    ClientMsg::ListWorkspaceFiles { request, dir, documents: true, .. } if dir == SUPPLEMENT => Some(request),
+                    _ => None,
+                }).context("missing deck contents listing")?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_file_list(request, Ok(FilePage { entries: vec![FileEntry {
+                        path: SUPPLEMENT.into(), name: title.into(), kind: FileKind::Directory,
+                        size: 0, modified_ms: None, document: Some(title.into()),
+                    }], truncated: false }), window, cx);
+                    cx.notify();
+                })?;
+                click(&mut runner, cx, "workspace-flyout-document-supplement").await?;
                 wait_pdf(&mut runner, cx, OTHER_PDF, 0).await?;
                 assert!(runner.update(cx, |view, window, _| view.right == RightPane::Read
                     && view.document_cards_selected()

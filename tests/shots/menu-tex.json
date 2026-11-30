@@ -1,0 +1,27 @@
+{
+  "steps": [
+    {"action":"size","width":1480,"height":900},
+    {"action":"locale","locale":"en"},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"new_thread","deck":"papers/spheres"},
+    {"action":"click","id":"workspace-folder"},
+    {"action":"wait_element","id":"workspace-flyout-papers"},
+    {"action":"hover","id":"workspace-flyout-papers"},
+    {"action":"wait_element","id":"workspace-flyout-papers/spheres"},
+    {"action":"hover","id":"workspace-flyout-papers/spheres"},
+    {"action":"wait_element","id":"workspace-flyout-papers/spheres/main.tex"},
+    {"action":"screenshot","name":"workspace-tree-tex"},
+    {"action":"key","key":"Escape"},
+    {"action":"open_thread_materials"},
+    {"action":"wait_element","id":"workspace-flyout-papers"},
+    {"action":"hover","id":"workspace-flyout-papers"},
+    {"action":"wait_element","id":"workspace-flyout-papers/spheres"},
+    {"action":"hover","id":"workspace-flyout-papers/spheres"},
+    {"action":"wait_element","id":"workspace-flyout-document-papers/spheres"},
+    {"action":"wait_element","id":"workspace-flyout-papers/spheres/main.tex"},
+    {"action":"screenshot","name":"materials-tree-tex"},
+    {"action":"click","id":"workspace-flyout-papers/spheres/main.tex"},
+    {"action":"wait_element","id":"tex-editor-column"}
+  ]
+}

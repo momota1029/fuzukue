@@ -88,6 +88,14 @@
     },
     {
       "action": "wait_element",
+      "id": "workspace-flyout-document-papers/bounds"
+    },
+    {
+      "action": "click",
+      "id": "workspace-flyout-document-papers/bounds"
+    },
+    {
+      "action": "wait_element",
       "id": "read-head-summability"
     },
     {

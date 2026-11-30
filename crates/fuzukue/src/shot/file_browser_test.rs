@@ -299,6 +299,46 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
                 assert!(bounds(cx, "thread-new-document")?.is_none());
                 runner.key(cx, "Escape")?;
 
+                // A single deck remains a directory and keyboard traversal reaches its files.
+                open_materials(cx)?;
+                let request = list_request("")?;
+                runner.update(cx, |view, window, cx| {
+                    let entry = FileEntry { path: "solo".into(), name: "solo".into(),
+                        kind: FileKind::Directory, size: 0, modified_ms: None, document: Some("Paper".into()) };
+                    view.on_file_list(request, Ok(FilePage { entries: vec![entry], truncated: false }), window, cx);
+                })?;
+                assert!(bounds(cx, "thread-materials-flyout")?.is_some());
+                runner.key(cx, "Enter")?;
+                let request = list_request("solo")?;
+                runner.update(cx, |view, window, cx| {
+                    let entries = vec![
+                        FileEntry { path: "solo".into(), name: "Paper".into(), kind: FileKind::Directory,
+                            size: 0, modified_ms: None, document: Some("Paper".into()) },
+                        FileEntry { path: "solo/nested".into(), name: "nested".into(), kind: FileKind::Directory,
+                            size: 0, modified_ms: None, document: Some("Nested paper".into()) },
+                        FileEntry { path: "solo/main.tex".into(), name: "main.tex".into(), kind: FileKind::File,
+                            size: 0, modified_ms: None, document: None },
+                    ];
+                    view.on_file_list(request, Ok(FilePage { entries, truncated: false }), window, cx);
+                })?;
+                assert!(bounds(cx, "workspace-flyout-document-solo")?.is_some());
+                assert!(bounds(cx, "workspace-flyout-solo/main.tex")?.is_some());
+                runner.key(cx, "Down")?;
+                runner.key(cx, "Right")?;
+                list(cx, "solo/nested", &[("solo/nested/chapter.tex", FileKind::File)])?;
+                assert!(bounds(cx, "workspace-flyout-solo/nested/chapter.tex")?.is_some());
+                runner.key(cx, "Left")?;
+                runner.key(cx, "Down")?;
+                runner.key(cx, "Enter")?;
+                let request = messages.try_iter().find_map(|message| match message {
+                    ClientMsg::ResolveFile { request, path, .. } if path == "solo/main.tex" => Some(request),
+                    _ => None,
+                }).context("missing nested menu file resolution")?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_file_resolved(request, Ok(fuzukue_proto::ResolvedFile { absolute: None, deck: None }), window, cx);
+                })?;
+                assert!(runner.update(cx, |view, _, _| view.tex_screen())?);
+
                 open_materials(cx)?;
                 list(cx, "", &[("only.tex", FileKind::File)])?;
                 let request = messages.try_iter().find_map(|message| match message {

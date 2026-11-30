@@ -188,7 +188,7 @@ impl Workbench {
                             return Ok(());
                         }
                         [entry] if !self.flyout_new_document(0)
-                            && (entry.kind == FileKind::File || self.flyout_document(entry).is_some()) =>
+                            && entry.kind == FileKind::File =>
                         {
                             let entry = entry.clone();
                             self.files.tree.listings.insert(dir, result);
@@ -390,8 +390,9 @@ impl Workbench {
                         self.choose_new_flyout_document(window, cx);
                     }
                 } else if let Some(entry) = entries.get(index - prefix).cloned() {
-                    if entry.kind == FileKind::Directory && (key == "right" || is_materials) && self.flyout_document(&entry).is_none() {
-                        self.set_flyout_child(depth, index - prefix, entry.path, true, cx);
+                    if entry.kind == FileKind::Directory && (key == "right" || is_materials)
+                        && !(entry.path == column.dir && entry.document.is_some()) {
+                        self.set_flyout_child(depth, index - prefix, entry.path, false, cx);
                         self.files.tree.keyboard = Some((depth + 1, 0));
                     } else if key != "right" {
                         self.choose_flyout_entry(entry, window, cx);
@@ -751,8 +752,9 @@ impl Workbench {
                      .when(list_files && entries.is_empty(), |list| list.child(folder_message(page, cx).min_h(row_height).flex_none()))
                     .children(entries.iter().enumerate().map(|(index, entry)| {
                         let target = entry.clone();
-                        let document = materials.and_then(|_| self.flyout_document(entry));
-                        let directory = target.kind == FileKind::Directory && document.is_none();
+                        let document = materials.and_then(|_| (entry.path == column.dir).then(|| self.flyout_document(entry)).flatten());
+                        let document_row = document.is_some();
+                        let directory = target.kind == FileKind::Directory && !document_row;
                         let label = document.unwrap_or_else(|| entry.name.clone());
                         let is_materials = materials.is_some();
                         let keyboard = self.files.tree.keyboard == Some((depth, index + prefix));
@@ -760,10 +762,12 @@ impl Workbench {
                         let hover_path = directory.then(|| target.path.clone());
                         let expand_path = target.path.clone();
                         let icon = if directory { Symbol::Folder } else { Symbol::FileText };
-                        h_flex().id(format!("workspace-flyout-{}", target.path))
+                        h_flex().id(if document_row { format!("workspace-flyout-document-{}", target.path) }
+                            else { format!("workspace-flyout-{}", target.path) })
                             .min_h(row_height)
                             .line_height(crate::appearance::UI_LINE_HEIGHT)
                             .flex_none().pl_2().pr_0().gap_1().rounded_sm().cursor_pointer()
+                            .when(entry.path == column.dir && entry.document.is_some(), |row| row.border_b_1().border_color(theme.sidebar_border))
                             .when(selected || keyboard, |row| row.bg(theme.muted))
                             .hover(|row| row.bg(theme.accent))
                             .aria_label(label.clone())
@@ -783,7 +787,7 @@ impl Workbench {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if is_materials && directory {
-                                    this.set_flyout_child(depth, index, target.path.clone(), true, cx);
+                                    this.set_flyout_child(depth, index, target.path.clone(), false, cx);
                                 } else {
                                     this.choose_flyout_entry(target.clone(), window, cx);
                                 }

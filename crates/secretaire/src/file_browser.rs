@@ -198,7 +198,7 @@ pub(crate) fn new_document(project: &Path, mut name: String) -> Result<String> {
 
 #[cfg(test)]
 #[test]
-fn material_listing_uses_deck_titles_in_lab_layouts() -> Result<()> {
+fn material_listing_keeps_deck_directories_and_their_contents() -> Result<()> {
     let project = crate::test_support::TestDir::new();
     project.write("research/topic/deck.toml", "kind = 'research'\ntitle = 'Research notebook'\ndirs = ['cards']\n");
     project.write("research/topic/cards/idea.md", "# An individual idea");
@@ -229,6 +229,15 @@ fn material_listing_uses_deck_titles_in_lab_layouts() -> Result<()> {
     assert_eq!(research.entries[0].document.as_deref(), Some("Research notebook"));
     assert_eq!(paper.entries.len(), 1);
     assert_eq!(paper.entries[0].document.as_deref(), Some("Bounds on $\\ell^1$"));
+    let contents = list_materials(project.path(), "papers/topic", false)?;
+    assert_eq!(contents.entries[0].path, "papers/topic");
+    assert_eq!(contents.entries[0].document.as_deref(), Some("Bounds on $\\ell^1$"));
+    for name in ["cards", "outline.yml", "harness.toml", "build"] {
+        assert!(contents.entries.iter().any(|entry| entry.name == name), "{name}");
+    }
+    let nested = list_materials(project.path(), "papers/topic/cards/item", false)?;
+    assert_eq!(nested.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+        ["proof.tex", "statement.tex"]);
     Ok(())
 }
 
@@ -251,20 +260,14 @@ pub(crate) fn list_materials(project: &Path, dir: &str, hidden: bool) -> Result<
             entry.document = Some(crate::workspace::deck_title(&path, None));
         }
     }
-    if dir.is_empty() {
-        if let Some(cfg) = config(&root.path).filter(|cfg| cfg.meta.kind != crate::memos::DECK) {
-            let title = crate::workspace::deck_title(&root.path, Some(&cfg));
-            page.entries.retain(|entry| {
-                let path = Path::new(&entry.path);
-                !cfg.dirs.iter().any(|cards| path == cards)
-                    && !matches!(path.to_str(), Some("deck.toml" | "cards.toml" | "harness.toml" | "build" | "cards.pdf"))
-                    && path != cfg.structure
-            });
-            page.entries.insert(0, FileEntry {
-                path: String::new(), name: title.clone(), document: Some(title),
-                kind: FileKind::Directory, size: 0, modified_ms: None,
-            });
-        }
+    let path = root.path.join(root.resolve(dir, hidden)?);
+    let cfg = config(&path).filter(|cfg| cfg.meta.kind != crate::memos::DECK);
+    if cfg.is_some() || dir.starts_with("research/") && path.join("plan.md").is_file() {
+        let title = crate::workspace::deck_title(&path, cfg.as_ref());
+        page.entries.insert(0, FileEntry {
+            path: dir.to_owned(), name: title.clone(), document: Some(title),
+            kind: FileKind::Directory, size: 0, modified_ms: None,
+        });
     }
     Ok(page)
 }
