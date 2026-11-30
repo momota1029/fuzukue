@@ -424,6 +424,24 @@ impl Hub {
         inner.approvals.contains_key(request_id) || inner.resolved_approvals.contains(request_id)
     }
 
+    pub(crate) fn sidebar_pending_input(&self) -> BTreeMap<String, BTreeMap<String, i64>> {
+        let inner = self.inner.lock().unwrap();
+        let mut pending = BTreeMap::<String, BTreeMap<String, i64>>::new();
+        for approval in inner.approvals.values().filter(|approval| approval.live()) {
+            if let ServerEvent::ApprovalRequested { session, request_id, .. } = &approval.envelope.event {
+                pending.entry(session.clone()).or_default()
+                    .insert(format!("approval:{request_id}"), approval.observed.timestamp);
+            }
+        }
+        for question in inner.questions.values().filter(|question| question.live()) {
+            if let ServerEvent::QuestionAsked { session, request_id, .. } = &question.envelope.event {
+                pending.entry(session.clone()).or_default()
+                    .insert(format!("question:{request_id}"), question.observed.timestamp);
+            }
+        }
+        pending
+    }
+
     // The drain gate waits for live approvals and question replies.
     pub(crate) fn live_approval_threads(&self) -> BTreeSet<String> {
         let inner = self.inner.lock().unwrap();
@@ -1815,8 +1833,12 @@ fn observe_question(questions: &mut HashMap<String, PendingQuestion>, envelope: 
 fn observe_approval(inner: &mut Inner, envelope: &Envelope, waiter: ApprovalWaiter) {
     match &envelope.event {
         ServerEvent::ApprovalRequested { request_id, .. } => {
+            let mut observed = Observed::now();
+            if let Some(previous) = inner.approvals.get(request_id) {
+                observed.timestamp = previous.observed.timestamp;
+            }
             inner.approvals.insert(request_id.clone(), PendingApproval {
-                envelope: envelope.clone(), observed: Observed::now(), waiter, full: None,
+                envelope: envelope.clone(), observed, waiter, full: None,
             });
         }
         ServerEvent::ApprovalResolved { request_id, .. } => {

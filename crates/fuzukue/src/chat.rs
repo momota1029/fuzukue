@@ -730,6 +730,10 @@ impl Chat {
         })
     }
 
+    pub(super) fn has_approval(&self, request_id: &str) -> bool {
+        self.by_approval.contains_key(request_id)
+    }
+
     /// Live approvals waiting for the user, in arrival order. The dock shows them.
     pub(super) fn pending_live_approvals(&self) -> Vec<PendingLiveApproval> {
         let mut pending: Vec<_> = self.by_approval.iter().filter_map(|(id, &(row, index))| {

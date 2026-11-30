@@ -44,7 +44,7 @@
     },
     {
       "action": "screenshot",
-      "name": "sidebar-wrap-en-separate"
+      "name": "sidebar-wrap-en-ellipsized"
     },
     {
       "action": "locale",
@@ -69,8 +69,8 @@
     },
     {
       "action": "sidebar_title_fixture",
-      "title": "第２章のカードと本文の対応を確認して関連する資料の整理を終える",
-      "width": 320
+      "title": "第２章のカードと本文の対応を確認して関連する資料の整理を終える。次回の見直しに向けて残りの確認事項を書き出す",
+      "width": 250
     },
     {
       "action": "wait",
@@ -78,7 +78,25 @@
     },
     {
       "action": "screenshot",
-      "name": "sidebar-wrap-ja-separate"
+      "name": "sidebar-wrap-ja-narrow"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "第２章のカードと本文の対応を確認して関連する資料の整理を終える。次回の見直しに向けて残りの確認事項を書き出す",
+      "width": 480
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-ja-wide"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "作業メモ",
+      "width": 320
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-wrap-one-line"
     },
     {
       "action": "locale",
@@ -132,6 +150,29 @@
     {
       "action": "screenshot",
       "name": "contiguous-sidebar-tree"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "Materials and card documents",
+      "width": 250,
+      "file_name": "notes/sidebar_materials_long_filename_for_a_narrow_sidebar_layout_fixture.md"
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-long-filename-narrow"
+    },
+    {
+      "action": "sidebar_title_fixture",
+      "title": "Materials and card documents",
+      "width": 480
+    },
+    {
+      "action": "screenshot",
+      "name": "sidebar-long-filename-wide"
+    },
+    {
+      "action": "click",
+      "id": "thread-row-title-selected"
     },
     {
       "action": "seed_archive_fixture"

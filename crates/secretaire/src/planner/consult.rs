@@ -544,7 +544,7 @@ print(json.dumps({'type':'result', 'result':json.dumps(answer),
             &app, &session, true, &plan.goal, std::iter::empty::<&str>(),
         );
         assert!(selection.is_some());
-        super::super::write(&app, &session, &plan, false, selection.as_ref())?;
+        super::super::write(&app, &session, &plan, false, selection.as_ref(), &Default::default())?;
         let path = super::super::path(&app, &session)?;
         let before = fs::read(&path)?;
         let args = || ConsultArgs {

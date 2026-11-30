@@ -1,4 +1,10 @@
-use std::{cell::{Cell, RefCell}, collections::{BTreeSet, HashMap, HashSet}, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::SystemTime,
+};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
 use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
@@ -30,12 +36,16 @@ pub(super) const TREE_NAME_GAP: Pixels = px(4.);
 // Each row owns half the inter-row space at both edges.
 pub(super) const TREE_ROW_PADDING: Pixels = px(3.);
 pub(super) const TREE_ROW_PITCH: Pixels = px(38.);
+const SIDEBAR_SCROLLBAR_GUTTER: Pixels = px(16.);
 
 // Keep the first text line centered in the single-line pitch as rows grow.
 pub(super) fn tree_text_padding(window: &Window) -> Pixels {
+    ((TREE_ROW_PITCH - tree_line_height(window)) / 2.).max(px(0.))
+}
+
+fn tree_line_height(window: &Window) -> Pixels {
     let rem = window.rem_size();
-    let line = crate::appearance::UI_LINE_HEIGHT.to_pixels((rem * 0.875).into(), rem).round();
-    ((TREE_ROW_PITCH - line) / 2.).max(px(0.))
+    crate::appearance::UI_LINE_HEIGHT.to_pixels((rem * 0.875).into(), rem).round()
 }
 
 pub(super) fn tree_first_line() -> Div {
@@ -204,6 +214,7 @@ pub(super) struct Sidebar {
     global_previous: Option<(bool, bool)>,
     pub(super) mobile_open: bool,
     preferences: SidebarPreferences,
+    pub(super) pending_attention: HashMap<String, BTreeMap<String, BTreeMap<String, i64>>>,
     pub(super) hovered_thread: Option<ThreadRowKey>,
     pub(super) thread_menu_owner: Option<ThreadRowKey>,
     pub(super) hovered_tree_row: Option<String>,
@@ -220,6 +231,37 @@ pub(super) struct Sidebar {
 struct ClosedRows {
     threads: BTreeSet<String>,
     memos: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    thread_closes: BTreeMap<String, ThreadClose>,
+}
+
+impl ClosedRows {
+    fn reopen_thread(&mut self, id: &str) -> bool {
+        self.thread_closes.remove(id);
+        self.threads.remove(id)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.threads.is_empty() && self.memos.is_empty()
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ThreadClose {
+    at: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, i64>,
+}
+
+impl ThreadClose {
+    fn precedes(&self, key: &str, since: i64) -> bool {
+        since > self.at && self.pending.get(key) != Some(&since)
+    }
+}
+
+fn state_file_version(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -231,17 +273,16 @@ struct SidebarPreferences {
     closed_rows: HashMap<String, HashMap<String, ClosedRows>>,
     #[serde(skip)]
     path: Option<PathBuf>,
+    #[serde(skip)]
+    state_version: Option<(SystemTime, u64)>,
 }
 
 impl SidebarPreferences {
     fn load(settings_path: Option<&std::path::Path>, state_path: Option<PathBuf>) -> Self {
-        let read = |path: &std::path::Path| -> Option<Self> {
-            let settings = crate::settings_file::read(path).ok()?;
-            settings.get("sidebar")?.clone().try_into().ok()
-        };
         // Older clients stored sidebar preferences together with appearance settings.
-        let mut preferences = settings_path.and_then(read).unwrap_or_default();
-        if let Some(state) = state_path.as_deref().and_then(read) {
+        let mut preferences = settings_path.and_then(Self::read).unwrap_or_default();
+        preferences.state_version = state_path.as_deref().and_then(state_file_version);
+        if let Some(state) = state_path.as_deref().and_then(Self::read) {
             preferences.manual_order.extend(state.manual_order);
             preferences.group_open.extend(state.group_open);
             preferences.workspace_open.extend(state.workspace_open);
@@ -249,6 +290,12 @@ impl SidebarPreferences {
         }
         preferences.path = state_path;
         preferences
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        let settings = crate::settings_file::read(path).ok()?;
+        settings.get("sidebar").cloned().map(Value::try_into).transpose().ok()
+            .map(Option::unwrap_or_default)
     }
 }
 
@@ -484,10 +531,18 @@ impl Workbench {
     pub(super) fn load_sidebar_preferences(&mut self) {
         let settings_path = self.appearance.settings_path();
         let state_path = settings_path.as_ref().map(|path| path.with_extension("state.toml"));
-        if self.sidebar.preferences.path == state_path {
-            return;
+        let preferences = &mut self.sidebar.preferences;
+        if preferences.path != state_path {
+            *preferences = SidebarPreferences::load(settings_path.as_deref(), state_path);
+        } else if let Some(path) = state_path.as_deref() {
+            let version = state_file_version(path);
+            if version != preferences.state_version {
+                if let Some(state) = SidebarPreferences::read(path) {
+                    preferences.closed_rows = state.closed_rows;
+                }
+                preferences.state_version = version;
+            }
         }
-        self.sidebar.preferences = SidebarPreferences::load(settings_path.as_deref(), state_path);
     }
 
     fn save_sidebar_preference(
@@ -509,28 +564,83 @@ impl Workbench {
         self.sidebar.preferences.closed_rows.get(self.http.server_endpoint())?.get(workspace)
     }
 
-    pub(super) fn closed_thread_ids(&self, workspace: Option<&str>) -> impl Iterator<Item = &String> {
-        self.closed_rows(workspace).into_iter().flat_map(|rows| &rows.threads)
-    }
-
     pub(super) fn thread_row_closed(&self, workspace: Option<&str>, id: &str) -> bool {
         self.closed_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
     }
 
     pub(super) fn close_thread_row(&mut self, workspace: Option<&str>, id: &str) {
-        self.update_closed_rows(workspace, |rows| rows.threads.insert(id.to_owned()));
+        let target_workspace = workspace.or(self.workspaces.active.as_deref());
+        if self.workspaces.pending_thread.as_ref().is_some_and(|(workspace, thread)| {
+            target_workspace == Some(workspace.as_str()) && thread == id
+        }) {
+            self.workspaces.pending_thread = None;
+        }
+        let pending = workspace.or(self.workspaces.active.as_deref())
+            .and_then(|workspace| self.sidebar.pending_attention.get(workspace))
+            .and_then(|threads| threads.get(id)).cloned().unwrap_or_default();
+        let at = chrono::Utc::now().timestamp_millis();
+        self.update_closed_rows(workspace, |rows| {
+            rows.threads.insert(id.to_owned());
+            rows.thread_closes.insert(id.to_owned(), ThreadClose { at, pending: pending.clone() });
+            true
+        });
     }
 
-    pub(super) fn reopen_thread_rows(&mut self, workspace: Option<&str>, ids: &[String]) {
-        if !ids.is_empty() {
-            self.update_closed_rows(workspace, |rows| {
+    pub(super) fn reopen_selected_thread(&mut self, id: &str) {
+        self.load_sidebar_preferences();
+        if self.thread_row_closed(None, id) {
+            self.update_closed_rows(None, |rows| rows.reopen_thread(id));
+        }
+    }
+
+    pub(super) fn receive_sidebar_attention(
+        &mut self, workspace: String, pending: BTreeMap<String, BTreeMap<String, i64>>,
+    ) {
+        self.load_sidebar_preferences();
+        let changes_closed_rows = self.closed_rows(Some(&workspace)).is_some_and(|rows| {
+            rows.threads.iter().any(|id| !rows.thread_closes.contains_key(id))
+                || pending.iter().any(|(id, actions)| rows.thread_closes.get(id).is_some_and(|close| {
+                    actions.iter().any(|(key, since)| close.precedes(key, *since))
+                }))
+        });
+        if changes_closed_rows {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.update_closed_rows(Some(&workspace), |rows| {
                 let mut changed = false;
-                for id in ids {
-                    changed |= rows.threads.remove(id);
+                for id in rows.threads.clone() {
+                    let actions = pending.get(&id);
+                    if let Some(close) = rows.thread_closes.get(&id) {
+                        if actions.is_some_and(|actions| actions.iter().any(|(key, since)| close.precedes(key, *since))) {
+                            changed |= rows.reopen_thread(&id);
+                        }
+                    } else {
+                        // Older close marks have no timestamp. Use their first snapshot as the baseline.
+                        rows.thread_closes.insert(id, ThreadClose {
+                            at: now, pending: actions.cloned().unwrap_or_default(),
+                        });
+                        changed = true;
+                    }
                 }
                 changed
             });
         }
+        self.sidebar.pending_attention.insert(workspace, pending);
+    }
+
+    pub(super) fn legacy_sidebar_input(&mut self, id: &str, since: Option<i64>) {
+        if self.protocol >= fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL {
+            return;
+        }
+        self.load_sidebar_preferences();
+        if !self.thread_row_closed(None, id) {
+            return;
+        }
+        self.update_closed_rows(None, |rows| {
+            let after_close = since.is_none_or(|since| {
+                rows.thread_closes.get(id).is_some_and(|close| since > close.at)
+            });
+            after_close && rows.reopen_thread(id)
+        });
     }
 
     pub(super) fn memo_row_closed(&self, path: &str) -> bool {
@@ -553,36 +663,47 @@ impl Workbench {
         self.load_sidebar_preferences();
         let server = self.http.server_endpoint().to_owned();
         let workspace = workspace.or(self.workspaces.active.as_deref()).unwrap_or_default().to_owned();
-        let workspaces = self.sidebar.preferences.closed_rows.entry(server.clone()).or_default();
+        let preferences = &mut self.sidebar.preferences;
+        let mut committed = None;
+        if let Some(path) = &preferences.path {
+            let result = crate::settings_file::update(path, |settings| {
+                let servers = preference_table(preference_table(settings, "sidebar")?, "closed_rows")?;
+                let workspaces = preference_table(servers, &server)?;
+                let mut rows: ClosedRows = workspaces.get(&workspace).cloned()
+                    .map(Value::try_into).transpose()?.unwrap_or_default();
+                let changed = change(&mut rows);
+                if changed {
+                    if rows.is_empty() {
+                        workspaces.remove(&workspace);
+                    } else {
+                        workspaces.insert(workspace.clone(), Value::try_from(&rows)?);
+                    }
+                    if workspaces.is_empty() {
+                        servers.remove(&server);
+                    }
+                }
+                committed = Some(rows);
+                Ok(changed)
+            });
+            if let Err(error) = result {
+                committed = None;
+                self.notice = Some(tr!("settings-cannot-save-settings", e = error.to_string()).into());
+            }
+        }
+
+        let workspaces = preferences.closed_rows.entry(server.clone()).or_default();
         let rows = workspaces.entry(workspace.clone()).or_default();
-        let changed = change(rows);
-        if rows.threads.is_empty() && rows.memos.is_empty() {
+        if let Some(committed) = committed {
+            *rows = committed;
+        } else {
+            change(rows);
+        }
+        if rows.is_empty() {
             workspaces.remove(&workspace);
         }
         if workspaces.is_empty() {
-            self.sidebar.preferences.closed_rows.remove(&server);
+            preferences.closed_rows.remove(&server);
         }
-        if !changed {
-            return;
-        }
-
-        // Apply the change to the current file so other windows' updates are preserved.
-        self.save_sidebar_preference(|settings| {
-            let servers = preference_table(settings, "closed_rows")?;
-            let workspaces = preference_table(servers, &server)?;
-            let mut rows: ClosedRows = workspaces.get(&workspace).cloned()
-                .map(Value::try_into).transpose()?.unwrap_or_default();
-            change(&mut rows);
-            if rows.threads.is_empty() && rows.memos.is_empty() {
-                workspaces.remove(&workspace);
-            } else {
-                workspaces.insert(workspace, Value::try_from(rows)?);
-            }
-            if workspaces.is_empty() {
-                servers.remove(&server);
-            }
-            Ok(())
-        });
     }
 
     pub(super) fn workspace_tree_nested(&self) -> bool {
@@ -635,6 +756,11 @@ impl Workbench {
             if id != fuzukue_proto::DIARY_WORKSPACE && !self.workspaces.saved.contains_key(id) {
                 let materials = self.load_background_materials(id);
                 self.workspaces.saved.entry(id.clone()).or_default().materials = materials;
+            }
+        }
+        if self.protocol >= fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL {
+            if let Some(active) = &self.workspaces.active {
+                ids.push(active.clone());
             }
         }
         let _ = self.out.send(fuzukue_proto::ClientMsg::WatchWorkspaceSidebars { ids });
@@ -826,6 +952,50 @@ impl Workbench {
         ).width
     }
 
+    pub(super) fn sidebar_title(
+        &self, id: String, title: SharedString, width: Pixels, last_inset: Pixels, wrap: bool, window: &Window,
+    ) -> Stateful<Div> {
+        let mut lines = Vec::new();
+        if wrap && (title.contains('\n') || self.sidebar_name_width(title.clone(), window) > width) {
+            let shaped = window.text_system().shape_text(
+                title.clone(), window.rem_size() * 0.875,
+                &[gpui_kit::TextRun {
+                    len: title.len(), font: self.appearance.ui_font.clone(), color: gpui_kit::transparent_black(),
+                    background_color: None, underline: None, strikethrough: None,
+                }],
+                Some(width.max(px(1.))), None,
+            );
+            if let Ok(shaped) = shaped {
+                for line in shaped {
+                    let mut start = 0;
+                    for boundary in line.wrap_boundaries() {
+                        let end = line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+                        if let Some(text) = line.text.get(start..end).filter(|text| !text.is_empty()) {
+                            lines.push(SharedString::from(text.trim().to_owned()));
+                            start = end;
+                        }
+                    }
+                    let tail = &line.text[start..];
+                    lines.push(SharedString::from(if start == 0 { tail } else { tail.trim_start() }.to_owned()));
+                }
+            }
+        }
+        if lines.is_empty() {
+            lines.push(title);
+        }
+
+        // The controls take space on the final line only. Wrap at the same width in every row state.
+        let last = lines.pop().unwrap();
+        let line_height = tree_line_height(window);
+        let last_line_id = format!("{id}-last-line");
+        v_flex().id(id).flex_1().min_w_0().text_sm().line_height(crate::appearance::UI_LINE_HEIGHT)
+            .py(tree_text_padding(window))
+            .children(lines.into_iter().enumerate().map(|(index, line)|
+                div().id(("sidebar-title-line", index)).min_h(line_height).truncate().child(line)))
+            .child(div().w_full().pr(last_inset).child(
+                div().id(last_line_id).min_h(line_height).truncate().child(last)))
+    }
+
     pub(super) fn render_sidebar(&mut self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_sidebar_preferences();
         if self.threads_loaded {
@@ -841,7 +1011,7 @@ impl Workbench {
             self.sidebar.thread_focus.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let theme = cx.theme().clone();
-        let workspace_width = width - window.rem_size();
+        let workspace_width = width - window.rem_size() * 0.5 - SIDEBAR_SCROLLBAR_GUTTER;
         let row_width = workspace_width - if self.workspace_tree_nested() { TREE_CHILD_INDENT } else { px(0.) };
         let mut tree = v_flex().min_w_0()
             .child(self.render_diary_sidebar(workspace_width, window, cx));
@@ -871,9 +1041,10 @@ impl Workbench {
             .size_full()
             .min_w_0()
             .bg(theme.sidebar)
-            .p_2()
+            .p_2().pr_0()
             .child(div().id("workspace-navigation").flex_1().min_h_0().w_full().overflow_y_scrollbar()
-                .child(tree))
+                // A long tree can scroll without the scrollbar covering row actions.
+                .child(tree.pr(SIDEBAR_SCROLLBAR_GUTTER)))
     }
 
     fn workspace_disclosable(&self, id: Option<&str>, active: bool) -> bool {

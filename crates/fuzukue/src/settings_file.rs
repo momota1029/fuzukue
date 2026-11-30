@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    fs::{self, File, OpenOptions}, io,
     io::Write as _,
     path::Path,
     sync::Mutex,
@@ -14,6 +14,15 @@ const MODEL_SETUP_PENDING: &str = "model_setup_pending";
 // Keep the UI's settings saves and the connection worker's read-modify-writes
 // from replacing each other's updates.
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    fs::create_dir_all(path.parent().expect("settings directory"))?;
+    let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(name)?;
+    file.lock()?;
+    Ok(file)
+}
 
 pub(super) fn read(path: &Path) -> anyhow::Result<Table> {
     match fs::read_to_string(path) {
@@ -43,6 +52,7 @@ pub(super) fn load_appearance(path: &Path, save_server_default: bool) -> anyhow:
 
 pub(super) fn save_appearance(path: &Path, settings: &AppearanceSettings) -> anyhow::Result<()> {
     let _write = SETTINGS_WRITE.lock().unwrap();
+    let _file_lock = lock_file(path)?;
     let mut existing = read(path)?;
     merge_appearance(&mut existing, toml::from_str(&settings.to_toml()?)?);
     write(path, &existing)
@@ -101,6 +111,7 @@ pub(super) fn save_server_on_close(path: &Path, enabled: bool) -> anyhow::Result
 
 pub(super) fn initialize_model_setup(path: &Path) -> anyhow::Result<bool> {
     let _write = SETTINGS_WRITE.lock().unwrap();
+    let _file_lock = lock_file(path)?;
     let pending = match fs::symlink_metadata(path) {
         Ok(_) => read(path)?.get(MODEL_SETUP_PENDING).and_then(Value::as_bool) == Some(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -138,6 +149,7 @@ pub(super) fn update(
     mutate: impl FnOnce(&mut Table) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
     let _write = SETTINGS_WRITE.lock().unwrap();
+    let _file_lock = lock_file(path)?;
     let mut settings = read(path)?;
     if mutate(&mut settings)? {
         write(path, &settings)?;

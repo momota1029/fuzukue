@@ -96,7 +96,7 @@ fn close_sidebar_row(runner: &Runner, cx: &mut AsyncApp, row: &str, button: &str
 #[test]
 fn closed_threads_survive_workbench_restart_and_reconnect() {
     use crate::conn::{ConnEvent, HttpTarget};
-    use fuzukue_proto::{Actor, Question, TrashItem, TrashKind, PROTOCOL_VERSION};
+    use fuzukue_proto::{Actor, ChatWaitReason, ChatWaiting, Question, TrashItem, TrashKind, PROTOCOL_VERSION};
 
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -113,6 +113,10 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                     rows[1].updated = rows[0].updated + 1;
                     ServerEvent::Threads { threads: rows }
                 };
+                let old_action = || ServerEvent::WorkspaceSidebarAttention {
+                    id: "alpha".into(),
+                    pending: [("closed".into(), [("question:old".into(), 1)].into())].into(),
+                };
                 let attach = |view: &mut Workbench, http: HttpTarget, id: &str, window: &mut Window, cx: &mut Context<Workbench>| {
                     view.on_conn(ConnEvent::Reset(http), window, cx);
                     view.protocol = PROTOCOL_VERSION;
@@ -125,6 +129,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                     attach(view, server.clone(), "alpha", window, cx);
                     sidebar_fixture_event(view, rows(), window, cx);
                     assert_eq!(view.active, "closed");
+                    sidebar_fixture_event(view, old_action(), window, cx);
                 })?;
                 close_sidebar_row(&first, cx, "thread-row-all-closed", "thread-close-button-closed")?;
                 assert!(first.update(cx, |view, window, _| view.thread_row_closed(None, "closed")
@@ -158,7 +163,16 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                 restarted.frame(cx)?;
                 restarted.update(cx, |view, window, cx| {
                     assert_eq!(view.active, "visible");
-                    assert!(view.thread_row_closed(None, "closed"));
+                    sidebar_fixture_event(view, old_action(), window, cx);
+                    for reason in [
+                        ChatWaitReason::UsagePaused { resume_at: None }, ChatWaitReason::Worker,
+                        ChatWaitReason::QueuedTurn, ChatWaitReason::BackgroundBuild, ChatWaitReason::Goal,
+                    ] {
+                        sidebar_fixture_event(view, ServerEvent::ChatWaiting { waiting: ChatWaiting {
+                            threads: [("closed".into(), Some(reason))].into(), ..Default::default()
+                        }}, window, cx);
+                        assert!(view.thread_row_closed(None, "closed"));
+                    }
 
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false }, window, cx);
                     sidebar_fixture_event(view, rows(), window, cx);
@@ -193,6 +207,14 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                             options: vec![], multi_select: false, allow_other: true, secret: false,
                         }],
                     }, window, cx);
+                    assert!(view.thread_row_closed(None, "closed"));
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebarAttention {
+                        id: "alpha".into(),
+                        pending: [("closed".into(), [
+                            ("question:old".into(), 1),
+                            ("question:new".into(), chrono::Utc::now().timestamp_millis() + 1000),
+                        ].into())].into(),
+                    }, window, cx);
                     assert!(!view.thread_row_closed(None, "closed"));
 
                     view.close_thread_row(None, "deleted");
@@ -201,13 +223,16 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                         id: "trash-entry".into(), kind: TrashKind::Thread, label: "Deleted".into(),
                         title: Some("Deleted".into()), source_id: Some("deleted".into()), expires_at: i64::MAX,
                     }] }, window, cx);
-                    assert!(!view.thread_row_closed(None, "deleted"));
+                    sidebar_fixture_event(view, ServerEvent::ThreadRestored {
+                        session: "deleted".into(), events: vec![],
+                    }, window, cx);
+                    assert!(view.thread_row_closed(None, "deleted"));
                     assert!(view.thread_row_closed(None, "unavailable"));
 
                     attach(view, server, "alpha", window, cx);
                     sidebar_fixture_event(view, rows(), window, cx);
                     assert!(!view.thread_row_closed(None, "closed"));
-                    assert!(!view.thread_row_closed(None, "deleted"));
+                    assert!(view.thread_row_closed(None, "deleted"));
                     assert!(view.thread_row_closed(None, "unavailable"));
                 })?;
                 Ok(())
@@ -279,12 +304,22 @@ fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
                 restarted.update(cx, |view, window, cx| {
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
                         id: DIARY_WORKSPACE.into(), threads: None,
-                        activity: [("diary-entry".into(), SidebarThreadActivity { needs_input: true, ..Default::default() })].into(),
+                        activity: [("diary-entry".into(), SidebarThreadActivity { waiting: true, needs_input: true, ..Default::default() })].into(),
+                    }, window, cx);
+                    assert!(view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry"));
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebarAttention {
+                        id: DIARY_WORKSPACE.into(),
+                        pending: [("diary-entry".into(), [
+                            ("approval:new".into(), chrono::Utc::now().timestamp_millis() + 1000)
+                        ].into())].into(),
                     }, window, cx);
                     assert!(!view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry"));
                 })?;
                 restarted.frame(cx)?;
-                assert!(restarted.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-diary-entry").is_some())?);
+                assert!(restarted.update(cx, |_, window, _| {
+                    window.shot_element_bounds("thread-row-all-diary-entry").is_some()
+                        && window.shot_element_bounds("thread-busy-diary-entry").is_some()
+                })?);
 
                 restarted.update(cx, |view, _, cx| {
                     view.protocol = DIARY_PROTOCOL - 1;
@@ -595,7 +630,7 @@ fn sidebar_controls_fit_and_menus_stay_open_for_mouse_and_touch() {
                 runner.frame(cx)?;
                 bounds(cx, "thread-busy-idle")?;
                 let visible = |id: &str, cx: &mut AsyncApp| runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some());
-                assert!(!visible("thread-close-button-idle", cx)?);
+                assert!(visible("thread-close-button-idle", cx)?);
                 click(cx, "thread-menu-idle")?;
                 runner.frame(cx)?;
                 click(cx, "thread-archive")?;
@@ -921,7 +956,7 @@ fn sidebar_hits_are_contiguous_through_nested_and_collapsed_rows() {
 }
 
 #[test]
-fn wrapped_thread_controls_share_the_last_line_only_when_the_title_fits() {
+fn wrapped_thread_controls_reserve_only_the_last_line_without_changing_row_height() {
     let scenario: Scenario = serde_json::from_str(include_str!("../../../../tests/shots/sidebar-materials-layout.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -943,8 +978,16 @@ fn wrapped_thread_controls_share_the_last_line_only_when_the_title_fits() {
                             runner.update(cx, |view, window, cx| view.select_sidebar_thread("idle".into(), window, cx))?;
                             runner.frame(cx)?;
                             let unselected = offsets(cx)?;
+                            let row_height = |cx: &mut AsyncApp| runner.update(cx, |_, window, _| {
+                                window.shot_element_bounds("thread-row-all-selected").unwrap().size.height
+                            });
+                            let idle_height = row_height(cx)?;
+                            runner.hover_element(cx, "thread-row-title-selected")?;
+                            runner.frame(cx)?;
+                            assert_eq!(row_height(cx)?, idle_height, "hover in {name}");
                             runner.update(cx, |view, window, cx| view.select_sidebar_thread("selected".into(), window, cx))?;
                             runner.frame(cx)?;
+                            assert_eq!(row_height(cx)?, idle_height, "selection in {name}");
                             unselected.assert_matches(offsets(cx)?, &name);
                             runner.update(cx, |_, window, _| -> Result<()> {
                                 let get = |id| window.shot_element_bounds(id).with_context(|| format!("missing element {id}"));
@@ -954,26 +997,24 @@ fn wrapped_thread_controls_share_the_last_line_only_when_the_title_fits() {
                                 let idle_title = get("thread-row-title-idle")?;
                                 let idle_row = get("thread-row-all-idle")?;
                                 assert_eq!(title.top() - row.top(), idle_title.top() - idle_row.top(), "first line moved in {name}");
-                                assert_eq!(title.size.height, idle_title.size.height * 2., "title height in {name}");
+                                if name.ends_with("-one-line") {
+                                    assert_eq!(title.size.height, idle_title.size.height, "title height in {name}");
+                                } else {
+                                    assert!(title.size.height > idle_title.size.height, "title height in {name}");
+                                }
                                 let disclosure = get("thread-documents-toggle-selected")?;
                                 let idle_glyph = get("thread-row-icon-idle")?;
                                 assert_eq!(disclosure.center().y - row.top(), idle_glyph.center().y - idle_row.top(), "glyph moved in {name}");
                                 let button = get("thread-menu-selected")?;
-                                let shared = window.shot_element_bounds("thread-title-last-line");
-                                assert_eq!(shared.is_some(), name.ends_with("-shared"), "{name}");
+                                let line = get("thread-row-title-selected-last-line")?;
                                 assert!(button.size.height >= px(32.) && button.size.width >= px(32.));
-                                if let Some(line) = shared {
-                                    let first = get("thread-title-first-line")?;
-                                    assert_eq!(line.top() - first.top(), idle_title.size.height, "line spacing in {name}");
-                                    assert_eq!(line.size.height, idle_title.size.height, "last line height in {name}");
-                                    assert_eq!(controls.center().y, line.center().y, "controls in {name}");
-                                    assert!(controls.top() >= row.top() && controls.bottom() <= row.bottom());
-                                } else {
-                                    assert!(controls.top() >= title.bottom());
-                                }
+                                assert!((controls.center().y - line.center().y).abs() <= px(1.), "controls in {name}");
+                                assert!(controls.top() >= row.top() && controls.bottom() <= row.bottom());
+                                assert!(line.right() <= controls.left(), "title crosses the controls in {name}");
+                                assert_eq!(controls.right(), row.right(), "controls' right edge in {name}");
                                 Ok(())
                             })??;
-                            if name == "sidebar-wrap-ja-separate" { break; }
+                            if name == "sidebar-wrap-one-line" { break; }
                         }
                         step => runner.step(step, cx).await?,
                     }

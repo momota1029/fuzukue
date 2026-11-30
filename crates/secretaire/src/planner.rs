@@ -61,6 +61,8 @@ struct Front {
     stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     personal_preferences: Option<PreferenceSelection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sidebar_attention: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -133,7 +135,7 @@ fn section<T: serde::de::DeserializeOwned>(body: &mut &str, heading: &str) -> Re
     Ok(serde_yaml::from_str(yaml)?)
 }
 
-type SavedPlan = (Plan, bool, Option<PreferenceSelection>);
+type SavedPlan = (Plan, bool, Option<PreferenceSelection>, BTreeMap<String, i64>);
 
 fn read(app: &Workspace, session: &str) -> Result<Option<SavedPlan>> {
     let text = match fs::read_to_string(path(app, session)?) {
@@ -155,6 +157,7 @@ fn parse_plan(text: &str) -> Result<SavedPlan> {
         paused_by_user,
         stale,
         personal_preferences,
+        sidebar_attention,
     } = serde_yaml::from_str(front)?;
     let mut plan = Plan {
         goal,
@@ -174,12 +177,33 @@ fn parse_plan(text: &str) -> Result<SavedPlan> {
             plan.next.push(verification_step(question));
         }
     }
-    Ok((plan, stale, personal_preferences))
+    let sidebar_attention = plan_attention(&plan, &sidebar_attention, 0);
+    Ok((plan, stale, personal_preferences, sidebar_attention))
+}
+
+fn plan_attention(plan: &Plan, previous: &BTreeMap<String, i64>, now: i64) -> BTreeMap<String, i64> {
+    use sha2::{Digest, Sha256};
+
+    if plan.status == PlanStatus::Done {
+        return BTreeMap::new();
+    }
+    let question = plan.question.as_deref().filter(|question| *question != ROLLBACK_QUESTION);
+    let waiting = (plan.status == PlanStatus::WaitingForUser && plan.question.as_deref() != Some(ROLLBACK_QUESTION))
+        .then(|| ("question", question.unwrap_or_default()));
+    let verification = plan.verification.as_deref().map(|reason| ("verification", reason));
+    let blockers = plan.next.iter().filter_map(|step| step.blocker.as_ref())
+        .filter(|blocker| blocker.needs.is_some()).map(|blocker| ("blocker", blocker.reason.as_str()));
+    waiting.into_iter().chain(verification).chain(blockers).map(|(kind, reason)| {
+        let key = format!("goal:{kind}:{:x}", Sha256::digest(reason.trim()));
+        let since = previous.get(&key).copied().unwrap_or(now);
+        (key, since)
+    }).collect()
 }
 
 fn write(
     app: &Workspace, session: &str, plan: &Plan, stale: bool, preferences: Option<&PreferenceSelection>,
-) -> Result<()> {
+    previous_attention: &BTreeMap<String, i64>,
+) -> Result<BTreeMap<String, i64>> {
     let path = path(app, session)?;
     let dir = path.parent().context("方針の保存先がない")?;
     fs::create_dir_all(dir)?;
@@ -193,6 +217,7 @@ fn write(
         paused_by_user: plan.paused_by_user,
         stale,
         personal_preferences: preferences.cloned(),
+        sidebar_attention: plan_attention(plan, previous_attention, chrono::Utc::now().timestamp_millis()),
     };
     writeln!(tmp, "---\n{}---", serde_yaml::to_string(&front)?)?;
     for (heading, yaml) in [
@@ -207,7 +232,7 @@ fn write(
         writeln!(tmp, "\n## {heading}\n\n```yaml\n{yaml}```")?;
     }
     crate::durable::persist(tmp, path)?;
-    Ok(())
+    Ok(front.sidebar_attention)
 }
 
 #[derive(Default)]
@@ -227,6 +252,7 @@ struct State {
     plan: Option<Plan>,
     stale: bool,
     personal_preferences: Option<PreferenceSelection>,
+    sidebar_attention: BTreeMap<String, i64>,
     next_default: Option<AgentSelection>,
     reports: VecDeque<Report>,
     report_updates: ReportUpdates,
@@ -468,14 +494,15 @@ impl Plans {
         if let Some(thread) = threads.get(session) {
             return Ok(thread.clone());
         }
-        let (plan, stale, personal_preferences) = read(app, session)?
-            .map_or((None, false, None), |(plan, stale, preferences)| (Some(plan), stale, preferences));
+        let (plan, stale, personal_preferences, sidebar_attention) = read(app, session)?
+            .map_or_else(Default::default, |(plan, stale, preferences, attention)| (Some(plan), stale, preferences, attention));
         let thread = Arc::new(ThreadPlan {
             update: Default::default(),
             state: Mutex::new(State {
                 plan,
                 stale,
                 personal_preferences,
+                sidebar_attention,
                 ..Default::default()
             }),
             changed: watch::channel(()).0,
@@ -548,25 +575,26 @@ impl Drop for McpAccess<'_> {
 const ROLLBACK_QUESTION: &str = "Work is saved for recovery. Open this project in a server that supports draining to resume it.";
 
 pub(crate) fn protect_legacy_rollback(app: &Workspace, session: &str) -> Result<()> {
-    let Some((mut plan, stale, preferences)) = read(app, session)?.filter(|(plan, ..)| plan.status == PlanStatus::Active) else {
+    let Some((mut plan, stale, preferences, attention)) = read(app, session)?.filter(|(plan, ..)| plan.status == PlanStatus::Active) else {
         return Ok(());
     };
     app.drain.enqueue(&app.state_dir, session, format!("legacy-plan:{session}"),
         crate::self_update::drain::Work::LegacyPlan(plan.clone()))?;
     plan.status = PlanStatus::WaitingForUser;
     plan.question = Some(ROLLBACK_QUESTION.into());
-    write(app, session, &plan, stale, preferences.as_ref())
+    write(app, session, &plan, stale, preferences.as_ref(), &attention).map(|_| ())
 }
 
 pub(crate) fn restore_after_rollback(app: &Workspace, session: &str, original: &Plan) -> Result<()> {
     let mut protected = original.clone();
     protected.status = PlanStatus::WaitingForUser;
     protected.question = Some(ROLLBACK_QUESTION.into());
-    if let Some((_, stale, preferences)) = read(app, session)?.filter(|(plan, ..)| plan == &protected) {
-        write(app, session, original, stale, preferences.as_ref())?;
+    if let Some((_, stale, preferences, attention)) = read(app, session)?.filter(|(plan, ..)| plan == &protected) {
+        let attention = write(app, session, original, stale, preferences.as_ref(), &attention)?;
         if let Ok(thread) = app.plans.get(app, session) {
             let mut state = thread.state.lock().unwrap();
             state.plan = Some(original.clone());
+            state.sidebar_attention = attention;
             state.stale = stale;
             state.personal_preferences = preferences;
             thread.changed.send_replace(());
@@ -602,6 +630,16 @@ pub(crate) fn restore(app: &Arc<Workspace>) {
         } else {
             delegate::plan_follow_up(app, &session);
         }
+    }
+}
+
+pub(crate) fn sidebar_attention(app: &Workspace, session: &str) -> BTreeMap<String, i64> {
+    let Ok(thread) = app.plans.get(app, session) else { return BTreeMap::new() };
+    let state = thread.state.lock().unwrap();
+    if state.plan.as_ref().is_some_and(|plan| !plan.paused_by_user) {
+        state.sidebar_attention.clone()
+    } else {
+        BTreeMap::new()
     }
 }
 
@@ -881,7 +919,8 @@ pub(crate) fn block_step(app: &Workspace, session: &str, step: &str, reason: Str
 
 fn save_plan(app: &Workspace, session: &str, thread: &ThreadPlan, state: &mut State, mut plan: Plan) -> Result<()> {
     normalize_steps(&mut plan.next);
-    write(app, session, &plan, state.stale, state.personal_preferences.as_ref())?;
+    state.sidebar_attention = write(app, session, &plan, state.stale,
+        state.personal_preferences.as_ref(), &state.sidebar_attention)?;
     state.plan = Some(plan);
     publish(app, session, state);
     thread.changed.send_replace(());
@@ -1690,7 +1729,9 @@ async fn update_reports(app: Arc<Workspace>, session: String, thread: Arc<Thread
                 let older = state.reports.len().saturating_sub(FAILED_REPORT_HISTORY_LIMIT);
                 state.reports.drain(..older);
                 if let Some(plan) = &state.plan {
-                    if let Err(error) = write(&app, &session, plan, true, state.personal_preferences.as_ref()) {
+                    if let Err(error) = write(&app, &session, plan, true,
+                        state.personal_preferences.as_ref(), &state.sidebar_attention)
+                    {
                         tracing::warn!(%session, error = %format!("{error:#}"), "could not save stale plan");
                     }
                 }
@@ -2042,7 +2083,8 @@ async fn revise(
         if fresh || plan.status != PlanStatus::Active || plan.paused_by_user {
             state.decision = None;
         }
-        write(app, session, &plan, false, personal_preferences.as_ref())?;
+        state.sidebar_attention = write(app, session, &plan, false,
+            personal_preferences.as_ref(), &state.sidebar_attention)?;
         state.personal_preferences = personal_preferences;
         if fresh {
             state.reports.clear();
@@ -2093,7 +2135,7 @@ pub(crate) fn write_test_plan_steps(app: &Workspace, session: &str, next: Vec<fu
         status: PlanStatus::Active,
         pace: Some(GoalPace::Normal),
         done: Vec::new(), next, rejected: Vec::new(), question: None, verification: None, paused_by_user: false,
-    }, false, None)
+    }, false, None, &BTreeMap::new()).map(|_| ())
 }
 
 pub(crate) fn resume_eligible(app: &Workspace, session: &str) -> Option<bool> {
@@ -2206,12 +2248,12 @@ mod tests {
         app.delegates.set_test_admission(Scheduler::new(Config::default()));
         app.hub.load_threads(directory.path(), &app.state_dir);
         let session = app.hub.edit_threads(|store| store.create(None))?;
-        let (mut original, _, _) = parse_plan(saved_plan())?;
+        let (mut original, ..) = parse_plan(saved_plan())?;
         original.pace = Some(GoalPace::Normal);
         original.done.push("Prepared release".into());
         original.next.push(verification_step("Check published release".into()));
         reject(&mut original, "Manual deployment", "Already attempted".into());
-        write(&app, &session, &original, true, None)?;
+        write(&app, &session, &original, true, None, &BTreeMap::new())?;
 
         let plan = |goal: String, pace| start_plan(&app, &session, goal, String::new(), false, pace, Default::default(), None);
         assert_eq!(plan(original.goal.clone(), None).await?, original);
@@ -2239,7 +2281,7 @@ mod tests {
         let mut expected = original;
         expected.pace = Some(GoalPace::Full);
         assert_eq!(plan(expected.goal.clone(), expected.pace).await?, expected);
-        assert_eq!(parse_plan(&fs::read_to_string(path(&app, &session)?)?)?, (expected.clone(), true, None));
+        assert_eq!(parse_plan(&fs::read_to_string(path(&app, &session)?)?)?, (expected.clone(), true, None, BTreeMap::new()));
         assert!(matches!(events.try_recv()?.event,
             ServerEvent::PlanChanged { plan, progress: Some(GoalProgress::Ready), .. } if plan == expected));
         tokio::select! {
@@ -2250,7 +2292,7 @@ mod tests {
 
         expected.pace = Some(GoalPace::Economy);
         assert_eq!(replan(&app, &session, "Save usage".into(), true, expected.pace, None).await?, expected);
-        assert_eq!(parse_plan(&fs::read_to_string(path(&app, &session)?)?)?, (expected, true, None));
+        assert_eq!(parse_plan(&fs::read_to_string(path(&app, &session)?)?)?, (expected, true, None, BTreeMap::new()));
         Ok(())
     }
 
@@ -2358,10 +2400,10 @@ mod tests {
         app.delegates.set_test_admission(Scheduler::new(Config::load(directory.path(), Default::default())?));
         app.hub.load_threads(directory.path(), &app.state_dir);
         let session = app.hub.edit_threads(|store| store.create(None))?;
-        let (mut plan, _, _) = parse_plan(saved_plan())?;
+        let (mut plan, ..) = parse_plan(saved_plan())?;
         plan.pace = Some(GoalPace::Normal);
         plan.next.clear();
-        write(&app, &session, &plan, true, None)?;
+        write(&app, &session, &plan, true, None, &BTreeMap::new())?;
         let reset = usage::now() + 4 * 3600;
         app.usage.update_codex(&json!({"primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset}}));
         app.usage.update_claude(&json!({"unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": reset}}}));
@@ -2517,7 +2559,7 @@ null
 
     #[test]
     fn saved_plans_default_to_fresh_and_round_trip_stale() -> Result<()> {
-        let (plan, stale, _) = parse_plan(saved_plan())?;
+        let (plan, stale, ..) = parse_plan(saved_plan())?;
         assert!(!stale);
         let directory = crate::test_support::TestDir::new();
         let app = Workspace::new(directory.path().into(), "127.0.0.1:7878".into(),
@@ -2525,15 +2567,44 @@ null
         app.hub.load_threads(directory.path(), &app.state_dir);
         let session = app.hub.edit_threads(|store| store.create(None))?;
         for stale in [true, false] {
-            write(&app, &session, &plan, stale, None)?;
-            assert_eq!(read(&app, &session)?, Some((plan.clone(), stale, None)));
+            write(&app, &session, &plan, stale, None, &BTreeMap::new())?;
+            assert_eq!(read(&app, &session)?, Some((plan.clone(), stale, None, BTreeMap::new())));
         }
         Ok(())
     }
 
     #[test]
+    fn sidebar_attention_keeps_its_age_across_plan_writes_and_reload() -> Result<()> {
+        let directory = crate::test_support::TestDir::new();
+        let app = Workspace::new(directory.path().into(), "127.0.0.1:7878".into(),
+            directory.path().join(".fuzukue"), Arc::new(crate::hub::Hub::new()));
+        app.hub.load_threads(directory.path(), &app.state_dir);
+        let session = app.hub.edit_threads(|store| store.create(None))?;
+        let (mut plan, ..) = parse_plan(saved_plan())?;
+        let mut step = verification_step("Confirm the result".into());
+        step.blocker.as_mut().unwrap().needs = Some(fuzukue_proto::StepNeed::Decision);
+        plan.next.push(step);
+        let first = plan_attention(&plan, &BTreeMap::new(), 10);
+        assert_eq!(first.values().copied().collect::<Vec<_>>(), [10]);
+        write(&app, &session, &plan, false, None, &first)?;
+
+        let (mut loaded, _, _, previous) = read(&app, &session)?.unwrap();
+        loaded.done.push("Completed independent work".into());
+        assert_eq!(plan_attention(&loaded, &previous, 20), first);
+        loaded.next.clear();
+        let resolved = plan_attention(&loaded, &previous, 30);
+        assert!(resolved.is_empty());
+        let repeated = plan_attention(&plan, &resolved, 40);
+        assert_eq!(repeated.values().copied().collect::<Vec<_>>(), [40]);
+        plan.status = PlanStatus::Done;
+        plan.verification = Some("Summarize the result".into());
+        assert!(plan_attention(&plan, &repeated, 50).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn context_preserves_recent_entries_and_rolls_up_older_history_once() -> Result<()> {
-        let (mut plan, _, _) = parse_plan(saved_plan())?;
+        let (mut plan, ..) = parse_plan(saved_plan())?;
         plan.done = (0..45).map(|n| format!("item {n:02} {}。Keep this only in the archive", "あ".repeat(70))).collect();
         plan.rejected = (0..23).map(|n| RejectedApproach { approach: format!("approach {n}"), reason: "fixture".into() }).collect();
         let context = plan_context(&plan, Locale::JAPANESE, false);
@@ -2565,7 +2636,7 @@ null
 
     #[tokio::test(start_paused = true)]
     async fn timeout_retries_once_with_trimmed_context() -> Result<()> {
-        let (mut plan, _, _) = parse_plan(saved_plan())?;
+        let (mut plan, ..) = parse_plan(saved_plan())?;
         plan.done = (0..12).map(|n| format!("item {n} {}", "あ".repeat(995))).collect();
         plan.rejected.push(RejectedApproach { approach: "rejected".into(), reason: "fixture".into() });
         let report = "報".repeat(2_000);

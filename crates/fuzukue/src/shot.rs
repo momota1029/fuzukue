@@ -142,7 +142,7 @@ enum Step {
     SeedThreadSwitch,
     SeedWorkspaceSidebar,
     SeedArchiveFixture,
-    SidebarTitleFixture { title: String, width: f32 },
+    SidebarTitleFixture { title: String, width: f32, file_name: Option<String> },
     AcknowledgeFixtureWorkspace { id: String },
     SingleWorkspaceSidebar,
     SeedSidebarPlan,
@@ -1148,12 +1148,18 @@ impl Runner {
                 })??;
             }
             Step::SeedArchiveFixture => self.update(cx, |view, _, cx| seed_archive_fixture(view, cx))?,
-            Step::SidebarTitleFixture { title, width } => {
-                self.update(cx, |view, _, cx| {
+            Step::SidebarTitleFixture { title, width, file_name } => {
+                self.update(cx, |view, window, cx| {
                     if let Some(thread) = view.threads.iter_mut().find(|thread| thread.id == view.active) {
                         thread.title = title;
                     }
                     view.appearance.remember_sidebar_width(width)?;
+                    if let Some(path) = file_name {
+                        view.open_source_file(path, None, window, cx);
+                        if let Some(source) = view.source.active_id() {
+                            view.complete_source_load_for_shot(source, "# Layout fixture", window, cx);
+                        }
+                    }
                     cx.notify();
                     Ok::<_, anyhow::Error>(())
                 })??;
@@ -8201,7 +8207,7 @@ mod tests {
                         assert_eq!(idle.left(), guide(workspace_arrow));
                         assert_eq!(material.left(), guide(thread_arrow));
                         assert_eq!(idle.size.height, crate::sidebar::TREE_ROW_PITCH);
-                        assert_eq!(running.size.height, idle.size.height);
+                        assert!(running.size.height >= idle.size.height);
                         assert!(selected.size.height >= idle.size.height);
                         assert!(idle.bottom() == running.top() || running.bottom() == idle.top());
                         assert_eq!(titled("thread-row-title-idle"), titled("thread-row-title-selected"));
@@ -8220,7 +8226,7 @@ mod tests {
                     assert!(!visible(cx, "github-intake-badge-selected")?);
                     click(cx, "workspace-disclosure-bravo")?;
                     assert!(matches!(messages.try_recv()?, ClientMsg::WatchWorkspaceSidebars { ids }
-                        if ids == ["bravo", "charlie", "empty", fuzukue_proto::DIARY_WORKSPACE]));
+                        if ids == ["bravo", "charlie", "empty", fuzukue_proto::DIARY_WORKSPACE, "alpha"]));
                     assert!(runner.update(cx, |view, _, _| view.workspaces.active.as_deref() == Some("alpha")
                         && view.active == "selected")?);
                     let rows = sidebar_fixture_threads(&[("running", "Running elsewhere")]);

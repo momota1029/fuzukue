@@ -998,9 +998,8 @@ impl Workbench {
                     };
                     let indent = if thread.is_empty() { px(0.) } else { crate::sidebar::TREE_CHILD_INDENT };
                     let dirty_space = if dirty { px(12.) } else { px(0.) };
-                    let inline = selected && self.sidebar_name_width(label.clone().into(), window)
-                        + indent + dirty_space + crate::sidebar::SIDEBAR_ROW_INSET
-                        + window.rem_size() + px(15.) + crate::sidebar::TREE_ROW_HEIGHT <= width;
+                    let name_width = width - indent - dirty_space - crate::sidebar::SIDEBAR_ROW_INSET
+                        - window.rem_size() * 1.5 - px(16.);
                     let tip = format!("{} · {}", label, item.location());
                     let hover_key = format!("material-{}-{thread}-{index}", workspace.unwrap_or_default());
                     let actions = selected || self.sidebar.hovered_tree_row.as_ref() == Some(&hover_key)
@@ -1027,9 +1026,8 @@ impl Workbench {
                                 crate::sidebar::sidebar_icon(Symbol::FileText
                                     .tinted(if selected { theme.link } else { theme.muted_foreground }).size(px(15.)))
                                     .id(format!("material-glyph-{index}"))))
-                            .child(div().id(format!("material-name-{index}")).flex_1().min_w_0().py(crate::sidebar::tree_text_padding(window))
-                                .when(selected, |name| name.whitespace_normal())
-                                .when(!selected, |name| name.truncate()).child(label))
+                            .child(self.sidebar_title(format!("material-name-{index}"), label.into(), name_width,
+                                if actions { crate::sidebar::TREE_ROW_HEIGHT } else { px(0.) }, true, window))
                             .when(dirty, |row| row.child(crate::sidebar::tree_first_line().child(crate::source::editing::dirty_dot(cx))))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let (session, item) = (session.clone(), item.clone());
@@ -1043,8 +1041,7 @@ impl Workbench {
                                 }, window, cx);
                             }))))
                         .children(actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
-                            .when(!selected, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).bg(theme.sidebar))
-                            .when(inline, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING).occlude().bg(theme.muted))
+                            .absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING)
                         .child(crate::sidebar::tree_row_button(format!("material-close-{index}"), Symbol::X, tr!("material-close"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();

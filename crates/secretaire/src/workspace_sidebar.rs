@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use fuzukue_proto::{GoalProgress, Plan, PlanStatus, ServerEvent, SidebarThreadActivity};
+use fuzukue_proto::{
+    ApprovalState, ApprovalSummary, GoalProgress, Plan, PlanStatus, ServerEvent, SidebarThreadActivity,
+    SIDEBAR_ATTENTION_PROTOCOL,
+};
 use tokio::{sync::{broadcast, mpsc}, task::JoinHandle};
 
 use crate::{App, Workspace};
@@ -22,8 +25,12 @@ pub(crate) struct Subscriptions {
 }
 
 impl Subscriptions {
-    pub fn replace(&mut self, registry: &Arc<App>, active: &str, ids: Vec<String>, out: &mpsc::Sender<Update>) {
-        let mut ids: HashSet<_> = ids.into_iter().filter(|id| id != active).collect();
+    pub fn replace(
+        &mut self, registry: &Arc<App>, active: &str, ids: Vec<String>, protocol: u32,
+        out: &mpsc::Sender<Update>,
+    ) {
+        let attention = protocol >= SIDEBAR_ATTENTION_PROTOCOL;
+        let mut ids: HashSet<_> = ids.into_iter().filter(|id| attention || id != active).collect();
         self.tasks.retain(|id, (_, task)| {
             if ids.remove(id) {
                 true
@@ -35,7 +42,7 @@ impl Subscriptions {
         for id in ids {
             self.generation += 1;
             let generation = self.generation;
-            let task = tokio::spawn(watch(registry.clone(), id.clone(), generation, out.clone()));
+            let task = tokio::spawn(watch(registry.clone(), id.clone(), generation, attention, out.clone()));
             self.tasks.insert(id, (generation, task));
         }
     }
@@ -53,7 +60,7 @@ impl Drop for Subscriptions {
     }
 }
 
-async fn watch(registry: Arc<App>, id: String, generation: u64, out: mpsc::Sender<Update>) {
+async fn watch(registry: Arc<App>, id: String, generation: u64, attention: bool, out: mpsc::Sender<Update>) {
     let send = |event| out.send(Update { id: id.clone(), generation, event });
     let load_id = id.clone();
     let loaded = tokio::task::spawn_blocking(move || {
@@ -71,7 +78,9 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, out: mpsc::Sende
 
     let (threads, mut live) = app.hub.subscribe_sidebar();
     let mut threads = Some(threads);
-    let mut plans = sidebar_plans(app.clone()).await;
+    let (mut plans, mut plan_attention) = sidebar_plans(app.clone(), attention).await;
+    let mut queue = if attention { approval_queue(app.clone()).await } else { None };
+    let mut previous_attention = None;
     let mut feed = crate::chat_waiting::Feed::default();
     let mut waiting = Default::default();
     let mut previous = BTreeMap::new();
@@ -81,7 +90,28 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, out: mpsc::Sende
         if let Some(next) = feed.latest(&app, None) {
             waiting = next;
         }
-        let activity = activity(&app, &waiting, &plans);
+        let mut activity = activity(&app, &waiting, &plans);
+        if attention {
+            let mut pending = app.hub.sidebar_pending_input();
+            for (thread, actions) in &plan_attention {
+                pending.entry(thread.clone()).or_default().extend(actions.clone());
+            }
+            if let Some((approvals, _)) = &queue {
+                for approval in approvals.values() {
+                    pending.entry(approval.owner.thread.clone()).or_default()
+                        .insert(format!("queue:{}", approval.approval_id), approval.created_at);
+                }
+            }
+            for thread in pending.keys() {
+                activity.entry(thread.clone()).or_default().needs_input = true;
+            }
+            if previous_attention.as_ref() != Some(&pending) {
+                previous_attention = Some(pending.clone());
+                if send(ServerEvent::WorkspaceSidebarAttention { id: id.clone(), pending }).await.is_err() {
+                    return;
+                }
+            }
+        }
         if threads.is_some() || activity != previous {
             previous = activity.clone();
             if send(ServerEvent::WorkspaceSidebar { id: id.clone(), threads: threads.take(), activity }).await.is_err() {
@@ -97,6 +127,9 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, out: mpsc::Sende
                             break;
                         }
                         ServerEvent::PlanChanged { session, plan, progress, .. } => {
+                            if attention {
+                                update_plan_attention(&mut plan_attention, &app, &session);
+                            }
                             plans.insert(session, plan_activity(&plan, progress));
                             break;
                         }
@@ -110,26 +143,64 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, out: mpsc::Sende
                         let (list, current) = app.hub.subscribe_sidebar();
                         threads = Some(list);
                         live = current;
-                        plans = sidebar_plans(app.clone()).await;
+                        (plans, plan_attention) = sidebar_plans(app.clone(), attention).await;
                         break;
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
+                update = async { queue.as_mut().unwrap().1.recv().await }, if queue.is_some() => {
+                    match update {
+                        Ok(approval) => {
+                            let approvals = &mut queue.as_mut().unwrap().0;
+                            if approval.state == ApprovalState::Pending {
+                                approvals.insert(approval.approval_id.clone(), approval);
+                            } else {
+                                approvals.remove(&approval.approval_id);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => queue = approval_queue(app.clone()).await,
+                        Err(broadcast::error::RecvError::Closed) => queue = None,
+                    }
+                    break;
+                }
                 _ = tick.tick() => break,
             }
         }
     }
 }
 
-async fn sidebar_plans(app: Arc<Workspace>) -> BTreeMap<String, SidebarThreadActivity> {
+type PendingAttention = BTreeMap<String, BTreeMap<String, i64>>;
+
+fn update_plan_attention(pending: &mut PendingAttention, app: &Workspace, session: &str) {
+    let actions = crate::planner::sidebar_attention(app, session);
+    if actions.is_empty() {
+        pending.remove(session);
+    } else {
+        pending.insert(session.to_owned(), actions);
+    }
+}
+
+async fn sidebar_plans(app: Arc<Workspace>, attention: bool) -> (BTreeMap<String, SidebarThreadActivity>, PendingAttention) {
     tokio::task::spawn_blocking(move || {
-        crate::planner::snapshots(&app).into_iter().filter_map(|event| {
-            match event {
-                ServerEvent::PlanChanged { session, plan, progress, .. } => Some((session, plan_activity(&plan, progress))),
-                _ => None,
+        let mut activity = BTreeMap::new();
+        let mut pending = BTreeMap::new();
+        for event in crate::planner::snapshots(&app) {
+            if let ServerEvent::PlanChanged { session, plan, progress, .. } = event {
+                if attention {
+                    update_plan_attention(&mut pending, &app, &session);
+                }
+                activity.insert(session, plan_activity(&plan, progress));
             }
-        }).collect()
+        }
+        (activity, pending)
     }).await.unwrap_or_default()
+}
+
+async fn approval_queue(
+    app: Arc<Workspace>,
+) -> Option<(BTreeMap<String, ApprovalSummary>, broadcast::Receiver<ApprovalSummary>)> {
+    let (pending, updates) = tokio::task::spawn_blocking(move || app.hub.pending_approvals()).await.ok()?.ok()?;
+    Some((pending.into_iter().map(|approval| (approval.approval_id.clone(), approval)).collect(), updates))
 }
 
 fn plan_activity(plan: &Plan, progress: Option<GoalProgress>) -> SidebarThreadActivity {

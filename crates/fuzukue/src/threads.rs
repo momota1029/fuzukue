@@ -177,7 +177,7 @@ impl Workbench {
         let groups = [ThreadSection::Pinned, ThreadSection::Current, ThreadSection::Archived];
         let threads: Vec<_> = groups.into_iter().flat_map(|group| {
             ordered.iter().copied().filter(move |thread| ThreadSection::of(thread) == group)
-        }).filter(|thread| waiting || !thread.archived).collect();
+        }).filter(|thread| (waiting || !thread.archived) && !self.thread_row_closed(None, &thread.id)).collect();
         let active = threads.iter().position(|thread| thread.id == self.active);
         let target = if waiting {
             let start = active.map_or(0, |index| index + 1);
@@ -213,8 +213,12 @@ impl Workbench {
 
     pub(super) fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
         if !id.is_empty() {
-            self.reopen_thread_rows(None, std::slice::from_ref(&id));
+            self.reopen_selected_thread(&id);
         }
+        self.show_thread(id, cx);
+    }
+
+    pub(super) fn show_thread(&mut self, id: String, cx: &mut Context<Self>) {
         if matches!(self.right, super::RightPane::Library | super::RightPane::Handoff | super::RightPane::ResearchIssues | super::RightPane::ResearchIssue(_) | super::RightPane::Exploration) {
             self.close_right_pane(cx);
         }
@@ -648,6 +652,11 @@ impl Workbench {
     }
 
     fn sidebar_thread_needs_input(&self, background: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
+        if let Some(pending) = background.or(self.workspaces.active.as_deref())
+            .and_then(|workspace| self.sidebar.pending_attention.get(workspace))
+        {
+            return pending.contains_key(id);
+        }
         let cached = background.or_else(|| self.loading_sidebar_workspace());
         cached.map_or_else(|| self.thread_needs_input(id, cx), |workspace| {
             self.sidebar_thread_activity(workspace, id).needs_input
@@ -664,39 +673,9 @@ impl Workbench {
         }
     }
 
-    pub(super) fn reopen_waiting_thread_rows(&mut self, cx: &gpui_kit::App) {
-        let waiting: Vec<_> = self.closed_thread_ids(None)
-            .filter(|id| self.sidebar_thread_status(None, id, cx).1)
-            .cloned().collect();
-        self.reopen_thread_rows(None, &waiting);
-    }
-
     fn sidebar_thread_busy(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
         let (running, waiting) = self.sidebar_thread_status(workspace, id, cx);
         running || waiting
-    }
-
-    fn wrapped_thread_title(&self, title: &SharedString, width: Pixels, window: &Window)
-        -> Option<(String, String)> {
-        let lines = window.text_system().shape_text(
-            title.clone(), window.rem_size() * 0.875,
-            &[gpui_kit::TextRun {
-                len: title.len(), font: self.appearance.ui_font.clone(), color: gpui_kit::transparent_black(),
-                background_color: None, underline: None, strikethrough: None,
-            }],
-            Some(width.max(px(1.))), None,
-        ).ok()?;
-        match lines.as_slice() {
-            [line] => {
-                let [wrap] = line.wrap_boundaries() else { return None };
-                let split = line.runs()[wrap.run_ix].glyphs[wrap.glyph_ix].index;
-                Some((title[..split].trim_end().into(), title[split..].trim_start().into()))
-            }
-            [first, second] if first.wrap_boundaries().is_empty() && second.wrap_boundaries().is_empty() => {
-                Some((first.text.to_string(), second.text.to_string()))
-            }
-            _ => None,
-        }
     }
 
     pub(super) fn render_thread(
@@ -805,33 +784,22 @@ impl Workbench {
 
         let intake = SHOW_SIDEBAR_INTAKE.then(|| self.intake_badge(thread, cx)).flatten();
         let badge_width = if intake.is_some() { px(6.) + TREE_NAME_GAP } else { px(0.) };
-        let controls_width = TREE_ROW_HEIGHT * 3. + badge_width;
-        let title_width = self.sidebar_name_width(title.clone(), window);
+        let date = (diary && !show_actions && !busy).then(|| crate::diary::date_label(thread.updated)).flatten();
+        let date_width = date.as_ref().map_or(px(0.), |date| {
+            self.sidebar_name_width(date.clone().into(), window) + window.rem_size() * 0.5
+        });
+        let show_close = show_actions && (!busy || needs_input);
+        let control_count = 2 * u8::from(show_actions) + u8::from(busy) + u8::from(show_close);
+        let controls_width = badge_width + date_width + TREE_ROW_HEIGHT * f32::from(control_count);
         let name_width = row_width - crate::sidebar::TREE_LEADING_WIDTH - TREE_NAME_GAP - window.rem_size() * 0.25;
-        let needs_wrap = !diary && selected && (title_width + controls_width > name_width || title.contains('\n'));
-        let wrap_width = if title.contains('\n') { name_width } else { name_width.min(title_width - px(1.)) };
-        let trailing = needs_wrap.then(|| self.wrapped_thread_title(&title, wrap_width, window))
-            .flatten().filter(|(_, last)| self.sidebar_name_width(last.clone().into(), window)
-                + controls_width + TREE_NAME_GAP <= name_width);
-        let stacked = needs_wrap && trailing.is_none();
-        let trailing_controls = trailing.is_some();
-        let name_id = SharedString::from(format!("thread-row-title-{id}"));
-        let title_lines = match trailing {
-            Some((first, last)) => v_flex().id(name_id).min_w_0().flex_1().text_sm().line_height(UI_LINE_HEIGHT)
-                .child(div().id("thread-title-first-line").whitespace_nowrap().child(first))
-                .child(h_flex().id("thread-title-last-line")
-                    .pr(controls_width + TREE_NAME_GAP).whitespace_nowrap().child(last)).into_any_element(),
-            None => div().id(name_id).text_sm()
-                .when(selected && !diary, |name| name.whitespace_normal())
-                .when(!selected || diary, |name| name.truncate())
-                .when(!self.sidebar_popup_open() && (!selected || diary) && title_width + badge_width
-                    + if busy { TREE_ROW_HEIGHT } else { px(0.) } > name_width, |name| {
-                    let title = title.clone();
-                    name.tooltip(move |window, cx| Tooltip::new(title.clone()).max_w(px(360.)).build(window, cx))
-                })
-                .child(title.clone()).into_any_element(),
-        };
-        let idle_status_width = badge_width + if busy { TREE_ROW_HEIGHT } else { px(0.) };
+        let title_lines = self.sidebar_title(
+            format!("thread-row-title-{id}"), title.clone(), name_width, controls_width, !diary, window,
+        )
+            .when(!self.sidebar_popup_open() && (title.contains('\n')
+                || self.sidebar_name_width(title.clone(), window) + controls_width > name_width), |name| {
+                let title = title.clone();
+                name.tooltip(move |window, cx| Tooltip::new(title.clone()).max_w(px(360.)).build(window, cx))
+            });
         let content = h_flex()
             .id("thread-select")
             .track_focus(&focus)
@@ -860,8 +828,7 @@ impl Workbench {
                         Tooltip::new(tr!("threads-needs-response")).build(window, cx)
                     })),
             )))
-            .child(v_flex().min_w_0().flex_1().py(crate::sidebar::tree_text_padding(window))
-                .line_height(UI_LINE_HEIGHT).child(title_lines))
+            .child(title_lines)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_workspace_thread(select_workspace.clone(), select_id.clone(), window, cx);
             }))
@@ -961,10 +928,9 @@ impl Workbench {
         let close = tree_row_button(format!("thread-close-button-{id}"), Symbol::X, tr!("sidebar-close-thread"), cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if this.sidebar_thread_busy(close_workspace.as_deref(), &close_id, cx) {
-                    return;
-                }
-                if close_workspace.is_none() && this.active == close_id {
+                if this.active == close_id
+                    && close_workspace.as_ref().is_none_or(|id| this.workspaces.active.as_ref() == Some(id))
+                {
                     this.select_sidebar_thread(String::new(), window, cx);
                 }
                 this.close_thread_row(close_workspace.as_deref(), &close_id);
@@ -977,22 +943,10 @@ impl Workbench {
                 .child(self.thread_materials_button(thread, workspace, cx))
                 .child(menu))
             .children(activity)
-            .children((diary && !show_actions && !busy).then(|| crate::diary::date_label(thread.updated)).flatten()
-                .map(|date| div().px_1().text_xs().text_color(theme.muted_foreground).child(date)))
-            .children((show_actions && !busy).then_some(close));
-        let overlay = !selected && show_actions && !window.last_input_was_touch();
-        let (inline, below) = if stacked || overlay || trailing_controls {
-            // Keep the name the same width when the hover controls cover its end.
-            let spacer = overlay.then(|| div().flex_none().w(idle_status_width));
-            // The controls must leave the parent hitbox hoverable while they cover the title.
-            let controls = right.when(overlay, |row| row.absolute().right_0().top(crate::sidebar::TREE_ROW_PADDING)
-                .bg(theme.sidebar))
-                // The row's bottom padding places the hit targets around the last line's center.
-                .when(trailing_controls, |row| row.absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING).occlude());
-            (spacer.map(IntoElement::into_any_element), Some(controls))
-        } else {
-            (Some(right.into_any_element()), None)
-        };
+            .children(date.map(|date| div().px_1().text_xs().text_color(theme.muted_foreground).child(date)))
+            .children(show_close.then_some(close))
+            .absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         v_flex().child(
             v_flex().id(format!("thread-row-all-{id}")).relative().min_w_0().rounded_md()
                 .children(selected.then(|| crate::sidebar::tree_selection(nested, theme.muted)
@@ -1009,9 +963,8 @@ impl Workbench {
                 .child(h_flex().relative().min_h(crate::sidebar::TREE_ROW_PITCH).min_w_0().items_stretch()
                     .when(nested, |row| row.child(guide.branch()))
                     .children(has_documents.then_some(disclosure))
-                    .child(content)
-                    .children(inline))
-                .children(below)
+                    .child(content))
+                .children((controls_width > px(0.)).then_some(right))
                 .when(background.is_none() && cx.has_active_drag(), |row| row.children(drop_targets)),
         ).children((has_documents && open).then(|| {
             let materials_guide = TreeGuide::default();

@@ -6692,6 +6692,7 @@ async fn expanded_workspace_sidebar_is_read_only_and_live() -> Result<()> {
         })?).await?;
         let mut selected = Vec::new();
         let mut stage = 0;
+        let mut question = None;
         while let Some(raw) = read.next().await {
             let envelope: Envelope = serde_json::from_str(raw?.to_text()?)?;
             match envelope.event {
@@ -6737,9 +6738,21 @@ async fn expanded_workspace_sidebar_is_read_only_and_live() -> Result<()> {
                         stage = 3;
                     }
                 }
-                ServerEvent::WorkspaceSidebar { activity, .. } if stage == 3
-                    && activity.values().any(|status| status.waiting && !status.running && status.has_plan && status.needs_input) =>
-                {
+                ServerEvent::WorkspaceSidebar { activity, .. } if stage == 3 => {
+                    if let Some((thread, _)) = activity.iter().find(|(_, status)| {
+                        status.waiting && !status.running && status.has_plan && status.needs_input
+                    }) {
+                        let app = registry.loaded(Some(&second))?;
+                        question = Some(app.hub.ask_question(thread.clone(), Actor::Claude, json!("fixture"), vec![]));
+                        stage = 4;
+                    }
+                }
+                ServerEvent::WorkspaceSidebarAttention { id, pending } if stage == 4 && !pending.is_empty() => {
+                    assert_eq!(id, second);
+                    let actions = pending.into_values().flatten().collect::<Vec<_>>();
+                    assert_eq!(actions.len(), 1);
+                    assert!(actions[0].0.starts_with("question:") && actions[0].1 > 0);
+                    assert!(question.is_some());
                     assert_eq!(selected, [first.id.clone()]);
                     return Ok(());
                 }

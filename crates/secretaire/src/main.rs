@@ -2111,7 +2111,7 @@ async fn serve_workspace(
                 }
                 Ok(()) = sidebar_selections.changed() => {
                     let ids = sidebar_selections.borrow_and_update().clone();
-                    sidebars.replace(registry, &app.id, ids, &sidebar_updates);
+                    sidebars.replace(registry, &app.id, ids, protocol, &sidebar_updates);
                     continue;
                 }
                 Some(update) = sidebar_events.recv() => {

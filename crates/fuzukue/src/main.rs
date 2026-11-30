@@ -1646,6 +1646,7 @@ impl Workbench {
                 self.workspace_requests = Default::default();
                 self.agent_models.disconnect();
                 self.chat_waiting = Default::default();
+                self.sidebar.pending_attention.clear();
                 for listing in self.workspaces.sidebar_listings.values_mut() {
                     listing.activity.clear();
                 }
@@ -1689,6 +1690,7 @@ impl Workbench {
             ConnEvent::Reset(http) => {
                 self.pending_workspace_link = None;
                 self.notifications.reset_connection();
+                self.sidebar.pending_attention.clear();
                 self.approvals = Default::default();
                 self.question_drafts.clear();
                 self.workspaces = Default::default();
@@ -1795,7 +1797,7 @@ impl Workbench {
                                 self.refresh_approvals();
                             }
                         }
-                        ServerEvent::ApprovalQueue { request, result } => self.approvals.snapshot(request, result),
+                        ServerEvent::ApprovalQueue { request, result } => self.approval_snapshot(request, result),
                         ServerEvent::ApprovalQueueChanged { approval } => self.approval_changed(approval, window, cx),
                         ServerEvent::ApprovalDecisionResult { request, result } => self.approval_result(request, result, window, cx),
                         ServerEvent::Workspaces { workspaces } => {
@@ -1807,14 +1809,11 @@ impl Workbench {
                             self.workspaces.replace_entries(workspaces);
                             self.subscribe_workspace_sidebars();
                         }
+                        ServerEvent::WorkspaceSidebarAttention { id, pending } => self.receive_sidebar_attention(id, pending),
                         ServerEvent::WorkspaceSidebar { id, threads, activity } => {
                             if self.workspaces.active.as_ref() != Some(&id) && self.workspace_expanded(Some(&id))
                                 && !self.workspaces.closed.contains(&id)
                             {
-                                let waiting: Vec<_> = self.closed_thread_ids(Some(&id)).filter(|thread| {
-                                    activity.get(*thread).is_some_and(|status| status.waiting || status.needs_input)
-                                }).cloned().collect();
-                                self.reopen_thread_rows(Some(&id), &waiting);
                                 let listing = self.workspaces.sidebar_listings.entry(id).or_default();
                                 if let Some(threads) = threads {
                                     listing.threads = threads;
@@ -1924,10 +1923,6 @@ impl Workbench {
                             }
                         }
                         event => self.on_event(event, cx),
-                    }
-                    // Replay can contain questions and waits that were already resolved.
-                    if !self.receiving_backlog {
-                        self.reopen_waiting_thread_rows(cx);
                     }
                     if advance {
                         if let Some(workspace) = &env.workspace {
@@ -2107,10 +2102,6 @@ impl Workbench {
             event @ (ServerEvent::GitHubActivity { .. } | ServerEvent::LocalNotice { .. }
                 | ServerEvent::UserPrompt { .. }) if render => self.on_chat_event(event, cx),
             ServerEvent::TrashItems { items } => {
-                let deleted: Vec<_> = items.iter()
-                    .filter(|item| matches!(item.kind, fuzukue_proto::TrashKind::Thread))
-                    .filter_map(|item| item.source_id.clone()).collect();
-                self.reopen_thread_rows(None, &deleted);
                 self.trash_error = None;
                 self.trash_items = Some(items);
                 if self.right == RightPane::Library && !self.ledger_open() {
@@ -2133,9 +2124,6 @@ impl Workbench {
                 }
             }
             ServerEvent::ThreadRestored { session, events } => {
-                if !replaying {
-                    self.reopen_thread_rows(None, std::slice::from_ref(&session));
-                }
                 self.chats.remove(&session);
                 for event in events {
                     self.apply_event(event, true, cx);
@@ -2190,7 +2178,7 @@ impl Workbench {
                         .map(|thread| thread.id.clone())
                         .unwrap_or_default();
                     if self.active != next {
-                        self.select_thread(next, cx);
+                        self.show_thread(next, cx);
                     }
                 } else if artifacts_changed {
                     self.request_thread_artifacts();
@@ -2580,6 +2568,9 @@ impl Workbench {
                 }
             }
             ServerEvent::ApprovalRequested { session, request_id, actor, summary, localized, shell_directory, .. } => {
+                if !replaying && !self.chats.get(&session).is_some_and(|chat| chat.has_approval(&request_id)) {
+                    self.legacy_sidebar_input(&session, None);
+                }
                 let summary = i18n::Message { fallback: summary, localized };
                 if actor == fuzukue_proto::Actor::System && request_id.starts_with(fuzukue_proto::GIT_APPROVAL) {
                     self.thread_info.git.show_approval(&session, &request_id, &summary);
@@ -2594,6 +2585,9 @@ impl Workbench {
                 }
             }
             ServerEvent::QuestionAsked { session, request_id, actor, questions } => {
+                if !replaying && !self.question_drafts.contains_key(&request_id) {
+                    self.legacy_sidebar_input(&session, None);
+                }
                 let lines = 3 + questions.iter().map(|question| {
                     2 + question.options.len() + usize::from(question.allow_other)
                 }).sum::<usize>();

@@ -86,7 +86,8 @@ pub const DIARY_PROTOCOL: u32 = 82;
 pub const DIARY_WORKSPACE: &str = "diary";
 pub const SOURCE_CARDS_PROTOCOL: u32 = 83;
 pub const SOURCE_CARD_COMMENTS_PROTOCOL: u32 = 84;
-pub const PROTOCOL_VERSION: u32 = SOURCE_CARD_COMMENTS_PROTOCOL;
+pub const SIDEBAR_ATTENTION_PROTOCOL: u32 = 85;
+pub const PROTOCOL_VERSION: u32 = SIDEBAR_ATTENTION_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
@@ -2892,6 +2893,8 @@ pub enum ServerEvent {
         threads: Option<Vec<ThreadView>>,
         activity: BTreeMap<String, SidebarThreadActivity>,
     },
+    /// Pending actions by thread and action ID, with their original Unix millisecond timestamps.
+    WorkspaceSidebarAttention { id: String, pending: BTreeMap<String, BTreeMap<String, i64>> },
     WorkspaceSidebarError { id: String, message: String },
     WorkspaceError { message: String },
     WorkspacePaths { prefix: String, paths: Vec<String> },

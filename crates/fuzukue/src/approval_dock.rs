@@ -312,6 +312,17 @@ impl Workbench {
         }
     }
 
+    pub(super) fn approval_snapshot(&mut self, request: u64, result: Result<Vec<ApprovalSummary>, String>) {
+        if self.protocol < fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL && self.approvals.fetching == Some(request) {
+            if let Ok(items) = &result {
+                for approval in items.iter().filter(|item| item.state == ApprovalState::Pending) {
+                    self.legacy_sidebar_input(&approval.owner.thread, Some(approval.created_at));
+                }
+            }
+        }
+        self.approvals.snapshot(request, result);
+    }
+
     pub(super) fn approval_changed(
         &mut self, approval: ApprovalSummary, window: &mut Window, cx: &mut Context<Self>,
     ) {
@@ -321,7 +332,9 @@ impl Workbench {
         let thread = approval.owner.thread.clone();
         if approval.state == ApprovalState::Pending {
             let workspace = approval.workspace.clone();
+            let created_at = approval.created_at;
             if self.approvals.pending_change(approval) {
+                self.legacy_sidebar_input(&thread, Some(created_at));
                 self.notify_thread(workspace, thread, NotificationKind::Approval, None, window, cx);
             }
             return;
