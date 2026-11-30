@@ -11231,7 +11231,7 @@ print(json.dumps({"type":"result","result":"根拠を確かめたよ〜","usage"
     app.agent_settings.lock().unwrap().tiers.max_escalations = 1;
     let session = app.hub.edit_threads(|store| store.create(None))?;
     let (_, mut events) = app.hub.subscribe(u64::MAX);
-    let answer = thread_tool(&app, &session, "delegate", json!({"prompt":"Check the reference","agent":"prose","tier":"light"})).await;
+    let answer = thread_tool(&app, &session, "delegate", json!({"prompt":"Check the reference","agent":"prose","tier":"standard"})).await;
     let job = answer["job"].as_str().unwrap();
     let report = tokio::time::timeout(Duration::from_secs(8), async {
         for (attempt, trigger) in [(1, "confidence"), (2, "rejected")] {
@@ -11267,14 +11267,18 @@ print(json.dumps({"type":"result","result":"根拠を確かめたよ〜","usage"
             }
         }
     }).await??;
-    assert_eq!(report.attempts.iter().map(|attempt| attempt.tier).collect::<Vec<_>>(), [Tier::Light, Tier::Standard]);
+    assert_eq!(report.attempts.iter().map(|attempt| attempt.tier).collect::<Vec<_>>(), [Tier::Standard, Tier::Heavy]);
     assert_eq!(report.attempts[1].outcome, AgentOutcome::Failed);
     assert!(report.attempts[0].escalation_reason.as_deref().unwrap().contains("fixture evidence"));
     assert!(report.attempts[1].escalation_reason.is_none());
+    let status = app.delegates.job_status(&app, job, Default::default())?;
+    let reason = status["routing_note"].as_str().context("missing routing history")?;
+    assert!(reason.contains("fixture evidence"), "{reason}");
+    assert!(reason.contains("model selection"), "{reason}");
     let stats = mcp_data(&mcp_call(&app, "tier_stats", json!({"agent":"prose"})).await).clone();
-    assert_eq!(stats["agents"]["prose"]["days_30"]["light"]["attempts"], 1);
-    assert_eq!(stats["agents"]["prose"]["days_30"]["standard"]["passes"], 0);
-    assert_eq!(stats["agents"]["prose"]["days_30"]["light"]["cost_usd"], 0.04);
+    assert_eq!(stats["agents"]["prose"]["days_30"]["standard"]["attempts"], 1);
+    assert_eq!(stats["agents"]["prose"]["days_30"]["heavy"]["passes"], 0);
+    assert_eq!(stats["agents"]["prose"]["days_30"]["standard"]["cost_usd"], 0.04);
     Ok(())
 }
 

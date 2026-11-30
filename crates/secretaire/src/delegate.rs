@@ -311,7 +311,7 @@ impl Workers {
                     "state": if ok == Some(true) { "finished" } else { "failed" },
                     "model": input["selection"]["model"].as_str().or_else(|| input["model"].as_str()),
                     "backend": input["selection"]["backend"], "effort": input["selection"]["effort"],
-                    "tier": input["routing"]["tier"],
+                    "tier": input["routing"]["tier"], "routing_note": input["routing"]["reason"],
                     "started_at": input["started_at_ms"], "queued_at": input["queued_at_ms"],
                     "elapsed_ms": report.as_ref().map(|report| report.elapsed_ms),
                 });
@@ -964,7 +964,7 @@ async fn launch_assignment(
         isolation,
         prompt: prompt.chars().take(400).collect(), worktree: root.into(),
         declared: touches, effective, selection: initial_model.selection.clone(), tier: initial.tier,
-        queued_at, started_at: None, finished_at: None, wait: None, routing_note: None, cancel_reason: None,
+        queued_at, started_at: None, finished_at: None, wait: None, routing_note: None, routing_history: Some(initial.reason.clone()), cancel_reason: None,
         final_report: None, start_error: None, finish_error: None,
         activity: jobs::Timeline::declaring(writes.clone()),
     });
@@ -1097,6 +1097,7 @@ async fn launch_assignment(
                 record.started_at = Some(started_at);
                 record.wait = None;
                 record.routing_note = routing_note;
+                record.routing_history = Some(decision.reason.clone());
                 record.selection = model.selection.clone();
                 record.tier = decision.tier;
             }
@@ -1409,7 +1410,10 @@ async fn launch_assignment(
                 *input.job.input.lock().unwrap() = Some(tx.clone());
                 // The next model passes the same usage gate and queues on its own backend.
                 drop(slot.take());
-                *shown.lock().unwrap() = escalated.decision.clone();
+                let mut waiting_decision = escalated.decision.clone();
+                waiting_decision.reason = format!("{}{}{}", active_decision.reason, harness_text!("; retry: ", "。再試行: "), waiting_decision.reason);
+                record.lock().unwrap().routing_history = Some(waiting_decision.reason.clone());
+                *shown.lock().unwrap() = waiting_decision;
                 ticket.escalate(escalated);
                 let next = async {
                     loop {
@@ -1455,11 +1459,15 @@ async fn launch_assignment(
                 input.paced = paced;
                 model = routed.model;
                 tier = routed.decision.tier;
+                let previous_reason = active_decision.reason;
                 active_decision = routed.decision;
+                active_decision.reason = format!("{previous_reason}{}{}", harness_text!("; retry: ", "。再試行: "), active_decision.reason);
+                decision = active_decision.clone();
                 {
                     let mut record = record.lock().unwrap();
                     record.wait = None;
                     record.routing_note = routed.note;
+                    record.routing_history = Some(active_decision.reason.clone());
                     record.selection = model.selection.clone();
                     record.tier = tier;
                 }

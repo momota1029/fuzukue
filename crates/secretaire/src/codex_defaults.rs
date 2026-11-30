@@ -6,6 +6,7 @@ pub(crate) struct Defaults {
     light: AgentSelection,
     standard: AgentSelection,
     heavy: AgentSelection,
+    catalog_fallback: [bool; 3],
 }
 
 impl Defaults {
@@ -21,11 +22,20 @@ impl Defaults {
                 effort,
             })
         };
+        let light = ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"];
+        let standard = ["gpt-6.1-terra", "gpt-5.6-terra"];
+        let heavy = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"];
+        let fallback = |slugs: &[&str]| !slugs.iter().any(|slug| models.iter().any(|model| model.slug == *slug));
         Some(Self {
-            light: select(&["gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"], "low")?,
-            standard: select(&["gpt-6.1-terra", "gpt-5.6-terra"], "medium")?,
-            heavy: select(&["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"], "high")?,
+            light: select(&light, "low")?,
+            standard: select(&standard, "medium")?,
+            heavy: select(&heavy, "high")?,
+            catalog_fallback: [fallback(&light), fallback(&standard), fallback(&heavy)],
         })
+    }
+
+    pub(crate) fn catalog_fallback(&self, tier: Tier) -> bool {
+        self.catalog_fallback[match tier { Tier::Light => 0, Tier::Standard => 1, Tier::Heavy => 2 }]
     }
 
     pub(crate) fn worker(&self, tier: Tier) -> AgentSelection {
@@ -74,5 +84,27 @@ impl Workspace {
             settings.effort = selection.effort;
         }
         settings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_fallback_records_when_standard_preferences_are_missing() {
+        let model = |slug: &str| CodexModel {
+            slug: slug.into(),
+            label: slug.into(),
+            effort_levels: vec!["high".into(), "medium".into()],
+            default_effort: None,
+        };
+        let defaults = Defaults::from_catalog(&[model("gpt-6.2-sol")]).unwrap();
+        assert_eq!(defaults.worker(Tier::Standard).model.as_deref(), Some("gpt-6.2-sol"));
+        assert!(defaults.catalog_fallback(Tier::Standard));
+        assert!(!defaults.catalog_fallback(Tier::Heavy));
+        let defaults = Defaults::from_catalog(&[model("gpt-6.2-sol"), model("gpt-6.1-terra")]).unwrap();
+        assert_eq!(defaults.worker(Tier::Standard).model.as_deref(), Some("gpt-6.1-terra"));
+        assert!(!defaults.catalog_fallback(Tier::Standard));
     }
 }

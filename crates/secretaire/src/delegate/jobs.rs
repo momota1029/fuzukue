@@ -109,6 +109,7 @@ pub(super) struct Job {
     pub(super) wait: Option<WaitReason>,
     /// Why usage moved the job to another model or tier.
     pub(super) routing_note: Option<String>,
+    pub(super) routing_history: Option<String>,
     pub(super) cancel_reason: Option<String>,
     pub(super) final_report: Option<DelegateReport>,
     pub(super) start_error: Option<String>,
@@ -376,7 +377,7 @@ impl Job {
         status["backend"] = json!(self.selection.backend);
         status["model"] = json!(self.selection.model);
         status["effort"] = json!(self.selection.effort);
-        if let Some(note) = &self.routing_note {
+        if let Some(note) = &self.routing_history {
             status["routing_note"] = json!(note);
         }
         if let Some(isolation) = self.isolation {
@@ -796,13 +797,33 @@ mod tests {
             started_at: None,
             finished_at: None,
             wait: None,
-            routing_note: None,
+            routing_note: None, routing_history: None,
             cancel_reason: None,
             final_report: None,
             start_error: None,
             finish_error: None,
             activity: Timeline::default(),
         }
+    }
+
+    #[test]
+    fn table_shows_exceptional_notes_while_status_keeps_routing_history() -> Result<()> {
+        let inventory = Inventory::default();
+        let mut ordinary = job("00000000a", "Ordinary", "main", 100);
+        ordinary.routing_history = Some("full routing history".into());
+        inventory.insert(ordinary);
+        let mut paced = job("00000000b", "Paced", "main", 101);
+        paced.routing_note = Some("pacing adjustment".into());
+        paced.routing_history = Some("full routing history with pacing".into());
+        inventory.insert(paced);
+
+        let (_, table) = inventory.list(Filter::All, None, 30, 102, fuzukue_i18n::Locale::JAPANESE);
+        let table = table.split_once("ID | STATE |").unwrap().1;
+        assert!(!table.contains("full routing history"), "{table}");
+        assert!(table.contains("pacing adjustment"), "{table}");
+        let status = inventory.status("delegate:00000000a", 102, View::Full)?;
+        assert_eq!(status["routing_note"], "full routing history");
+        Ok(())
     }
 
     #[test]

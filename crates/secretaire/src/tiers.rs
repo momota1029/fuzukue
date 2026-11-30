@@ -314,6 +314,31 @@ impl Route {
                 model = self.model(&settings, &windows, lower, pace);
             }
         }
+        let source = if self.pinned {
+            harness_text!("pinned model", "指定されたモデル")
+        } else if (self.role != crate::planner::ROLE && settings.tier_models.contains_key(&decision.tier))
+            || settings.tiers.models.get(&decision.tier).is_some_and(|models| !models.is_empty()) {
+            harness_text!("configured tier model", "ティアに設定されたモデル")
+        } else if decision.tier == Tier::Light && settings.fallbacks.contains_key(&self.role) {
+            harness_text!("configured role fallback model", "役割に設定された代替モデル")
+        } else if self.codex_defaults.is_some() {
+            let model_tier = if self.role == crate::planner::ROLE { Tier::Heavy } else { decision.tier };
+            if app.codex_defaults().is_some_and(|defaults| defaults.catalog_fallback(model_tier)) {
+                if self.role == crate::planner::ROLE {
+                    harness_text!("planner uses the heavy-tier default; preferred models unavailable, so the first catalog model was selected", "プランナーは重いティアの既定を使用し、優先モデルが利用できないためカタログの先頭モデルを選択")
+                } else {
+                    harness_text!("first catalog model (preferred tier models unavailable)", "カタログの先頭モデル（優先ティアのモデルが利用できないため）")
+                }
+            } else if self.role == crate::planner::ROLE {
+                harness_text!("planner uses the heavy-tier default model", "プランナーは重いティアの既定モデルを使用")
+            } else {
+                harness_text!("built-in tier model", "組み込みのティア別モデル")
+            }
+        } else {
+            harness_text!("worker default model", "ワーカーの既定モデル")
+        };
+        decision.reason.push_str(harness_text!("; model selection: ", "。モデルの選択: "));
+        decision.reason.push_str(source);
         let mut routed = Routed { decision, model, note: None, limit: None, hold: None };
         if !queued {
             return routed;
@@ -535,6 +560,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_selection_reason_uses_classification_language() {
+        let project = crate::test_support::TestDir::new();
+        let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
+            project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
+        let selection = AgentSelection::from_model(Some("fixture-model".into()), None);
+        let (base, min) = classify("Update notes", None, TierRequest::default(), 1);
+        let route = Route::new(&app, "fixture", "worker", selection, false, (base.clone(), min));
+        let reason = route.plan(&app, None).decision.reason;
+        assert!(reason.starts_with(&base.reason), "{reason}");
+        assert!(reason.contains(harness_text!("; model selection: worker default model",
+            "。モデルの選択: ワーカーの既定モデル")), "{reason}");
+    }
+
+    #[test]
+    fn configured_standard_model_can_be_the_heavy_model() {
+        let project = crate::test_support::TestDir::new();
+        let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
+            project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
+        let heavy = AgentSelection::from_model(Some("heavy-fixture-model".into()), None);
+        app.agent_settings.lock().unwrap().tier_models.insert(Tier::Standard, heavy.clone());
+        let route = Route::new(&app, "fixture", "worker", heavy.clone(), false,
+            classify_in_english("Update notes", None, TierRequest::default(), 1));
+        let routed = route.plan(&app, None);
+        assert_eq!(routed.decision.tier, Tier::Standard);
+        assert_eq!(routed.model.selection, heavy);
+        assert!(routed.decision.reason.contains(harness_text!("configured tier model", "ティアに設定されたモデル")));
+    }
+
+    #[test]
+    fn retry_triggers_record_the_reason_and_respect_the_limit() {
+        let project = crate::test_support::TestDir::new();
+        let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
+            project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
+        app.agent_settings.lock().unwrap().tiers.max_escalations = 1;
+        let route = Route::new(&app, "fixture", "worker",
+            AgentSelection::from_model(Some("fixture-model".into()), None), false,
+            classify_in_english("Update notes", None, TierRequest::default(), 1));
+        for trigger in [Retry::Tests("fixture tests".into()), Retry::Stalled("fixture stall".into()),
+            Retry::Confidence("fixture confidence".into()), Retry::Rejected("fixture rejection".into())] {
+            let reason = trigger.to_string();
+            let retry = route.retry(&app, Tier::Standard, 0, &reason).unwrap();
+            assert_eq!(retry.decision.tier, Tier::Heavy);
+            assert_eq!(retry.decision.reason, reason);
+            assert!(route.retry(&app, Tier::Standard, 1, &reason).is_none());
+        }
+    }
+
+    #[test]
+    fn standard_hint_and_request_follow_distinct_paths() {
+        let standard_hint = Some(Tier::Standard);
+        for (text, steps, expected, reason) in [
+            ("Proof of a result", 1, Tier::Heavy, "Proof or cross-cutting design"),
+            ("Update 4 files", 1, Tier::Heavy, "Large or ambiguous assignment"),
+            ("Update notes", 4, Tier::Heavy, "Large or ambiguous assignment"),
+            ("Update notes", 1, Tier::Standard, "Definition's tier hint"),
+        ] {
+            let (decision, _) = classify_in_english(text, standard_hint, TierRequest::default(), steps);
+            assert_eq!(decision.tier, expected);
+            assert_eq!(decision.reason, reason);
+        }
+        let request = TierRequest { tier: Some(Tier::Standard), min_tier: None };
+        let (decision, _) = classify_in_english("Proof of a result", standard_hint, request, 4);
+        assert_eq!(decision.tier, Tier::Standard);
+        assert_eq!(decision.reason, "Requested tier");
+        let request = TierRequest { tier: Some(Tier::Standard), min_tier: Some(Tier::Heavy) };
+        let (decision, _) = classify_in_english("Update notes", standard_hint, request, 1);
+        assert_eq!(decision.tier, Tier::Heavy);
+        assert_eq!(decision.reason, "Required minimum tier");
+    }
+
+    #[test]
     fn classifies_scope_hints_explicit_requests_and_risk() {
         for (text, hint, request, steps, expected) in [
             (
@@ -616,6 +712,8 @@ mod tests {
                 classify("Update the notes", None, request, 1));
             let routed = route.plan(&app, None);
             assert_eq!(routed.model.selection.model.as_deref(), Some(expected));
+            assert!(routed.decision.reason.contains(harness_text!("worker default model", "ワーカーの既定モデル")));
+            if let Some(note) = &routed.note { assert!(routed.decision.reason.contains(note)); }
             assert_eq!(routed.note.is_some(), percent == 96);
             assert!(routed.hold.is_none());
         }
@@ -657,6 +755,7 @@ mod tests {
         route.keep_thread_model(&app, &session, true);
         let routed = route.plan(&app, None);
         assert_eq!(routed.model.selection.model.as_deref(), Some("gpt-6.2-sol"));
+        assert!(routed.decision.reason.contains(harness_text!("pinned model", "指定されたモデル")));
         assert!(matches!(routed.hold, Some((AgentBackend::Codex, _, Cause::Paused))));
         Ok(())
     }
