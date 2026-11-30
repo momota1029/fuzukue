@@ -224,7 +224,9 @@ pub(super) fn refresh(
     watch(&paths.map);
     watch(&paths.patch);
     let locking = Instant::now();
-    let _lock = MapLock::acquire(&paths.lock)?;
+    let lock = MapLock::acquire(&paths.lock);
+    crate::workspace_switch::phase("tojihimo_map_lock", locking);
+    let _lock = lock?;
     let lock_ms = locking.elapsed().as_secs_f64() * 1000.0;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
         (Some(map), Some(patch)) => {
@@ -350,7 +352,8 @@ pub(super) fn refresh(
     }
 
     let persist_ms = saving.elapsed().as_secs_f64() * 1000.0;
-    tracing::debug!(units = view.units.len(), read_ms, lock_ms, current_ms, project_ms, resources_ms, persist_ms,
+    tracing::info!(target: "workspace_switch", phase = "tojihimo_scan", units = view.units.len(),
+        read_ms, lock_ms, current_ms, project_ms, resources_ms, persist_ms,
         patch_written = initializing || changed, "source cards scan timings");
     Ok(Some(Scan { view, sources, macro_paths }))
 }

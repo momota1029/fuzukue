@@ -71,6 +71,9 @@ impl Workbench {
         let Some(path) = self.source.tex.pending.iter()
             .find(|(_, current)| **current == request).map(|(path, _)| path.clone()) else { return };
         self.source.tex.pending.remove(&path);
+        if let Some(timing) = &self.workspaces.switch_timing {
+            timing.mark("tex_root_applied");
+        }
         if message.is_none() || !self.source.tex.resolved.contains_key(&path) {
             self.source.tex.resolved.insert(path, Resolution { roots, message, cards });
         }

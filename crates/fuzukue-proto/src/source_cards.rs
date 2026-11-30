@@ -51,12 +51,21 @@ pub enum SourceCardsRows {
     BodyChunk(SourceCardBodyChunk),
 }
 
-/// A subscriber's complete cached generation and whether its viewport starts at the top.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A subscriber's complete cached generation and requested first viewport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCardsPreviewRequest {
     pub generation: Option<u64>,
     #[serde(default)]
     pub include_bodies: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<SourceCardsBookmark>,
+}
+
+/// The saved card key and its former index, used if that key has disappeared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardsBookmark {
+    pub key: String,
+    pub item: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

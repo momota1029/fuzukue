@@ -89,7 +89,7 @@ async fn manuscript_preview_revalidates_a_complete_cached_generation() -> Result
 
     let preview = |request, generation| ClientMsg::OpenSourceCards {
         request, path: "draft/main.tex".into(), root: None,
-        preview: Some(SourceCardsPreviewRequest { generation, include_bodies: generation.is_none() }),
+        preview: Some(SourceCardsPreviewRequest { generation, include_bodies: generation.is_none(), bookmark: None }),
     };
     let (incoming, server) = start(&project)?;
     let mut client = connect(&incoming, SOURCE_CARDS_PREVIEW_PROTOCOL).await?;
@@ -103,6 +103,23 @@ async fn manuscript_preview_revalidates_a_complete_cached_generation() -> Result
     assert_eq!((index.len(), bodies.len()), (16, 8));
     assert!(index.iter().zip(bodies).all(|(row, body)| row.key == body.key));
     assert!(bodies[0].text.contains(paragraph));
+
+    let mut with_bookmark = connect(&incoming, fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL).await?;
+    for (request, key, former_item, expected) in [
+        (4, index[12].key.clone(), 0, 12),
+        (5, "missing key".into(), 20, 20),
+    ] {
+        let mut message = preview(request, None);
+        let ClientMsg::OpenSourceCards { preview: Some(preview), .. } = &mut message else { unreachable!() };
+        preview.bookmark = Some(fuzukue_proto::SourceCardsBookmark { key, item: former_item });
+        send(&mut with_bookmark, message).await?;
+        let opened = next(&mut with_bookmark, |event| matches!(event, ServerEvent::SourceCards { request: Some(id), .. } if *id == request)).await?;
+        let ServerEvent::SourceCards { page: Some(page), issue: None, .. } = opened else { panic!("{opened:?}") };
+        assert_eq!(page.offset, expected);
+        let SourceCardsRows::Preview { index, bodies } = &page.rows else { panic!("{page:?}") };
+        assert_eq!(index[0].key, bodies[0].key);
+        assert!(bodies[0].text.contains(&format!("Example {expected}.")));
+    }
 
     drop(client);
     let mut client = connect(&incoming, SOURCE_CARDS_PREVIEW_PROTOCOL).await?;
@@ -122,6 +139,67 @@ async fn manuscript_preview_revalidates_a_complete_cached_generation() -> Result
 
 fn read(request: u64, generation: u64, list: SourceCardsList, offset: usize, limit: usize) -> ClientMsg {
     ClientMsg::ReadSourceCards { request, root: "draft/main.tex".into(), generation, list, offset, limit }
+}
+
+#[tokio::test]
+async fn switching_workspaces_opens_the_destination_manuscript_while_history_and_git_wait() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = home.path().join("first");
+    let second = home.path().join("second");
+    for (project, word) in [(&first, "First"), (&second, "Second")] {
+        fs::create_dir_all(project.join("draft"))?;
+        assert!(Command::new("git").args(["init", "--quiet"]).current_dir(project).status()?.success());
+        fs::write(project.join("draft/main.tex"), format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{word} manuscript.\n\\end{{document}}\n"
+        ))?;
+    }
+    let state = home.path().join("state");
+    let registry = crate::App::new(home.path().into(), first, state.clone(), String::new(), None)?;
+    let second_id = registry.register("~/second")?;
+    let destination = registry.load(&second_id)?;
+    let git_locked = destination.git_lock.lock().await;
+    let (held, wait_for_history_lock) = tokio::sync::oneshot::channel();
+    let (release_history, release) = tokio::sync::oneshot::channel::<()>();
+    let history = destination.history.clone();
+    let history_locked = tokio::task::spawn_blocking(move || history.with_test_lock(|| {
+        let _ = held.send(());
+        let _ = release.blocking_recv();
+    }));
+    wait_for_history_lock.await?;
+    let (incoming, connections) = mpsc::channel(1);
+    let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+    let access = crate::remote::Access::new(&state, Default::default())?;
+    let router = crate::router(registry, Arc::new(access)).layer(Extension(ConnectInfo(peer)));
+    let server = tokio::spawn(async move { axum::serve(MemoryListener(connections), router).await });
+
+    let mut client = connect(&incoming, fuzukue_proto::PROTOCOL_VERSION).await?;
+    let preview = |request| ClientMsg::OpenSourceCards {
+        request, path: "draft/main.tex".into(), root: Some("draft/main.tex".into()),
+        preview: Some(SourceCardsPreviewRequest { generation: None, include_bodies: true, bookmark: None }),
+    };
+    let body = |event| match event {
+        ServerEvent::SourceCards { page: Some(page), issue: None, .. } => match &page.rows {
+            SourceCardsRows::Preview { bodies, .. } => bodies[0].text.clone(),
+            rows => panic!("{rows:?}"),
+        },
+        event => panic!("{event:?}"),
+    };
+    send(&mut client, preview(1)).await?;
+    assert!(body(next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?)
+        .contains("First manuscript."));
+    send(&mut client, ClientMsg::SwitchWorkspace { id: second_id.clone() }).await?;
+    next(&mut client, |event| matches!(event, ServerEvent::WorkspaceSelected { id, .. } if id == &second_id)).await?;
+    let scoped = |request| ClientMsg::InWorkspace { id: second_id.clone(), request: Box::new(request) };
+    send(&mut client, scoped(ClientMsg::Git { id: 1, request: fuzukue_proto::GitRequest::Status })).await?;
+    send(&mut client, scoped(preview(2))).await?;
+    assert!(body(next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?)
+        .contains("Second manuscript."));
+    let _ = release_history.send(());
+    history_locked.await?;
+    drop(git_locked);
+    next(&mut client, |event| matches!(event, ServerEvent::GitResult { id: 1, .. })).await?;
+    server.abort();
+    Ok(())
 }
 
 async fn assert_no_source_cards(socket: &mut WebSocketStream<DuplexStream>, request: u64) -> Result<()> {

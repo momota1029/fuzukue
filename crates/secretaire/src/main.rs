@@ -114,6 +114,7 @@ mod workspace_layout;
 mod workspace_requests;
 mod workspaces;
 mod workspace_sidebar;
+mod workspace_switch;
 mod watch;
 mod worker_scope;
 
@@ -251,7 +252,9 @@ impl Workspace {
         }
         hub.init_approval_queue(id.clone(), &state_dir);
         let research_issues = workshop::Queue::new(&project_dir, &state_dir, &id);
+        let indexing = std::time::Instant::now();
         let saved = hub.load_threads_with_root(&project_dir, &state_dir, root);
+        workspace_switch::phase("thread_index_load", indexing);
         if let Err(error) = hub.restore_full_approval() {
             tracing::warn!(%error, workspace = %id, "Could not restore full approvals");
         }
@@ -749,7 +752,8 @@ async fn run_server() -> anyhow::Result<()> {
         .from_env_lossy()
         .add_directive(hub::PAYLOAD_CONVERSION_DIRECTIVE.parse()?)
         .add_directive(remote::AUDIT_DIRECTIVE.parse()?)
-        .add_directive(threads::timing::DIRECTIVE.parse()?);
+        .add_directive(threads::timing::DIRECTIVE.parse()?)
+        .add_directive("workspace_switch=info".parse()?);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let log_filter = if std::env::var_os("RUST_LOG").is_none() {
         log_filter.add_directive("secretaire::server_memory=info".parse()?)
@@ -1437,13 +1441,26 @@ fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fu
         ServerEvent::SourceCards { .. } => fuzukue_proto::DECK_PAGE_BYTES,
         _ => 12 * 1024 * 1024,
     };
+    let encoding = workspace_switch::wire_kind(event).map(|kind| (kind, std::time::Instant::now()));
     if let Some(frame) = bounded_wire(&Wire { seq: env.seq, workspace, event }, budget) {
-        if protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL && matches!(event, ServerEvent::SourceCards { .. }) {
+        let frame = if protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL && matches!(event, ServerEvent::SourceCards { .. }) {
             if let Message::Text(text) = &frame {
-                if let Some(compressed) = fuzukue_proto::compress_source_cards(text.as_bytes()) {
-                    return Message::Binary(compressed.into());
-                }
+                fuzukue_proto::compress_source_cards(text.as_bytes())
+                    .map_or(frame, |bytes| Message::Binary(bytes.into()))
+            } else {
+                frame
             }
+        } else {
+            frame
+        };
+        if let Some(((kind, request), started)) = encoding {
+            let bytes = match &frame {
+                Message::Text(text) => text.len(),
+                Message::Binary(bytes) => bytes.len(),
+                _ => 0,
+            };
+            tracing::info!(target: "workspace_switch", phase = "wire_encode", kind, request,
+                bytes, elapsed_us = started.elapsed().as_micros() as u64);
         }
         return frame;
     }
@@ -1611,6 +1628,7 @@ async fn serve_workspace(
     settings: Option<&remote::SettingsPrincipal>,
     notices: &mut Option<tokio::sync::broadcast::Receiver<Envelope>>,
 ) -> Option<Arc<Workspace>> {
+    let opened = std::time::Instant::now();
     let locale_for_wire = || *locale.read().unwrap();
     let desktop_cards = client_version.0 != Some("android");
     let diary_client = supports_diary(protocol, github_report_client, client_version.0);
@@ -1674,9 +1692,12 @@ async fn serve_workspace(
     let request_recovery = request_support == ClientSupport::Desktop;
     let request_connection = registry.workspace_requests.connect(&app.id, request_support);
     let mut request_changes = request_operator.then(|| registry.workspace_requests.subscribe());
+    let subscribing = std::time::Instant::now();
     let (initial, mut live) = app.session_stats.subscribe(
         &app.hub, resume_from, protocol >= 2, protocol >= 4, transcripts,
     );
+    tracing::info!(target: "workspace_switch", phase = "hub_subscribe", scoped, envelopes = initial.len(),
+        elapsed_us = subscribing.elapsed().as_micros() as u64);
     let mut registry_changes = registry.changed.subscribe();
     let update = registry.self_update.get();
     let mut update_status = update.map(|update| update.subscribe());
@@ -1702,12 +1723,14 @@ async fn serve_workspace(
         tx.send(welcome).await.ok()?;
     }
     if let Some(rows) = &mut sidebar_rows {
+        let started = std::time::Instant::now();
         let (registry, app) = (registry.clone(), app.clone());
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || registry.sidebar_rows.refresh_attention(&app)).await {
             tracing::warn!(%error, "Could not refresh sidebar row state");
         }
         let frame = sidebar_rows_frame(&rows.borrow_and_update());
         tx.send(frame).await.ok()?;
+        workspace_switch::phase("sidebar_rows", started);
     }
     if let Some(work) = &shutdown_work {
         let event = ServerEvent::ShutdownWork { work: work.clone() };
@@ -1740,6 +1763,7 @@ async fn serve_workspace(
             tx.send(wire_event(&snapshot(event), protocol, None, locale_for_wire())).await.ok()?;
         }
     }
+    workspace_switch::phase("workspace_selected_sent", opened);
     let send = |env: &Envelope| wire_event(env, protocol, Some(&app.id), locale_for_wire());
     use reply_components::Support;
     let mut fallback = (reply_blocks != Support::Interactions)
@@ -1856,13 +1880,15 @@ async fn serve_workspace(
     let mut findings_deck = deck.clone();
     let supports_findings = protocol >= fuzukue_proto::REVIEW_FINDINGS_PROTOCOL;
     let snapshot_deck = deck.clone();
+    let reading_deck = std::time::Instant::now();
     if let Ok(((c, d, w), a)) = tokio::task::spawn_blocking(move || {
-        (cards::deck_snapshot(&dir, &snapshot_deck), cards::artifacts(&dir))
+        cards::workspace_snapshots(&dir, &snapshot_deck)
     })
     .await
     {
         #[cfg(not(test))]
         app.check_lean_on_open();
+        workspace_switch::phase("deck_artifact_scan", reading_deck);
         let issues = app.last_issues.lock().unwrap().clone();
         let lean = ServerEvent::LeanStatus { decls: app.lean_status.lock().unwrap().clone(), running: false, doc_findings: app.lean_doc_findings.lock().unwrap().clone() };
         let comments = ServerEvent::Comments { items: comments::load(&app.project_dir.join(&deck)), deck };
@@ -1889,6 +1915,8 @@ async fn serve_workspace(
         let event = ServerEvent::IssueIntakeRepos { repos: issue_threads::repositories(&app) };
         tx.send(send(&snapshot(event))).await.ok()?;
     }
+    workspace_switch::phase("deck_snapshots_sent", reading_deck);
+    let sending_transcripts = std::time::Instant::now();
     let mut waiting_feed = chat_waiting::Feed::default();
     let mut last = if scoped { 0 } else { resume_from };
     for env in &initial {
@@ -1916,18 +1944,16 @@ async fn serve_workspace(
         }
     }
 
-    if protocol >= fuzukue_proto::CHANGE_HISTORY_PROTOCOL {
+    workspace_switch::phase("initial_transcripts_sent", sending_transcripts);
+    let mut history_snapshot = (protocol >= fuzukue_proto::CHANGE_HISTORY_PROTOCOL).then(|| {
         let history = app.history.clone();
-        match tokio::task::spawn_blocking(move || history.changed_turns()).await {
-            Ok(Ok(changed_turns)) => {
-                tx.send(send(&snapshot(ServerEvent::HistoryChanged {
-                    changed_turns: Some(changed_turns),
-                }))).await.ok()?;
-            }
-            Ok(Err(error)) => tracing::warn!("project history: {error:#}"),
-            Err(error) => tracing::warn!("project history snapshot: {error:#}"),
-        }
-    }
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let result = history.changed_turns();
+            workspace_switch::phase("history_snapshot", started);
+            result
+        })
+    });
 
     if protocol >= fuzukue_proto::REVIEW_RECOVERY_PROTOCOL {
         let decks = app.pruned_review_decks();
@@ -1953,7 +1979,10 @@ async fn serve_workspace(
     }
 
     let claude_efforts = if supports_chat {
-        tokio::task::spawn_blocking(claude::cli_efforts).await.ok().flatten()
+        let started = std::time::Instant::now();
+        let efforts = tokio::task::spawn_blocking(claude::cli_efforts).await.ok().flatten();
+        workspace_switch::phase("claude_capabilities", started);
+        efforts
     } else { None };
     if supports_chat {
         let effort_levels = claude_efforts.unwrap_or_default().to_vec();
@@ -2014,7 +2043,9 @@ async fn serve_workspace(
         let _ = reply.send(event);
     }
     if protocol >= 12 {
+        let started = std::time::Instant::now();
         app.prepare_codex_defaults().await;
+        workspace_switch::phase("codex_defaults", started);
         let _ = reply.send(ServerEvent::PartnerDefaultChanged {
             settings: app.partner_default_selection(None, app.hub.role_defaults().0),
         });
@@ -2197,7 +2228,21 @@ async fn serve_workspace(
                     }
                     continue;
                 }
-                event = live.recv() => event,
+                event = live.recv() => {
+                    // The live feed may already have a more recent history snapshot.
+                    if matches!(&event, Ok(Envelope { event: ServerEvent::HistoryChanged { changed_turns: Some(_) }, .. })) {
+                        history_snapshot = None;
+                    }
+                    event
+                }
+                result = async { history_snapshot.as_mut().unwrap().await }, if history_snapshot.is_some() => {
+                    history_snapshot = None;
+                    match result {
+                        Ok(Ok(changed_turns)) => Ok(snapshot(ServerEvent::HistoryChanged { changed_turns: Some(changed_turns) })),
+                        Ok(Err(error)) => { tracing::warn!("project history: {error:#}"); continue; }
+                        Err(error) => { tracing::warn!("project history snapshot: {error:#}"); continue; }
+                    }
+                }
                 notice = async { notices.as_mut().unwrap().recv().await }, if notices.is_some() => {
                     if let Ok(env) = notice {
                         if tx.send(wire_event(&env, protocol, env.workspace.as_deref(), locale_for_wire())).await.is_err() { break; }
@@ -2288,6 +2333,7 @@ async fn serve_workspace(
         }
     };
 
+    workspace_switch::phase("reader_ready", opened);
     let reader = async {
         let mut uploads = inbox::Uploads::default();
         let mut upload_cleanup = tokio::time::interval(inbox::UPLOAD_IDLE / 2);
@@ -2325,6 +2371,7 @@ async fn serve_workspace(
                 }
                 other => other,
             };
+            let _dispatch = msg.as_ref().ok().map(workspace_switch::Dispatch::start);
             match msg {
                 Ok(ClientMsg::WorkspaceRequestSurface { session, inbox_revision })
                     if request_recovery && workspace_request =>
@@ -2685,6 +2732,7 @@ async fn serve_workspace(
                     }
                 }
                 Ok(msg @ (ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. })) if protocol >= 11 => {
+                    let started = std::time::Instant::now();
                     let registry = registry.clone();
                     let current = app.id.clone();
                     let next = tokio::task::spawn_blocking(move || {
@@ -2699,6 +2747,7 @@ async fn serve_workspace(
                         if id == current { return Ok(None); }
                         registry.select(Some(&id)).map(Some)
                     }).await;
+                    workspace_switch::phase("switch_dispatch", started);
                     match next {
                         Ok(Ok(Some(next))) => return Some(next),
                         Ok(Ok(None)) => {
@@ -2961,17 +3010,25 @@ async fn serve_workspace(
                     });
                 }
                 Ok(ClientMsg::ResolveTex { request, path, root }) if protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL => {
+                    let started = std::time::Instant::now();
                     let choice = if root.is_some() { Some(app.file_save.clone().lock_owned().await) } else { None };
                     let (app, reply) = (app.clone(), reply.clone());
                     tokio::spawn(async move {
                         let _choice = choice;
                         let event = app.resolve_tex(request, path, root).await;
+                        workspace_switch::request("tex_resolve", request, started);
                         let _ = reply.send(event);
                     });
                 }
                 Ok(ClientMsg::OpenSourceCards { request, path, root, preview }) if protocol >= fuzukue_proto::SOURCE_CARDS_PROTOCOL => {
                     let (app, reply) = (app.clone(), reply.clone());
-                    let preview = preview.filter(|_| protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL);
+                    let preview = preview.filter(|_| protocol >= fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL)
+                        .map(|mut preview| {
+                            if protocol < fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL {
+                                preview.bookmark = None;
+                            }
+                            preview
+                        });
                     tokio::spawn(async move { app.open_source_cards(request, path, root, preview, reply).await });
                 }
                 Ok(ClientMsg::ReadSourceCards { request, root, generation, list, offset, limit })
@@ -2979,7 +3036,11 @@ async fn serve_workspace(
                 {
                     let (jobs, reply) = (app.source_cards.clone(), reply.clone());
                     let limit = if protocol < fuzukue_proto::SOURCE_CARDS_PREVIEW_PROTOCOL { limit.min(source_cards::PAGE_ROWS) } else { limit };
-                    tokio::spawn(async move { jobs.read(request, root, generation, list, offset, limit, &reply).await });
+                    tokio::spawn(async move {
+                        let started = std::time::Instant::now();
+                        jobs.read(request, root, generation, list, offset, limit, &reply).await;
+                        workspace_switch::request("source_cards_page", request, started);
+                    });
                 }
                 Ok(ClientMsg::SourceCardDrafts { request, root, thread, op })
                     if protocol >= fuzukue_proto::SOURCE_CARD_COMMENTS_PROTOCOL =>
@@ -3168,11 +3229,16 @@ async fn serve_workspace(
                         let _ = reply.send(ServerEvent::GitResult { id, outcome: fuzukue_proto::GitOutcome::Error {
                             message: crate::l10n::cli_text("server-canary-git-remote-unavailable").into(),
                         }});
-                    } else if matches!(request, fuzukue_proto::GitRequest::Push { .. } | fuzukue_proto::GitRequest::Pull { .. }) {
-                        // The reader must remain available for the user's Resolve message.
+                    } else if matches!(request, fuzukue_proto::GitRequest::Status | fuzukue_proto::GitRequest::Push { .. } | fuzukue_proto::GitRequest::Pull { .. }) {
+                        // A status scan can wait on another Git operation. Keep
+                        // processing workspace and editor requests during that wait.
                         let (app, reply) = (app.clone(), reply.clone());
                         tokio::spawn(async move {
-                            let _ = reply.send(git::ui_request(app, id, request).await);
+                            let started = std::time::Instant::now();
+                            let status = matches!(request, fuzukue_proto::GitRequest::Status);
+                            let event = git::ui_request(app, id, request).await;
+                            if status { workspace_switch::request("git_status", id, started); }
+                            let _ = reply.send(event);
                         });
                     } else {
                         let _ = reply.send(git::ui_request(app.clone(), id, request).await);

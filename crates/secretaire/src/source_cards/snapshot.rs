@@ -102,12 +102,17 @@ impl Snapshot {
         Ok(SourceCardsPage { offset, next, rows })
     }
 
-    pub(super) fn preview(&self) -> Result<SourceCardsPage, Issue> {
-        let mut page = self.page(SourceCardsList::Index, 0, PREVIEW_ROWS)?;
+    pub(super) fn preview(&self, bookmark: Option<&fuzukue_proto::SourceCardsBookmark>) -> Result<SourceCardsPage, Issue> {
+        let units = &self.view.units;
+        let offset = bookmark.map_or(0, |bookmark| {
+            units.iter().position(|unit| unit.index.key == bookmark.key)
+                .unwrap_or_else(|| bookmark.item.min(units.len().saturating_sub(1)))
+        });
+        let mut page = self.page(SourceCardsList::Index, offset, PREVIEW_ROWS)?;
         let Some(index_bytes) = crate::bounded_json_len(&page, PAGE_PAYLOAD) else { return Ok(page) };
         let budget = PAGE_PAYLOAD.saturating_sub(index_bytes).min(64 * 1024);
-        let bodies = self.view.units.iter().take(PREVIEW_BODIES).map(|unit| unit.body.clone());
-        if let Ok((bodies, _)) = bounded_rows(bodies, 0, PREVIEW_BODIES, budget) {
+        let bodies = units.iter().skip(offset).take(PREVIEW_BODIES).map(|unit| unit.body.clone());
+        if let Ok((bodies, _)) = bounded_rows(bodies, offset, PREVIEW_BODIES, budget) {
             if let SourceCardsRows::Index(index) = page.rows {
                 page.rows = SourceCardsRows::Preview { index, bodies };
             }

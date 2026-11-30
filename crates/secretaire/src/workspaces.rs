@@ -926,7 +926,9 @@ impl App {
     }
 
     pub(crate) fn load(self: &Arc<Self>, id: &str) -> Result<Arc<Workspace>> {
+        let started = std::time::Instant::now();
         let mut entries = self.entries.lock().unwrap();
+        crate::workspace_switch::phase("registry_lock", started);
         let diary = id == fuzukue_proto::DIARY_WORKSPACE;
         if diary && !entries.contains_key(id) {
             for entry in entries.values() {
@@ -944,11 +946,15 @@ impl App {
         let path = checked_dir(&self.home, &entry.known.path)?;
         ensure!(path == entry.known.path, "ワークスペースのパスが変わった");
         if let Some(workspace) = &entry.loaded {
+            tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = true,
+                elapsed_us = started.elapsed().as_micros() as u64);
             return Ok(workspace.clone());
         }
         let lease = crate::workspace_layout::server_lease(&path)?;
         let state_dir = self.workspace_state_dir(id);
+        let replay = std::time::Instant::now();
         let hub = Arc::new(Hub::with_timeline(&state_dir));
+        crate::workspace_switch::phase("hub_journal_replay", replay);
         hub.watch_activity(self.changed.clone());
         if !diary {
             hub.attach_notification_feed(id, self.notices.clone());
@@ -956,7 +962,9 @@ impl App {
         let hold_planner_during_update = crate::delegate::admission::Overrides::load_workspace(&path)?
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
+        let opening = std::time::Instant::now();
         let mut workspace = Workspace::new_with_root(id.into(), path, self.addr.clone(), state_dir, hub, root, self.github_auth.clone());
+        crate::workspace_switch::phase("workspace_init", opening);
         workspace._layout_lease = Some(lease);
         workspace.memo_home = self.home.clone();
         workspace.hold_planner_during_update = hold_planner_during_update;
@@ -980,6 +988,7 @@ impl App {
             crate::self_update::drain::start(&workspace);
         }
         drop(entries);
+        let watching = std::time::Instant::now();
         #[cfg(not(test))]
         {
             workspace.start_watchers();
@@ -988,6 +997,9 @@ impl App {
             }
         }
         crate::workspace_sidebar::rows::watch(self, &workspace);
+        crate::workspace_switch::phase("watchers_start", watching);
+        tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = false,
+            elapsed_us = started.elapsed().as_micros() as u64);
         Ok(workspace)
     }
 }

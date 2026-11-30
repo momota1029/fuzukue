@@ -353,6 +353,12 @@ impl History {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_lock(&self, action: impl FnOnce()) {
+        let _guard = self.inner.lock().unwrap();
+        action();
+    }
+
     pub(crate) fn changed_turns(&self) -> Result<ChangedTurns> {
         let mut journal = self.inner.lock().unwrap();
         self.repo(&mut journal)?;

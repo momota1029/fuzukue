@@ -52,10 +52,11 @@ struct Subscriber {
     requests: Vec<OpenRequest>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct OpenRequest {
     id: u64,
     preview: Option<SourceCardsPreviewRequest>,
+    started: std::time::Instant,
 }
 
 impl Workspace {
@@ -63,9 +64,9 @@ impl Workspace {
         self: &Arc<Self>, request: u64, path: String, selected: Option<String>,
         preview: Option<SourceCardsPreviewRequest>, reply: Reply,
     ) {
-        let open = OpenRequest { id: request, preview };
+        let open = OpenRequest { id: request, preview, started: std::time::Instant::now() };
         if selected.as_deref().is_none_or(|selected| selected == path)
-            && self.source_cards.reopen(&path, open, &reply)
+            && crate::safe_join(&self.project_dir, &path).is_ok_and(|root| self.source_cards.reopen(&root, &path, &open, &reply))
         {
             return;
         }
@@ -159,15 +160,17 @@ impl Jobs {
         self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
         build_bbl: Option<PathBuf>,
     ) {
-        self.open_with(root, name, OpenRequest { id: request, preview: None }, reply, build_bbl, None);
+        self.open_with(root, name, OpenRequest { id: request, preview: None, started: std::time::Instant::now() }, reply, build_bbl, None);
     }
 
-    fn reopen(self: &Arc<Self>, name: &str, request: OpenRequest, reply: &Reply) -> bool {
+    fn reopen(self: &Arc<Self>, root: &Path, name: &str, request: &OpenRequest, reply: &Reply) -> bool {
+        let started = std::time::Instant::now();
         let mut manuscripts = self.0.lock().unwrap();
-        let Some((root, job)) = manuscripts.iter_mut().find(|(_, job)| {
+        crate::workspace_switch::phase("source_cards_jobs_lock", started);
+        let Some(job) = manuscripts.get_mut(root).filter(|job| {
             job.subscribers.iter().any(|subscriber| subscriber.root == name)
         }) else { return false };
-        self.subscribe(root, job, name.to_owned(), request, reply);
+        self.subscribe(root, job, name.to_owned(), request.clone(), reply);
         true
     }
 
@@ -351,6 +354,7 @@ impl Jobs {
         if let Some(publish) = publish {
             publish(&changed);
         }
+        let started = std::time::Instant::now();
         let result = tojihimo_state::refresh(
             root,
             build_bbl.as_deref(),
@@ -370,6 +374,8 @@ impl Jobs {
                 }
             },
         );
+        tracing::info!(target: "workspace_switch", phase = "source_cards_refresh", cached = previous.is_some(),
+            elapsed_us = started.elapsed().as_micros() as u64);
         let result = match result {
             Ok(None) => return true,
             Ok(Some(Scan { view, sources, macro_paths })) => {
@@ -494,14 +500,20 @@ impl Manuscript {
                 send(None, false, page);
             }
             for open in subscriber.requests.drain(..) {
-                let known = open.preview.and_then(|preview| preview.generation);
+                crate::workspace_switch::request("source_cards_open_to_snapshot", open.id, open.started);
+                let known = open.preview.as_ref().and_then(|preview| preview.generation);
                 let unchanged = known.is_some() && known == summary.map(|summary| summary.generation);
                 let page = if issue.is_some() || unchanged {
                     None
                 } else if known.is_some() && known == summary.and_then(|summary| summary.delta_from) {
                     Some(delta.get_or_init(|| make_page(SourceCardsList::Changes)))
-                } else if open.preview.is_some_and(|preview| preview.include_bodies) {
-                    Some(preview.get_or_init(|| snapshot.map(|snapshot| snapshot.preview().map(Arc::new)).transpose()))
+                } else if let Some(requested) = open.preview.filter(|preview| preview.include_bodies) {
+                    let make_preview = || snapshot.map(|snapshot| snapshot.preview(requested.bookmark.as_ref()).map(Arc::new)).transpose();
+                    if requested.bookmark.is_some() {
+                        send(Some(open.id), unchanged, Some(&make_preview()));
+                        continue;
+                    }
+                    Some(preview.get_or_init(make_preview))
                 } else {
                     Some(index.get_or_init(|| make_page(SourceCardsList::Index)))
                 };

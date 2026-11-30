@@ -80,6 +80,7 @@ mod tailnet;
 mod updater;
 mod workspace_git;
 mod workspaces;
+mod switch_timing;
 mod workshop;
 mod issue_threads;
 mod translation;
@@ -1768,6 +1769,9 @@ impl Workbench {
                             if let Some(workspace) = &env.workspace {
                                 self.sync_thread_transcripts(workspace, epoch, through, reset_sessions, cx);
                                 self.receiving_backlog = false;
+                                if let Some(timing) = &self.workspaces.switch_timing {
+                                    timing.mark("thread_sync_applied");
+                                }
                                 self.restore_replay_positions();
                                 self.finish_notification_route(cx);
                                 self.request_thread_tail();
@@ -2204,7 +2208,7 @@ impl Workbench {
             ServerEvent::HandoffDetail { detail } => self.handoff_detail(detail),
             ServerEvent::HandoffWorkerUpdated { session, thread_id, status } => self.handoff_worker_updated(session, thread_id, status),
             ServerEvent::BranchReviewResult { id, outcome } => self.branch_review_result(id, outcome),
-            ServerEvent::GitChanged => self.refresh_workspace_git(),
+            ServerEvent::GitChanged => self.workspace_git_changed(),
             ServerEvent::GitResult { id, outcome } => self.workspace_git_result(id, outcome),
             ServerEvent::ThreadArtifacts { session, artifacts } => {
                 self.thread_info.artifacts.insert(session, artifacts);
@@ -3067,8 +3071,12 @@ impl Workbench {
         let epoch = self.connection_epoch;
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
+            let started = crate::switch_timing::enabled().then(std::time::Instant::now);
             let p = path.clone();
             let got = cx.background_executor().spawn(async move { http.fetch_pdf(&p) }).await;
+            if let Some(started) = started {
+                crate::switch_timing::phase("pdf_http", started);
+            }
             let _ = this.update(cx, |this, cx| {
                 if this.connection_epoch != epoch || this.pdf_request != request {
                     return;

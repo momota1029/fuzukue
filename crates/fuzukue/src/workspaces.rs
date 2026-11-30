@@ -26,7 +26,11 @@ pub(super) struct SidebarListing {
     pub error: Option<String>,
 }
 
-type WorkspaceNavigation = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+struct WorkspaceNavigation {
+    workspace: String,
+    manuscript: Option<String>,
+    open: Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>,
+}
 
 #[derive(Default)]
 pub(super) struct SavedWorkspace {
@@ -49,7 +53,9 @@ pub(super) struct WorkspaceState {
     pub(super) closed: HashSet<String>,
     pub pending: bool,
     pending_draft_inbox: Option<String>,
-    pending_navigation: Option<(String, WorkspaceNavigation)>,
+    pending_navigation: Option<WorkspaceNavigation>,
+    pub(super) switch_timing: Option<crate::switch_timing::Switch>,
+    git_after_manuscript: bool,
     pub(super) pending_thread: Option<(String, String)>,
     pub sidebar_listings: HashMap<String, SidebarListing>,
     pub saved: HashMap<String, SavedWorkspace>,
@@ -167,11 +173,45 @@ impl Workbench {
                 self.switch_session(thread, cx);
             }
         }
+        self.load_workspace_materials(&id);
+        let manuscript = if self.protocol >= fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL && (first || changed || replay) {
+            self.pending_workspace_manuscript(&id).or_else(|| {
+                if self.workspaces.pending_navigation.is_none() && self.workspaces.pending_thread.is_none() {
+                    self.pending_restored_manuscript()
+                } else {
+                    None
+                }
+            }).map(str::to_owned)
+        } else {
+            None
+        };
+        // The acknowledged workspace now scopes this read-only request.
+        if let Some(path) = &manuscript {
+            self.resolve_tex_source(path.clone(), None);
+        }
         self.workspaces.pending = false;
+        if let Some(timing) = &self.workspaces.switch_timing {
+            timing.mark("workspace_selected_applied");
+        }
         self.subscribe_workspace_sidebars();
         self.close_workspace_browser(window, cx);
         self.workspaces.error = None;
-        self.refresh_workspace_git();
+        self.workspaces.git_after_manuscript = manuscript.is_some();
+        if self.workspaces.git_after_manuscript {
+            // Git status can send a large frame on the same connection as the book.
+            // Refresh after the first body, with a fallback for raw source and errors.
+            let epoch = self.connection_epoch;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                let _ = this.update(cx, |this, _| {
+                    if this.connection_epoch == epoch {
+                        this.finish_manuscript_git_refresh();
+                    }
+                });
+            }).detach();
+        } else {
+            self.refresh_workspace_git();
+        }
         self.resume_workspace_link(&id, cx);
         if let Some((_, target)) = self
             .workshop
@@ -186,6 +226,18 @@ impl Workbench {
         }
         if first && self.auto_prompt.is_some() {
             let _ = self.out.send(ClientMsg::NewThread);
+        }
+    }
+
+    pub(super) fn workspace_git_changed(&mut self) {
+        if !self.workspaces.git_after_manuscript {
+            self.refresh_workspace_git();
+        }
+    }
+
+    pub(super) fn finish_manuscript_git_refresh(&mut self) {
+        if std::mem::take(&mut self.workspaces.git_after_manuscript) {
+            self.refresh_workspace_git();
         }
     }
 
@@ -229,7 +281,10 @@ impl Workbench {
             self.files.restore_workspace_items(saved.files);
             self.restore_source(saved.source, window, cx);
             self.source_cards = saved.source_cards;
-            if self.workspaces.pending_thread.is_none() && self.workspaces.pending_navigation.is_none() {
+            let show_cached = self.workspaces.pending_navigation.is_none()
+                || (self.protocol >= fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL
+                    && self.pending_workspace_manuscript(id).is_some_and(|path| self.source.active_path() == Some(path)));
+            if self.workspaces.pending_thread.is_none() && show_cached {
                 self.restore_cached_manuscript();
             }
             self.editing = saved.editing;
@@ -243,16 +298,31 @@ impl Workbench {
         &mut self, id: Option<String>, action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        self.navigate_workspace_with_manuscript(id, None, action, window, cx);
+    }
+
+    pub(super) fn navigate_workspace_with_manuscript(
+        &mut self, id: Option<String>, manuscript: Option<String>,
+        action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         if let Some(id) = id.filter(|id| Some(id) != self.workspaces.active.as_ref()) {
             if !self.workspaces.pending {
                 self.switch_workspace(id.clone(), cx);
                 if self.workspaces.pending {
-                    self.workspaces.pending_navigation = Some((id, Box::new(action)));
+                    self.workspaces.pending_navigation = Some(WorkspaceNavigation {
+                        workspace: id, manuscript, open: Box::new(action),
+                    });
                 }
             }
         } else {
             action(self, window, cx);
         }
+    }
+
+    fn pending_workspace_manuscript(&self, id: &str) -> Option<&str> {
+        let navigation = self.workspaces.pending_navigation.as_ref()?;
+        (navigation.workspace == id).then_some(navigation.manuscript.as_deref()).flatten()
     }
 
     pub(super) fn select_workspace_thread(
@@ -294,10 +364,13 @@ impl Workbench {
     pub(super) fn finish_workspace_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_workspace_thread_selection(window, cx);
         if !self.receiving_backlog && self.threads_loaded && self.workspaces.pending_navigation.as_ref()
-            .is_some_and(|(id, _)| Some(id) == self.workspaces.active.as_ref())
+            .is_some_and(|navigation| Some(&navigation.workspace) == self.workspaces.active.as_ref())
         {
-            let (_, action) = self.workspaces.pending_navigation.take().unwrap();
-            action(self, window, cx);
+            let navigation = self.workspaces.pending_navigation.take().unwrap();
+            if let Some(timing) = &self.workspaces.switch_timing {
+                timing.mark("workspace_navigation_ready");
+            }
+            (navigation.open)(self, window, cx);
         }
     }
 
@@ -318,6 +391,9 @@ impl Workbench {
     }
 
     pub(super) fn workspace_error(&mut self, message: String) {
+        if let Some(timing) = self.workspaces.switch_timing.take() {
+            timing.mark("workspace_switch_failed");
+        }
         self.pending_workspace_link = None;
         self.workshop.pending_navigation = None;
         self.workspaces.pending_draft_inbox = None;
@@ -364,6 +440,7 @@ impl Workbench {
             cx.notify();
             return;
         }
+        self.workspaces.switch_timing = crate::switch_timing::Switch::start();
         self.workspaces.pending = match message {
             ClientMsg::SwitchWorkspace { id } if matches!(self.status, crate::ConnectionStatus::Reconnecting(_)) => {
                 self.connection.reconnect_to_workspace(id)

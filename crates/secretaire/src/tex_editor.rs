@@ -348,7 +348,10 @@ impl Workspace {
     pub(crate) async fn tex_documents(self: &Arc<Self>, path: String, selected: Option<String>) -> Result<Vec<Document>> {
         let app = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut roots = resolve(&app.project_dir, &path)?;
+            let started = std::time::Instant::now();
+            let result = resolve(&app.project_dir, &path);
+            crate::workspace_switch::phase("tex_root_detection", started);
+            let mut roots = result?;
             app.builds.tex.select(&app.state_dir, &path, &mut roots, selected.as_deref())?;
             app.builds.tex.remember_documents(path, &mut roots);
             Ok(roots)
@@ -362,8 +365,11 @@ impl Workspace {
         };
         let project = self.project_dir.clone();
         let (roots, cards) = tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
             let cards = card_links(&project, &path, &roots);
-            (roots.iter().map(|doc| doc.info(&project)).collect(), cards)
+            let roots = roots.iter().map(|doc| doc.info(&project)).collect();
+            crate::workspace_switch::phase("tex_card_links_and_pdf_metadata", started);
+            (roots, cards)
         }).await.unwrap_or_default();
         ServerEvent::TexResolved { request, roots, message, cards }
     }

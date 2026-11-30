@@ -510,6 +510,42 @@ fn screenshot_preview_dismissal_restores_the_composer() {
 }
 
 #[test]
+fn manuscript_switch_starts_resolution_after_ack_and_defers_initial_git_status() {
+    with_workbench(|view, window, cx| {
+        let (out, messages) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            view.out.select_workspace(Some(WORKSPACE.into()));
+            view.open_workspace_sidebar_material(Some("other".into()), String::new(),
+                materials::Material::tex(TEX_STATEMENT), window, cx);
+        });
+        assert!(matches!(messages.try_recv().unwrap(), ClientMsg::SwitchWorkspace { id } if id == "other"));
+        assert!(messages.try_recv().is_err());
+
+        view.update(cx, |view, cx| {
+            view.receiving_backlog = true;
+            view.workspace_selected("other".into(), true, window, cx);
+        });
+        let mut resolved_early = false;
+        for message in messages.try_iter() {
+            if let ClientMsg::InWorkspace { id, request } = message {
+                assert_eq!(id, "other");
+                assert!(!matches!(*request, ClientMsg::Git { .. }));
+                if matches!(*request, ClientMsg::ResolveTex { ref path, .. } if path == TEX_STATEMENT) {
+                    resolved_early = true;
+                }
+            }
+        }
+        assert!(resolved_early);
+        assert!(view.read(cx).source.active_path().is_none());
+
+        view.update(cx, |view, _| view.finish_manuscript_git_refresh());
+        assert!(messages.try_iter().any(|message| matches!(message,
+            ClientMsg::InWorkspace { id, request } if id == "other" && matches!(*request, ClientMsg::Git { .. }))));
+    });
+}
+
+#[test]
 fn markdown_link_resolves_in_the_workspace_that_rendered_it() {
     use fuzukue_proto::{ResolvedFile, WorkspaceInfo};
 

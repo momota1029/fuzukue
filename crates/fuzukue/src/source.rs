@@ -581,6 +581,7 @@ impl Workbench {
         let request_path = path.clone();
         let editor_route = self.protocol >= EDITOR_PROTOCOL;
         let load = cx.spawn_in(window, async move |this, cx| {
+            let started = crate::switch_timing::enabled().then(std::time::Instant::now);
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -588,6 +589,9 @@ impl Workbench {
                     prepare_preview(&request_path, bytes)
                 })
                 .await;
+            if let Some(started) = started {
+                crate::switch_timing::phase("source_http_and_prepare", started);
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(SourcePreview::Text(base, language, outline)) => {

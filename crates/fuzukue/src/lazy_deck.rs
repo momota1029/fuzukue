@@ -97,8 +97,12 @@ impl Workbench {
         let generation = self.lazy_deck.generation.clone();
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
+            let started = crate::switch_timing::enabled().then(std::time::Instant::now);
             let task_deck = deck.clone();
             let result = cx.background_executor().spawn(async move { summaries(&http, &task_deck) }).await;
+            if let Some(started) = started {
+                crate::switch_timing::phase("deck_summaries_http", started);
+            }
             let _ = this.update(cx, |this, cx| {
                 if !Arc::ptr_eq(&this.lazy_deck.generation, &generation) {
                     return;

@@ -49,6 +49,7 @@ const MANUSCRIPT_SANS_SERIF: &str = include_str!("../../assets/fonts/manuscript-
 pub(super) fn register_manuscript_fonts(cx: &App) {
     use std::borrow::Cow;
 
+    let started = crate::switch_timing::enabled().then(std::time::Instant::now);
     let fonts: [&'static [u8]; 4] = [
         include_bytes!(env!("FUZUKUE_MANUSCRIPT_MINCHO")),
         include_bytes!(env!("FUZUKUE_MANUSCRIPT_MINCHO_BOLD")),
@@ -59,6 +60,9 @@ pub(super) fn register_manuscript_fonts(cx: &App) {
     register_core_text_fallbacks(&fonts);
     if let Err(error) = cx.text_system().add_fonts(fonts.into_iter().map(Cow::Borrowed).collect()) {
         eprintln!("Could not register manuscript fonts: {error:#}");
+    }
+    if let Some(started) = started {
+        crate::switch_timing::phase("manuscript_font_registration", started);
     }
 }
 

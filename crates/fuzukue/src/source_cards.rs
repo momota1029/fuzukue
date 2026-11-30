@@ -58,6 +58,7 @@ struct Book {
     rows: Vec<Arc<SourceCardIndex>>,
     incoming_index: Vec<Arc<SourceCardIndex>>,
     streaming_index: bool,
+    preview_offset: Option<usize>,
     bodies: HashMap<String, Body>,
     failed_bodies: HashSet<String>,
     stale_bodies: HashSet<String>,
@@ -223,6 +224,7 @@ impl Book {
             rows: Vec::new(),
             incoming_index: Vec::new(),
             streaming_index: false,
+            preview_offset: None,
             bodies: HashMap::new(),
             failed_bodies: HashSet::new(),
             stale_bodies: HashSet::new(),
@@ -338,7 +340,7 @@ impl Book {
         let item = position.item_ix.min(self.rows.len().saturating_sub(1));
         Some(Bookmark {
             key: self.rows.get(item)?.key.clone(),
-            item,
+            item: self.preview_offset.unwrap_or(0) + item,
             offset: position.offset_in_item.into(),
         })
     }
@@ -350,13 +352,16 @@ impl Book {
             return;
         }
         let exact = self.rows.iter().position(|row| row.key == bookmark.key);
-        let item_ix = exact.unwrap_or_else(|| bookmark.item.min(self.rows.len() - 1));
+        let item_ix = exact.unwrap_or_else(|| {
+            bookmark.item.saturating_sub(self.preview_offset.unwrap_or(0)).min(self.rows.len() - 1)
+        });
         let offset = if exact.is_some() && bookmark.offset.is_finite() { bookmark.offset.max(0.) } else { 0. };
         self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(offset) });
     }
 
     fn install_index(&mut self, cx: &mut Context<Workbench>) {
         let rows = std::mem::take(&mut self.incoming_index);
+        self.preview_offset = None;
         let old: HashMap<_, _> = self.rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
         let new: HashMap<_, _> = rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
         self.bodies.retain(|key, _| new.contains_key(key.as_str()));
@@ -412,6 +417,7 @@ impl Book {
     }
 
     fn layout_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
+        let started = crate::switch_timing::enabled().then(std::time::Instant::now);
         let numbers = self.rows[offset].numbers.clone();
         let (display, raw) = fuzukue_view::read_numbered_manuscript(
             &source.text, &self.macros, Some(self.manuscript_text()), Some(&numbers),
@@ -419,6 +425,9 @@ impl Book {
         let view = cx.new(|cx| TextViewState::markdown(&display.markdown, cx));
         self.bodies.insert(source.key.clone(), Body { source, numbers, display, view, raw });
         self.list.remeasure_items(offset..offset + 1);
+        if let Some(started) = started {
+            crate::switch_timing::phase("source_card_prepare", started);
+        }
     }
 
     fn refresh_numbered_bodies(&mut self, cx: &mut Context<Workbench>) {
@@ -596,9 +605,15 @@ impl Workbench {
         let Some(book) = &mut self.source_cards.book else { return };
         book.reconnect = false;
         let request = self.source.id();
-        let preview = (self.protocol >= SOURCE_CARDS_PREVIEW_PROTOCOL).then(|| SourceCardsPreviewRequest {
-            generation: book.generation().filter(|_| book.ready),
-            include_bodies: book.rows.is_empty() && book.bookmark.is_none(),
+        let preview = (self.protocol >= SOURCE_CARDS_PREVIEW_PROTOCOL).then(|| {
+            let bookmark = book.bookmark.as_ref()
+                .filter(|_| book.rows.is_empty() && self.protocol >= fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL)
+                .map(|position| fuzukue_proto::SourceCardsBookmark { key: position.key.clone(), item: position.item });
+            SourceCardsPreviewRequest {
+                generation: book.generation().filter(|_| book.ready),
+                include_bodies: book.rows.is_empty() && (book.bookmark.is_none() || bookmark.is_some()),
+                bookmark,
+            }
         });
         if self.out.send(ClientMsg::OpenSourceCards {
             request, path: book.root.clone(), root: Some(book.root.clone()), preview,
@@ -634,20 +649,21 @@ impl Workbench {
     fn request_source_card_body(&mut self, root: &str, key: &str, offset: usize) {
         let Some(book) = self.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
         let Some(row) = book.rows.get(offset).filter(|row| row.key == key) else { return };
-        if (!book.ready && !book.streaming_index) || book.open.is_some() || book.issue.is_some()
+        if (!book.ready && !book.streaming_index && book.preview_offset.is_none()) || book.open.is_some() || book.issue.is_some()
             || book.has_current_body(key)
             || book.failed_bodies.contains(key)
             || book.loads.values().any(|(list, _)| matches!(list, SourceCardsList::Bodies | SourceCardsList::BodyChunk { .. }))
         {
             return;
         }
+        let unit = book.preview_offset.unwrap_or(0) + offset;
         let list = if row.bytes > 64 * 1024 {
-            SourceCardsList::BodyChunk { unit: offset, text_offset: 0, span_offset: 0 }
+            SourceCardsList::BodyChunk { unit, text_offset: 0, span_offset: 0 }
         } else {
             SourceCardsList::Bodies
         };
         book.collect_bodies(offset);
-        self.load_source_cards_page(list, offset);
+        self.load_source_cards_page(list, unit);
     }
 
     pub(super) fn on_source_cards(
@@ -699,7 +715,7 @@ impl Workbench {
                         return;
                     }
                     Some((SourceCardsList::BodyChunk { unit, .. }, _)) => {
-                        if let Some(row) = book.rows.get(unit) {
+                        if let Some(row) = unit.checked_sub(book.preview_offset.unwrap_or(0)).and_then(|index| book.rows.get(index)) {
                             book.failed_bodies.insert(row.key.clone());
                         }
                         book.chunk = None;
@@ -773,6 +789,22 @@ impl Workbench {
         } else if let Some(page) = page.filter(|_| next.is_none()) {
             let book = self.source_cards.book.as_mut().unwrap();
             match &page.rows {
+                SourceCardsRows::Preview { index, bodies }
+                    if opening && book.rows.is_empty() && book.bookmark.is_some() && !index.is_empty() =>
+                {
+                    // Use a small viewport while the complete index arrives.
+                    book.preview_offset = Some(page.offset);
+                    book.rows.extend(index.iter().cloned());
+                    book.list.splice_with_height_estimates(0..0,
+                        std::iter::repeat_n(px(CARD_HEIGHT_ESTIMATE), index.len()));
+                    for (index, body) in bodies.iter().enumerate() {
+                        if book.rows.get(index).is_some_and(|row| row.key == body.key) {
+                            book.set_body(index, body.clone(), cx);
+                        }
+                    }
+                    book.restore_position();
+                    next = Some((SourceCardsList::Index, 0));
+                }
                 SourceCardsRows::Index(_) | SourceCardsRows::Preview { .. }
                     if book.streaming_index && page.offset == book.rows.len() =>
                 {
@@ -821,9 +853,11 @@ impl Workbench {
                     }
                 }
                 SourceCardsRows::Bodies(bodies) => {
-                    for (index, body) in (page.offset..).zip(bodies) {
-                        if book.rows.get(index).is_some_and(|row| row.key == body.key) && !book.has_current_body(&body.key) {
-                            book.set_body(index, body.clone(), cx);
+                    for (unit, body) in (page.offset..).zip(bodies) {
+                        if let Some(index) = unit.checked_sub(book.preview_offset.unwrap_or(0)) {
+                            if book.rows.get(index).is_some_and(|row| row.key == body.key) && !book.has_current_body(&body.key) {
+                                book.set_body(index, body.clone(), cx);
+                            }
                         }
                     }
                 }
@@ -841,7 +875,9 @@ impl Workbench {
                                 span_offset: body.spans.len(),
                             }, page.offset));
                         } else if let Some(body) = book.chunk.take() {
-                            book.set_body(page.offset, Arc::new(body), cx);
+                            if let Some(index) = page.offset.checked_sub(book.preview_offset.unwrap_or(0)) {
+                                book.set_body(index, Arc::new(body), cx);
+                            }
                         }
                     }
                 }
@@ -857,8 +893,16 @@ impl Workbench {
         if let Some((list, offset)) = next {
             self.load_source_cards_page(list, offset);
         }
+        if opening {
+            if let Some(timing) = &self.workspaces.switch_timing {
+                timing.mark("source_cards_open_applied");
+            }
+        }
         if opening || changed || was_stale {
             self.refresh_source_card_drafts();
+        }
+        if self.source_cards.book.as_ref().is_some_and(|book| !book.bodies.is_empty()) {
+            self.finish_manuscript_git_refresh();
         }
         cx.notify();
     }
@@ -1357,6 +1401,16 @@ impl Workbench {
                     }
                 })
                 .child(crate::paper::manuscript_text(TextView::new(&body.view), None, cx).selectable(true));
+            if self.workspaces.switch_timing.as_ref().is_some_and(|timing| timing.awaiting_body()) {
+                let owner = entity.downgrade();
+                content = content.on_prepaint(move |_, _, cx| {
+                    if let Some(owner) = owner.upgrade() {
+                        if let Some(timing) = &owner.read(cx).workspaces.switch_timing {
+                            timing.body();
+                        }
+                    }
+                });
+            }
             if let Some((_, selection)) = target {
                 let dismiss = entity.clone();
                 let popup = h_flex().id("source-card-selection").absolute().left(selection.offset.x).top(selection.offset.y)

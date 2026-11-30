@@ -269,6 +269,7 @@ fn verify_navigation(
     draw(window, cx);
     assert!(!view.read(cx).source_cards_visible());
     view.update(cx, |view, cx| {
+        view.open_workspace_sidebar_material(Some(WORKSPACE.into()), String::new(), Material::tex(ROOT), window, cx);
         view.receiving_backlog = true;
         view.workspace_selected(WORKSPACE.into(), false, window, cx);
     });
@@ -358,6 +359,54 @@ fn manuscript_navigation_and_cache_3000() {
 #[test]
 fn manuscript_switch_back_first_frame_12000() {
     fixture(12000, false);
+}
+
+#[test]
+fn bookmarked_manuscript_paints_before_the_full_index_and_keeps_position() {
+    with_workbench(|view, window, cx| {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, messages) = mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.status = ConnectionStatus::Connected;
+            view.protocol = fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL;
+            view.out = out.into();
+            view.appearance.isolate_shot_settings(scratch.path().join("settings.toml"));
+            view.clear_materials(cx);
+        });
+        open_root(view, window, cx, ROOT, &messages);
+        let all = rows(64);
+        let position = Bookmark { key: all[32].key.clone(), item: 32, offset: 0. };
+        view.update(cx, |view, cx| {
+            view.source_cards.book.as_mut().unwrap().bookmark = Some(position.clone());
+            view.open_source_cards(cx);
+        });
+        let request = messages.try_iter().map(unscoped).find_map(|message| match message {
+            ClientMsg::OpenSourceCards { request, preview: Some(preview), .. } if preview.bookmark.is_some() => {
+                let bookmark = preview.bookmark.unwrap();
+                assert_eq!((bookmark.key, bookmark.item), (position.key.clone(), position.item));
+                Some(request)
+            }
+            _ => None,
+        }).unwrap();
+        let page = |request, offset, rows| ServerEvent::SourceCards {
+            request: Some(request), root: Some(ROOT.into()), candidates: Vec::new(),
+            summary: Some(summary(all.len())), issue: None,
+            page: Some(Arc::new(SourceCardsPage { offset, next: None, rows })),
+        };
+        let bodies = all[32..48].iter().map(|row| Arc::new(SourceCardBody {
+            key: row.key.clone(), text: "A previewed observation with $x^2$.".into(), spans: Vec::new(),
+        })).collect();
+        event(view, window, cx, page(request, 32, SourceCardsRows::Preview { index: all[32..48].to_vec(), bodies }));
+        assert!(!view.read(cx).source_cards.book.as_ref().unwrap().ready);
+        assert_cards(view, window, cx, &position);
+        let request = messages.try_iter().map(unscoped).find_map(|message| match message {
+            ClientMsg::ReadSourceCards { request, offset: 0, list: SourceCardsList::Index, .. } => Some(request),
+            _ => None,
+        }).unwrap();
+        event(view, window, cx, page(request, 0, SourceCardsRows::Index(all.clone())));
+        assert!(view.read(cx).source_cards.book.as_ref().unwrap().ready);
+        assert_cards(view, window, cx, &position);
+    });
 }
 
 #[test]

@@ -26,13 +26,25 @@ mod translation_tests;
 /// 縦タブ（研究）を見つけ直す。
 pub fn workspace(project: &Path, deck: &str) -> ServerEvent {
     let ServerEvent::Artifacts { pdfs, .. } = artifacts(project) else { unreachable!() };
-    let tabs = crate::workspace::scan(project, &pdfs);
+    workspace_with_artifacts(project, deck, &pdfs)
+}
+
+fn workspace_with_artifacts(project: &Path, deck: &str, pdfs: &[String]) -> ServerEvent {
+    let tabs = crate::workspace::scan(project, pdfs);
     ServerEvent::Workspace { tabs, deck: deck.to_owned() }
 }
 
 pub fn deck_snapshot(project: &Path, deck: &str) -> (ServerEvent, ServerEvent, ServerEvent) {
+    workspace_snapshots(project, deck).0
+}
+
+pub(crate) fn workspace_snapshots(project: &Path, deck: &str) -> ((ServerEvent, ServerEvent, ServerEvent), ServerEvent) {
+    let artifacts = artifacts(project);
+    let ServerEvent::Artifacts { pdfs, .. } = &artifacts else { unreachable!() };
+    let workspace = workspace_with_artifacts(project, deck, pdfs);
     let root = project.join(deck);
-    (ServerEvent::DeckCardsChanged { deck: deck.into() }, document_for_deck(&root, None), workspace(project, deck))
+    let cards = ServerEvent::DeckCardsChanged { deck: deck.into() };
+    ((cards, document_for_deck(&root, None), workspace), artifacts)
 }
 
 #[cfg(test)]

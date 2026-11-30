@@ -902,7 +902,9 @@ impl Workspace {
     async fn git_ui(&self, request: GitRequest) -> Result<GitOutcome> {
         match request {
             GitRequest::Status => {
+                let started = std::time::Instant::now();
                 let _guard = self.git_lock.lock().await;
+                crate::workspace_switch::phase("git_lock", started);
                 let repo = Repo::open(&self.project_dir).await?;
                 Ok(GitOutcome::Status {
                     status: repo.status().await?,

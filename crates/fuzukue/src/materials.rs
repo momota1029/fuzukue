@@ -398,6 +398,15 @@ impl Workbench {
         }
     }
 
+    pub(super) fn pending_restored_manuscript(&self) -> Option<&str> {
+        if self.materials.restore && self.materials.tabs.editing {
+            if let Some(Material::Tex { path }) = &self.materials.tabs.tex {
+                return Some(path);
+            }
+        }
+        None
+    }
+
     pub(super) fn has_material_tabs(&self) -> bool {
         self.materials.tabs.open.iter().any(|tab| !self.active_material_closed(&tab.item))
     }
@@ -525,20 +534,25 @@ impl Workbench {
         self.schedule_material_save(cx);
     }
 
+    pub(super) fn load_workspace_materials(&mut self, key: &str) {
+        if self.materials.key.as_deref() == Some(key) {
+            return;
+        }
+        let path = self.appearance.settings_path().map(|path| path.with_extension("state.toml"));
+        let tabs = path.as_deref().and_then(|path| settings_file::read(path).ok())
+            .and_then(|state| state.get(STATE_KEY)?.get(key)?.clone().try_into::<Tabs>().ok());
+        self.materials.key = Some(key.to_owned());
+        self.materials.path = path;
+        if let Some(tabs) = tabs.filter(|_| self.materials.tabs.open.is_empty()) {
+            self.materials.saved = tabs.clone();
+            self.materials.tabs = tabs;
+            self.materials.restore = true;
+        }
+    }
+
     pub(super) fn sync_materials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.workspaces.active.clone() {
-            if self.materials.key.as_ref() != Some(&key) {
-                let path = self.appearance.settings_path().map(|path| path.with_extension("state.toml"));
-                let tabs = path.as_deref().and_then(|path| settings_file::read(path).ok())
-                    .and_then(|state| state.get(STATE_KEY)?.get(&key)?.clone().try_into::<Tabs>().ok());
-                self.materials.key = Some(key);
-                self.materials.path = path;
-                if let Some(tabs) = tabs.filter(|_| self.materials.tabs.open.is_empty()) {
-                    self.materials.saved = tabs.clone();
-                    self.materials.tabs = tabs;
-                    self.materials.restore = true;
-                }
-            }
+            self.load_workspace_materials(&key);
         }
         if self.materials.restore && !self.receiving_backlog && self.threads_loaded {
             self.apply_server_material_rows(cx);
@@ -1087,15 +1101,7 @@ impl Workbench {
                                 if actions { crate::sidebar::TREE_ROW_HEIGHT } else { px(0.) }, true, window))
                             .when(dirty, |row| row.child(crate::sidebar::tree_first_line().child(crate::source::editing::dirty_dot(cx))))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let (session, item) = (session.clone(), item.clone());
-                                this.navigate_workspace(open_workspace.clone(), move |this, window, cx| {
-                                    if !session.is_empty() && this.active != session {
-                                        this.select_thread(session, cx);
-                                    }
-                                    this.sidebar.mobile_open = false;
-                                    this.settings_open = false;
-                                    this.open_sidebar_material(item, window, cx);
-                                }, window, cx);
+                                this.open_workspace_sidebar_material(open_workspace.clone(), session.clone(), item.clone(), window, cx);
                             }))))
                         .children(actions.then(|| h_flex().justify_end().min_h(crate::sidebar::TREE_ROW_HEIGHT)
                             .absolute().right_0().bottom(crate::sidebar::TREE_ROW_PADDING)
@@ -1223,6 +1229,23 @@ impl Workbench {
         self.open_paper_target(deck, None, false, cx);
         self.read_list.scroll_to(gpui_kit::ListOffset { item_ix: 0, offset_in_item: px(0.) });
         self.schedule_material_save(cx);
+    }
+
+    pub(super) fn open_workspace_sidebar_material(
+        &mut self, workspace: Option<String>, session: String, item: Material, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let manuscript = match &item {
+            Material::Tex { path } => Some(path.clone()),
+            _ => None,
+        };
+        self.navigate_workspace_with_manuscript(workspace, manuscript, move |this, window, cx| {
+            if !session.is_empty() && this.active != session {
+                this.select_thread(session, cx);
+            }
+            this.sidebar.mobile_open = false;
+            this.settings_open = false;
+            this.open_sidebar_material(item, window, cx);
+        }, window, cx);
     }
 
     pub(super) fn open_sidebar_material(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
