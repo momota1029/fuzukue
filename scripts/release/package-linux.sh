@@ -34,7 +34,7 @@ client_notices=(
 for binary in secretaire fuzukue; do
     files=("${notices[@]}")
     if [[ $binary == fuzukue ]]; then
-        files+=("${client_notices[@]}")
+        files+=(install.sh "${client_notices[@]}")
     fi
     if [[ $binary == secretaire ]]; then
         env -u FUZUKUE_SERVICE "$target_dir/release/$binary" tolab --help

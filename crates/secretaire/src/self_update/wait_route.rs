@@ -11,36 +11,76 @@ use serde_json::{Value, json};
 use super::{DrainReason, Update, WaitAction, WaitControl};
 
 pub(crate) const PATH: &str = "/self-update/wait";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const PACKAGE_SHUTDOWN: &str = "/self-update/package-shutdown";
 
-#[cfg(target_os = "macos")]
-pub(crate) fn package_marker() -> Option<std::path::PathBuf> {
-    crate::macos_package().then(|| std::env::var_os("FUZUKUE_MACOS_PACKAGE_TRIAL"))
-        .flatten().map(Into::into)
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn package_marker() -> Option<std::path::PathBuf> {
+    if crate::linux_package() {
+        std::env::var_os("FUZUKUE_LINUX_PACKAGE_TRIAL")
+    } else if crate::macos_package() {
+        std::env::var_os("FUZUKUE_MACOS_PACKAGE_TRIAL")
+    } else {
+        None
+    }.map(Into::into)
 }
 
-#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(crate) struct PackageTrial {
+    marker: std::path::PathBuf,
+    #[cfg(target_os = "linux")]
+    nonce: Vec<u8>,
+}
+
+impl PackageTrial {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn detect() -> Option<Self> {
+        let marker = package_marker()?;
+        #[cfg(target_os = "linux")]
+        let nonce = std::fs::read(&marker).ok()?;
+        #[cfg(target_os = "macos")]
+        if !marker.exists() {
+            return None;
+        }
+        Some(Self {
+            marker,
+            #[cfg(target_os = "linux")]
+            nonce,
+        })
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            // A later update writes a new nonce to the same path.
+            std::fs::read(&self.marker).is_ok_and(|nonce| nonce == self.nonce)
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.marker.exists()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn hold_package_requests(
-    State(marker): State<std::path::PathBuf>,
+    State(trial): State<PackageTrial>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
-    if request.uri().path() != super::HEALTH_ROUTE && marker.exists() {
+    if request.uri().path() != super::HEALTH_ROUTE && trial.active() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Deserialize)]
 pub(crate) struct PackageShutdown {
     pid: u32,
     token: String,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn shutdown_package(
     State(app): State<Arc<crate::App>>,
     headers: HeaderMap,
@@ -48,7 +88,7 @@ pub(crate) async fn shutdown_package(
 ) -> Result<StatusCode, Error> {
     let update = local_update(&app, &headers)?;
     let marker = package_marker().ok_or((StatusCode::NOT_FOUND, "Packaged update is unavailable."))?;
-    // Only the installer running under the LaunchAgent's account can read
+    // Only the installer running under the server's account can read
     // the nonce in the private install directory.
     if request.pid != std::process::id() || request.token.is_empty()
         || !tokio::fs::read_to_string(marker).await.is_ok_and(|secret| secret.trim() == request.token)

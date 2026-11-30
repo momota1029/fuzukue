@@ -809,10 +809,10 @@ async fn run_server() -> anyhow::Result<()> {
     server_memory::start_trimming(&app);
     let _ = app.shutdown_drain_seconds.set(config.shutdown_drain_seconds);
     let _ = app.self_update.set(shutdown_control.clone());
-    #[cfg(target_os = "macos")]
-    let package_trial = self_update::wait_route::package_marker().filter(|marker| marker.exists());
-    #[cfg(not(target_os = "macos"))]
-    let package_trial: Option<PathBuf> = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let package_trial = self_update::wait_route::PackageTrial::detect();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let package_trial: Option<self_update::wait_route::PackageTrial> = None;
     if package_trial.is_none() {
         if let Some(update) = &update {
             start_server_work(&app, update);
@@ -825,10 +825,10 @@ async fn run_server() -> anyhow::Result<()> {
         let _ = app.tailnet_addr.set(addr);
     }
     let router = router(app.clone(), access);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let router = match &package_trial {
-        Some(marker) => router.layer(axum::middleware::from_fn_with_state(
-            marker.clone(), self_update::wait_route::hold_package_requests,
+        Some(trial) => router.layer(axum::middleware::from_fn_with_state(
+            trial.clone(), self_update::wait_route::hold_package_requests,
         )),
         None => router,
     };
@@ -866,12 +866,12 @@ async fn run_server() -> anyhow::Result<()> {
             Some(ready) => Some(ready),
             None => update.service_ready(local_addr)?,
         };
-        if let Some(marker) = package_trial {
+        if let Some(trial) = package_trial {
             let app = app.clone();
             let update = update.clone();
             tokio::spawn(async move {
                 // The installer stops a failed trial before removing this file.
-                while marker.exists() {
+                while trial.active() {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 start_server_work(&app, &update);
@@ -912,7 +912,7 @@ async fn run_server() -> anyhow::Result<()> {
 
 fn start_server_work(app: &Arc<App>, update: &Arc<self_update::Update>) {
     job_process::start_cache_reclaim();
-    service::start_project(app.clone(), update.clone(), macos_package());
+    service::start_project(app.clone(), update.clone(), desktop_package());
     watch::restore(app.clone(), update.clone());
     workspace_requests::start(app);
 }
@@ -945,7 +945,7 @@ async fn bind_listeners(
 
 fn router(app: Arc<App>, access: Arc<remote::Access>) -> Router {
     let router = Router::new();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let router = router.route(self_update::wait_route::PACKAGE_SHUTDOWN, post(self_update::wait_route::shutdown_package));
     router
         .route("/ws", get(ws_handler))
@@ -1075,6 +1075,14 @@ fn macos_package() -> bool {
         && std::env::var_os("FUZUKUE_MACOS_PACKAGE").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
+fn linux_package() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("FUZUKUE_LINUX_PACKAGE_TRIAL").is_some()
+}
+
+fn desktop_package() -> bool {
+    macos_package() || linux_package()
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(app): State<Arc<App>>,
@@ -1102,6 +1110,12 @@ async fn ws_handler(
     if ip.is_loopback() && macos_package() {
         response.headers_mut().insert(
             fuzukue_proto::MACOS_PACKAGE_PID_HEADER,
+            axum::http::HeaderValue::from(std::process::id()),
+        );
+    }
+    if ip.is_loopback() && linux_package() {
+        response.headers_mut().insert(
+            fuzukue_proto::LINUX_PACKAGE_PID_HEADER,
             axum::http::HeaderValue::from(std::process::id()),
         );
     }

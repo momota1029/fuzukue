@@ -22,6 +22,7 @@ install_fuzukue() (
     while [ "$#" -gt 0 ]; do
         case $1 in
             --uninstall|--update|--no-auto-update|--resume-auto-update|--guide) mode=${1#--} ;;
+            --start-server) mode=start-server ;;
             --check-package) mode=check-package ;;
             --apply-package) mode=apply-package; shift; requested=${1:-}; [ -n "$requested" ] || exit 2 ;;
             --help) usage; exit 0 ;;
@@ -39,21 +40,34 @@ install_fuzukue() (
     fi
     case $port in ''|*[!0-9]*) exit 2 ;; esac
     [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || exit 2
-    [ "$(uname -s)" = Darwin ] ||
-        fail 'このインストーラーは Mac 用です。Mac のターミナルで実行してください。' \
-             'This installer is for Mac. Run it in Terminal on your Mac.'
-    os_version=$(sw_vers -productVersion)
-    [ "${os_version%%.*}" -ge 15 ] 2>/dev/null ||
-        fail 'macOS 15 以降が必要です。「システム設定」の「ソフトウェアアップデート」を開いてください。' \
-             'macOS 15 or later is required. Open Software Update in System Settings.'
+    os=$(uname -s)
+    case $os in
+        Darwin)
+            [ "$mode" != start-server ] || exit 2
+            os_version=$(sw_vers -productVersion)
+            [ "${os_version%%.*}" -ge 15 ] 2>/dev/null ||
+                fail 'macOS 15 以降が必要です。「システム設定」の「ソフトウェアアップデート」を開いてください。' \
+                     'macOS 15 or later is required. Open Software Update in System Settings.'
+            ;;
+        Linux)
+            [ "$(uname -m)" = x86_64 ] ||
+                fail '対応する Linux は x86_64 です。' 'This installer requires Linux x86_64.'
+            ;;
+        *) fail '対応する OS は macOS と Linux x86_64 です。' 'This installer supports macOS and Linux x86_64.' ;;
+    esac
     uid=$(id -u)
     [ "$uid" != 0 ] ||
         fail 'ふだん使うアカウントで、sudo を付けずに実行してください。' 'Run this from your own account without sudo.'
     case ${HOME:-} in /*) ;; *) exit 1 ;; esac
-    case "$(uname -m):$(sysctl -n hw.optional.arm64 2>/dev/null)" in
-        arm64:*|x86_64:1) platform=macos-aarch64 ;;
-        x86_64:*) platform=macos-x86_64 ;;
-        *) fail 'この Mac に対応する配布版がありません。' 'There is no package for this Mac.' ;;
+    case $os in
+        Darwin)
+            case "$(uname -m):$(sysctl -n hw.optional.arm64 2>/dev/null)" in
+                arm64:*|x86_64:1) platform=macos-aarch64 ;;
+                x86_64:*) platform=macos-x86_64 ;;
+                *) fail 'この Mac に対応する配布版がありません。' 'There is no package for this Mac.' ;;
+            esac
+            manifest_name=macos-release-manifest.json sums_name=SHA256SUMS-macos ;;
+        Linux) platform=linux-x86_64 manifest_name=linux-release-manifest.json sums_name=SHA256SUMS-linux ;;
     esac
 
     repo=momota1029/fuzukue
@@ -70,11 +84,18 @@ install_fuzukue() (
     domain="gui/$uid"
     endpoint="http://127.0.0.1:$port"
     support_script="$app/Contents/Resources/install.sh"
+    if [ "$os" = Linux ]; then
+        base="$HOME/.local/share/fuzukue/desktop-install"
+        support_script="$base/current/install.sh"
+        release_file="$base/current/release"
+    else
+        release_file="$base/release"
+    fi
     gh_bin="$base/bin"
     trial="$base/package-update-trial"
     case $mode in
         check-package|apply-package)
-            [ -f "$base/release" ] && [ -f "$support_script" ] || exit 2
+            [ -f "$release_file" ] && [ -f "$support_script" ] || exit 2
             if [ -e "$base/auto-update-off" ]; then progress opted-out; exit 3; fi ;;
     esac
     if [ -n "$fixture" ]; then
@@ -113,6 +134,7 @@ install_fuzukue() (
 
     # Apple’s JavaScript for Automation reads real JSON, including GitHub's null fields.
     metadata() {
+        if [ "$os" = Linux ]; then linux_metadata "$@"; return; fi
         osascript -l JavaScript - "$@" <<'JXA'
 ObjC.import("Foundation");
 
@@ -220,6 +242,110 @@ function run(args) {
 }
 JXA
     }
+    linux_metadata() {
+        python3 -I - "$@" <<'PYTHON'
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import tarfile
+
+number = r"(?:0|[1-9][0-9]*)"
+identifier = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+version = re.compile(rf"v({number})\.({number})\.({number})(?:-({identifier}(?:\.{identifier})*))?")
+
+def require(condition):
+    if not condition:
+        raise ValueError("Invalid fuzukue release metadata or archive")
+
+def numeric_key(text):
+    return len(text), text
+
+def version_key(tag):
+    major, minor, patch, prerelease = version.fullmatch(tag).groups()
+    identifiers = tuple(
+        (0, numeric_key(item)) if item.isdigit() else (1, item)
+        for item in (prerelease or "").split(".")
+    )
+    return (*map(numeric_key, (major, minor, patch)), prerelease is None, identifiers)
+
+def package_names(tag, platform):
+    return [f"{binary}-{tag}-{platform}.tar.gz" for binary in ("secretaire", "fuzukue")]
+
+def unpack(directory, tag, platform):
+    for name, files in zip(package_names(tag, platform), (("secretaire",), ("fuzukue", "install.sh"))):
+        with tarfile.open(directory / name, "r:gz") as archive:
+            members = {name: [] for name in files}
+            for item in archive:
+                if item.name in members:
+                    members[item.name].append(item)
+            for filename, matches in members.items():
+                require(len(matches) == 1)
+                item = matches[0]
+                require(item.isfile() and item.size > 0 and (filename == "install.sh" or item.mode & 0o111))
+                path = directory / filename
+                with archive.extractfile(item) as source, path.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                path.chmod(0o700)
+
+action, path, *args = sys.argv[1:]
+if action == "unpack":
+    unpack(Path(path), *args)
+    sys.exit(0)
+
+data = json.loads(Path(path).read_text(encoding="utf-8"))
+if action == "releases":
+    platform, current, best = args
+    require(isinstance(data, list) and (not current or version.fullmatch(current)))
+    for release in data:
+        if not isinstance(release, dict):
+            continue
+        tag = release.get("tag_name")
+        match = isinstance(tag, str) and version.fullmatch(tag)
+        if not match or release.get("draft") is not False or release.get("prerelease") is not bool(match[4]):
+            continue
+        if current and version_key(current)[3] and match[4]:
+            continue
+        names = package_names(tag, platform) + ["linux-release-manifest.json", "SHA256SUMS-linux"]
+        assets = release.get("assets")
+        if not isinstance(assets, list):
+            continue
+        asset_names = [asset.get("name") for asset in assets if isinstance(asset, dict)]
+        if not all(asset_names.count(name) == 1 for name in names):
+            continue
+        if (not current or version_key(tag) >= version_key(current)) and (not best or version_key(tag) > version_key(best)):
+            best = tag
+    print(best or "-", len(data))
+elif action in ("ref", "tag"):
+    expected, = args
+    require(data.get("ref" if action == "ref" else "sha") == ("refs/tags/" + expected if action == "ref" else expected))
+    obj = data["object"]
+    require(obj["type"] in ("commit", "tag") and re.fullmatch(r"[0-9a-f]{40}", obj["sha"]))
+    print(obj["type"], obj["sha"])
+elif action == "manifest":
+    tag, commit, platform = args
+    require(type(data["schema_version"]) is int and data["schema_version"] == 1
+            and data["version"] == tag[1:] and data["commit"] == commit
+            and data["channel"] == ("beta" if version.fullmatch(tag)[4] else "stable"))
+    protocol = data["protocol"]
+    require(type(protocol) is int and 0 < protocol <= 2**53 - 1)
+    for field in ("min_client_protocol", "min_server_protocol"):
+        require(type(data[field]) is int and 0 < data[field] <= protocol)
+    artifacts = data["artifacts"]
+    require(isinstance(artifacts, list))
+    for name, kind in zip(package_names(tag, platform), ("server", "linux-client")):
+        items = [item for item in artifacts if item["kind"] == kind and item["platform"] == platform]
+        require(len(items) == 1)
+        item = items[0]
+        require(item["name"] == name and type(item["size"]) is int and 0 < item["size"] <= 2**53 - 1
+                and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]))
+        print(name, item["size"], item["sha256"])
+else:
+    raise ValueError("Unknown metadata action")
+PYTHON
+    }
+
     get_api() {
         if [ -n "$fixture" ]; then
             cp "$fixture/api/$2.json" "$work/api.json"
@@ -229,8 +355,8 @@ JXA
     }
     select_release() {
         installed=
-        if [ -f "$base/release" ]; then
-            IFS= read -r installed < "$base/release" || local_error
+        if [ -f "$release_file" ]; then
+            IFS= read -r installed < "$release_file" || local_error
         fi
         tag= page=1
         while [ "$page" -le 1000 ]; do
@@ -253,9 +379,14 @@ JXA
                 exit 1
             fi
         fi
-        [ -n "$tag" ] ||
+        if [ -z "$tag" ]; then
+            if [ "$os" = Linux ]; then
+                fail 'Linux x86_64 向けの公開版がまだありません。GitHub Releases で公開状況を確認してください。' \
+                     'There is no published one-line package for Linux x86_64 yet. Check GitHub Releases.'
+            fi
             fail 'この Mac 向けの公開版がまだありません。GitHub Releases でベータ版の公開を待ってください。' \
                  'There is no published package for this Mac yet. Check GitHub Releases for the beta.'
+        fi
 
         get_api "git/ref/tags/$tag" "ref-$tag" || network_error
         object=$(metadata ref "$work/api.json" "$tag" 2>/dev/null) || verify_error
@@ -277,24 +408,33 @@ JXA
         fi
     }
     checksum() {
-        output=$(shasum -a 256 < "$1") || return
+        if [ "$os" = Linux ]; then
+            output=$(sha256sum < "$1") || return
+        else
+            output=$(shasum -a 256 < "$1") || return
+        fi
         printf '%s\n' "${output%% *}"
     }
     verify_sum() {
         expected=$(awk -v name="$1" '$2 == name { hash = $1; count++ }
             END { if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-f]/) exit 1; print hash }' \
-            "$work/SHA256SUMS-macos") || verify_error
+            "$work/$sums_name") || verify_error
         actual=$(checksum "$work/$1") || verify_error
         [ "$actual" = "$expected" ] && [ "$actual" = "${2:-$expected}" ] || verify_error
     }
     download_packages() {
-        get_asset SHA256SUMS-macos && get_asset macos-release-manifest.json || network_error
-        verify_sum macos-release-manifest.json
-        packages=$(metadata manifest "$work/macos-release-manifest.json" "$tag" "$commit" "$platform" 2>/dev/null) ||
+        get_asset "$sums_name" && get_asset "$manifest_name" || network_error
+        verify_sum "$manifest_name"
+        packages=$(metadata manifest "$work/$manifest_name" "$tag" "$commit" "$platform" 2>/dev/null) ||
             verify_error
         while IFS=' ' read -r name size sha; do
             get_asset "$name" || network_error
-            [ "$(stat -f '%z' "$work/$name")" = "$size" ] || verify_error
+            if [ "$os" = Linux ]; then
+                actual_size=$(stat -c '%s' "$work/$name") || verify_error
+            else
+                actual_size=$(stat -f '%z' "$work/$name") || verify_error
+            fi
+            [ "$actual_size" = "$size" ] || verify_error
             verify_sum "$name" "$sha"
         done <<PACKAGES
 $packages
@@ -743,6 +883,324 @@ PACKAGES
         fail '会話には Claude Code か Codex が必要です。ターミナルで同じインストールコマンドをもう一度実行してください。' \
              'Claude Code or Codex is required for conversations. Run the same install command again in Terminal.'
     }
+
+    linux_slot() {
+        link="$base/$1"
+        if [ ! -L "$link" ]; then [ ! -e "$link" ]; return; fi
+        ref=$(readlink "$link") || return 1
+        case $ref in versions/release.*/*) return 1 ;; versions/release.*) ;; *) return 1 ;; esac
+        [ -d "$base/$ref" ] && [ ! -L "$base/$ref" ] || return 1
+        printf '%s\n' "$ref"
+    }
+
+    linux_peer() {
+        case $1 in ''|0|*[!0-9]*) return 1 ;; esac
+        [ "/proc/$1/exe" -ef "$2" ]
+    }
+
+    linux_health() {
+        [ -f "$1/server.pid" ] && IFS= read -r expected_pid < "$1/server.pid" || return 1
+        health_pid=$(curl --disable --noproxy '*' --fail --silent --max-time 2 \
+            --dump-header "$work/health-headers" "$endpoint/self-update/health" </dev/null) || return 1
+        [ "$health_pid" = "$expected_pid" ] && linux_peer "$health_pid" "$1/secretaire" &&
+            awk -v commit="$(cat "$1/commit")" '
+                tolower($1) == "x-fuzukue-build-id:" { sub(/\r$/, "", $2); if ($2 == commit) found = 1 }
+                END { exit !found }' "$work/health-headers"
+    }
+
+    linux_start() {
+        if linux_health "$1"; then return 0; fi
+        if loopback self-update/health >/dev/null; then return 1; fi
+        [ ! -L "$project" ] && mkdir -p "$project" || return 1
+        if [ ! -f "$1/server.pid" ] || ! IFS= read -r server_pid < "$1/server.pid" ||
+            ! linux_peer "$server_pid" "$1/secretaire"; then
+            exec 8>"$1/server-start.lock"
+            flock 8 || { exec 8>&-; return 1; }
+            (
+                cd "$project" || exit 1
+                unset FUZUKUE_SERVICE FUZUKUE_SELF_UPDATE_READY FUZUKUE_SELF_UPDATE_SOURCE
+                export PATH="$cli_path" FUZUKUE_ADDR="127.0.0.1:$port" FUZUKUE_LINUX_PACKAGE_TRIAL="$trial"
+                # The child records its PID while holding both locks. The
+                # kernel releases its descriptors only when the binary starts.
+                exec nohup /usr/bin/python3 -I -c '
+import os
+from pathlib import Path
+import sys
+directory, executable, project = sys.argv[1:]
+(Path(directory) / "server.pid").write_text(str(os.getpid()) + "\n")
+for fd in (8, 9):
+    os.set_inheritable(fd, False)
+os.execv(executable, [executable, project])
+                ' "$1" "$1/secretaire" "$project"
+            ) </dev/null >> "$base/server.log" 2>&1 &
+            server_pid=$!
+            exec 8>&-
+        fi
+        for attempt in $(seq 30); do
+            if linux_health "$1"; then return 0; fi
+            kill -0 "$server_pid" 2>/dev/null || return 1
+            sleep 1
+        done
+        return 1
+    }
+
+    linux_reserve_stop() {
+        linux_health "$1" || { progress server-stop-error; return 1; }
+        old_pid=$health_pid
+        token=$(cat /proc/sys/kernel/random/uuid) || return 1
+        (set -C; printf '%s\n' "$token" > "$trial") || return 1
+        stop_requested=true
+        progress reserving
+        code=$(printf '{"pid":%s,"token":"%s"}' "$old_pid" "$token" |
+            curl --disable --noproxy '*' --silent --max-time 20 \
+                --output /dev/null --write-out '%{http_code}' \
+                --header 'Content-Type: application/json' --data-binary @- \
+                "$endpoint/self-update/package-shutdown") ||
+            { progress server-stop-error; return 1; }
+        if [ "$code" = 409 ]; then
+            progress busy
+            say '作業が進行中です。作業を終えてからもう一度実行してください。' \
+                'Work is active. Finish it before trying again.' >&2
+            return 1
+        fi
+        [ "$code" = 204 ] || { progress server-stop-error; return 1; }
+        for attempt in $(seq 20); do
+            if ! linux_peer "$old_pid" "$1/secretaire"; then
+                if ! loopback self-update/health >/dev/null; then return 0; fi
+                break
+            fi
+            sleep 1
+        done
+        progress server-stop-error
+        return 1
+    }
+
+    linux_stop_trial_server() {
+        # If interrupted during fork/exec, wait until the process has taken
+        # on the recorded executable before deciding whether to signal it.
+        if [ -f "$1/server-start.lock" ]; then
+            flock -w 5 "$1/server-start.lock" true || return 1
+        fi
+        if [ ! -f "$1/server.pid" ]; then return 0; fi
+        IFS= read -r trial_pid < "$1/server.pid" || return 1
+        if linux_peer "$trial_pid" "$1/secretaire"; then
+            kill -KILL "$trial_pid" 2>/dev/null || :
+            for attempt in $(seq 20); do
+                if ! linux_peer "$trial_pid" "$1/secretaire"; then return 0; fi
+                sleep 0.1
+            done
+            return 1
+        fi
+    }
+
+    linux_recover() {
+        pending_ref=$(linux_slot pending) || return 1
+        if [ -n "$pending_ref" ] && [ "$pending_ref" != "$current_ref" ]; then
+            # Only the trial process can be terminated this way. It has never
+            # admitted work. The installed server has to shut itself down.
+            linux_stop_trial_server "$base/$pending_ref" || return 1
+        fi
+        rm -f "$trial" "$base/pending" || return 1
+        if [ -n "$pending_ref" ] && [ "$pending_ref" != "$current_ref" ]; then
+            rm -rf "$base/$pending_ref" || return 1
+        fi
+    }
+
+    linux_cleanup() {
+        exec 8>&-
+        if [ -n "$candidate" ] || "$stop_requested"; then
+            live_ref=$(linux_slot current) || live_ref=
+            if [ -n "$candidate" ] && [ "$live_ref" = "$candidate_ref" ]; then
+                if rm -f "$trial" "$base/pending"; then
+                    if [ -n "$current_ref" ]; then rm -rf "$base/$current_ref"; fi
+                else
+                    progress rollback-error
+                fi
+            else
+                if [ -n "$linux_client_pid" ] && linux_peer "$linux_client_pid" "$candidate/fuzukue"; then
+                    kill -KILL "$linux_client_pid" 2>/dev/null || :
+                    wait "$linux_client_pid" 2>/dev/null || :
+                fi
+                if "$trial_started"; then progress rolling-back; fi
+                if linux_recover; then
+                    if [ -n "$candidate" ]; then rm -rf "$candidate"; fi
+                    if "$stop_requested" && [ -n "$current_ref" ] &&
+                        ! linux_peer "$old_pid" "$base/$current_ref/secretaire"; then
+                        if linux_start "$base/$current_ref"; then
+                            if "$trial_started"; then progress rolled-back; fi
+                        else
+                            progress rollback-error
+                        fi
+                    fi
+                else
+                    progress rollback-error
+                fi
+            fi
+        fi
+        if [ -n "$work" ]; then rm -rf "$work"; fi
+    }
+
+    linux_stage() {
+        linux_metadata unpack "$work" "$tag" "$platform" 2>/dev/null || verify_error
+        candidate=$(mktemp -d "$base/versions/release.XXXXXXXX") || local_error
+        candidate_ref="versions/${candidate##*/}"
+        cp "$work/secretaire" "$work/fuzukue" "$work/install.sh" "$candidate" &&
+            printf '%s\n' "$tag" > "$candidate/release" &&
+            printf '%s\n' "$commit" > "$candidate/commit" &&
+            ln -s "$candidate_ref" "$candidate/.current" || local_error
+    }
+
+    linux_apply() {
+        "$stage_only" && local_error
+        progress staged
+        IFS= read -r consent && [ "$consent" = apply ] || exit 1
+        if [ -e "$base/auto-update-off" ]; then progress opted-out; exit 3; fi
+        ln -s "$candidate_ref" "$base/pending" || local_error
+        linux_reserve_stop "$base/$current_ref" || exit 1
+        trial_started=true
+        progress starting-server
+        linux_start "$candidate" || { progress server-start-error; exit 1; }
+
+        progress starting-app
+        nohup "$candidate/fuzukue" --package-trial "$work" "$commit" \
+            9>&- </dev/null >> "$base/update-app.log" 2>&1 &
+        linux_client_pid=$!
+        ready=false
+        for attempt in $(seq 30); do
+            kill -0 "$linux_client_pid" 2>/dev/null || break
+            if [ -f "$work/app-ready" ] &&
+                [ "$(awk 'NR == 1 { print }' "$work/app-ready")" = "$linux_client_pid $commit" ]; then
+                ready=true
+                break
+            fi
+            sleep 1
+        done
+        "$ready" && linux_peer "$linux_client_pid" "$candidate/fuzukue" ||
+            { progress app-start-error; exit 1; }
+        linux_health "$candidate" || { progress server-start-error; exit 1; }
+
+        # The link switches the client, server, helper and release marker together.
+        mv -Tf "$candidate/.current" "$base/current" || local_error
+        rm -f "$trial" || local_error
+        progress complete
+    }
+
+    linux_link() {
+        destination="$HOME/.local/bin/$1"
+        target="$base/current/$1"
+        if [ -L "$destination" ] && [ "$(readlink "$destination")" = "$target" ]; then return 0; fi
+        ln -sT "$target" "$destination" ||
+            fail "$destination はすでに存在します。" "$destination already exists."
+    }
+
+    linux_install() {
+        case $mode in update|guide) exit 0 ;; esac
+        [ ! -L "$base" ] && [ ! -L "$base/versions" ] || local_error
+        if [ "$mode" = uninstall ] && [ ! -d "$base" ]; then exit 0; fi
+        if [ "$mode" = check-package ]; then
+            work=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-check.XXXXXXXX") || local_error
+            trap 'rm -rf "$work"' 0
+            select_release
+        fi
+
+        current_ref= candidate= candidate_ref= linux_client_pid= work= old_pid=
+        stop_requested=false trial_started=false
+        trap linux_cleanup 0
+        trap 'exit 1' HUP INT TERM
+        if [ "$mode" = apply-package ]; then trap '' PIPE; fi
+        mkdir -p "$base/versions" || local_error
+        [ "$(stat -c '%u' "$base")" = "$uid" ] && [ ! -L "$base/install.lock" ] || local_error
+        exec 9>>"$base/install.lock"
+        if ! flock -n 9; then
+            progress busy
+            fail 'インストールか更新が進行中です。少し待ってからやり直してください。' \
+                 'An install or update is in progress. Wait a moment and try again.'
+        fi
+        current_ref=$(linux_slot current) || local_error
+        linux_recover || local_error
+        cli_path_for "$incoming_path"
+        case $mode in
+            no-auto-update|resume-auto-update)
+                [ -n "$current_ref" ] || local_error
+                if [ "$mode" = no-auto-update ]; then
+                    touch "$base/auto-update-off" || local_error
+                    say '更新通知を停止しました。' 'Update notices are paused.'
+                else
+                    rm -f "$base/auto-update-off" || local_error
+                    say '新しい版の通知を再開しました。更新はアプリから実行できます。' \
+                        'Update notices are enabled. You can apply an update in the app.'
+                fi
+                exit 0 ;;
+        esac
+
+        work=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-install.XXXXXXXX") || local_error
+        case $mode in
+            start-server)
+                [ -n "$current_ref" ] && linux_start "$base/$current_ref"
+                exit $? ;;
+            uninstall)
+                if [ -n "$current_ref" ] && linux_health "$base/$current_ref"; then
+                    linux_reserve_stop "$base/$current_ref" || exit 1
+                fi
+                rm -f "$base/current" || local_error
+                stop_requested=false
+                rm -f "$trial" "$base/auto-update-off" || local_error
+                for binary in fuzukue secretaire; do
+                    path="$HOME/.local/bin/$binary"
+                    if [ -L "$path" ] && [ "$(readlink "$path")" = "$base/current/$binary" ]; then
+                        rm -f "$path" || local_error
+                    fi
+                done
+                if [ -n "$current_ref" ]; then rm -rf "$base/$current_ref" || local_error; fi
+                say 'fuzukue を削除しました。作業フォルダー、履歴、設定は残っています。' \
+                    'fuzukue was removed. Your project, history, and settings are still on this machine.'
+                exit 0 ;;
+        esac
+
+        progress checking
+        select_release
+        if [ "$mode" = apply-package ] || [ "$tag" != "$installed" ]; then
+            progress downloading
+            download_packages
+            progress verifying
+            linux_stage
+            if [ "$mode" = apply-package ]; then linux_apply; exit $?; fi
+            if ! "$stage_only" && loopback self-update/health >/dev/null; then
+                if [ -n "$current_ref" ] && linux_health "$base/$current_ref"; then
+                    fail '新しい版は実行中の fuzukue アプリから適用してください。' \
+                         'Apply the new release from the running fuzukue app.'
+                fi
+                occupied_error
+            fi
+        fi
+
+        mkdir -p "$HOME/.local/bin" || local_error
+        for binary in fuzukue secretaire; do
+            path="$HOME/.local/bin/$binary"
+            if { [ -e "$path" ] || [ -L "$path" ]; } &&
+                { [ ! -L "$path" ] || [ "$(readlink "$path")" != "$base/current/$binary" ]; }; then
+                fail "$path はすでに存在します。" "$path already exists."
+            fi
+        done
+        if [ -n "$candidate" ] && [ -z "$current_ref" ]; then
+            "$candidate/fuzukue" --configure-external >/dev/null 2>&1 || local_error
+        fi
+        linux_link fuzukue
+        linux_link secretaire
+        if [ -n "$candidate" ]; then
+            mv -Tf "$candidate/.current" "$base/current" || local_error
+        fi
+        say 'fuzukue をインストールしました。ターミナルから次のコマンドで開けます。' \
+            'fuzukue is installed. Open it from a terminal with this command.'
+        printf '%s\n' '"$HOME/.local/bin/fuzukue"'
+        if [ -z "$fixture" ] && [ -z "$current_ref" ] &&
+            { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+            nohup "$base/current/fuzukue" 9>&- </dev/null >> "$base/app.log" 2>&1 &
+        fi
+        exit 0
+    }
+
+    if [ "$os" = Linux ]; then linux_install; fi
 
     if [ "$mode" = guide ]; then
         saved_path=

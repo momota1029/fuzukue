@@ -67,7 +67,7 @@ impl Update {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(super) async fn shutdown_for_package(&self, app: &App) -> bool {
         let Ok(_run) = self.run.try_lock() else { return false };
         let Ok(_gate) = self.gate.try_write() else { return false };

@@ -702,7 +702,7 @@ pub async fn enforce(State(access): State<Arc<Access>>, mut req: Request, next: 
         );
     }
     let local_update = req.uri().path() == crate::self_update::wait_route::PATH;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let local_update = local_update || req.uri().path() == crate::self_update::wait_route::PACKAGE_SHUTDOWN;
     if local_update && !local {
         return deny(Some(peer), None, StatusCode::NOT_FOUND, "update_wait_requires_loopback");

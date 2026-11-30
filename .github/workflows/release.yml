@@ -81,6 +81,8 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libpipewire-0.3-dev \
             libudev-dev libvulkan-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Test Linux one-line install and update
+        run: python3 scripts/release/test-one-line-linux.py
       - name: Build server and client tarballs
         env:
           TAG: ${{ needs.source.outputs.tag }}
@@ -153,9 +155,12 @@ jobs:
           EXPECTED_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
           tar -xzf "dist/secretaire-$TAG-linux-x86_64.tar.gz" -C "$RUNNER_TEMP" secretaire
+          tar -xOzf "dist/fuzukue-$TAG-linux-x86_64.tar.gz" install.sh | cmp - install.sh
           python3 scripts/release/make-manifest.py "$TAG" "$GITHUB_REPOSITORY" dist "$RUNNER_TEMP/secretaire"
           jq -e --arg commit "$EXPECTED_COMMIT" '.commit == $commit' dist/release-manifest.json
           (cd dist && sha256sum --strict --check SHA256SUMS)
+          jq -e --arg commit "$EXPECTED_COMMIT" '.commit == $commit' dist/linux-release-manifest.json
+          (cd dist && sha256sum --strict --check SHA256SUMS-linux)
           jq -e --arg commit "$EXPECTED_COMMIT" '.commit == $commit' dist/macos-release-manifest.json
           (cd dist && sha256sum --strict --check SHA256SUMS-macos)
       - uses: actions/upload-artifact@v4
@@ -185,6 +190,7 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum --strict --check SHA256SUMS
+          sha256sum --strict --check SHA256SUMS-linux
           sha256sum --strict --check SHA256SUMS-macos
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
           for ((depth=0; depth<10; depth++)); do
@@ -205,4 +211,5 @@ jobs:
             --title "$TAG" --notes 'Draft desktop release. The release manifest is unsigned.' \
             "secretaire-$TAG-linux-x86_64.tar.gz" "fuzukue-$TAG-linux-x86_64.tar.gz" \
              "fuzukue-$TAG-windows-x86_64.zip" SHA256SUMS release-manifest.json \
+             SHA256SUMS-linux linux-release-manifest.json \
              ./*-macos-*.tar.gz SHA256SUMS-macos macos-release-manifest.json

@@ -212,7 +212,7 @@ enum WaitControl {
     Requested(i64, DrainReason, WaitAction),
     Forcing(i64, DrainReason),
     Cancelling(i64, DrainReason),
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     PackageShutdown(i64),
     Ready(i64, DrainReason),
 }
@@ -221,7 +221,7 @@ impl WaitControl {
     fn owner(self) -> Option<(i64, DrainReason)> {
         match self {
             Self::Closed => None,
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "linux", target_os = "macos", test))]
             Self::PackageShutdown(id) => Some((id, DrainReason::Shutdown)),
             Self::Open(id, reason) | Self::Planned(id, reason, _) | Self::Requested(id, reason, _) | Self::Forcing(id, reason)
             | Self::Cancelling(id, reason) | Self::Ready(id, reason) => Some((id, reason)),
@@ -496,7 +496,7 @@ impl Update {
 
     pub(crate) fn hold_input<T>(&self, save: impl FnOnce() -> Result<T>) -> Result<T> {
         let control = self.wait_control.lock().unwrap();
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "linux", target_os = "macos", test))]
         ensure!(!matches!(*control, WaitControl::PackageShutdown(_)), "package shutdown in progress");
         ensure!(!self.trial_pending() && !*self.swapping.borrow() && !matches!(*control, WaitControl::Ready(..) | WaitControl::Planned(..)),
             "server swap in progress");

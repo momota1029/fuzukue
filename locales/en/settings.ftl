@@ -100,6 +100,7 @@ distribution-copy-url = Copy the connection URL for other devices
 distribution-auto = Update the client automatically
 package-update-notices = Show app and server updates
 package-update-available = fuzukue { $version } is available for this Mac.
+package-update-available-linux = fuzukue { $version } is available for Linux x86_64.
 package-update-button = Update app and server
 package-update-dismiss = Dismiss update notice for this session
 package-update-checking = Checking the selected release…

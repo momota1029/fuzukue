@@ -6,6 +6,24 @@
 
 インストーラーは HTTPS で GitHub Releases からファイルを取得し、タグが指すコミットをマニフェストと照合します。パッケージのサイズ、SHA-256、`SHA256SUMS` の一致を確認してから実行ファイルを展開します。マニフェストへの署名は今後の対応です。ダウンロードとチェックサムの取得には、同じ配布元を信頼する必要があります。
 
+## Linux x86_64 の一行インストール
+
+同じ Linux デスクトップでサーバーとクライアントを使う場合は、対応するリリースが公開されたあと、一般ユーザーのターミナルから実行します。Python 3.8 以降、curl、CA 証明書、GNU coreutils、util-linux の `flock` と、下記のクライアント用ランタイムが必要です。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh
+"$HOME/.local/bin/fuzukue"
+```
+
+アプリがローカルサーバーを起動します。新しい版の通知が出たら、アプリから更新できます。更新は作業が空いているときに実行され、配布ファイルを検証してからサーバーとアプリをまとめて切り替えます。別のインストーラーが作成した `~/.local/bin/fuzukue` や `~/.local/bin/secretaire` がある場合は、元のインストール方法で削除してから実行します。
+
+```sh
+sh "$HOME/.local/share/fuzukue/desktop-install/current/install.sh" --no-auto-update
+sh "$HOME/.local/share/fuzukue/desktop-install/current/install.sh" --uninstall
+```
+
+アンインストール後も作業フォルダー、履歴、設定は残ります。
+
 ## Linux / WSL2
 
 Bash からでも `sh` からでも実行できます。Python 3.8 以降、curl、CA 証明書と GNU coreutils が必要です。Linux クライアントにはグラフィカルセッションと、Wayland または X11、XKB、fontconfig、Vulkan の対応ランタイムが必要です。CI は Ubuntu 24.04 を対象とし、他のディストリビューションでの互換性は未確認です。

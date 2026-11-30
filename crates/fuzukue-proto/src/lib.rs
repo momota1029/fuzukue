@@ -52,6 +52,7 @@ pub const SAFE_CLOSE_PROTOCOL: u32 = 51;
 
 /// WebSocket upgrade header identifying a local macOS package server process.
 pub const MACOS_PACKAGE_PID_HEADER: &str = "x-fuzukue-macos-package-pid";
+pub const LINUX_PACKAGE_PID_HEADER: &str = "x-fuzukue-linux-package-pid";
 pub const SLASH_COMMAND_PROTOCOL: u32 = 52;
 pub const GITHUB_REPORT_PROTOCOL: u32 = 53;
 pub const BACKGROUND_COMMANDS_PROTOCOL: u32 = 54;

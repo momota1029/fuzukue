@@ -109,7 +109,7 @@ pub(crate) async fn health(
     if !crate::remote::is_loopback(peer.ip()) {
         return (axum::http::StatusCode::NOT_FOUND, String::new()).into_response();
     }
-    if !crate::canary() && !crate::service::managed() && !crate::macos_package() {
+    if !crate::canary() && !crate::service::managed() && !crate::desktop_package() {
         return (axum::http::StatusCode::OK, std::process::id().to_string()).into_response();
     }
     (

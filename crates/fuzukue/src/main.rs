@@ -3890,8 +3890,9 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let package_trial = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(target_os = "macos")]
         Some("--package-swap") => {
             if let Err(error) = package_update::swap(args) {
                 eprintln!("{error:#}");
@@ -3914,7 +3915,7 @@ fn main() {
         appearance::register_window_typography(cx);
         math::init(cx);
         let options = appearance::main_window_options(cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let options = gpui_kit::WindowOptions {
             focus: package_trial.is_none() && options.focus,
             ..options
@@ -3942,7 +3943,7 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         menu_bar::install_native_menu(window, &view, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(trial) = package_trial {
             window.update(cx, |_, window, cx| package_update::watch_trial(window, cx, trial))
                 .expect("package trial window closed during startup");

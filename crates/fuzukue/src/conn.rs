@@ -177,7 +177,7 @@ impl Target {
         let (ws, response) = tungstenite::client::client_with_config(request, MaybeTlsStream::Plain(stream), config)
             .map_err(|err| anyhow::anyhow!("{err}"))?;
         let packaged = self.packaged.as_ref().is_some_and(|agent| {
-            response.headers().get(fuzukue_proto::MACOS_PACKAGE_PID_HEADER)
+            response.headers().get(PackagedServer::peer_header())
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse().ok())
                 .is_some_and(|pid| agent.owns_peer(pid))
@@ -989,10 +989,11 @@ impl Worker {
                         }
                         deadline = Some(Instant::now() + Duration::from_secs(60));
                         last_error = err.to_string();
-                    } else if may_start
-                        && err.downcast_ref::<io::Error>().is_some_and(|err| err.kind() == io::ErrorKind::ConnectionRefused)
-                        && target.packaged.as_ref().is_some_and(PackagedServer::start_if_stopped)
-                    {
+                    } else if may_start && target.packaged.as_ref().is_some_and(|package| {
+                        let refused = err.downcast_ref::<io::Error>()
+                            .is_some_and(|err| err.kind() == io::ErrorKind::ConnectionRefused);
+                        (refused || package.recovery_pending()) && package.start_if_stopped()
+                    }) {
                         may_start = false;
                         deadline = Some(Instant::now() + Duration::from_secs(60));
                         last_error = err.to_string();

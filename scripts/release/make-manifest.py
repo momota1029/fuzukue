@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble release metadata and checksums for the desktop or macOS assets."""
+"""Assemble release metadata and checksums for the desktop assets."""
 
 import argparse
 from datetime import datetime, timezone
@@ -115,7 +115,17 @@ def main():
                  "--repo", str(root)],
             )
         names = ("release-manifest.json", "SHA256SUMS")
-    manifest_name, sums_name = names
+    write_metadata(assets, manifest, *names)
+    if not args.macos:
+        # Distinguish releases that ship the Linux one-line update helper
+        # from older desktop releases with standalone Linux binaries.
+        linux = json.loads(manifest)
+        linux["artifacts"] = [item for item in linux["artifacts"] if item["platform"] == "linux-x86_64"]
+        linux_manifest = (json.dumps(linux, indent=2) + "\n").encode("utf-8")
+        write_metadata(assets, linux_manifest, "linux-release-manifest.json", "SHA256SUMS-linux")
+
+
+def write_metadata(assets, manifest, manifest_name, sums_name):
     rows = [(item["sha256"], item["name"]) for item in json.loads(manifest)["artifacts"]]
     rows.append((hashlib.sha256(manifest).hexdigest(), manifest_name))
     (assets / manifest_name).write_bytes(manifest)

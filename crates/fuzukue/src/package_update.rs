@@ -1,4 +1,4 @@
-//! Button-driven updates for the one-line macOS installation.
+//! Button-driven updates for the one-line desktop installation.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -46,13 +46,13 @@ impl PackageUpdate {
                 ..Self::default()
             };
         }
-        if shot || PackagedServer::installed().is_none() {
+        if shot {
             return Self::default();
         }
-        let Some(home) = dirs::home_dir() else { return Self::default() };
+        let Some(package) = PackagedServer::installed() else { return Self::default() };
         Self {
-            script: Some(home.join("Applications/fuzukue.app/Contents/Resources/install.sh")),
-            opt_out: Some(home.join("Library/Application Support/fuzukue/desktop-install/auto-update-off")),
+            script: Some(package.script().to_owned()),
+            opt_out: Some(package.data_path("auto-update-off")),
             ..Self::default()
         }
     }
@@ -280,11 +280,16 @@ impl Workbench {
             return None;
         }
         let dismiss = tr!("package-update-dismiss");
+        let notice = if cfg!(target_os = "linux") {
+            tr!("package-update-available-linux", version = tag.clone())
+        } else {
+            tr!("package-update-available", version = tag.clone())
+        };
         Some(v_flex()
             .id("package-update-notice")
             .flex_none().min_w_0().px_3().py_2().gap_1().text_sm()
             .child(h_flex().flex_wrap().gap_x_2().gap_y_1()
-                .child(div().min_w_0().child(tr!("package-update-available", version = tag.clone())))
+                .child(div().min_w_0().child(notice))
                 .child(h_flex().flex_none().gap_1()
                     .child(Button::new("package-update").outline().small()
                         .label(tr!("package-update-button")).disabled(package.applying)
@@ -314,7 +319,7 @@ pub(super) fn swap(mut args: impl Iterator<Item = std::ffi::OsString>) -> anyhow
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn trial(mut args: impl Iterator<Item = std::ffi::OsString>) -> anyhow::Result<PathBuf> {
     let directory = args.next().map(PathBuf::from).filter(|path| path.is_absolute());
     let commit = args.next();
@@ -325,7 +330,7 @@ pub(super) fn trial(mut args: impl Iterator<Item = std::ffi::OsString>) -> anyho
     directory.ok_or_else(|| anyhow::anyhow!("Package trial directory is missing"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn watch_trial(window: &Window, cx: &mut gpui_kit::App, directory: PathBuf) {
     window.on_next_frame(move |window, _| {
         window.on_next_frame(move |_, _| {
@@ -333,12 +338,27 @@ pub(super) fn watch_trial(window: &Window, cx: &mut gpui_kit::App, directory: Pa
             let _ = std::fs::write(directory.join("app-ready"), ready);
         });
     });
-    let Some(home) = dirs::home_dir() else { return };
-    let marker = home.join("Library/Application Support/fuzukue/desktop-install/package-update-trial");
+    #[cfg(target_os = "macos")]
+    let marker = {
+        let Some(home) = dirs::home_dir() else { return };
+        home.join("Library/Application Support/fuzukue/desktop-install/package-update-trial")
+    };
+    #[cfg(target_os = "linux")]
+    let marker = {
+        let Some(package) = PackagedServer::installed() else { cx.quit(); return };
+        package.data_path("package-update-trial")
+    };
     cx.spawn(async move |cx| {
         while marker.exists() {
             cx.background_executor().timer(Duration::from_millis(100)).await;
         }
-        let _ = cx.update(|cx| cx.activate(true));
+        let _ = cx.update(|cx| {
+            #[cfg(target_os = "linux")]
+            if PackagedServer::installed().is_none() {
+                cx.quit();
+                return;
+            }
+            cx.activate(true);
+        });
     }).detach();
 }

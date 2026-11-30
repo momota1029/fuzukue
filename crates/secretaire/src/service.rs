@@ -29,9 +29,9 @@ pub(crate) fn managed() -> bool {
 pub(crate) fn start_project(
     app: std::sync::Arc<crate::App>,
     update: std::sync::Arc<crate::self_update::Update>,
-    macos_package: bool,
+    packaged: bool,
 ) {
-    if !managed() && !macos_package {
+    if !managed() && !packaged {
         return;
     }
     tokio::spawn(async move {
