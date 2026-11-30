@@ -2,22 +2,11 @@
 
 Mac では、サーバー（secretaire）とクライアント（GPUI）を同じ Mac で動かす。
 
-## 入れるもの
+## インストール
 
-```sh
-# Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-# GitHub CLI と、PDF の寸法を読む poppler（pdfinfo）
-brew install gh poppler
-gh auth login
-# TeX（synctex を含む）。数式の多い本を PDF にするなら MacTeX
-brew install --cask mactex-no-gui
-# エージェント（それぞれ自分のアカウントでログインする）
-#   Claude Code: https://code.claude.com/docs/en/setup
-#   Codex: https://developers.openai.com/codex
-```
+macOS 15（Sequoia）以降の Apple Silicon と Intel の Mac に対応する。対応する配布版が GitHub Releases で公開されたら、[Mac のインストールガイド](install-mac.md)の一行で、ビルド済みのクライアントとサーバーを入れられる。インストーラーは不足している Git、GitHub CLI、Claude Code または Codex の導入を案内する。ソースからビルドする場合は、同ガイドの[クローンからセットアップする手順](install-mac.md#クローンからセットアップする)を参照。
 
-クライアントのビルドには macOS SDK とコンパイラを含む Command Line Tools が要る（`xcode-select --install`）。GPUI はアプリの起動時に Metal シェーダーをコンパイルする。導入手順は [Mac のセットアップガイド](install-mac.md) を参照。
+PDF の寸法を `pdfinfo` で読む場合は Poppler、TeX 原稿を PDF に組版する場合は MacTeX などを別途導入する。
 
 ## 本を始める
 
@@ -25,16 +14,14 @@ brew install --cask mactex-no-gui
 git clone "$FUZUKUE_REPO_URL"   # 公開ソースのリポジトリ URL を事前に設定
 fuzukue/scripts/new-book.sh ~/my-book
 cp 原著.pdf ~/my-book/books/original.pdf
-fuzukue/scripts/run.sh ~/my-book
 ```
 
-- 左ペインの「📖 通して読む」で、structure.yaml の順にカードを読める。数式も描かれる。
+fuzukue を起動し、「ファイル」→「ワークスペースを開く…」で `~/my-book` を開く。
+
+- 左ペインの「読む」にある「通して読む · デッキ名」で、`structure.yaml` の順にカードを読める。数式も描かれる。
 - カードの「原著 p.N」で、原著の該当ページが右に開く。
 - 「編集」で、カードをその場で直せる。
-- 真ん中のチャットで Claude に頼む（`/codex …` で Codex に直接）。例: 「原著の p.12–20 を読んで、第1章のカードを起こして」。
+- チャットで Claude Code または Codex に頼む。たとえば「原著の p.12–20 を読んで、第1章のカードを起こして」。
 - 本を GitHub のリポジトリにすると、章ごとの Issue を作業場として回せる（docs/workshop.md）。
 
-## 確かめていないこと（2026-11-19）
-
-サーバーの部分は macOS 向けにコンパイルが通ることを確かめた（`cargo check --target aarch64-apple-darwin`）。
-クライアントの Mac でのビルドと動作は、まだ確かめていない。動かなかったら、エラーをそのまま知らせてほしい。
+リリースのワークフローでは、Apple Silicon と Intel の両方で配布版をビルドし、インストーラーと更新手順をテストする。Finder からの初回起動や macOS の警告については、[最初に開くとき](install-mac.md#最初に開くとき)を参照。
