@@ -1,5 +1,7 @@
 package dev.labgui.remote
 
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -37,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import io.ratex.RaTeXSpan
 import kotlinx.coroutines.CancellationException
+import java.util.Locale
 
 internal enum class BlockStyle { Paragraph, Heading, Quote, Code, Formula }
 internal data class Block(val text: String, val style: BlockStyle, val size: Float = 1f)
@@ -77,6 +82,12 @@ private val bullets = Regex("""^(\s*)[-*+]\s+""")
 internal fun Markdown(source: String) {
     val blocks = remember(source) { markdownBlocks(source) }
     val context = LocalContext.current
+    val linkListener = remember(context) {
+        LinkInteractionListener { link ->
+            val url = (link as? LinkAnnotation.Url)?.url
+            url?.let { safeLinkUri(it) }?.let { uri -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } }
+        }
+    }
     val density = LocalDensity.current
     val foreground = LocalContentColor.current
     val accent = MaterialTheme.colorScheme.primary
@@ -124,8 +135,8 @@ internal fun Markdown(source: String) {
         SelectionContainer {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (block in blocks) {
-                    val styled = remember(block, inlineContent.keys, accent, chip) {
-                        styledText(block, inlineContent.keys, accent, chip)
+                    val styled = remember(block, inlineContent.keys, accent, chip, linkListener) {
+                        styledText(block, inlineContent.keys, accent, chip, linkListener)
                     }
                     val display = block.style == BlockStyle.Formula
                     Text(
@@ -194,7 +205,7 @@ internal fun markdownBlocks(source: String): List<Block> = buildList {
 private fun MatchResult.inlineFormula(): Formula? =
     (groups[3] ?: groups[4])?.let { Formula(it.value, false) }
 
-private fun styledText(block: Block, rendered: Set<String>, accent: Color, chip: Color) = buildAnnotatedString {
+internal fun styledText(block: Block, rendered: Set<String>, accent: Color, chip: Color, listener: LinkInteractionListener) = buildAnnotatedString {
     val code = SpanStyle(fontFamily = FontFamily.Monospace, background = chip)
     fun math(formula: Formula) {
         if (formula.contentId in rendered) {
@@ -208,6 +219,24 @@ private fun styledText(block: Block, rendered: Set<String>, accent: Color, chip:
     val italic = SpanStyle(fontStyle = FontStyle.Italic)
     val strike = SpanStyle(textDecoration = TextDecoration.LineThrough)
     val link = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
+    fun appendLink(label: String, destination: String) {
+        val start = length
+        append(label)
+        safeLinkUri(destination)?.let { uri ->
+            addStyle(link, start, length)
+            addLink(LinkAnnotation.Url(uri.toString(), null, listener), start, length)
+        }
+    }
+    fun appendPlain(value: String) {
+        var end = 0
+        for (match in bareUrl.findAll(value)) {
+            val visible = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+            append(value.substring(end, match.range.first))
+            appendLink(visible, visible)
+            end = match.range.first + visible.length
+        }
+        append(value.substring(end))
+    }
     when (block.style) {
         BlockStyle.Code -> withStyle(code) { append(block.text) }
         BlockStyle.Formula -> math(Formula(block.text, true))
@@ -217,25 +246,49 @@ private fun styledText(block: Block, rendered: Set<String>, accent: Color, chip:
             else -> SpanStyle()
         }) {
             var end = 0
-            for (token in inline.findAll(block.text)) {
-                append(block.text.substring(end, token.range.first))
+            while (end < block.text.length) {
+                val token = inline.find(block.text, end)
+                val url = bareUrl.find(block.text, end)
+                if (url != null && (token == null || url.range.first < token.range.first)) {
+                    append(block.text.substring(end, url.range.first))
+                    val visible = url.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+                    appendLink(visible, visible)
+                    end = url.range.first + visible.length
+                    continue
+                }
+                if (token == null) break
+                appendPlain(block.text.substring(end, token.range.first))
                 val formula = token.inlineFormula()
                 val groups = token.groups
                 when {
                     groups[2] != null -> withStyle(code) { append(groups[2]!!.value) }
                     formula != null -> math(formula)
-                    groups[5] != null || groups[6] != null -> withStyle(bold) { append((groups[5] ?: groups[6])!!.value) }
-                    groups[7] != null || groups[8] != null -> withStyle(italic) { append((groups[7] ?: groups[8])!!.value) }
-                    groups[9] != null -> withStyle(strike) { append(groups[9]!!.value) }
+                    groups[5] != null || groups[6] != null -> withStyle(bold) { appendPlain((groups[5] ?: groups[6])!!.value) }
+                    groups[7] != null || groups[8] != null -> withStyle(italic) { appendPlain((groups[7] ?: groups[8])!!.value) }
+                    groups[9] != null -> withStyle(strike) { appendPlain(groups[9]!!.value) }
                     groups[10] != null -> {
-                        withStyle(link) { append(groups[10]!!.value) }
+                        appendLink(groups[10]!!.value, groups[11]!!.value)
                         withStyle(SpanStyle(fontSize = 0.85.em)) { append(" (${groups[11]!!.value})") }
                     }
                     groups[12] != null -> append(groups[12]!!.value)
                 }
                 end = token.range.last + 1
             }
-            append(block.text.substring(end))
+            appendPlain(block.text.substring(end))
         }
     }
 }
+
+internal fun safeLinkUri(raw: String): Uri? {
+    val candidate = raw.trim()
+    val normalized = if (candidate.startsWith("www.", ignoreCase = true)) "https://$candidate" else candidate
+    val uri = runCatching { Uri.parse(normalized) }.getOrNull() ?: return null
+    return when (uri.scheme?.lowercase(Locale.ROOT)) {
+        "http", "https" -> uri.takeIf { it.isHierarchical && !it.host.isNullOrBlank() }
+        "mailto" -> uri.takeIf { it.schemeSpecificPart.isNotBlank() }
+        else -> null
+    }
+}
+
+// ASCII URL characters; non-ASCII prose and full-width punctuation remain outside the link.
+private val bareUrl = Regex("""(?i)(?<![a-z0-9_@:/])(?:https?://|mailto:|www\.)[a-z0-9\-._~:/?#\[\]@!\$&'()*+,;=%]+""")
