@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use fuzukue_proto::{ClientMsg, TEX_EDITOR_PROTOCOL, TexBuildStatus, TexDocument};
 use gpui_kit::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use gpui_kit::base::{Selectable as _, StyledExt as _};
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 
@@ -206,7 +206,8 @@ impl Workbench {
     pub(super) fn render_tex_status_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let path = self.source.active_path().unwrap_or_default();
-        let mut panel = v_flex().id("tex-editor-status-overlay").absolute().right_3().top_2().occlude()
+        let header_height = if self.manuscript_modes_available() { gpui_pdf::PANE_HEADER_HEIGHT } else { px(0.) };
+        let mut panel = v_flex().id("tex-editor-status-overlay").absolute().right_3().top(header_height + px(8.)).occlude()
             .w_full().max_w(px(470.)).max_h(px(240.)).overflow_y_scroll()
             .px_3().py_2().gap_1().rounded_lg().border_1().border_color(theme.border)
             .bg(theme.background).shadow_lg().text_xs();
@@ -232,17 +233,12 @@ impl Workbench {
                 }
                 return Some(panel.into_any_element());
         }
-        let inline = crate::source_cards::source_cards_available(self.protocol);
+        let status = self.render_tex_build_indicator(cx)?;
+        panel = panel.child(status);
         let Some(TexBuildStatus::Failed { message, diagnostics, log }) = self.tex_build_status()
             .filter(|_| self.source.tex.build_details) else {
-                return if inline { None } else {
-                    self.render_tex_build_indicator(cx).map(|status| panel.child(status).into_any_element())
-                };
+                return Some(panel.into_any_element());
             };
-        if !inline {
-            panel = panel.children(self.render_tex_build_indicator(cx));
-        }
-        panel = panel.child(div().font_semibold().child(tr!("tex-editor-failed")));
         if diagnostics.is_empty() {
             panel = panel.child(div().max_h_16().overflow_hidden().child(crate::truncate(message, 600).to_owned()));
         }

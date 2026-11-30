@@ -1218,11 +1218,11 @@ impl Workbench {
         let use_legacy_toggle = cards || self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL;
         h_flex().id(if compact { "manuscript-source-controls" } else { "source-pane-header" })
             .min_w_0().gap_1()
-            .when(compact, |header| header.h_full().occlude())
+            .when(compact, |header| header.flex_1().occlude())
             .when(!compact, |header| header.h_8().flex_none().px_3()
                 .border_b_1().border_color(cx.theme().sidebar_border))
-            .child(div().id("tex-document-name").min_w_0().truncate().text_sm().font_semibold()
-                .when(!compact, |name| name.flex_1())
+            .child(div().id("tex-document-name").flex_1().min_w_0().truncate()
+                .when(!compact, |name| name.text_sm().font_semibold())
                 .child(name))
             .when(self.source.material_dirty(item.location()), |header| header.child(crate::source::editing::dirty_dot(cx)))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL).then(|| {
@@ -1233,6 +1233,7 @@ impl Workbench {
             }))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL && self.resolved_tex_pdf().is_some()).then(|| {
                 crate::sidebar::row_button("tex-forward-search", Symbol::FileText, tr!("tex-editor-show-in-pdf"))
+                    .when(compact, |button| button.size(px(26.)))
                     .on_click(cx.listener(|this, _, _, cx| this.sync_tex_forward(cx)))
             }))
             .children(mapped.map(|link| {
@@ -1257,6 +1258,7 @@ impl Workbench {
                     }))
             }))
             .child(crate::sidebar::row_button("tex-document-close", Symbol::X, tr!("editor-close-tab"))
+                .when(compact, |button| button.size(px(26.)))
                 .on_click(cx.listener(move |this, _, window, cx| this.close_material(item.clone(), window, cx))))
     }
 

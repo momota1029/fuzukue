@@ -418,6 +418,27 @@ impl Default for PdfStyle {
 /// live theme changes (and differ per window) without the host pushing updates.
 pub type PdfStyleFn = Rc<dyn Fn() -> PdfStyle>;
 
+/// Height shared by the PDF header and adjacent manuscript pane headers.
+pub const PANE_HEADER_HEIGHT: Pixels = px(30.);
+
+/// Start a pane header using the PDF viewer's background, divider, and typography.
+pub fn pane_header(style: PdfStyle) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h(PANE_HEADER_HEIGHT)
+        .min_w_0()
+        .px(px(16.))
+        .gap_2()
+        .border_b_1()
+        .border_color(style.border)
+        .bg(style.bg)
+        .text_size(px(12.))
+        .text_color(style.header_fg)
+}
+
 /// Supplies the current render-quality multiplier at paint time (1.0 = native DPI;
 /// < 1 is faster and softer, > 1 supersamples). Read like [`PdfStyleFn`], so a host
 /// setting change (e.g. a Settings slider) re-renders all open viewers — in every
@@ -2287,8 +2308,40 @@ impl PdfView {
 
 impl EventEmitter<PdfEvent> for PdfView {}
 
+struct PdfInPane {
+    view: gpui::Entity<PdfView>,
+    prefix: Option<gpui::AnyElement>,
+    width: Pixels,
+}
+
+impl gpui::View for PdfInPane {
+    fn entity_id(&self) -> Option<gpui::EntityId> {
+        Some(self.view.entity_id())
+    }
+
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.view.update(cx, |view, cx| view.render_document(window, cx, self.prefix, Some(self.width)))
+    }
+}
+
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_document(window, cx, None, None)
+    }
+}
+
+impl PdfView {
+    /// Render the viewer at a known pane width, with optional host controls in its header.
+    pub fn in_pane(
+        view: gpui::Entity<Self>, width: Pixels, prefix: Option<gpui::AnyElement>,
+    ) -> impl IntoElement {
+        gpui::ViewElement::new(PdfInPane { view, prefix, width })
+    }
+
+    fn render_document(
+        &mut self, window: &mut Window, cx: &mut Context<Self>,
+        prefix: Option<gpui::AnyElement>, width: Option<Pixels>,
+    ) -> gpui::AnyElement {
         // A sticky fit mode re-fits when the viewport size changes (window or
         // sidebar resize) — and computes the first real fit once layout exists.
         if self.fit.is_some() {
@@ -2313,27 +2366,40 @@ impl Render for PdfView {
         self.ensure_window(window, cx);
         let style = (self.style)();
 
-        if let Some(err) = &self.load_error {
-            return load_failed(style, err.clone(), self.on_open_external.clone())
-                .into_any_element();
-        }
-        if self.locked {
-            let message = format!(
-                "{} is password-protected. Open it in a PDF viewer that supports passwords.",
-                self.path.display()
-            );
-            return load_failed(style, message.into(), self.on_open_external.clone())
-                .into_any_element();
-        }
-        if self.dims.is_empty() {
-            return loading(style).into_any_element();
-        }
-
         let name = self
             .path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let has_prefix = prefix.is_some();
+        let compact = width.is_some_and(|width| width < if has_prefix { px(580.) } else { px(500.) });
+        let name = div().id("pdf-document-name").min_w_0().truncate().child(name);
+        let header = pane_header(style).id("pdf-pane-header")
+            .when(compact, |header| header.px(px(8.)).gap(px(2.)).overflow_x_scroll())
+            .children(prefix);
+        let placeholder = if let Some(err) = &self.load_error {
+            Some(load_failed(style, err.clone(), self.on_open_external.clone()).into_any_element())
+        } else if self.locked {
+            let message = format!(
+                "{} is password-protected. Open it in a PDF viewer that supports passwords.",
+                self.path.display()
+            );
+            Some(load_failed(style, message.into(), self.on_open_external.clone()).into_any_element())
+        } else if self.dims.is_empty() {
+            Some(loading(style).into_any_element())
+        } else {
+            None
+        };
+        if let Some(placeholder) = placeholder {
+            return if has_prefix {
+                div().flex().flex_col().size_full()
+                    .child(header.child(name))
+                    .child(div().flex_1().min_h_0().child(placeholder))
+                    .into_any_element()
+            } else {
+                placeholder
+            };
+        }
         let total = self.dims.len();
         let page_width = self.page_width();
         let current = current_page(&self.dims, page_width, f32::from(-self.scroll.offset().y));
@@ -2562,7 +2628,8 @@ impl Render for PdfView {
         let editing = self.page_input.is_some();
         let counter = div()
             .id("pdf-page-counter")
-            .min_w(px(78.0))
+            .min_w(if compact { px(48.) } else { px(78.) })
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -2601,26 +2668,17 @@ impl Render for PdfView {
         });
 
         // Header: [☰] filename · N pages … (spacer) … page nav · zoom.
-        let header = div()
-            .flex_shrink_0()
-            .px(px(16.0))
-            .py(px(2.0))
-            .border_b_1()
-            .border_color(style.border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .text_size(px(12.0))
-            .text_color(style.header_fg)
+        let header = header
             .children(toc_toggle)
             .child(name)
             .child(
                 div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_color(style.header_muted)
                     .child(format!("· {}", (self.page_count_label)(total))),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0())
             .child(
                 self.control("pdf-prev", "‹")
                     .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
@@ -2632,7 +2690,7 @@ impl Render for PdfView {
                     .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
                     .tooltip(self.tip("Next page (PageDown)")),
             )
-            .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(style.border))
+            .children((!compact).then(|| div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(style.border)))
             .child(
                 self.control("pdf-zoom-out", "−")
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
@@ -2655,7 +2713,7 @@ impl Render for PdfView {
                         "Zoom in (Ctrl+=)"
                     })),
             )
-            .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(style.border))
+            .children((!compact).then(|| div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(style.border)))
             .child({
                 let mut c = self
                     .control("pdf-fit-width", "↔")

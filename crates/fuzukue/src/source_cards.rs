@@ -28,7 +28,6 @@ const BODY_PAGE: usize = 16;
 const BODY_CACHE_RADIUS: usize = 64;
 const CARD_HEIGHT_ESTIMATE: f32 = 124.;
 const MANUSCRIPT_WIDTH: f32 = 740.;
-const MANUSCRIPT_TOOLBAR_HEIGHT: Pixels = px(30.);
 
 mod view_sync;
 use view_sync::ViewSync;
@@ -906,30 +905,26 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn render_manuscript_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.manuscript_modes_available() {
-            return None;
-        }
-        let edit = self.source_cards_visible();
+    pub(super) fn manuscript_view_button(&self, edit: bool, cx: &Context<Self>) -> Button {
         let (id, label) = if edit {
             ("source-cards-hide", tr!("source-card-source-and-pdf"))
         } else {
             ("source-cards-show", tr!("source-card-view"))
         };
-        let switch = Button::new(id).ghost().xsmall().compact().label(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(!edit, window, cx)));
-        let status = if edit { self.render_source_card_status(cx) } else { self.render_tex_build_indicator(cx) };
-        let controls = h_flex().id("manuscript-toolbar")
-            .h(MANUSCRIPT_TOOLBAR_HEIGHT).w_full().flex_none().min_w_0().overflow_hidden().gap_1().px_2()
-            .border_b_1().border_color(cx.theme().sidebar_border).bg(cx.theme().background)
-            .child(div().flex_none().occlude().child(switch))
-            .children((!edit && crate::materials::split_hidden(window)).then(|| {
-                div().flex_none().occlude().child(self.render_narrow_tex_toggle(cx))
-            }))
-            .children((!edit).then(|| self.render_manuscript_source_controls(cx)).flatten())
-            .child(div().flex_1().min_w_0())
-            .children(status.map(|status| div().min_w_0().max_w(px(320.)).occlude().child(status)));
-        Some(controls.into_any_element())
+        Button::new(id).ghost().xsmall().compact().flex_none().label(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(!edit, window, cx)))
+    }
+
+    fn render_manuscript_edit_header(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Stateful<gpui_kit::Div>> {
+        let manuscript = crate::materials::Material::tex(&self.tex_document()?.root);
+        Some(gpui_pdf::pane_header(self.appearance.pdf_style.get())
+            .id("manuscript-edit-header")
+            .occlude()
+            .child(self.manuscript_view_button(true, cx))
+            .child(div().id("manuscript-edit-name").flex_1().min_w_0().truncate().child(manuscript.name().to_owned()))
+            .children(self.render_source_card_status(cx).map(|status| {
+                div().min_w_0().max_w(px(320.)).child(status)
+            })))
     }
 
     fn render_source_card_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -978,9 +973,11 @@ impl Workbench {
 
     pub(super) fn render_source_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(book) = &self.source_cards.book else { return div().into_any_element() };
+        let pane = v_flex().id("source-cards-pane").size_full().min_h_0().min_w_0()
+            .children(self.render_manuscript_edit_header(cx));
+        let Some(book) = &self.source_cards.book else { return pane.into_any_element() };
         let overlay = book.editing.is_some() || !book.drafts.is_empty() || book.draft_issue.is_some();
-        let window_height = window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT - MANUSCRIPT_TOOLBAR_HEIGHT;
+        let window_height = window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT - gpui_pdf::PANE_HEADER_HEIGHT;
         let composer_height = if self.input.read(cx).focus_handle(cx).is_focused(window) {
             window_height * 0.42
         } else {
@@ -1079,7 +1076,7 @@ impl Workbench {
             .children(overlay.then(|| h_flex().absolute().left_3().right_3().bottom_3().justify_end()
                 .child(self.render_source_draft_stack(book, overlay_height, cx))))
             .text_selection_region(self.reader_selection_scope);
-        div().id("source-cards-pane").size_full().min_h_0().min_w_0().child(list_section).into_any_element()
+        pane.child(div().flex_1().min_h_0().child(list_section)).into_any_element()
     }
 
     fn render_source_title(&self, book: &Book, cx: &App) -> Option<AnyElement> {

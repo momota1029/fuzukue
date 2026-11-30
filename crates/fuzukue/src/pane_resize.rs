@@ -233,26 +233,35 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let manuscript = self.manuscript_modes_available();
         if crate::materials::split_hidden(window) {
             self.cancel_hidden_pane_drag(None);
             let document = if self.materials.narrow_tex {
-                self.render_pdf_pane(cx).into_any_element()
+                let prefix = manuscript.then(|| {
+                    h_flex().flex_none().gap_2().occlude()
+                        .child(self.manuscript_view_button(false, cx))
+                        .child(self.render_narrow_tex_toggle(cx))
+                        .into_any_element()
+                });
+                self.render_pdf_pane_with_header(manuscript.then_some(px(available)), prefix, cx).into_any_element()
             } else {
-                self.render_source_pane(cx).into_any_element()
+                self.render_tex_source_document(true, cx)
             };
             let document = v_flex().size_full().min_h_0().relative()
-                .children((!self.manuscript_modes_available()).then(|| self.render_tex_switch(cx)))
+                .children((!manuscript).then(|| self.render_tex_switch(cx)))
                 .child(div().flex_1().min_h_0().child(document))
                 .children(self.render_tex_status_overlay(cx));
             return row.child(self.render_editor_column(document.into_any_element(), true, window, cx));
         }
+        let layout = PaneLayout {
+            kind: SplitKind::RightPane, available, default_width: available * 0.5,
+        };
+        let width = manuscript.then(|| px(self.split_width(layout)));
         let editor = self.render_tex_column(window, cx);
         let preview = div().size_full().min_w_0().relative()
-            .child(self.render_pdf_pane(cx))
+            .child(self.render_pdf_pane_with_header(width, None, cx))
             .children(self.render_tex_status_overlay(cx));
-        self.split_columns(row, editor, preview, PaneLayout {
-            kind: SplitKind::RightPane, available, default_width: available * 0.5,
-        }, cx)
+        self.split_columns(row, editor, preview, layout, cx)
     }
 
     pub(super) fn render_workbench_columns(
@@ -433,9 +442,26 @@ impl Workbench {
         let document = if self.document_cards_selected() {
             self.render_document_card_pane(window, cx).text_selection_region(self.reader_selection_scope).into_any_element()
         } else {
-            self.render_source_pane(cx).into_any_element()
+            self.render_tex_source_document(false, cx)
         };
         self.render_editor_column(document, true, window, cx)
+    }
+
+    fn render_tex_source_document(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let source = self.render_source_pane(cx);
+        if !self.manuscript_modes_available() {
+            return source.into_any_element();
+        }
+        let header = gpui_pdf::pane_header(self.appearance.pdf_style.get())
+            .id("source-pane-header")
+            .occlude()
+            .child(self.manuscript_view_button(false, cx))
+            .children(narrow.then(|| self.render_narrow_tex_toggle(cx)))
+            .children(self.render_manuscript_source_controls(cx));
+        v_flex().size_full().min_h_0().min_w_0()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(source))
+            .into_any_element()
     }
 
     fn render_editor_column(

@@ -2777,7 +2777,6 @@ impl Render for Workbench {
             .child(
                 v_flex().size_full()
                     .child(self.render_menu_bar(window, cx))
-                    .children(self.render_manuscript_toolbar(window, cx))
                     .children(self.render_workspace_request_notice(chat_visible, cx))
                     .children(self.render_workspace_link_notice(cx))
                     .child(div().id("workbench-content").flex_1().min_h_0().w_full().child(root)),
@@ -3125,12 +3124,28 @@ impl Workbench {
     }
 
     fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.render_pdf_pane_with_header(None, None, cx)
+    }
+
+    fn render_pdf_pane_with_header(
+        &self, width: Option<Pixels>, prefix: Option<AnyElement>, cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let empty = self.document_view_selected() && self.tex_pdf_path().is_none();
         let tex_editor = self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL;
         let theme = cx.theme().clone();
         let peek = self.file_peek();
+        let manuscript = self.manuscript_modes_available();
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted)
+            .when(manuscript, |pane| pane.relative())
             .children(self.pdf_path.as_deref().filter(|_| peek).map(|path| self.file_peek_header(path, cx)));
+        let notice = self.notice.clone().map(|text| {
+            div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(text)
+        });
+        let (notice, overlay) = if manuscript {
+            (None, notice.map(|notice| notice.absolute().bottom_0().left_0().right_0().occlude()))
+        } else {
+            (notice, None)
+        };
         match (&self.pdf, &self.pdf_status) {
             (Some((_, view)), _) if !empty => pane
                 .when(!self.document_view_selected() && !peek, |pane| pane.child(self.pane_heading(
@@ -3138,17 +3153,37 @@ impl Workbench {
                         .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("material-pdf-hint")))
                         .child(self.render_material_pdf_actions(cx)), cx,
                 ).px(PANE_INSET).py_1()))
-                .children(self.notice.clone().map(|n| {
-                    div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(n)
+                .children(notice)
+                .child(div().flex_1().min_h_0().child(match width {
+                    Some(width) => PdfView::in_pane(view.clone(), width, prefix).into_any_element(),
+                    None => view.clone().into_any_element(),
                 }))
-                .child(div().flex_1().min_h_0().child(view.clone())),
+                .children(overlay),
             (_, status) if peek => pane.children(status.clone().map(|status| div().px(PANE_INSET).py_1().text_sm().child(status))),
-            _ if tex_editor && empty => pane,
-            (_, status) => pane.child(self.pane_heading(
-                div().text_sm().text_color(theme.muted_foreground).child(status.clone().filter(|_| !empty)
-                    .unwrap_or_else(|| if empty { tr!("material-no-pdf").into() }
-                        else { tr!("workbench-choose-a-pdf-under-output-to-show-it-here").into() })), cx,
-            ).px(PANE_INSET).py_1()),
+            (_, status) => {
+                let status_in_body = prefix.is_some();
+                pane.children(prefix.map(|prefix| {
+                    gpui_pdf::pane_header(self.appearance.pdf_style.get())
+                        .id("pdf-pane-header")
+                        .child(prefix)
+                        .children(self.tex_pdf_path().map(|path| {
+                            div().id("pdf-document-name").min_w_0().truncate()
+                                .child(materials::Material::pdf(path).name().to_owned())
+                        }))
+                }))
+                .when(!(tex_editor && empty), |pane| {
+                    let status = div().text_sm().text_color(theme.muted_foreground)
+                        .child(status.clone().filter(|_| !empty).unwrap_or_else(|| {
+                            if empty { tr!("material-no-pdf").into() }
+                            else { tr!("workbench-choose-a-pdf-under-output-to-show-it-here").into() }
+                        }));
+                    if status_in_body {
+                        pane.child(status.p_4())
+                    } else {
+                        pane.child(self.pane_heading(status, cx).px(PANE_INSET).py_1())
+                    }
+                })
+            }
         }
     }
 

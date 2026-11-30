@@ -123,10 +123,15 @@ fn fixture(count: usize, check_paths: bool) {
 
         assert!(view.read(cx).source_cards_visible());
         let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
-        let toolbar = window.shot_element_bounds("manuscript-toolbar").unwrap();
-        let switch = window.shot_element_bounds("source-cards-hide").unwrap();
-        assert_eq!(toolbar.top(), title_bar.bottom());
-        assert!(toolbar.contains(&switch.center()));
+        let sidebar = window.shot_element_bounds("workbench-sidebar").unwrap();
+        let header = window.shot_element_bounds("manuscript-edit-header").unwrap();
+        assert_eq!(sidebar.top(), title_bar.bottom());
+        assert_eq!(header.top(), sidebar.top());
+        assert!(header.left() >= sidebar.right());
+        assert_eq!(header.size.height, gpui_pdf::PANE_HEADER_HEIGHT);
+        for id in ["source-cards-hide", "manuscript-edit-name"] {
+            assert!(header.contains(&window.shot_element_bounds(id).unwrap().center()));
+        }
         populate(view, window, cx, count);
         let expected = bookmark(view, cx);
         assert_eq!(expected.item, count / 2);
@@ -212,15 +217,18 @@ fn verify_navigation(
 
     click(window, cx, "source-cards-hide");
     assert!(window.shot_element_bounds("source-editor").is_some());
-    assert!(window.shot_element_bounds("source-pane-header").is_none());
+    assert!(window.shot_element_bounds("manuscript-edit-header").is_none());
     let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
-    let toolbar = window.shot_element_bounds("manuscript-toolbar").unwrap();
+    let sidebar = window.shot_element_bounds("workbench-sidebar").unwrap();
+    let header = window.shot_element_bounds("source-pane-header").unwrap();
     let search = window.shot_element_bounds("title-bar-search").unwrap();
     assert!(title_bar.contains(&search.center()));
-    assert_eq!(toolbar.top(), title_bar.bottom());
+    assert_eq!(sidebar.top(), title_bar.bottom());
+    assert_eq!(header.top(), sidebar.top());
+    assert!(header.left() >= sidebar.right());
     for id in ["source-cards-show", "tex-document-name", "tex-save", "tex-forward-search", "tex-document-close"] {
         let bounds = window.shot_element_bounds(id).unwrap();
-        assert!(toolbar.contains(&bounds.center()), "{id} is outside the manuscript toolbar");
+        assert!(header.contains(&bounds.center()), "{id} is outside the Source header");
     }
     assert_eq!(view.read(cx).source.active_editor(), Some(editor));
     assert_eq!(editor.read(cx).text().to_string(), EDITED);
@@ -336,6 +344,61 @@ fn manuscript_switch_back_first_frame_12000() {
 }
 
 #[test]
+fn manuscript_single_pane_uses_the_visible_documents_header() {
+    with_workbench(|view, window, cx| {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, messages) = mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.status = ConnectionStatus::Connected;
+            view.out = out.into();
+            view.appearance.isolate_shot_settings(scratch.path().join("settings.toml"));
+            view.clear_materials(cx);
+        });
+        open_root(view, window, cx, ROOT, &messages);
+        window.resize(gpui_kit::size(px(630.), px(830.)));
+        window.bounds_changed(cx);
+        draw(window, cx);
+        click(window, cx, "source-cards-hide");
+
+        let long_source = format!("draft/parts/{}.tex", "measurement-".repeat(12));
+        view.update(cx, |view, cx| {
+            view.open_synced_tex(long_source.clone(), crate::source::SourceCenter::MappedByte(0), window, cx);
+            view.complete_source_load_for_shot(view.source.active_id().unwrap(), SOURCE, window, cx);
+        });
+        draw(window, cx);
+        assert_eq!(view.read(cx).source.active_path(), Some(long_source.as_str()));
+        assert!(window.shot_element_bounds("pdf-pane-header").is_none());
+        let source = window.shot_element_bounds("source-pane-header").unwrap();
+        let name = window.shot_element_bounds("tex-document-name").unwrap();
+        assert!(name.size.width > px(0.) && name.size.width < px(480.));
+        for id in ["source-cards-show", "tex-editor-pdf", "tex-save", "tex-forward-search", "tex-document-close"] {
+            let bounds = window.shot_element_bounds(id).unwrap();
+            assert!(bounds.left() >= source.left() && bounds.right() <= source.right(), "{id} is clipped");
+            assert!(source.contains(&bounds.center()));
+        }
+
+        click(window, cx, "tex-editor-pdf");
+        assert!(window.shot_element_bounds("source-pane-header").is_none());
+        assert!(window.shot_element_bounds("tex-document-name").is_none());
+        let pdf = window.shot_element_bounds("pdf-pane-header").unwrap();
+        assert_eq!((pdf.top(), pdf.size.height), (source.top(), source.size.height));
+        for id in ["source-cards-show", "tex-editor-source", "pdf-document-name"] {
+            assert!(pdf.contains(&window.shot_element_bounds(id).unwrap().center()));
+        }
+
+        click(window, cx, "source-cards-show");
+        let edit = window.shot_element_bounds("manuscript-edit-header").unwrap();
+        assert_eq!((edit.top(), edit.size.height), (source.top(), source.size.height));
+        assert!(edit.contains(&window.shot_element_bounds("manuscript-edit-name").unwrap().center()));
+        assert!(window.shot_element_bounds("pdf-pane-header").is_none());
+        assert!(window.shot_element_bounds("source-pane-header").is_none());
+        click(window, cx, "source-cards-hide");
+        click(window, cx, "tex-editor-source");
+        assert_eq!(window.shot_element_bounds("source-pane-header"), Some(source));
+    });
+}
+
+#[test]
 fn manuscript_views_center_the_matching_file_and_keep_exact_round_trips() {
     const CHILD: &str = "draft/parts/results.tex";
     const COUNT: usize = 44;
@@ -433,6 +496,18 @@ fn manuscript_views_center_the_matching_file_and_keep_exact_round_trips() {
         assert!(!messages.try_iter().map(unscoped).any(|message| matches!(
             message, ClientMsg::TexForwardSync { .. }
         )));
+
+        let viewport = window.viewport_size();
+        let source_height = editor.read(cx).input_bounds().size.height;
+        window.resize(gpui_kit::size(viewport.width, viewport.height + px(96.)));
+        window.bounds_changed(cx);
+        draw(window, cx);
+        assert!(editor.read(cx).input_bounds().size.height > source_height);
+        let resized_source_origin = editor.read(cx).scroll_offset();
+        click(window, cx, "source-cards-show");
+        assert_eq!(view.read(cx).source_cards.book.as_ref().unwrap().list.logical_scroll_top(), origin);
+        click(window, cx, "source-cards-hide");
+        assert_eq!(editor.read(cx).scroll_offset(), resized_source_origin);
 
         editor.update(cx, |editor, cx| {
             let line = passage_line(28);
