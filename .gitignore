@@ -11,7 +11,9 @@ build/
 # Local projects, conversations and agent/service state
 /inbox/
 /threads/
-.fuzukue/
+**/*/.fuzukue/
+/.fuzukue/*
+!/.fuzukue/tojihimo/
 .labo/
 /.agents/
 /.aws/

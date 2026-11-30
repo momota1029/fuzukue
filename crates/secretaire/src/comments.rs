@@ -52,11 +52,7 @@ pub fn save(deck: &Path, items: &[CommentView]) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(f.parent().unwrap())?;
-    // .fuzukue/ は下書きなので、デッキの git に入らないようにしておく。
-    let ignore = f.parent().unwrap().join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(ignore, "*\n")?;
-    }
+    crate::workspace_layout::ensure_private_gitignore(f.parent().unwrap())?;
     let tmp = tempfile::NamedTempFile::new_in(f.parent().unwrap())?;
     std::fs::write(tmp.path(), serde_json::to_vec_pretty(items)?)?;
     crate::durable::persist(tmp, f)?;

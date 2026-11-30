@@ -112,7 +112,7 @@ A small result.
     assert_no_source_cards(&mut legacy, 2).await?;
 
     let mut modern = connect(&incoming, SOURCE_CARDS_PROTOCOL).await?;
-    assert!(!root.join(".tojihimo").exists());
+    assert!(!root.join(".fuzukue/tojihimo").exists());
     send(&mut modern, open(3)).await?;
     let event = next(&mut modern, |event| matches!(event, ServerEvent::SourceCards { .. })).await?;
     let ServerEvent::SourceCards { request: Some(3), root: Some(name), summary: Some(first), page: Some(index), issue: None, .. } = event
@@ -137,8 +137,8 @@ A small result.
     assert_eq!(bodies[0].key, included_key);
     assert!(bodies[0].text.contains("One included paragraph."));
 
-    let map = root.join(".tojihimo/draft~/main.map");
-    let patch = root.join(".tojihimo/draft~/main.patch");
+    let map = root.join(".fuzukue/tojihimo/draft~/main.map");
+    let patch = root.join(".fuzukue/tojihimo/draft~/main.patch");
     let initial_map = fs::read(&map)?;
     let initial_patch = fs::read(&patch)?;
 
@@ -395,8 +395,8 @@ async fn source_card_watcher_keeps_the_snapshot_on_a_missing_input_and_recovers(
     let original = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
     let ServerEvent::SourceCards { summary: Some(original), issue: None, .. } = original else { panic!("{original:?}") };
 
-    let map = root.join(".tojihimo/draft~/main.map");
-    let patch = root.join(".tojihimo/draft~/main.patch");
+    let map = root.join(".fuzukue/tojihimo/draft~/main.map");
+    let patch = root.join(".fuzukue/tojihimo/draft~/main.patch");
     let before = (fs::metadata(&map)?.modified()?, fs::metadata(&patch)?.modified()?);
     send(&mut client, ClientMsg::OpenSourceCards {
         request: 2, path: "draft/main.tex".into(), root: Some("draft/main.tex".into()),
@@ -425,6 +425,34 @@ async fn source_card_watcher_keeps_the_snapshot_on_a_missing_input_and_recovers(
     let SourceCardsRows::Changes(delta) = &page.rows else { panic!("{page:?}") };
     assert!(delta.iter().any(|change| matches!(change, SourceCardsChange::Body { body }
         if body.text.contains("replacement"))));
+
+    // Both canonical files are watched without broadcasting private paths.
+    for path in [&map, &patch] {
+        let mut contents = fs::read(path)?;
+        let temporary = path.with_extension("external");
+        fs::write(&temporary, b"invalid JSON")?;
+        fs::rename(&temporary, path)?;
+        let failure = next(&mut client, |event| match event {
+            ServerEvent::SourceCards { request: None, issue: Some(issue), .. } =>
+                issue.kind == SourceCardsIssueKind::InvalidState,
+            ServerEvent::FileChanged { path } => path.starts_with(".fuzukue/"),
+            _ => false,
+        }).await?;
+        assert!(matches!(failure, ServerEvent::SourceCards { summary: Some(previous), .. }
+            if previous.generation == summary.generation));
+
+        // Change the length as well as the mtime so this is seen as an external write.
+        contents.push(b'\n');
+        fs::write(&temporary, contents)?;
+        fs::rename(&temporary, path)?;
+        let recovered = next(&mut client, |event| match event {
+            ServerEvent::SourceCards { request: None, issue: None, .. } => true,
+            ServerEvent::FileChanged { path } => path.starts_with(".fuzukue/"),
+            _ => false,
+        }).await?;
+        assert!(matches!(recovered, ServerEvent::SourceCards { summary: Some(previous), .. }
+            if previous.generation == summary.generation));
+    }
     server.abort();
     Ok(())
 }

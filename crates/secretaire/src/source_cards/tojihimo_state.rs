@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, BufReader, Write},
+    io::{self, BufReader},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -24,6 +25,8 @@ use tojihimo::{
 
 use super::manuscript_macros;
 use super::snapshot::{SourceRevision, Unit, View};
+
+mod migration;
 
 pub(super) struct Scan {
     pub(super) view: View,
@@ -50,13 +53,10 @@ struct PairPaths {
 }
 
 impl PairPaths {
-    fn for_root(root: &Path, repository: &Path) -> anyhow::Result<Self> {
+    fn for_root(root: &Path, repository: &Path, mut directory: PathBuf) -> anyhow::Result<Self> {
         let relative = root.strip_prefix(repository)?;
         let name = relative.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| anyhow::anyhow!("expected a UTF-8 manuscript file name"))?;
-        let mut directory = repository.join(".tojihimo");
-        ensure_directory(&directory)?;
-        ignore_lock_files(&directory)?;
         // Directory names end with '~', so files and directories have disjoint names.
         for component in relative.parent().unwrap().iter() {
             let mut name = component.to_owned();
@@ -77,11 +77,15 @@ impl PairPaths {
     }
 
     fn tracked(&self, repository: &Path) -> anyhow::Result<bool> {
-        let output = git_at(repository)
-            .args(["--literal-pathspecs", "ls-files", "-z", "--"])
-            .arg(self.map.strip_prefix(repository)?)
-            .arg(self.patch.strip_prefix(repository)?)
-            .output()?;
+        let mut git = git_at(repository);
+        git.args(["--literal-pathspecs", "ls-files", "-z", "--"]);
+        for path in [&self.map, &self.patch] {
+            let relative = path.strip_prefix(repository)?;
+            git.arg(relative);
+            // The legacy paths may still be in the index until the move is committed.
+            git.arg(Path::new(migration::LEGACY_DIR).join(relative.strip_prefix(migration::STATE_DIR)?));
+        }
+        let output = git.output()?;
         anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         Ok(!output.stdout.is_empty())
     }
@@ -96,16 +100,15 @@ fn ensure_directory(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn ignore_lock_files(directory: &Path) -> io::Result<()> {
-    match OpenOptions::new().write(true).create_new(true).open(directory.join(".gitignore")) {
-        Ok(mut file) => {
-            file.write_all(b"*.lock\n")?;
-            file.sync_all()?;
-            sync_directory(directory)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error),
+fn open_lock(path: &Path) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a regular lock file"));
     }
+    Ok(file)
 }
 
 fn git_at(directory: &Path) -> Command {
@@ -151,8 +154,7 @@ struct MapLock {
 
 impl MapLock {
     fn acquire(path: &Path) -> Result<Self, Failure> {
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-            .open(path).map_err(|error| Failure::new(Issue::Storage, error))?;
+        let file = open_lock(path).map_err(|error| Failure::new(Issue::Storage, error))?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
             Err(TryLockError::WouldBlock) => Err(Failure::new(Issue::Locked, path.display())),
@@ -190,7 +192,9 @@ pub(super) fn refresh(
     }
     let root_dir = relative.parent().unwrap();
     let options = ScanOptions { base: Some(repository.clone()) };
-    let paths = PairPaths::for_root(root, &repository).map_err(|error| Failure::new(Issue::Storage, error))?;
+    let directory = migration::prepare(&repository)?;
+    let paths = PairPaths::for_root(root, &repository, directory)
+        .map_err(|error| Failure::new(Issue::Storage, error))?;
     watch(&paths.map);
     watch(&paths.patch);
     let _lock = MapLock::acquire(&paths.lock)?;

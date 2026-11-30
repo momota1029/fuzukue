@@ -65,13 +65,13 @@ async fn two_roots_with_the_same_file_name_have_independent_pairs() {
         assert!(snapshot(&jobs, root).view.units[0].body.text.contains(expected));
     }
     for path in ["main", "main.map~/main"] {
-        assert!(base.join(format!(".tojihimo/{path}.map")).is_file());
-        assert!(base.join(format!(".tojihimo/{path}.patch")).is_file());
-        assert!(base.join(format!(".tojihimo/{path}.map.lock")).is_file());
-        assert!(Command::new("git").args(["check-ignore", "-q", &format!(".tojihimo/{path}.map.lock")])
+        assert!(base.join(format!(".fuzukue/tojihimo/{path}.map")).is_file());
+        assert!(base.join(format!(".fuzukue/tojihimo/{path}.patch")).is_file());
+        assert!(base.join(format!(".fuzukue/tojihimo/{path}.map.lock")).is_file());
+        assert!(Command::new("git").args(["check-ignore", "-q", &format!(".fuzukue/tojihimo/{path}.map.lock")])
             .current_dir(&base).status().unwrap().success());
     }
-    assert_eq!(fs::read(base.join(".tojihimo/.gitignore")).unwrap(), b"*.lock\n");
+    assert!(fs::read(base.join(".fuzukue/tojihimo/.gitignore")).unwrap().starts_with(b"*.lock\n"));
 }
 
 #[tokio::test]
@@ -80,10 +80,10 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("main.tex");
     manuscript(&root, "An initial paragraph.");
-    let map = base.join(".tojihimo/main.map");
-    let patch = base.join(".tojihimo/main.patch");
-    let lock = base.join(".tojihimo/main.map.lock");
-    fs::create_dir(map.parent().unwrap()).unwrap();
+    let map = base.join(".fuzukue/tojihimo/main.map");
+    let patch = base.join(".fuzukue/tojihimo/main.patch");
+    let lock = base.join(".fuzukue/tojihimo/main.map.lock");
+    fs::create_dir_all(map.parent().unwrap()).unwrap();
     let cli_lock = File::options().read(true).write(true).create_new(true).open(&lock).unwrap();
     cli_lock.try_lock().unwrap();
     let jobs = Arc::new(Jobs::default());
@@ -155,7 +155,7 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
     assert!(result.summary.is_none());
     stop_watching(restarted).await;
     fs::write(&patch, saved_patch).unwrap();
-    assert!(Command::new("git").args(["add", "--", ".tojihimo/main.map", ".tojihimo/main.patch"])
+    assert!(Command::new("git").args(["add", "--", ".fuzukue/tojihimo/main.map", ".fuzukue/tojihimo/main.patch"])
         .current_dir(&base).status().unwrap().success());
     fs::remove_file(&map).unwrap();
     fs::remove_file(&patch).unwrap();
@@ -171,8 +171,8 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("main.tex");
-    let map_path = base.join(".tojihimo/main.map");
-    let patch_path = base.join(".tojihimo/main.patch");
+    let map_path = base.join(".fuzukue/tojihimo/main.map");
+    let patch_path = base.join(".fuzukue/tojihimo/main.patch");
     manuscript(&root, "The paragraph to confirm.");
     let initial_jobs = Arc::new(Jobs::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -190,10 +190,13 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
     fs::write(&patch_path, serde_json::to_vec(&in_flight).unwrap()).unwrap();
     assert_eq!(fs::read(&map_path).unwrap(), old_map_bytes);
 
+    let legacy = base.join(".tojihimo");
+    fs::rename(map_path.parent().unwrap(), &legacy).unwrap();
     let jobs = Arc::new(Jobs::default());
     jobs.open(root.clone(), "main.tex".into(), 2, &tx, None);
     let result = receive(&mut rx).await;
     assert!(result.issue.is_none(), "{:?}", result.issue);
+    assert!(!legacy.exists());
     let reopened = snapshot(&jobs, &root);
     assert_eq!(reopened.summary.pending_count, 0);
     assert_eq!(reopened.view.units[0].index.id.as_deref(), Some(id));
@@ -223,7 +226,7 @@ async fn ignored_deck_master_has_no_state_but_a_source_master_can_read_cards() {
     let issue = receive(&mut rx).await.issue.unwrap();
     assert!(issue.message.contains("Git-ignored"));
     assert!(issue.diagnostics.is_empty());
-    assert!(!base.join(".tojihimo").exists());
+    assert!(!base.join(".fuzukue/tojihimo").exists());
 
     let source = paper.join("source/paper.tex");
     fs::create_dir(source.parent().unwrap()).unwrap();
@@ -235,7 +238,7 @@ async fn ignored_deck_master_has_no_state_but_a_source_master_can_read_cards() {
     let body = &current.view.units[0].body;
     assert_eq!(body.text, "An observed result.");
     assert_eq!(body.spans[0].path, "../cards/result/statement.tex");
-    assert!(!base.join(".tojihimo/papers~/topic~/build~").exists());
+    assert!(!base.join(".fuzukue/tojihimo/papers~/topic~/build~").exists());
 }
 
 #[tokio::test]
@@ -270,7 +273,7 @@ async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
             diagnostic.span.path == format!("{name}.tex") && diagnostic.message.contains(fragment)
         }), "{issue:?}");
         for extension in ["map", "patch"] {
-            assert!(!base.join(format!(".tojihimo/writing~/topic~/{name}.{extension}")).exists());
+            assert!(!base.join(format!(".fuzukue/tojihimo/writing~/topic~/{name}.{extension}")).exists());
         }
     }
 
@@ -289,7 +292,7 @@ async fn incomplete_scan_keeps_the_pair_and_last_view() {
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("main.tex");
     let child = base.join("part.tex");
-    let patch = base.join(".tojihimo/main.patch");
+    let patch = base.join(".fuzukue/tojihimo/main.patch");
     manuscript(&root, "\\input{part}");
     fs::write(&child, "One included paragraph.\n").unwrap();
     let jobs = Arc::new(Jobs::default());
@@ -319,8 +322,8 @@ async fn current_view_exposes_deleted_and_unkeyed_items() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("main.tex");
-    let map_path = base.join(".tojihimo/main.map");
-    let patch_path = base.join(".tojihimo/main.patch");
+    let map_path = base.join(".fuzukue/tojihimo/main.map");
+    let patch_path = base.join(".fuzukue/tojihimo/main.patch");
     manuscript(&root, "A confirmed paragraph.\n\n\\begin{theorem}A complete result.\\end{theorem}");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let jobs = Arc::new(Jobs::default());
@@ -359,7 +362,7 @@ fn superseded_scan_does_not_publish_its_patch() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("main.tex");
-    let patch_path = base.join(".tojihimo/main.patch");
+    let patch_path = base.join(".fuzukue/tojihimo/main.patch");
     manuscript(&root, "The initial body.");
     assert!(matches!(tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {}), Ok(Some(_))));
     let first = fs::read(&patch_path).unwrap();
@@ -376,7 +379,7 @@ fn legacy_pair_stays_intact_until_parent_inputs_change_the_patch() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("writing/example/main.tex");
-    let pair = base.join(".tojihimo/writing~/example~");
+    let pair = base.join(".fuzukue/tojihimo/writing~/example~");
     fs::create_dir_all(root.parent().unwrap()).unwrap();
     fs::create_dir_all(&pair).unwrap();
     fs::write(pair.join("main.map"), legacy_map).unwrap();
@@ -420,7 +423,7 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
     let base = repo.path().canonicalize().unwrap();
     let root = base.join("writing/example/main.tex");
     fs::create_dir_all(root.parent().unwrap()).unwrap();
-    for path in [".git", ".fuzukue", ".tojihimo", "threads"] {
+    for path in [".git", ".fuzukue", ".fuzukue/tojihimo", "threads", ".tojihimo"] {
         fs::create_dir_all(base.join(path)).unwrap();
         fs::write(base.join(path).join("dummy.tex"), "Synthetic protected content.\n").unwrap();
         manuscript(&root, &format!(r"\input{{../../{path}/dummy}}"));
@@ -428,8 +431,13 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
             panic!("source cards accepted a protected input: {path}");
         };
         assert_eq!(failure.issue.kind, Issue::Scan);
-        assert!(failure.issue.message.contains("protected workspace data"));
-        assert!(!base.join(".tojihimo/writing~/example~/main.map").exists());
-        assert!(!base.join(".tojihimo/writing~/example~/main.patch").exists());
+        if path == ".tojihimo" {
+            // The legacy input path disappears during migration and fails as missing.
+            assert!(!base.join(path).exists());
+        } else {
+            assert!(failure.issue.message.contains("protected workspace data"), "{path}");
+        }
+        assert!(!base.join(".fuzukue/tojihimo/writing~/example~/main.map").exists());
+        assert!(!base.join(".fuzukue/tojihimo/writing~/example~/main.patch").exists());
     }
 }

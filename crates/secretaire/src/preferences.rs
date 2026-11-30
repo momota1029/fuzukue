@@ -426,8 +426,8 @@ fn read_layer(root: &Path, tracking: Tracking, warnings: &mut Vec<String>) -> St
     match list() {
         Ok(paths) => {
             if !paths.is_empty() && tracked.as_ref().is_some_and(|tracked| {
-                tracked.is_empty() && !crate::git::ignored(root, &[Path::new(".fuzukue/")])
-                    .contains(Path::new(".fuzukue/"))
+                tracked.is_empty() && !crate::git::ignored(root, &[Path::new(".fuzukue/rules/")])
+                    .contains(Path::new(".fuzukue/rules/"))
             }) {
                 let dir = dir.display();
                 warnings.push(harness_format!(

@@ -212,12 +212,7 @@ fn read(path: &Path) -> anyhow::Result<Drafts> {
 fn stage(path: &Path, drafts: &Drafts) -> anyhow::Result<tempfile::NamedTempFile> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
-    let ignore = dir.join(".gitignore");
-    match fs::OpenOptions::new().write(true).create_new(true).open(ignore) {
-        Ok(mut file) => std::io::Write::write_all(&mut file, b"*\n")?,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
+    crate::workspace_layout::ensure_private_gitignore(dir)?;
     let file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(file.as_file(), drafts)?;
     file.as_file().sync_all()?;

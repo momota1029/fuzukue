@@ -16,7 +16,12 @@ pub(crate) const PRIVATE: &str = ".fuzukue";
 pub(crate) const VERSION: &str = ".fuzukue/layout-version";
 pub(crate) const VERSION_CONTENT: &str = "1\n";
 pub(crate) const IGNORE_RULES: &str =
+    "# Fuzukue workspace records\n**/*/.fuzukue/\n/.fuzukue/*\n!/.fuzukue/tojihimo/\n.labo/\n/threads/\n/inbox/\n/outbox/\n/target/recipe-logs/\n";
+const LEGACY_IGNORE_RULES: &str =
     "# Fuzukue workspace records\n.fuzukue/\n.labo/\n/threads/\n/inbox/\n/outbox/\n/target/recipe-logs/\n";
+const SAMPLE_IGNORE_RULES: &str = ".fuzukue/\n.labo/\n.corpus/\n.lake/\n";
+const TOJIHIMO_IGNORE_RULES: &str = "**/*/.fuzukue/\n/.fuzukue/*\n!/.fuzukue/tojihimo/\n";
+const PRIVATE_IGNORE_RULES: &[u8] = b"/*\n!/tojihimo/\n";
 const JOURNAL: &str = ".fuzukue/layout-migration.json";
 const LEGACY_THREADS: &str = "threads";
 const PRIVATE_THREADS: &str = ".fuzukue/threads";
@@ -199,28 +204,95 @@ pub(crate) fn initialize(root: &Path) -> Result<()> {
 }
 
 pub(crate) fn update_gitignore(root: &Path) -> Result<()> {
-    // The unanchored rule also covers private comment drafts inside decks.
-    let rules = IGNORE_RULES.as_bytes();
+    workspace_gitignore(root, true)
+}
+
+pub(crate) fn upgrade_gitignore(root: &Path) -> Result<()> {
+    workspace_gitignore(root, false)
+}
+
+fn workspace_gitignore(root: &Path, install: bool) -> Result<()> {
     let path = root.join(".gitignore");
     let existing = metadata(&path)?;
-    let mut bytes = if let Some(meta) = &existing {
-        ensure!(meta.is_file(), cli_format("layout-gitignore-regular", &[("path", path.display().to_string())]));
-        fs::read(&path)?
-    } else {
-        Vec::new()
+    let original = match &existing {
+        Some(meta) if meta.is_file() => fs::read(&path)?,
+        _ if !install => return Ok(()),
+        Some(_) => anyhow::bail!(cli_format("layout-gitignore-regular", &[("path", path.display().to_string())])),
+        None => Vec::new(),
     };
-    if bytes.ends_with(rules) {
-        return Ok(());
+    let mut bytes = original.clone();
+    upgrade_ignore_block(&mut bytes, LEGACY_IGNORE_RULES, IGNORE_RULES, false);
+    let sample_rules = format!("{TOJIHIMO_IGNORE_RULES}.labo/\n.corpus/\n.lake/\n");
+    upgrade_ignore_block(&mut bytes, SAMPLE_IGNORE_RULES, &sample_rules, true);
+    let has_workspace_rules = [IGNORE_RULES.to_owned(), IGNORE_RULES.replace('\n', "\r\n")]
+        .iter().any(|rules| bytes.windows(rules.len()).enumerate().any(|(index, candidate)| {
+            candidate == rules.as_bytes() && (index == 0 || bytes[index - 1] == b'\n')
+        }));
+    if install && !has_workspace_rules {
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(IGNORE_RULES.as_bytes());
     }
-    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-        bytes.push(b'\n');
+    if bytes != original {
+        write_gitignore(&path, &bytes, existing.map(|meta| (meta, original)))?;
     }
-    bytes.extend_from_slice(rules);
-    let mut temp = tempfile::NamedTempFile::new_in(root)?;
-    temp.write_all(&bytes)?;
-    if let Some(meta) = existing {
+    Ok(())
+}
+
+fn upgrade_ignore_block(bytes: &mut Vec<u8>, old: &str, new: &str, sample: bool) {
+    for newline in ["\n", "\r\n"] {
+        let old = old.replace('\n', newline);
+        let new = new.replace('\n', newline);
+        let mut offset = 0;
+        while let Some(index) = bytes[offset..].windows(old.len()).position(|part| part == old.as_bytes()) {
+            let start = offset + index;
+            let end = start + old.len();
+            let line_start = start == 0 || bytes[start - 1] == b'\n';
+            let sample_marker = !sample || (start > 0 && bytes[..start - 1].rsplit(|b| *b == b'\n')
+                .next().is_some_and(|line| line.starts_with(b"# fuzukue ")));
+            if line_start && sample_marker {
+                bytes.splice(start..end, new.bytes());
+                offset = start + new.len();
+            } else {
+                offset = end;
+            }
+        }
+    }
+}
+
+/// Keep generated private files ignored while permitting the manuscript state.
+pub(crate) fn ensure_private_gitignore(dir: &Path) -> Result<()> {
+    let path = dir.join(".gitignore");
+    match metadata(&path)? {
+        Some(meta) if meta.is_file() => {
+            let original = fs::read(&path)?;
+            if matches!(original.as_slice(), b"*\n" | b"*\r\n") {
+                write_gitignore(&path, PRIVATE_IGNORE_RULES, Some((meta, original)))?;
+            }
+        }
+        Some(_) => {}
+        None => write_gitignore(&path, PRIVATE_IGNORE_RULES, None)?,
+    }
+    Ok(())
+}
+
+pub(crate) fn write_gitignore(path: &Path, bytes: &[u8], original: Option<(fs::Metadata, Vec<u8>)>) -> Result<()> {
+    let parent = path.parent().unwrap();
+    let mut temp = tempfile::Builder::new().prefix(".tojihimo-ignore-").suffix(".tmp").tempfile_in(parent)?;
+    temp.write_all(bytes)?;
+    if let Some((meta, original)) = original {
         temp.as_file().set_permissions(meta.permissions())?;
+        if metadata(path)?.is_some_and(|current| current.is_file()) && fs::read(path)? == original {
+            crate::durable::persist(temp, path)?;
+        }
+    } else {
+        temp.as_file().sync_all()?;
+        match temp.persist_noclobber(path) {
+            Ok(_) => crate::durable::sync_dir(parent)?,
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.error.into()),
+        }
     }
-    crate::durable::persist(temp, path)?;
     Ok(())
 }

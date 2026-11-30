@@ -300,7 +300,7 @@ fn comments_round_trip_compose_and_clear_drafts() -> Result<()> {
     comments::save(deck, &items)?;
     let draft = deck.join(".fuzukue/comments.json");
     assert!(draft.is_file());
-    assert_eq!(fs::read_to_string(deck.join(".fuzukue/.gitignore"))?, "*\n");
+    assert_eq!(fs::read_to_string(deck.join(".fuzukue/.gitignore"))?, "/*\n!/tojihimo/\n");
 
     let loaded = comments::load(deck);
     assert_eq!(loaded.len(), items.len());

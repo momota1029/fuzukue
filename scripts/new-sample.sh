@@ -17,7 +17,9 @@ tar -C "$here/examples/lab" \
   -cf - . | tar -C "$dest" -xf -
 cat >> "$dest/.gitignore" <<'EOF'
 # fuzukue の下書き・抽出結果・Lean のビルド
-.fuzukue/
+**/*/.fuzukue/
+/.fuzukue/*
+!/.fuzukue/tojihimo/
 .labo/
 .corpus/
 .lake/
