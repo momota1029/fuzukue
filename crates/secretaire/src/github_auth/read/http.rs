@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{Page, prefix};
+use crate::github_rate_limit;
 
 const MAX_JSON: usize = 2 * 1024 * 1024;
 
@@ -22,6 +23,7 @@ pub(super) struct Client {
     agent: ureq::Agent,
     repo: Url,
     token: String,
+    repo_name: String,
 }
 
 impl Client {
@@ -43,6 +45,7 @@ impl Client {
             agent,
             repo: url,
             token: token.into(),
+            repo_name: repo.into(),
         })
     }
 
@@ -60,7 +63,7 @@ impl Client {
             .set("Accept", "application/vnd.github+json")
             .set("X-GitHub-Api-Version", "2022-11-28")
             .set("Authorization", &format!("Bearer {}", self.token));
-        response(request, Some(api_endpoint(path)))
+        response(request, Some(api_endpoint(path)), Some((&self.repo_name, api_endpoint(path))))
     }
 
     pub(super) fn json(&self, path: &[&str], query: &[(&str, &str)]) -> Result<(Value, bool)> {
@@ -118,7 +121,7 @@ impl Client {
             .context("GitHub job log download is outside the allowed HTTPS hosts.")?;
         // GitHub's short-lived download URL is used once, without an OAuth
         // header, and is never returned to the caller.
-        let download = response(self.agent.get(url.as_str()), None)?;
+        let download = response(self.agent.get(url.as_str()), None, None)?;
         ensure!(
             matches!(download.status(), 200 | 206),
             "GitHub job log download did not return data."
@@ -231,6 +234,21 @@ fn api_endpoint(path: &[&str]) -> &'static str {
     }
 }
 
+fn observe_budget(repo: &str, api: &str, status: u16, response: &ureq::Response) {
+    github_rate_limit::observe_response(
+        repo,
+        api,
+        status,
+        response.header("X-RateLimit-Resource"),
+        response
+            .header("X-RateLimit-Remaining")
+            .and_then(|value| value.parse().ok()),
+        response
+            .header("X-RateLimit-Reset")
+            .and_then(|value| value.parse().ok()),
+    );
+}
+
 #[derive(Debug)]
 pub(super) struct Unauthorized;
 
@@ -248,13 +266,28 @@ impl std::error::Error for Unauthorized {}
 fn response(
     request: ureq::Request,
     oauth_endpoint: Option<&'static str>,
+    budget_api: Option<(&str, &str)>,
 ) -> Result<ureq::Response> {
+    if let Some((repo, api)) = budget_api {
+        github_rate_limit::ensure_available(repo, api)?;
+    }
     // Transport diagnostics, error bodies, and redirect URLs can contain
     // credentials. Report only fixed messages and parsed numeric rate limits.
     match request.call() {
-        Ok(response) => Ok(response),
+        Ok(response) => {
+            if let Some((repo, api)) = budget_api {
+                observe_budget(repo, api, response.status(), &response);
+            }
+            Ok(response)
+        }
         Err(ureq::Error::Status(code, response)) => {
+            if let Some((repo, api)) = budget_api {
+                observe_budget(repo, api, code, &response);
+            }
             if let Some(limit) = rate_limit(code, response) {
+                if let Some((_, api)) = budget_api {
+                    github_rate_limit::pause_until(api, limit.0);
+                }
                 return Err(limit.into());
             }
             match code {

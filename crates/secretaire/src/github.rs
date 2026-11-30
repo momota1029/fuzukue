@@ -12,13 +12,16 @@ use fuzukue_proto::{BranchView, IssueView, ServerEvent};
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::{issue_threads, Workspace};
+use crate::{github_rate_limit, issue_threads, Workspace};
 
 pub(crate) async fn gh(project: &Path, args: &[&str]) -> Result<String> {
     gh_command(Command::new("gh"), project, args).await
 }
 
 pub(crate) async fn output(command: Command, project: &Path, args: &[&str]) -> Result<std::process::Output> {
+    if let Some(api) = api_operation(args) {
+        github_rate_limit::ensure_available(&repo_label(project, args), &api)?;
+    }
     let limit = fuzukue_proto::compat::env("FUZUKUE_GH_TIMEOUT_SECONDS").ok()
         .and_then(|value| value.parse::<u64>().ok()).filter(|seconds| *seconds > 0).unwrap_or(120);
     output_with_timeout(command, project, args, Duration::from_secs(limit)).await
@@ -36,11 +39,66 @@ async fn output_with_timeout(
 }
 
 pub(crate) async fn gh_command(command: Command, project: &Path, args: &[&str]) -> Result<String> {
+    let api = api_operation(args);
     let out = output(command, project, args).await?;
+    if let Some(api) = api {
+        github_rate_limit::observe_response(
+            &repo_label(project, args),
+            &api,
+            out.status.code().and_then(|code| u16::try_from(code).ok()).unwrap_or(0),
+            None,
+            None,
+            None,
+        );
+    }
     if !out.status.success() {
         bail!("gh {}: {}", args.first().copied().unwrap_or_default(), String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn api_operation(args: &[&str]) -> Option<String> {
+    let command = *args.first()?;
+    if command == "api" {
+        let mut method = "GET";
+        let mut endpoint = None;
+        let mut args = args.iter().skip(1);
+        while let Some(arg) = args.next() {
+            match *arg {
+                "--method" | "-X" => method = args.next().copied().unwrap_or("GET"),
+                "--hostname" => {
+                    args.next();
+                }
+                arg if arg.starts_with('-') => {}
+                arg => {
+                    endpoint = Some(arg);
+                    break;
+                }
+            }
+        }
+        return endpoint.map(|endpoint| format!("{method} /{}", endpoint.trim_start_matches('/')));
+    }
+    matches!(
+        command,
+        "issue" | "pr" | "repo" | "run" | "release" | "workflow" | "search" | "gist" | "project"
+    )
+    .then(|| {
+        let action = args.get(1).copied().unwrap_or("operation");
+        format!("gh {command} {action}")
+    })
+}
+
+fn repo_label(project: &Path, args: &[&str]) -> String {
+    args.windows(2)
+        .find(|pair| matches!(pair[0], "--repo" | "-R"))
+        .map(|pair| pair[1].to_owned())
+        .or_else(|| {
+            args.iter()
+                .find_map(|arg| arg.strip_prefix("--repo="))
+                .map(str::to_owned)
+        })
+        .or_else(|| project.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// 本文から入口カードを拾う。`cards: a, b` / `cards: [a, b]` の行と、本文中の `[[id]]`。

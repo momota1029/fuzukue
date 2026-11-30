@@ -42,6 +42,7 @@ mod confined_fs;
 mod exploration;
 mod git;
 mod github;
+mod github_rate_limit;
 mod github_auth;
 mod issue_threads;
 mod handoff;

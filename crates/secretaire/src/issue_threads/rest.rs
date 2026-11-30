@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::Workspace;
+use crate::{github_rate_limit, Workspace};
 use tokio::sync::Mutex;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -102,6 +102,9 @@ pub(crate) async fn pages_observing(
 async fn read(app: &Workspace, path: &str) -> Result<Cached> {
     let gate = &app.issue_threads.rest;
     let _serial = gate.serial.lock().await;
+    let repo = repo_from_path(path);
+    let api = format!("GET /{path}");
+    github_rate_limit::ensure_available(&repo, &api)?;
     let cache = app
         .state_dir
         .join("github-rest")
@@ -151,6 +154,12 @@ async fn read(app: &Workspace, path: &str) -> Result<Cached> {
     let raw = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let (status, headers, body) = response(&raw);
+    github_rate_limit::observe_headers(
+        &repo,
+        &api,
+        status,
+        headers.iter().map(|(name, value)| (name.as_str(), *value)),
+    );
     let now = Utc::now().timestamp();
     let seconds = |header: &str| {
         headers
@@ -176,7 +185,9 @@ async fn read(app: &Workspace, path: &str) -> Result<Cached> {
         let delay = reset
             .max(seconds("retry-after").unwrap_or(0))
             .max(seconds("x-poll-interval").unwrap_or(0));
-        return Err(gate.pause(delay, format!("GitHub: {message}")).into());
+        let limit = gate.pause(delay, format!("GitHub: {message}"));
+        github_rate_limit::pause_until(&api, limit.retry_at);
+        return Err(limit.into());
     }
     if status != 304 {
         ensure!(
@@ -213,6 +224,16 @@ async fn read(app: &Workspace, path: &str) -> Result<Cached> {
         .saturating_add(result.poll_interval.saturating_mul(1000));
     super::save_json(&cache, &result)?;
     Ok(result)
+}
+
+fn repo_from_path(path: &str) -> String {
+    let mut parts = path.trim_start_matches('/').split('/');
+    if parts.next() == Some("repos") {
+        if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+            return format!("{owner}/{repo}");
+        }
+    }
+    "unknown".into()
 }
 
 fn response(raw: &str) -> (u16, BTreeMap<String, &str>, &str) {
