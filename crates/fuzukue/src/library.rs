@@ -121,7 +121,7 @@ impl Workbench {
             memos.collect()
         };
         for (index, (path, title)) in entries.into_iter().enumerate() {
-            if self.sidebar.closed_memos.contains(&path) {
+            if self.memo_row_closed(&path) {
                 continue;
             }
             let open = path.clone();
@@ -160,7 +160,7 @@ impl Workbench {
                             this.close_source_path(&close, window, cx);
                             if this.source.has_open_path(&close) { return; }
                         }
-                        this.sidebar.closed_memos.insert(close.clone());
+                        this.close_memo_row(&close);
                         cx.notify();
                     }))))));
         }
@@ -193,7 +193,7 @@ impl Workbench {
         if let Some(input) = &self.library.input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.sidebar.closed_memos.clear();
+        self.reopen_memo_rows();
         self.open_library(window, cx);
     }
 

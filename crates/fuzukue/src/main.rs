@@ -1814,6 +1814,10 @@ impl Workbench {
                             if self.workspaces.active.as_ref() != Some(&id) && self.workspace_expanded(Some(&id))
                                 && !self.workspaces.closed.contains(&id)
                             {
+                                let waiting: Vec<_> = self.closed_thread_ids(Some(&id)).filter(|thread| {
+                                    activity.get(*thread).is_some_and(|status| status.waiting || status.needs_input)
+                                }).cloned().collect();
+                                self.reopen_thread_rows(Some(&id), &waiting);
                                 let listing = self.workspaces.sidebar_listings.entry(id).or_default();
                                 if let Some(threads) = threads {
                                     listing.threads = threads;
@@ -1918,6 +1922,10 @@ impl Workbench {
                             }
                         }
                         event => self.on_event(event, cx),
+                    }
+                    // Replay can contain questions and waits that were already resolved.
+                    if !self.receiving_backlog {
+                        self.reopen_waiting_thread_rows(cx);
                     }
                     if advance {
                         if let Some(workspace) = &env.workspace {
@@ -2098,6 +2106,10 @@ impl Workbench {
             event @ (ServerEvent::GitHubActivity { .. } | ServerEvent::LocalNotice { .. }
                 | ServerEvent::UserPrompt { .. }) if render => self.on_chat_event(event, cx),
             ServerEvent::TrashItems { items } => {
+                let deleted: Vec<_> = items.iter()
+                    .filter(|item| matches!(item.kind, fuzukue_proto::TrashKind::Thread))
+                    .filter_map(|item| item.source_id.clone()).collect();
+                self.reopen_thread_rows(None, &deleted);
                 self.trash_error = None;
                 self.trash_items = Some(items);
                 if self.right == RightPane::Library && !self.ledger_open() {
@@ -2120,6 +2132,9 @@ impl Workbench {
                 }
             }
             ServerEvent::ThreadRestored { session, events } => {
+                if !replaying {
+                    self.reopen_thread_rows(None, std::slice::from_ref(&session));
+                }
                 self.chats.remove(&session);
                 for event in events {
                     self.apply_event(event, true, cx);
@@ -2129,6 +2144,7 @@ impl Workbench {
                 self.chat(&session, cx).supersede(&items, cx);
             }
             ServerEvent::Threads { threads } => {
+                self.load_sidebar_preferences();
                 self.update_chat_macros(&threads, cx);
                 for thread in threads.iter().filter(|thread| thread.github.unread > 0) {
                     if let Some(chat) = self.chats.get(&thread.id) {
@@ -2168,7 +2184,7 @@ impl Workbench {
                     let next = self
                         .threads
                         .iter()
-                        .filter(|thread| !thread.archived)
+                        .filter(|thread| !thread.archived && !self.thread_row_closed(None, &thread.id))
                         .max_by_key(|thread| (thread.updated, &thread.id))
                         .map(|thread| thread.id.clone())
                         .unwrap_or_default();

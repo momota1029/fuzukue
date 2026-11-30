@@ -462,7 +462,9 @@ impl Workbench {
         if self.materials.restore && !self.receiving_backlog && self.threads_loaded {
             self.materials.restore = false;
             let thread = self.materials.tabs.active_thread.clone();
-            if self.threads.iter().any(|entry| entry.id == thread && !entry.archived) {
+            if !self.thread_row_closed(None, &thread)
+                && self.threads.iter().any(|entry| entry.id == thread && !entry.archived)
+            {
                 self.select_thread(thread, cx);
             }
             if self.materials.tabs.editing {

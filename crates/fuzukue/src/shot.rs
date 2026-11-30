@@ -8295,7 +8295,7 @@ mod tests {
                     assert!(visible(cx, "thread-close-button-active-running")?);
                     click(cx, "thread-close-button-active-running")?;
                     runner.frame(cx)?;
-                    assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("active-running"))?);
+                    assert!(runner.update(cx, |view, _, _| view.thread_row_closed(None, "active-running"))?);
                     assert!(!messages.try_iter().any(|message| !matches!(message, ClientMsg::WatchWorkspaceSidebars { .. })));
 
                     let editor = runner.update(cx, |view, window, cx| {

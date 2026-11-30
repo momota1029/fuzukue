@@ -106,6 +106,9 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if kind.needs_user() {
+            self.reopen_thread_rows(Some(&workspace), std::slice::from_ref(&session));
+        }
         let same_workspace = self.workspaces.active.as_ref() == Some(&workspace);
         let looking = window.is_window_active() && same_workspace && self.active == session;
         if same_workspace {

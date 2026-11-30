@@ -1,4 +1,4 @@
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{BTreeSet, HashMap, HashSet}, path::PathBuf, rc::Rc};
 
 use fuzukue_i18n::{Locale, STATUS_SEPARATOR};
 use fuzukue_proto::{GitStatus, TabView, WorkspaceInfo};
@@ -185,7 +185,6 @@ pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
 #[derive(Default)]
 pub(super) struct WorkspaceItems {
     pub closed_threads: HashSet<String>,
-    pub hidden_threads: HashSet<String>,
     destinations: HashSet<ViewDestination>,
     settings_open: bool,
 }
@@ -199,9 +198,7 @@ pub(super) struct Sidebar {
     pub(super) diary_collapsed: bool,
     pub(super) diary_show_more: bool,
     pub(super) closed_threads: HashSet<String>,
-    pub(super) hidden_threads: HashSet<String>,
     pub(super) memo_hits: Vec<fuzukue_proto::LibraryHit>,
-    pub(super) closed_memos: HashSet<String>,
     pub(super) destinations: HashSet<ViewDestination>,
     workspace_settings_open: bool,
     global_previous: Option<(bool, bool)>,
@@ -218,12 +215,20 @@ pub(super) struct Sidebar {
     pub(super) thread_drag: Option<WeakEntity<ThreadDragPreview>>,
 }
 
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct ClosedRows {
+    threads: BTreeSet<String>,
+    memos: BTreeSet<String>,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 struct SidebarPreferences {
     manual_order: HashMap<String, Vec<String>>,
     group_open: HashMap<String, HashMap<String, bool>>,
     workspace_open: HashMap<String, bool>,
+    closed_rows: HashMap<String, HashMap<String, ClosedRows>>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -240,6 +245,7 @@ impl SidebarPreferences {
             preferences.manual_order.extend(state.manual_order);
             preferences.group_open.extend(state.group_open);
             preferences.workspace_open.extend(state.workspace_open);
+            preferences.closed_rows = state.closed_rows;
         }
         preferences.path = state_path;
         preferences
@@ -475,7 +481,7 @@ fn workspace_details(
 }
 
 impl Workbench {
-    fn load_sidebar_preferences(&mut self) {
+    pub(super) fn load_sidebar_preferences(&mut self) {
         let settings_path = self.appearance.settings_path();
         let state_path = settings_path.as_ref().map(|path| path.with_extension("state.toml"));
         if self.sidebar.preferences.path == state_path {
@@ -496,6 +502,87 @@ impl Workbench {
                 self.notice = Some(tr!("settings-cannot-save-settings", e = error.to_string()).into());
             }
         }
+    }
+
+    fn closed_rows(&self, workspace: Option<&str>) -> Option<&ClosedRows> {
+        let workspace = workspace.or(self.workspaces.active.as_deref()).unwrap_or_default();
+        self.sidebar.preferences.closed_rows.get(self.http.server_endpoint())?.get(workspace)
+    }
+
+    pub(super) fn closed_thread_ids(&self, workspace: Option<&str>) -> impl Iterator<Item = &String> {
+        self.closed_rows(workspace).into_iter().flat_map(|rows| &rows.threads)
+    }
+
+    pub(super) fn thread_row_closed(&self, workspace: Option<&str>, id: &str) -> bool {
+        self.closed_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
+    }
+
+    pub(super) fn close_thread_row(&mut self, workspace: Option<&str>, id: &str) {
+        self.update_closed_rows(workspace, |rows| rows.threads.insert(id.to_owned()));
+    }
+
+    pub(super) fn reopen_thread_rows(&mut self, workspace: Option<&str>, ids: &[String]) {
+        if !ids.is_empty() {
+            self.update_closed_rows(workspace, |rows| {
+                let mut changed = false;
+                for id in ids {
+                    changed |= rows.threads.remove(id);
+                }
+                changed
+            });
+        }
+    }
+
+    pub(super) fn memo_row_closed(&self, path: &str) -> bool {
+        self.closed_rows(None).is_some_and(|rows| rows.memos.contains(path))
+    }
+
+    pub(super) fn close_memo_row(&mut self, path: &str) {
+        self.update_closed_rows(None, |rows| rows.memos.insert(path.to_owned()));
+    }
+
+    pub(super) fn reopen_memo_rows(&mut self) {
+        self.update_closed_rows(None, |rows| {
+            let changed = !rows.memos.is_empty();
+            rows.memos.clear();
+            changed
+        });
+    }
+
+    fn update_closed_rows(&mut self, workspace: Option<&str>, change: impl Fn(&mut ClosedRows) -> bool) {
+        self.load_sidebar_preferences();
+        let server = self.http.server_endpoint().to_owned();
+        let workspace = workspace.or(self.workspaces.active.as_deref()).unwrap_or_default().to_owned();
+        let workspaces = self.sidebar.preferences.closed_rows.entry(server.clone()).or_default();
+        let rows = workspaces.entry(workspace.clone()).or_default();
+        let changed = change(rows);
+        if rows.threads.is_empty() && rows.memos.is_empty() {
+            workspaces.remove(&workspace);
+        }
+        if workspaces.is_empty() {
+            self.sidebar.preferences.closed_rows.remove(&server);
+        }
+        if !changed {
+            return;
+        }
+
+        // Apply the change to the current file so other windows' updates are preserved.
+        self.save_sidebar_preference(|settings| {
+            let servers = preference_table(settings, "closed_rows")?;
+            let workspaces = preference_table(servers, &server)?;
+            let mut rows: ClosedRows = workspaces.get(&workspace).cloned()
+                .map(Value::try_into).transpose()?.unwrap_or_default();
+            change(&mut rows);
+            if rows.threads.is_empty() && rows.memos.is_empty() {
+                workspaces.remove(&workspace);
+            } else {
+                workspaces.insert(workspace, Value::try_from(rows)?);
+            }
+            if workspaces.is_empty() {
+                servers.remove(&server);
+            }
+            Ok(())
+        });
     }
 
     pub(super) fn workspace_tree_nested(&self) -> bool {
@@ -1046,7 +1133,6 @@ impl Workbench {
     pub(super) fn take_workspace_items(&mut self) -> WorkspaceItems {
         WorkspaceItems {
             closed_threads: std::mem::take(&mut self.sidebar.closed_threads),
-            hidden_threads: std::mem::take(&mut self.sidebar.hidden_threads),
             destinations: std::mem::take(&mut self.sidebar.destinations),
             settings_open: self.sidebar.workspace_settings_open,
         }
@@ -1054,7 +1140,6 @@ impl Workbench {
 
     pub(super) fn restore_workspace_items(&mut self, items: WorkspaceItems) {
         self.sidebar.closed_threads = items.closed_threads;
-        self.sidebar.hidden_threads = items.hidden_threads;
         self.sidebar.destinations = items.destinations;
         self.sidebar.workspace_settings_open = items.settings_open;
     }
@@ -1062,9 +1147,7 @@ impl Workbench {
     pub(super) fn reset_workspace_tree(&mut self) {
         self.sidebar.workspace_collapsed = false;
         self.sidebar.closed_threads.clear();
-        self.sidebar.hidden_threads.clear();
         self.sidebar.memo_hits.clear();
-        self.sidebar.closed_memos.clear();
         self.sidebar.destinations.clear();
         self.sidebar.workspace_settings_open = false;
         self.sidebar.global_previous = None;

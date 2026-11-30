@@ -212,7 +212,9 @@ impl Workbench {
     }
 
     pub(super) fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
-        self.sidebar.hidden_threads.remove(&id);
+        if !id.is_empty() {
+            self.reopen_thread_rows(None, std::slice::from_ref(&id));
+        }
         if matches!(self.right, super::RightPane::Library | super::RightPane::Handoff | super::RightPane::ResearchIssues | super::RightPane::ResearchIssue(_) | super::RightPane::Exploration) {
             self.close_right_pane(cx);
         }
@@ -529,11 +531,6 @@ impl Workbench {
     ) -> impl IntoElement {
         let workspace = background.or(self.workspaces.active.as_deref());
         let threads = apply_thread_order(threads, self.workspace_thread_order(workspace));
-        let hidden = if let Some(id) = background {
-            self.workspaces.saved.get(id).map(|saved| &saved.sidebar.hidden_threads)
-        } else {
-            Some(&self.sidebar.hidden_threads)
-        };
         let active_drag = self.sidebar.thread_drag.as_ref()
             .filter(|_| background.is_none())
             .filter(|_| cx.has_active_drag())
@@ -544,7 +541,7 @@ impl Workbench {
             });
         let is_dragged = |thread: &ThreadView| active_drag.as_ref().is_some_and(|drag| drag.id == thread.id);
         let visible = threads.iter().copied().filter(|thread| {
-            !hidden.is_some_and(|hidden| hidden.contains(&thread.id))
+            !self.thread_row_closed(background, &thread.id)
         });
         let current = visible.clone().filter(|thread| !thread.archived);
         let archived = visible.filter(|thread| thread.archived);
@@ -665,6 +662,13 @@ impl Workbench {
         } else {
             (self.thread_working(id) && !self.thread_usage_paused(id), self.thread_waiting(id) || needs_input)
         }
+    }
+
+    pub(super) fn reopen_waiting_thread_rows(&mut self, cx: &gpui_kit::App) {
+        let waiting: Vec<_> = self.closed_thread_ids(None)
+            .filter(|id| self.sidebar_thread_status(None, id, cx).1)
+            .cloned().collect();
+        self.reopen_thread_rows(None, &waiting);
     }
 
     fn sidebar_thread_busy(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
@@ -960,14 +964,10 @@ impl Workbench {
                 if this.sidebar_thread_busy(close_workspace.as_deref(), &close_id, cx) {
                     return;
                 }
-                if let Some(workspace) = &close_workspace {
-                    this.workspaces.saved.entry(workspace.clone()).or_default().sidebar.hidden_threads.insert(close_id.clone());
-                } else {
-                    if this.active == close_id {
-                        this.select_sidebar_thread(String::new(), window, cx);
-                    }
-                    this.sidebar.hidden_threads.insert(close_id.clone());
+                if close_workspace.is_none() && this.active == close_id {
+                    this.select_sidebar_thread(String::new(), window, cx);
                 }
+                this.close_thread_row(close_workspace.as_deref(), &close_id);
                 cx.notify();
             }));
         let right = h_flex().id(format!("thread-row-controls-{id}"))

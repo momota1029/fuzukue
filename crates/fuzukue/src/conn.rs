@@ -206,6 +206,10 @@ impl HttpTarget {
         format!("{}/ws", self.base.replacen("http://", "ws://", 1).replacen("https://", "wss://", 1))
     }
 
+    pub(super) fn server_endpoint(&self) -> &str {
+        &self.base
+    }
+
     pub(super) fn same_distribution_server(&self, other: &Self) -> bool {
         self.base == other.base && self.authorization == other.authorization
     }

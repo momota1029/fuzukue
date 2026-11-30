@@ -78,6 +78,237 @@ fn inactive_sidebar_close_buttons_preserve_active_view() {
     completed.recv().unwrap().unwrap();
 }
 
+fn open_sidebar_preferences_fixture(cx: &mut App) -> Result<Runner> {
+    let (handle, view) = open_workbench_at_size(cx, 1480., 900.)?;
+    Ok(Runner {
+        handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+    })
+}
+
+fn close_sidebar_row(runner: &Runner, cx: &mut AsyncApp, row: &str, button: &str) -> Result<()> {
+    runner.frame(cx)?;
+    runner.hover_element(cx, row)?;
+    runner.frame(cx)?;
+    runner.click(cx, ClickTarget::Element { id: button.into() })?;
+    runner.frame(cx)
+}
+
+#[test]
+fn closed_threads_survive_workbench_restart_and_reconnect() {
+    use crate::conn::{ConnEvent, HttpTarget};
+    use fuzukue_proto::{Actor, Question, TrashItem, TrashKind, PROTOCOL_VERSION};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                let settings = temp.path().join("settings.toml");
+                let server = HttpTarget::for_distribution_test("127.0.0.1:43101".parse()?);
+                let other = HttpTarget::for_distribution_test("127.0.0.1:43102".parse()?);
+                let rows = || {
+                    let mut rows = sidebar_fixture_threads(&[("visible", "Visible"), ("closed", "Closed")]);
+                    rows[1].updated = rows[0].updated + 1;
+                    ServerEvent::Threads { threads: rows }
+                };
+                let attach = |view: &mut Workbench, http: HttpTarget, id: &str, window: &mut Window, cx: &mut Context<Workbench>| {
+                    view.on_conn(ConnEvent::Reset(http), window, cx);
+                    view.protocol = PROTOCOL_VERSION;
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: id.into(), replay: true }, window, cx);
+                };
+
+                let first = cx.update(open_sidebar_preferences_fixture)?;
+                first.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(settings.clone());
+                    attach(view, server.clone(), "alpha", window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert_eq!(view.active, "closed");
+                })?;
+                close_sidebar_row(&first, cx, "thread-row-all-closed", "thread-close-button-closed")?;
+                assert!(first.update(cx, |view, window, _| view.thread_row_closed(None, "closed")
+                    && view.active.is_empty() && window.shot_element_bounds("thread-row-all-closed").is_none())?);
+                first.update(cx, |_, window, _| window.remove_window())?;
+                drop(first);
+                // The saved selection can predate the close, for example during a restart.
+                crate::settings_file::update(&settings.with_extension("state.toml"), |state| {
+                    state.extend(toml::from_str::<toml::Table>(
+                        "[material_tabs_v1.alpha]\nactive_thread = 'closed'\n",
+                    )?);
+                    Ok(true)
+                })?;
+
+                let restarted = cx.update(open_sidebar_preferences_fixture)?;
+                restarted.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(settings);
+                    attach(view, server.clone(), "alpha", window, cx);
+                    assert!(view.thread_row_closed(None, "closed"));
+                    assert!(!view.threads_loaded);
+                })?;
+                restarted.frame(cx)?;
+                restarted.update(cx, |view, window, cx| {
+                    // An empty snapshot can come from a temporarily unreadable thread store.
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads: vec![] }, window, cx);
+                    assert!(view.thread_row_closed(None, "closed"));
+                    attach(view, server.clone(), "alpha", window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert_eq!(view.active, "visible");
+                })?;
+                restarted.frame(cx)?;
+                restarted.update(cx, |view, window, cx| {
+                    assert_eq!(view.active, "visible");
+                    assert!(view.thread_row_closed(None, "closed"));
+
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false }, window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert_eq!(view.active, "closed");
+                    assert!(!view.thread_row_closed(None, "closed"));
+
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: true }, window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert!(view.thread_row_closed(None, "closed"));
+
+                    attach(view, other, "alpha", window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert!(!view.thread_row_closed(None, "closed"));
+                    attach(view, server.clone(), "alpha", window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert!(view.thread_row_closed(None, "closed"));
+                    assert_eq!(view.active, "visible");
+                })?;
+                restarted.frame(cx)?;
+                assert!(restarted.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-closed").is_none())?);
+
+                restarted.update(cx, |view, window, cx| {
+                    view.select_workspace_thread(Some("alpha".into()), "closed".into(), window, cx);
+                    assert!(!view.thread_row_closed(None, "closed"));
+                    assert_eq!(view.active, "closed");
+                    view.close_thread_row(None, "closed");
+
+                    sidebar_fixture_event(view, ServerEvent::QuestionAsked {
+                        session: "closed".into(), request_id: "question".into(), actor: Actor::Claude,
+                        questions: vec![Question {
+                            id: "choice".into(), header: None, question: "Continue?".into(),
+                            options: vec![], multi_select: false, allow_other: true, secret: false,
+                        }],
+                    }, window, cx);
+                    assert!(!view.thread_row_closed(None, "closed"));
+
+                    view.close_thread_row(None, "deleted");
+                    view.close_thread_row(None, "unavailable");
+                    sidebar_fixture_event(view, ServerEvent::TrashItems { items: vec![TrashItem {
+                        id: "trash-entry".into(), kind: TrashKind::Thread, label: "Deleted".into(),
+                        title: Some("Deleted".into()), source_id: Some("deleted".into()), expires_at: i64::MAX,
+                    }] }, window, cx);
+                    assert!(!view.thread_row_closed(None, "deleted"));
+                    assert!(view.thread_row_closed(None, "unavailable"));
+
+                    attach(view, server, "alpha", window, cx);
+                    sidebar_fixture_event(view, rows(), window, cx);
+                    assert!(!view.thread_row_closed(None, "closed"));
+                    assert!(!view.thread_row_closed(None, "deleted"));
+                    assert!(view.thread_row_closed(None, "unavailable"));
+                })?;
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
+    use fuzukue_proto::{LibraryHit, LibraryLocation, SidebarThreadActivity, DIARY_PROTOCOL, DIARY_WORKSPACE, PROTOCOL_VERSION};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        cx.spawn(async move |cx| {
+            let outcome = (|| -> Result<()> {
+                let temp = tempfile::tempdir()?;
+                let settings = temp.path().join("settings.toml");
+                let memo = "memos/example/card.md";
+                let memo_hit = || LibraryHit {
+                    title: "Example memo".into(), location: LibraryLocation::Memo { card: "example".into(), path: memo.into() },
+                    deck: None, snippet: String::new(), highlights: vec![], score: 0., updated: 0,
+                };
+                let diary_rows = || ServerEvent::WorkspaceSidebar {
+                    id: DIARY_WORKSPACE.into(),
+                    threads: Some(sidebar_fixture_threads(&[("diary-entry", "Diary entry")])),
+                    activity: Default::default(),
+                };
+
+                let first = cx.update(open_sidebar_preferences_fixture)?;
+                first.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(settings.clone());
+                    view.protocol = PROTOCOL_VERSION;
+                    sidebar_fixture_event(view, diary_rows(), window, cx);
+                })?;
+                close_sidebar_row(&first, cx, "thread-row-all-diary-entry", "thread-close-button-diary-entry")?;
+                assert!(first.update(cx, |view, _, _| view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry"))?);
+                first.update(cx, |view, _, cx| {
+                    view.protocol = DIARY_PROTOCOL - 1;
+                    cx.notify();
+                })?;
+                close_sidebar_row(&first, cx, "memo-row-0", "sidebar-memo-close-0")?;
+                first.update(cx, |view, _, cx| {
+                    view.sidebar.memo_hits = vec![memo_hit()];
+                    cx.notify();
+                })?;
+                close_sidebar_row(&first, cx, "memo-row-0", "sidebar-memo-close-0")?;
+                assert!(first.update(cx, |view, _, _| view.memo_row_closed("") && view.memo_row_closed(memo))?);
+                first.update(cx, |_, window, _| window.remove_window())?;
+                drop(first);
+
+                let restarted = cx.update(open_sidebar_preferences_fixture)?;
+                restarted.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(settings);
+                    view.protocol = PROTOCOL_VERSION;
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebarError {
+                        id: DIARY_WORKSPACE.into(), message: "Temporarily unavailable".into(),
+                    }, window, cx);
+                    sidebar_fixture_event(view, diary_rows(), window, cx);
+                })?;
+                restarted.frame(cx)?;
+                assert!(restarted.update(cx, |view, window, _| view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry")
+                    && window.shot_element_bounds("thread-row-all-diary-entry").is_none())?);
+                restarted.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        id: DIARY_WORKSPACE.into(), threads: None,
+                        activity: [("diary-entry".into(), SidebarThreadActivity { needs_input: true, ..Default::default() })].into(),
+                    }, window, cx);
+                    assert!(!view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry"));
+                })?;
+                restarted.frame(cx)?;
+                assert!(restarted.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-diary-entry").is_some())?);
+
+                restarted.update(cx, |view, _, cx| {
+                    view.protocol = DIARY_PROTOCOL - 1;
+                    view.sidebar.memo_hits = vec![memo_hit()];
+                    cx.notify();
+                })?;
+                restarted.frame(cx)?;
+                assert!(restarted.update(cx, |view, window, _| view.memo_row_closed("") && view.memo_row_closed(memo)
+                    && window.shot_element_bounds("memo-row-0").is_none())?);
+                restarted.update(cx, |view, window, cx| {
+                    view.show_memos(window, cx);
+                    assert!(!view.memo_row_closed("") && !view.memo_row_closed(memo));
+                })?;
+                restarted.frame(cx)?;
+                assert!(restarted.update(cx, |_, window, _| window.shot_element_bounds("memo-row-0").is_some())?);
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
 #[test]
 fn hovered_thread_controls_remain_clickable() {
     let (result, completed) = std::sync::mpsc::channel();
@@ -116,7 +347,7 @@ fn hovered_thread_controls_remain_clickable() {
                 }
                 runner.click(cx, ClickTarget::Element { id: "thread-close-button-idle".into() })?;
                 runner.frame(cx)?;
-                assert!(runner.update(cx, |view, _, _| view.sidebar.hidden_threads.contains("idle") && view.active == "selected")?);
+                assert!(runner.update(cx, |view, _, _| view.thread_row_closed(None, "idle") && view.active == "selected")?);
                 assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-idle").is_none())?);
                 Ok(())
             })();
@@ -149,7 +380,7 @@ fn removed_row_button_hides_its_tooltip() {
                 runner.hover_element(cx, "thread-close-button-idle")?;
                 runner.step(Step::WaitElement { id: "tooltip-popup".into() }, cx).await?;
                 runner.update(cx, |view, _, cx| {
-                    view.sidebar.hidden_threads.insert("idle".into());
+                    view.close_thread_row(None, "idle");
                     cx.notify();
                 })?;
                 runner.frame(cx)?;

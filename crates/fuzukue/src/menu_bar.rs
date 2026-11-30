@@ -474,7 +474,7 @@ impl Workbench {
 
     fn app_thread_menu(&self, cx: &App) -> Vec<MenuEntry> {
         let mut hidden: Vec<_> = self.threads.iter()
-            .filter(|thread| self.sidebar.hidden_threads.contains(&thread.id))
+            .filter(|thread| self.thread_row_closed(None, &thread.id))
             .map(|thread| (thread.id.clone(), crate::thread_title(thread).to_owned()))
             .collect();
         hidden.sort_by(|a, b| a.1.cmp(&b.1));
@@ -488,7 +488,7 @@ impl Workbench {
                 items.push(MenuEntry::Separator);
             }
             items.extend(self.thread_menu_items(thread, false, cx));
-        } else if self.sidebar.hidden_threads.is_empty() {
+        } else if items.is_empty() {
             items.push(MenuEntry::Label(tr!("menu-no-thread").into()));
         }
         items

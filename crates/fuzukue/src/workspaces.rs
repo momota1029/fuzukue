@@ -144,6 +144,7 @@ impl Workbench {
                 self.suspend_workspace(previous, cx);
             }
         }
+        self.load_sidebar_preferences();
         let previous = self.workspaces.active.replace(id.clone());
         let first = previous.is_none();
         self.http.select_workspace(Some(id.clone()));
@@ -158,7 +159,9 @@ impl Workbench {
             let clicked = self.workspaces.pending_thread.as_ref()
                 .filter(|(workspace, _)| workspace == &id)
                 .map(|(_, session)| session);
-            if let Some(thread) = clicked.or_else(|| self.workspaces.last_thread.get(&id)).cloned() {
+            let last = self.workspaces.last_thread.get(&id)
+                .filter(|thread| !self.thread_row_closed(None, thread));
+            if let Some(thread) = clicked.or(last).cloned() {
                 self.switch_session(thread, cx);
             }
         }
