@@ -430,9 +430,9 @@ fn harness_card_typesets_argument_macros_and_names_unknown_macros() {
             view.apply_deck_cards(DECK, vec![card], vec![], cx);
             let mut document = paper_document(std::slice::from_ref(&id));
             let ServerEvent::Document { math_macros, references, .. } = &mut document else { unreachable!() };
-            math_macros.push(fuzukue_proto::MathMacro {
-                name: "sampleWrap".into(), body: r"\left(#1\right)".into(), arguments: 1,
-            });
+            math_macros.push(fuzukue_proto::MathMacro::new(
+                "sampleWrap".into(), r"\left(#1\right)".into(), 1,
+            ));
             *references = Some(fuzukue_proto::DocReferences {
                 labels: [(format!("card:{id}"), fuzukue_proto::DocReference {
                     kind: "Theorem".into(), number: "1.3".into(), page: "1".into(), title: String::new(), card: Some(id.clone()),

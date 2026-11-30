@@ -1,13 +1,13 @@
 use std::{collections::HashMap, sync::Arc};
 
 use fuzukue_proto::{
-    DECK_PAGE_BYTES, SourceCardBlock, SourceCardBody, SourceCardBodyChunk, SourceCardDiagnostic,
+    DECK_PAGE_BYTES, MathMacro, SourceCardBlock, SourceCardBody, SourceCardBodyChunk, SourceCardDiagnostic,
     SourceCardIndex, SourceCardMissing, SourceCardsChange, SourceCardsDetailsChanged,
     SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage, SourceCardsRows, SourceCardsSummary,
 };
 
 pub(super) const PAGE_ROWS: usize = 128;
-const PAGE_PAYLOAD: usize = DECK_PAGE_BYTES - 16 * 1024;
+const PAGE_PAYLOAD: usize = DECK_PAGE_BYTES - 16 * 1024 - super::manuscript_macros::WIRE_BUDGET;
 
 #[derive(PartialEq, Eq)]
 pub(super) struct View {
@@ -15,6 +15,7 @@ pub(super) struct View {
     pub(super) missing: Vec<SourceCardMissing>,
     pub(super) blocked: Vec<SourceCardBlock>,
     pub(super) diagnostics: Vec<SourceCardDiagnostic>,
+    pub(super) math_macros: Arc<[MathMacro]>,
     pub(super) pending_count: usize,
     pub(super) initial_additions: bool,
     pub(super) source_revisions: HashMap<String, SourceRevision>,
@@ -67,6 +68,7 @@ impl Snapshot {
             delta_from,
             delta_count: changes.len(),
             details_changed,
+            math_macros: Some(view.math_macros.clone()),
         };
         Some(Self { summary, view, changes })
     }
@@ -253,6 +255,7 @@ mod tests {
             units: vec![unit("large", &text)], missing: vec![], blocked: vec![], diagnostics: vec![], pending_count: 1,
             initial_additions: false,
             source_revisions: HashMap::new(),
+            math_macros: Arc::default(),
         }).unwrap();
         assert_eq!(snapshot.page(SourceCardsList::Bodies, 0, 1), Err(Issue::TooLarge));
         let mut reconstructed = String::new();

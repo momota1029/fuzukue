@@ -1876,6 +1876,22 @@ pub struct MathMacro {
     pub name: String,
     pub body: String,
     pub arguments: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<MathMacroParameter>,
+}
+
+impl MathMacro {
+    pub fn new(name: String, body: String, arguments: u8) -> Self {
+        Self { name, body, arguments, parameters: Vec::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MathMacroParameter {
+    Required,
+    Optional(Option<String>),
+    Star,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

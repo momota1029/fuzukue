@@ -277,3 +277,88 @@ async fn source_card_drafts_keep_their_original_quote_after_a_save() -> Result<(
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn source_cards_send_root_macros_and_reload_external_dependencies() -> Result<()> {
+    let project = TempProject::new()?;
+    let root = project.path();
+    assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status()?.success());
+    fs::write(root.join("harness.toml"), "[build]\nauto = false\n")?;
+    fs::create_dir(root.join("draft"))?;
+    fs::write(root.join("draft/main.tex"), r"\documentclass{article}
+\newcommand{\First}{x}
+\usepackage[option]{system-package, local}
+\input{../shared}
+\providecommand{\First}{ignored}
+\begin{document}
+\newcommand{\Body}[2][n]{#1^#2}
+
+The value $\First+\Outer{\Body{2}}+\Included$ is synthetic.
+\include{part}
+\end{document}
+\newcommand{\AfterDocument}{ignored}
+")?;
+    fs::write(root.join("draft/part.tex"), r"\newcommand{\Included}{7}
+
+A second paragraph with $\Included$.
+")?;
+    fs::write(root.join("draft/local.sty"), r"\RequirePackage{helper}
+\renewcommand*{\First}{\Platform}
+\DeclareMathOperator{\Lip}{Lip}
+\DeclareMathOperator*{\Ext}{Ext}
+")?;
+    fs::write(root.join("draft/helper.sty"), r"\providecommand{\Platform}{y}")?;
+    fs::write(root.join("shared.tex"), r"
+% \newcommand{\Commented}{ignored}
+\def\Outer#1{\Lip(#1)}
+\def\Unsupported#1,#2{#1}
+\DeclarePairedDelimiter{\Abs}{\lvert}{\rvert}
+\NewDocumentCommand{\Prose}{s O{sample} +m}{\IfBooleanTF{#1}{\emph{#2}}{#2} #3}
+")?;
+
+    let (incoming, server) = start(&project)?;
+    let mut client = connect(&incoming, SOURCE_CARDS_PROTOCOL).await?;
+    send(&mut client, open(1)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(1), .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(first), issue: None, .. } = event else { panic!("{event:?}") };
+    let macros = first.math_macros.as_deref().unwrap();
+    let find = |name| macros.iter().find(|definition| definition.name == name).unwrap();
+    assert_eq!(find("First").body, r"\Platform");
+    assert_eq!(find("Outer").body, r"\Lip(#1)");
+    assert_eq!(find("Lip").body, r"\operatorname{Lip}");
+    assert_eq!(find("Ext").body, r"\operatorname*{Ext}");
+    assert_eq!(find("Included").body, "7");
+    assert_eq!(find("Body").arguments, 2);
+    assert_eq!(find("Abs").parameters.len(), 3);
+    assert_eq!(find("Prose").parameters.len(), 3);
+    assert!(macros.iter().all(|definition| !matches!(
+        definition.name.as_str(), "Commented" | "Unsupported" | "AfterDocument"
+    )));
+    assert_eq!(first.diagnostics, 0);
+
+    send(&mut client, read(2, first.generation, SourceCardsList::Bodies, 0, 1)).await?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: Some(2), .. })).await?;
+    assert!(matches!(event, ServerEvent::SourceCards { summary: Some(summary), issue: None, .. }
+        if summary.math_macros.is_none()));
+
+    let temporary = root.join("draft/helper.tmp");
+    fs::write(&temporary, r"\providecommand{\Platform}{z}")?;
+    fs::rename(temporary, root.join("draft/helper.sty"))?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(next_summary), issue: None, .. } = event else { panic!("{event:?}") };
+    assert_eq!(next_summary.delta_from, Some(first.generation));
+    assert_eq!(next_summary.delta_count, 0);
+    assert!(next_summary.math_macros.unwrap().iter().any(|definition| {
+        definition.name == "Platform" && definition.body == "z"
+    }));
+
+    fs::write(root.join("shared.tex"), r"\def\Outer#1{#1!}")?;
+    let event = next(&mut client, |event| matches!(event, ServerEvent::SourceCards { request: None, .. })).await?;
+    let ServerEvent::SourceCards { summary: Some(last), issue: None, .. } = event else { panic!("{event:?}") };
+    assert_eq!(last.delta_from, Some(next_summary.generation));
+    assert!(last.math_macros.unwrap().iter().any(|definition| {
+        definition.name == "Outer" && definition.body == "#1!"
+    }));
+    server.abort();
+    Ok(())
+}

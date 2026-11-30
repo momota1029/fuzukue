@@ -1,6 +1,9 @@
 //! Reader for LaTeX in cards, with Markdown code passed through as literal text.
 
+mod macros;
 mod markdown;
+
+pub use macros::MathMacros;
 
 pub use markdown::{math_markdown, TexMarkdown, ITEM_LABEL_PREFIX};
 
@@ -80,6 +83,10 @@ struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
+    fn literal(tex: &'a str) -> Self {
+        Self { tex, code: &[], pos: 0, end: tex.len() }
+    }
+
     fn rest(self) -> &'a str {
         &self.tex[self.pos..self.end]
     }
@@ -231,11 +238,14 @@ struct Reader<'a> {
     refs: Option<&'a DocReferences>,
     cards: BTreeMap<&'a str, &'a DocReference>,
     macros: &'a [(String, String)],
-    manuscript: bool,
+    manuscript_macros: Option<&'a MathMacros>,
 }
 
 impl<'a> Reader<'a> {
-    fn new(refs: Option<&'a DocReferences>, macros: &'a [(String, String)], manuscript: bool) -> Self {
+    fn new(
+        refs: Option<&'a DocReferences>, macros: &'a [(String, String)],
+        manuscript_macros: Option<&'a MathMacros>,
+    ) -> Self {
         let mut cards = BTreeMap::new();
         if let Some(refs) = refs {
             for (key, reference) in &refs.labels {
@@ -251,8 +261,12 @@ impl<'a> Reader<'a> {
             refs,
             macros,
             cards,
-            manuscript,
+            manuscript_macros,
         }
+    }
+
+    fn manuscript(&self) -> bool {
+        self.manuscript_macros.is_some()
     }
 
     fn blocks(&self, input: &mut Input<'_>, end: Option<&str>, item: Option<&str>) -> Vec<Block> {
@@ -290,7 +304,7 @@ impl<'a> Reader<'a> {
                         *input = next;
                         self.environment(input, name.rest(), start)
                     }),
-                    Some(command) if self.manuscript => {
+                    Some(command) if self.manuscript() => {
                         let level = match command {
                             "part" | "chapter" => 1,
                             "section" => 2,
@@ -387,6 +401,16 @@ impl<'a> Reader<'a> {
             input.char();
             Inline::Text("{".into())
         } else if let Some(command) = input.control() {
+            if let Some(macros) = self.manuscript_macros.filter(|macros| macros.contains(command)) {
+                if let Some(expanded) = macros.expand_prose(command, input) {
+                    let mut expanded = self.runs(Input::literal(&expanded));
+                    remap_runs(&mut expanded, &(start..input.pos));
+                    runs.extend(expanded);
+                    return;
+                }
+                runs.push(raw_command(input, start));
+                return;
+            }
             match command {
                 "(" => Inline::Math(self.math(input, "\\)", false)),
                 "%" | "&" | "_" | "{" | "}" | "#" | "$" => Inline::Text(command.into()),
@@ -398,7 +422,7 @@ impl<'a> Reader<'a> {
                 | "mainmatter" | "backmatter" | "appendix" | "newpage" | "clearpage"
                 | "cleardoublepage" | "begingroup" | "endgroup" => return,
                 "\\" | "newline" | "linebreak" => Inline::Break,
-                "caption" | "frametitle" if self.manuscript => {
+                "caption" | "frametitle" if self.manuscript() => {
                     input.arg('[');
                     if let Some(title) = input.arg('{') {
                         runs.extend(self.runs(title));
@@ -407,7 +431,20 @@ impl<'a> Reader<'a> {
                     }
                     return;
                 }
-                "includegraphics" if self.manuscript => {
+                "ensuremath" if self.manuscript() => {
+                    if let Some(arg) = input.arg('{') {
+                        Inline::Math(self.expand_math(arg.rest()))
+                    } else {
+                        Inline::Code(input.tex[start..input.pos].to_owned())
+                    }
+                }
+                "xspace" if self.manuscript() => {
+                    if input.rest().starts_with(|c: char| c.is_ascii_punctuation()) {
+                        return;
+                    }
+                    Inline::Text(" ".into())
+                }
+                "includegraphics" if self.manuscript() => {
                     input.take("*");
                     input.arg('[');
                     input.arg('{');
@@ -444,7 +481,7 @@ impl<'a> Reader<'a> {
                     }
                     return;
                 }
-                "cite" => {
+                "cite" | "citep" | "citet" | "parencite" | "textcite" | "autocite" => {
                     input.take("*");
                     let first = input.arg('[');
                     let second = first.and_then(|_| input.arg('['));
@@ -492,9 +529,8 @@ impl<'a> Reader<'a> {
                         let expanded = expand_macros(&format!("\\{command}"), self.macros);
                         Inline::Math(expanded)
                     } else {
-                        // Leave groups for the reader, so an unsupported command
-                        // still shows its arguments as normal text.
-                        runs.push(marker(command, start..input.pos));
+                        runs.push(if self.manuscript() { raw_command(input, start) }
+                            else { marker(command, start..input.pos) });
                         return;
                     }
                 }
@@ -593,6 +629,10 @@ impl<'a> Reader<'a> {
             if index != 0 {
                 runs.push(text(", ", source.clone()));
             }
+            if self.manuscript() {
+                runs.push(Spanned { value: Inline::Code(format!("[{key}]")), source: source.clone() });
+                continue;
+            }
             let conventional = key.strip_prefix("card:");
             let reference = self.refs.and_then(|refs| refs.labels.get(key));
             let card = reference
@@ -650,12 +690,24 @@ impl<'a> Reader<'a> {
                 )
             })
             .collect::<Vec<_>>();
-        runs.push(text(&labels.join(", "), source.clone()));
+        let label = labels.join(", ");
+        if self.manuscript() {
+            runs.push(Spanned { value: Inline::Code(label), source: source.clone() });
+        } else {
+            runs.push(text(&label, source.clone()));
+        }
         if let Some(after) = after {
             runs.push(text(", ", source.clone()));
             runs.extend(self.runs(after));
         }
         runs.push(text("]", source));
+    }
+
+    fn expand_math(&self, math: &str) -> String {
+        match self.manuscript_macros {
+            Some(macros) => macros.expand_math(math),
+            None => expand_macros(math, self.macros),
+        }
     }
 
     fn math(&self, input: &mut Input<'_>, close: &str, environment: bool) -> String {
@@ -672,7 +724,7 @@ impl<'a> Reader<'a> {
                 cursor.take(close)
             } {
                 input.pos = cursor.pos;
-                return expand_macros(math.trim(), self.macros);
+                return self.expand_math(math.trim());
             }
             if cursor.take("%") {
                 cursor.comment();
@@ -690,7 +742,7 @@ impl<'a> Reader<'a> {
         }
         if environment {
             input.pos = cursor.pos;
-            expand_macros(math.trim(), self.macros)
+            self.expand_math(math.trim())
         } else {
             String::new()
         }
@@ -933,6 +985,30 @@ fn text(value: &str, source: Range<usize>) -> Run {
     }
 }
 
+fn remap_runs(runs: &mut [Run], source: &Range<usize>) {
+    for run in runs {
+        run.source = source.clone();
+        if let Inline::Styled(_, children) = &mut run.value {
+            remap_runs(children, source);
+        }
+    }
+}
+
+fn raw_command(input: &mut Input<'_>, start: usize) -> Run {
+    input.take("*");
+    for _ in 0..9 {
+        if !(input.rest().starts_with('[') && input.arg('[').is_some()
+            || input.rest().starts_with('{') && input.arg('{').is_some())
+        {
+            break;
+        }
+    }
+    Spanned {
+        value: Inline::Code(input.tex[start..input.pos].to_owned()),
+        source: start..input.pos,
+    }
+}
+
 fn marker(name: &str, source: Range<usize>) -> Run {
     let name: String = name
         .chars()
@@ -986,17 +1062,25 @@ pub fn read_card_tex(
     refs: Option<&DocReferences>,
     macros: &[(String, String)],
 ) -> TexMarkdown {
-    markdown::serialize(tex, &read_blocks(tex, refs, macros, false))
+    markdown::serialize(tex, &read_blocks(tex, refs, macros, None))
 }
 
 /// Render source cards and report whether any blocks needed a raw TeX fallback.
 pub fn read_manuscript_tex(tex: &str) -> (TexMarkdown, bool) {
-    markdown::serialize_manuscript(tex, &read_blocks(tex, None, &[], true))
+    read_manuscript_tex_with_macros(tex, &MathMacros::default())
 }
 
-fn read_blocks(tex: &str, refs: Option<&DocReferences>, macros: &[(String, String)], manuscript: bool) -> Vec<Block> {
+/// Render source cards using the cached definitions of the manuscript root.
+pub fn read_manuscript_tex_with_macros(tex: &str, macros: &MathMacros) -> (TexMarkdown, bool) {
+    markdown::serialize_manuscript(tex, &read_blocks(tex, None, &[], Some(macros)))
+}
+
+fn read_blocks(
+    tex: &str, refs: Option<&DocReferences>, macros: &[(String, String)],
+    manuscript_macros: Option<&MathMacros>,
+) -> Vec<Block> {
     let code = markdown_code::ranges(tex);
-    Reader::new(refs, macros, manuscript).blocks(
+    Reader::new(refs, macros, manuscript_macros).blocks(
         &mut Input {
             tex,
             code: &code,

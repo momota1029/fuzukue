@@ -364,3 +364,68 @@ fn compact_target_gds_cards_parse() {
     assert!(count >= 100, "checked {count} cards");
     eprintln!("Checked {count} cards");
 }
+
+#[test]
+fn source_card_expands_math_and_prose_at_original_tex_ranges() {
+    use super::{read_manuscript_tex_with_macros, MathMacros};
+    use fuzukue_proto::{MathMacro, MathMacroParameter::*};
+
+    let named = |name: &str, body: &str, args| MathMacro::new(name.into(), body.into(), args);
+    let special = |name: &str, body: &str, parameters: Vec<_>| MathMacro {
+        name: name.into(), body: body.into(), arguments: parameters.len() as u8, parameters,
+    };
+    let defs = MathMacros::new(&[
+        named("Real", r"\mathbb{R}", 0),
+        named("Alias", r"\Power", 0),
+        named("Operator", r"\operatorname*{Ext}", 0),
+        special("Power", "#1^{#2}", vec![Optional(Some("n".into())), Required]),
+        special("Abs", r"\IfBooleanTF{#1}{\left\lvert#3\right\rvert}{#2\lvert#3#2\rvert}",
+            vec![Star, Optional(Some(String::new())), Required]),
+        special("Prose", r"\IfBooleanTF{#1}{\emph{#2}}{#2}: \textbf{#3}",
+            vec![Star, Optional(Some("term".into())), Required]),
+        special("Choice", r"\IfNoValueTF{#1}{x}{#1}", vec![Optional(None)]),
+        named("Space", r"\ensuremath{\Real^2}", 0),
+    ]);
+    let tex = r"\Prose*{example} in \Space and $\Alias{2}+\Power[x]{3}+\Operator_i+\Choice$.
+\[\Abs*{x+y}+\Abs[\big]{x}+\Abs{y}\]
+\citep{sample2024} and \cref{def:sample}.";
+    let (output, raw) = read_manuscript_tex_with_macros(tex, &defs);
+    assert!(!raw, "{}", output.markdown);
+    let nodes = rendered(&output.markdown);
+    let inline: Vec<_> = walk(&nodes).filter_map(|node| match node {
+        Node::InlineMath(node) => Some(node.value.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(inline, [r"\mathbb{R}^2", r"n^{2}+x^{3}+\operatorname*{Ext}_i+x"]);
+    assert_eq!(defs.expand_math(r"\Space+\Real"), r"\mathbb{R}^2+\mathbb{R}");
+    assert!(walk(&nodes).any(|node| matches!(node, Node::Math(math) if math.value
+        == r"\left\lvert x+y\right\rvert+\big\lvert x\big\rvert+\lvert y\rvert")));
+    assert!(output.markdown.contains("<em>term</em>"));
+    assert!(output.markdown.contains("<strong>example</strong>"));
+    assert!(output.markdown.contains("` sample2024 `"));
+    assert!(output.markdown.contains("` [def:sample] `"));
+    let example = output.markdown.find("example").unwrap();
+    assert_eq!(output.tex_range(example..example + 7), Some(0..r"\Prose*{example}".len()));
+}
+
+#[test]
+fn source_card_leaves_unsupported_and_recursive_invocations_readable() {
+    use super::{read_manuscript_tex_with_macros, MathMacros};
+    use fuzukue_proto::MathMacro;
+
+    let defs = MathMacros::new(&[
+        MathMacro::new("Loop".into(), r"\Other".into(), 0),
+        MathMacro::new("Other".into(), r"\Loop".into(), 0),
+        MathMacro::new("Double".into(), r"#1#1".into(), 1),
+    ]);
+    let tex = r"Before \Unknown[one]{two}, \Loop, and $\Loop+x$.";
+    let (output, raw) = read_manuscript_tex_with_macros(tex, &defs);
+    assert!(raw);
+    assert!(output.markdown.contains(r"\Unknown[one]{two}"));
+    assert!(output.markdown.contains(r"$\Loop+x$"));
+    let mut exponential = "x".to_owned();
+    for _ in 0..40 {
+        exponential = format!(r"\Double{{{exponential}}}");
+    }
+    assert_eq!(defs.expand_math(&exponential), exponential);
+}

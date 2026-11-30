@@ -229,8 +229,10 @@ async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
     let missing = directory.join("missing.tex");
     manuscript(&missing, r"\input{absent}");
     let outside = directory.join("outside.tex");
-    fs::write(base.join("writing/macros.tex"), r"\newcommand{\examplename}{Example}").unwrap();
-    manuscript(&outside, r"\input{../macros.tex}");
+    fs::write(base.join("writing/part.tex"), r"\newcommand{\examplename}{Example}
+
+An observed result.").unwrap();
+    manuscript(&outside, r"\input{../part.tex}");
     let math = directory.join("math.tex");
     manuscript(&math, "A formula $x with a missing delimiter.");
     let jobs = Arc::new(Jobs::default());
@@ -339,9 +341,9 @@ fn superseded_scan_does_not_publish_its_patch() {
     let root = base.join("main.tex");
     let patch_path = base.join(".tojihimo/main.patch");
     manuscript(&root, "The initial body.");
-    assert!(matches!(tojihimo_state::refresh(&root, false, |_| false), Ok(Some(_))));
+    assert!(matches!(tojihimo_state::refresh(&root, false, |_| {}, |_| false), Ok(Some(_))));
     let first = fs::read(&patch_path).unwrap();
     manuscript(&root, "The body changed during scanning.");
-    assert!(matches!(tojihimo_state::refresh(&root, true, |sources| sources.contains(&root)), Ok(None)));
+    assert!(matches!(tojihimo_state::refresh(&root, true, |_| {}, |sources| sources.contains(&root)), Ok(None)));
     assert_eq!(fs::read(patch_path).unwrap(), first);
 }

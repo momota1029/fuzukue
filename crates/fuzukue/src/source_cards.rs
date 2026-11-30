@@ -1,13 +1,13 @@
 use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
 
 use fuzukue_proto::{
-    ClientMsg, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
+    ClientMsg, MathMacro, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
     SourceCardAnchorStatus, SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
     SourceCardIndex, SourceCardKind, SourceCardSpan, SourceCardStatus, SourceCardsChange,
     SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsRows,
     SourceCardsSummary, SourceRange,
 };
-use fuzukue_view::TexMarkdown;
+use fuzukue_view::{MathMacros, TexMarkdown};
 use gpui_kit::{
     App, AnyElement, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
     Pixels, Point, Window, div, list, prelude::*, px,
@@ -42,6 +42,8 @@ struct Book {
     open: Option<u64>,
     loads: HashMap<u64, (SourceCardsList, usize)>,
     summary: Option<SourceCardsSummary>,
+    definitions: Arc<[MathMacro]>,
+    macros: MathMacros,
     rows: Vec<Arc<SourceCardIndex>>,
     bodies: HashMap<String, Body>,
     failed_bodies: HashSet<String>,
@@ -117,6 +119,8 @@ impl Book {
             open: None,
             loads: HashMap::new(),
             summary: None,
+            definitions: Arc::default(),
+            macros: MathMacros::default(),
             rows: Vec::new(),
             bodies: HashMap::new(),
             failed_bodies: HashSet::new(),
@@ -211,7 +215,8 @@ impl Book {
     }
 
     fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
-        let (mut display, contains_raw) = fuzukue_view::read_manuscript_tex(&source.text);
+        let (mut display, contains_raw) =
+            fuzukue_view::read_manuscript_tex_with_macros(&source.text, &self.macros);
         let raw = !source.text.trim().is_empty() && (display.markdown.trim().is_empty()
             || self.rows.get(offset).is_some_and(|row| row.statuses.contains(&SourceCardStatus::Blocked)));
         if raw {
@@ -413,7 +418,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let Some(summary) = summary else { return };
+        let Some(mut summary) = summary else { return };
         let changed = book.generation() != Some(summary.generation);
         let was_stale = book.issue.take().is_some();
         let mut next = None;
@@ -435,6 +440,16 @@ impl Workbench {
                 book.replace_rows(Vec::new());
                 book.bodies.clear();
                 reload = page.as_ref().is_none_or(|page| !matches!(page.rows, SourceCardsRows::Index(_)));
+            }
+        }
+        if let Some(definitions) = summary.math_macros.take().filter(|defs| defs != &book.definitions) {
+            book.macros = MathMacros::new(&definitions);
+            book.definitions = definitions;
+            let loaded: Vec<_> = book.rows.iter().enumerate().filter_map(|(offset, row)| {
+                book.bodies.get(&row.key).map(|body| (offset, body.source.clone()))
+            }).collect();
+            for (offset, body) in loaded {
+                book.set_body(offset, body, cx);
             }
         }
         book.summary = Some(summary);
@@ -768,42 +783,50 @@ impl Workbench {
         } else if self.source.active_path().is_some_and(|path| self.source.material_dirty(path)) {
             Some(tr!("source-card-unsaved").to_owned())
         } else if book.nearby {
-            Some(format!("{} · {}", tr!("source-card-simplified"), tr!("source-card-nearby")))
+            Some(tr!("source-card-nearby").to_owned())
         } else {
             None
         };
-        let summary = book.summary.as_ref().map(|summary| {
-            let count = summary.pending_count as i64;
-            let pending = if summary.initial_additions { tr!("source-card-new", count = count) }
-                else { tr!("source-card-pending", count = count) };
-            format!("{pending} · {}", tr!("source-card-details", missing = summary.missing as i64,
-                blocked = summary.blocked as i64, diagnostics = summary.diagnostics as i64))
+        let mut labels: Vec<_> = status.into_iter().collect();
+        if let Some(summary) = &book.summary {
+            if summary.pending_count > 0 {
+                let count = summary.pending_count as i64;
+                labels.push(if summary.initial_additions { tr!("source-card-new", count = count) }
+                    else { tr!("source-card-pending", count = count) });
+            }
+            if summary.missing > 0 {
+                labels.push(tr!("source-card-missing-count", count = summary.missing as i64));
+            }
+            if summary.blocked > 0 {
+                labels.push(tr!("source-card-blocked-count", count = summary.blocked as i64));
+            }
+            if summary.diagnostics > 0 {
+                labels.push(tr!("source-card-diagnostic-count", count = summary.diagnostics as i64));
+            }
+        }
+        let counts_have_details = book.summary.as_ref().is_some_and(|summary| {
+            summary.missing > 0 || summary.blocked > 0 || summary.diagnostics > 0
         });
-        let status_bar = v_flex().id("source-card-status").flex_none().w_full().h(px(54.))
-            .px_4().justify_center().gap_1().border_b_1().border_color(theme.sidebar_border)
+        let status_bar = h_flex().id("source-card-status").flex_none().w_full().min_w_0().h(px(34.))
+            .px_4().gap_2().border_b_1().border_color(theme.sidebar_border)
             .text_xs().text_color(theme.muted_foreground)
-            .child(h_flex().w_full().gap_2().min_w_0()
-                .child(div().flex_1().truncate().child(status.unwrap_or_else(|| tr!("source-card-simplified").to_owned())))
-                .when(book.issue.is_some(), |line| line.child(
-                    Button::new("source-card-retry").ghost().label(tr!("source-card-retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_source_cards(cx))),
-                )))
-            .child(h_flex().w_full().gap_2().min_w_0()
-                .child(div().flex_1().truncate().child(summary.unwrap_or_default()))
-                .when(book.summary.as_ref().is_some_and(|summary| {
-                    summary.missing + summary.blocked + summary.diagnostics > 0
-                }), |line| line.child(Button::new("source-card-details").ghost()
-                    .label(tr!("source-card-details-open")).on_click(cx.listener(|this, _, _, cx| {
-                        let Some(book) = &mut this.source_cards.book else { return };
-                        if book.details.take().is_none() {
-                            let Some(summary) = &book.summary else { return };
-                            let list = if summary.missing > 0 { SourceCardsList::Missing }
-                                else if summary.blocked > 0 { SourceCardsList::Blocked }
-                                else { SourceCardsList::Diagnostics };
-                            this.open_source_card_details(list);
-                        }
-                        cx.notify();
-                    })))));
+            .child(div().flex_1().truncate().child(labels.join(" · ")))
+            .when(book.issue.is_some(), |line| line.child(
+                Button::new("source-card-retry").ghost().xsmall().label(tr!("source-card-retry"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_source_cards(cx))),
+            ))
+            .when(counts_have_details, |line| line.child(Button::new("source-card-details").ghost().xsmall()
+                .label(tr!("source-card-details-open")).on_click(cx.listener(|this, _, _, cx| {
+                    let Some(book) = &mut this.source_cards.book else { return };
+                    if book.details.take().is_none() {
+                        let Some(summary) = &book.summary else { return };
+                        let list = if summary.missing > 0 { SourceCardsList::Missing }
+                            else if summary.blocked > 0 { SourceCardsList::Blocked }
+                            else { SourceCardsList::Diagnostics };
+                        this.open_source_card_details(list);
+                    }
+                    cx.notify();
+                }))));
         let list_section = div().id("source-cards-viewport").size_full().relative().min_h_0()
             .track_focus(&self.paper_focus).tab_index(0)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -822,7 +845,7 @@ impl Workbench {
                 .child(self.render_source_draft_stack(book, overlay_height, cx))))
             .text_selection_region(self.reader_selection_scope);
         v_flex().id("source-cards-pane").size_full().min_h_0().min_w_0()
-            .child(status_bar)
+            .children((!labels.is_empty() || book.issue.is_some() || counts_have_details).then_some(status_bar))
             .children(book.issue.as_ref().map(|issue| {
                 v_flex().id("source-card-failure-details").w_full().min_h_0()
                     .when(book.rows.is_empty(), |panel| panel.flex_1())
@@ -898,7 +921,7 @@ impl Workbench {
                         }
                     }
                 })
-                .child(crate::paper::paper_text(TextView::new(&body.view), cx).selectable(true));
+                .child(crate::paper::manuscript_text(TextView::new(&body.view), cx).selectable(true));
             if let Some((_, selection)) = target {
                 let dismiss = entity.clone();
                 let popup = h_flex().id("source-card-selection").absolute().left(selection.offset.x).top(selection.offset.y)

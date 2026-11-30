@@ -6,13 +6,15 @@ use std::{
 };
 
 use fuzukue_proto::{
-    ServerEvent, SourceCardsIssue, SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage,
+    ServerEvent, SourceCardsIssue, SourceCardsIssueKind as Issue, SourceCardsList, SourceCardsPage, SourceCardsSummary,
 };
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 use crate::Workspace;
 
 mod drafts;
+mod manuscript_macros;
 mod snapshot;
 mod tojihimo_state;
 use snapshot::{PAGE_ROWS, Snapshot};
@@ -26,6 +28,9 @@ pub(crate) struct Jobs(Mutex<HashMap<PathBuf, Manuscript>>);
 struct Manuscript {
     running: bool,
     saves: HashSet<PathBuf>,
+    macro_candidates: HashSet<PathBuf>,
+    watched_dirs: HashSet<PathBuf>,
+    watcher: Option<RecommendedWatcher>,
     sources: HashSet<PathBuf>,
     snapshot: Option<Arc<Snapshot>>,
     has_pair: bool,
@@ -87,6 +92,9 @@ impl Jobs {
         let job = manuscripts.entry(root.clone()).or_insert_with(|| Manuscript {
             running: false,
             saves: HashSet::new(),
+            macro_candidates: HashSet::new(),
+            watched_dirs: HashSet::new(),
+            watcher: self.macro_watcher(&root),
             sources: HashSet::from([root.clone()]),
             snapshot: None,
             has_pair: false,
@@ -130,7 +138,11 @@ impl Jobs {
         };
         let _ = reply.send(ServerEvent::SourceCards {
             request: Some(request), root: Some(root), candidates: Vec::new(),
-            summary: snapshot.map(|snapshot| snapshot.summary.clone()), page, issue: kind.map(issue),
+            summary: snapshot.map(|snapshot| SourceCardsSummary {
+                math_macros: None,
+                ..snapshot.summary.clone()
+            }),
+            page, issue: kind.map(issue),
         });
     }
 
@@ -138,14 +150,44 @@ impl Jobs {
         for (root, job) in self.0.lock().unwrap().iter_mut() {
             // The scan can discover a new input before it becomes a known dependency.
             if job.running {
-                if root.parent().is_some_and(|parent| path.starts_with(parent)) {
+                if job.sources.contains(path) || job.macro_candidates.contains(path)
+                    || root.parent().is_some_and(|parent| path.starts_with(parent))
+                {
                     job.saves.insert(path.to_owned());
                 }
-            } else if job.sources.contains(path) {
+            } else if job.sources.contains(path) || job.macro_candidates.contains(path) {
                 job.running = true;
                 self.start(root.clone());
             }
         }
+    }
+
+    fn macro_watcher(self: &Arc<Self>, root: &Path) -> Option<RecommendedWatcher> {
+        let jobs = Arc::downgrade(self);
+        let root = root.to_owned();
+        let runtime = tokio::runtime::Handle::current();
+        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            if !matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(_)
+                | notify::EventKind::Remove(_))
+            {
+                return;
+            }
+            let Some(jobs) = jobs.upgrade() else { return };
+            let root = root.clone();
+            runtime.spawn(async move {
+                let mut manuscripts = jobs.0.lock().unwrap();
+                let Some(job) = manuscripts.get_mut(&root) else { return };
+                let changed = event.paths.into_iter().filter(|path| job.macro_candidates.contains(path))
+                    .collect::<Vec<_>>();
+                if job.running {
+                    job.saves.extend(changed);
+                } else if !changed.is_empty() {
+                    job.running = true;
+                    jobs.start(root);
+                }
+            });
+        }).map_err(|error| tracing::warn!(%error, "source cards dependency watcher")).ok()
     }
 
     fn start(self: &Arc<Self>, root: PathBuf) {
@@ -180,16 +222,19 @@ impl Jobs {
             job.saves.clear();
             (job.has_pair, job.snapshot.clone())
         };
-        let result = tojihimo_state::refresh(root, has_pair, |sources| {
-            self.0.lock().unwrap()[root].superseded(sources)
-        });
+        let result = tojihimo_state::refresh(
+            root,
+            has_pair,
+            |path| self.0.lock().unwrap().get_mut(root).unwrap().watch_macro_path(path),
+            |sources| self.0.lock().unwrap()[root].superseded(sources),
+        );
         let result = match result {
             Ok(None) => return true,
-            Ok(Some(Scan { view, sources })) => {
+            Ok(Some(Scan { view, sources, macro_paths })) => {
                 let started = std::time::Instant::now();
                 let snapshot = Snapshot::advance(previous.as_deref(), view);
                 tracing::debug!(patch_delta_ms = started.elapsed().as_secs_f64() * 1000.0, "source cards index and delta timings");
-                Ok((sources, snapshot))
+                Ok((sources, macro_paths, snapshot))
             }
             Err(error) => Err(error),
         };
@@ -197,10 +242,11 @@ impl Jobs {
         let mut manuscripts = self.0.lock().unwrap();
         let job = manuscripts.get_mut(root).unwrap();
         let (updated, issue) = match result {
-            Ok((mut sources, snapshot)) => {
+            Ok((mut sources, macro_paths, snapshot)) => {
                 let retry = job.superseded(&sources);
                 sources.insert(root.to_owned());
                 job.sources = sources;
+                job.retain_macro_paths(macro_paths);
                 job.has_pair = true;
                 if retry {
                     return true;
@@ -232,8 +278,36 @@ impl Subscriber {
 }
 
 impl Manuscript {
+    fn watch_macro_path(&mut self, path: &Path) {
+        self.macro_candidates.insert(path.to_owned());
+        let directory = path.parent().unwrap();
+        if let Some(watcher) = &mut self.watcher {
+            if !self.watched_dirs.contains(directory) {
+                match watcher.watch(directory, RecursiveMode::NonRecursive) {
+                    Ok(()) => { self.watched_dirs.insert(directory.to_owned()); }
+                    Err(error) => tracing::debug!(%error, "source cards dependency directory"),
+                }
+            }
+        }
+    }
+
+    fn retain_macro_paths(&mut self, paths: HashSet<PathBuf>) {
+        let directories: HashSet<_> = paths.iter().filter_map(|path| path.parent()).collect();
+        if let Some(watcher) = &mut self.watcher {
+            self.watched_dirs.retain(|path| {
+                if directories.contains(path.as_path()) {
+                    return true;
+                }
+                let _ = watcher.unwatch(path);
+                false
+            });
+        }
+        self.macro_candidates = paths;
+    }
+
     fn superseded(&self, sources: &HashSet<PathBuf>) -> bool {
-        self.saves.iter().any(|path| self.sources.contains(path) || sources.contains(path))
+        self.saves.iter().any(|path| self.sources.contains(path) || sources.contains(path)
+            || self.macro_candidates.contains(path))
     }
 
     fn notify(&mut self, updated: bool, issue: Option<SourceCardsIssue>) {

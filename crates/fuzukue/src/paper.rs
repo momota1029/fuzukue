@@ -63,8 +63,11 @@ fn reconcile_read_rows(list: &gpui_kit::ListState, old: &[ReadRow], new: &[ReadR
 }
 
 fn paper_extensions(macros: &[MathMacro]) -> MarkdownExtensions {
-    math::extensions_with_macros(macros)
-        .plugin(ItemLabel)
+    paper_surfaces(math::extensions_with_macros(macros))
+}
+
+fn paper_surfaces(extensions: MarkdownExtensions) -> MarkdownExtensions {
+    extensions.plugin(ItemLabel)
         .block_surface("fuzukue-quote", |window, cx| {
             div()
                 .border_l_2()
@@ -93,11 +96,19 @@ pub(super) fn paper_text(view: TextView, cx: &App) -> TextView {
 }
 
 pub(super) fn paper_text_with_macros(view: TextView, macros: &[MathMacro], cx: &App) -> TextView {
+    styled_paper_text(view, paper_extensions(macros), cx)
+}
+
+pub(super) fn manuscript_text(view: TextView, cx: &App) -> TextView {
+    styled_paper_text(view, paper_surfaces(math::manuscript_extensions()), cx)
+}
+
+fn styled_paper_text(view: TextView, extensions: MarkdownExtensions, cx: &App) -> TextView {
     // List rows measure their children twice. Give the fit-content TextView
     // the column width in both passes, including when a list has a wide item.
     view.w_full()
         .min_w_0()
-        .markdown_extensions(paper_extensions(macros))
+        .markdown_extensions(extensions)
         .blockquote_style(
             StyleRefinement::default()
                 .border_l_0()

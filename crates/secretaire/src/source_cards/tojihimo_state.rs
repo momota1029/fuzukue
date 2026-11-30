@@ -22,11 +22,13 @@ use tojihimo::{
     v3::{self, Block, BlockReason, ConfirmedMap, CurrentView, Patch, UnitStatus},
 };
 
+use super::manuscript_macros;
 use super::snapshot::{SourceRevision, Unit, View};
 
 pub(super) struct Scan {
     pub(super) view: View,
     pub(super) sources: HashSet<PathBuf>,
+    pub(super) macro_paths: HashSet<PathBuf>,
 }
 
 pub(super) struct Failure {
@@ -168,7 +170,8 @@ fn existing_file(path: &Path) -> Result<Option<File>, Failure> {
 }
 
 pub(super) fn refresh(
-    root: &Path, has_pair: bool, superseded: impl FnOnce(&HashSet<PathBuf>) -> bool,
+    root: &Path, has_pair: bool, mut watch: impl FnMut(&Path),
+    superseded: impl FnOnce(&HashSet<PathBuf>) -> bool,
 ) -> Result<Option<Scan>, Failure> {
     let started = Instant::now();
     let repository = repository(root).map_err(|error| Failure::new(Issue::Repository, error))?;
@@ -209,6 +212,13 @@ pub(super) fn refresh(
     };
 
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut macro_paths = HashSet::from([root.to_owned()]);
+    watch(root);
+    let macros = manuscript_macros::collect(root, &repository, |path| {
+        if macro_paths.insert(path.to_owned()) {
+            watch(path);
+        }
+    });
     let reconciling = Instant::now();
     // This pinned API runs v3::refresh internally and returns C and its patch from one scan.
     let current = v3::current(&map, &saved, root).map_err(|error| scan_failure(root, error))?;
@@ -219,7 +229,15 @@ pub(super) fn refresh(
     let base = root.parent().unwrap();
     let sources: HashSet<_> = current.snapshot.sources.iter().map(|source| base.join(&source.path)).collect();
     let diagnostics: Vec<_> = current.procedure.as_ref().and_then(|procedure| procedure.tex_scan.as_ref())
-        .into_iter().flat_map(|scan| &scan.diagnostics).collect();
+        .into_iter().flat_map(|scan| &scan.diagnostics).filter(|diagnostic| {
+            // Tojihimo limits positions to its root directory. A verified
+            // macro-only input outside that directory can still supply definitions.
+            diagnostic.severity != Severity::Info
+                && (diagnostic.kind != DiagnosticKind::InvalidInput
+                    || !macros.outside_inputs.contains(&(
+                        diagnostic.path.clone(), diagnostic.range.start..diagnostic.range.end,
+                    )))
+        }).collect();
     for source in &current.snapshot.sources {
         let path = Path::new(&source.path);
         if path.iter().any(|part| [".git", ".fuzukue", ".tojihimo"].iter().any(|reserved| part == *reserved))
@@ -241,7 +259,8 @@ pub(super) fn refresh(
     let projecting = Instant::now();
     let diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
     let from_empty_map = map.units.is_empty() && map.retired.is_empty();
-    let view = project_view(&current, diagnostics, from_empty_map);
+    let mut view = project_view(&current, diagnostics, from_empty_map);
+    view.math_macros = macros.definitions;
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
     if superseded(&sources) {
         return Ok(None);
@@ -265,7 +284,7 @@ pub(super) fn refresh(
     let persist_ms = saving.elapsed().as_secs_f64() * 1000.0;
     tracing::debug!(units = view.units.len(), read_ms, current_ms, project_ms, persist_ms,
         patch_written = initializing || changed, "source cards scan timings");
-    Ok(Some(Scan { view, sources }))
+    Ok(Some(Scan { view, sources, macro_paths }))
 }
 
 fn incomplete_source_set(diagnostic: &TexDiagnostic) -> bool {
@@ -328,7 +347,8 @@ fn project_view(current: &CurrentView, diagnostics: Vec<SourceCardDiagnostic>, f
     )).collect();
     let initial_additions = from_empty_map && !units.is_empty() && pending_count == units.len()
         && units.iter().all(|unit| unit.index.statuses == [SourceCardStatus::Added]);
-    View { units, missing, blocked, diagnostics, pending_count, initial_additions, source_revisions }
+    View { units, missing, blocked, diagnostics, pending_count, initial_additions, source_revisions,
+        math_macros: Arc::default() }
 }
 
 fn unit_revision(text: &str, spans: &[SourceCardSpan]) -> String {

@@ -1,8 +1,10 @@
 //! Import literal, multi-file LaTeX into an editable book deck.
+mod macros;
 mod reading;
 mod scan;
 mod verify;
 
+pub use macros::{macro_events, MacroEvent};
 pub use reading::{harness_manuscript_sections, manuscript_sections};
 
 /// Find a literal document class and static TeX inputs, skipping comments and verbatim.

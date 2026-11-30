@@ -49,20 +49,20 @@ editor-overwrite = Overwrite
 
 source-card-view = Cards
 source-card-source-and-pdf = Source + PDF
-source-card-no-root = Select a TeX manuscript root to view cards.
 source-card-load-error = Could not load cards
 source-card-loading = Loading cards
 source-card-updating = Updating cards
 source-card-stale = Showing an earlier view
 source-card-nearby = Showing the nearest available position
-source-card-simplified = Simplified view · Final layout is in the PDF
 source-card-empty = No manuscript content to display
 source-card-retry = Retry
 source-card-pending = { $count ->
     [one] Unprocessed · { $count } change
    *[other] Unprocessed · { $count } changes
 }
-source-card-details = Missing: { $missing } · Blocked: { $blocked } · Diagnostics: { $diagnostics }
+source-card-missing-count = Missing: { $count }
+source-card-blocked-count = Needs review: { $count }
+source-card-diagnostic-count = Diagnostics: { $count }
 source-card-review = Needs attention
 source-card-added = Added
 source-card-deleted = Deleted

@@ -52,8 +52,8 @@ sampleConstant = "7"
         crate::cards::document_for_deck(root, None) else { unreachable!() };
     assert_eq!(macros, [("sampleConstant".into(), "7".into())]);
     assert_eq!(math_macros, [
-        fuzukue_proto::MathMacro { name: "sampleConstant".into(), body: "7".into(), arguments: 0 },
-        fuzukue_proto::MathMacro { name: "sampleWrap".into(), body: r"\left(#1\right)".into(), arguments: 1 },
+        fuzukue_proto::MathMacro::new("sampleConstant".into(), "7".into(), 0),
+        fuzukue_proto::MathMacro::new("sampleWrap".into(), r"\left(#1\right)".into(), 1),
     ]);
     Ok(())
 }

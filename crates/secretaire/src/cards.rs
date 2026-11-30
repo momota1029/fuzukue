@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -276,62 +276,27 @@ pub(crate) fn math_macros(deck: &Path, cfg: &DeckConfig) -> impl Iterator<Item =
         cfg.harness
             .then(|| cfg.macros_file.as_deref().unwrap_or(Path::new("macros.tex")))
     });
-    let mut macros = file
-        .and_then(Path::to_str)
+    let mut macros = BTreeMap::new();
+    if let Some(tex) = file.and_then(Path::to_str)
         .and_then(|path| crate::safe_join(deck, path).ok())
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .map_or_else(BTreeMap::new, |tex| preamble_macros(&tex));
-    // Explicit renderer definitions can supply an equivalent of a package-dependent command.
-    macros.extend(
-        cfg.meta.macros.iter().map(|(name, body)| (name.clone(), (body.clone(), 0))),
-    );
-    macros.extend(cfg.meta.macros_with_args.clone());
-    macros.into_iter().map(|(name, (body, arguments))| MathMacro { name, body, arguments })
-}
-
-fn preamble_macros(tex: &str) -> BTreeMap<String, (String, u8)> {
-    static COMMENTS: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\\(?:[A-Za-z]+|[^\r\n])|%[^\r\n]*").unwrap());
-    static COMMAND: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r"\\(?:newcommand|renewcommand)\*?\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?:\[([0-9])\]\s*)?\{|\\(?:[A-Za-z]+|[^\r\n])",
-        ).unwrap()
-    });
-    let tex = COMMENTS.replace_all(tex, |captures: &regex::Captures<'_>| {
-        let token = captures.get(0).unwrap().as_str();
-        if token.starts_with('%') {
-            String::new()
-        } else {
-            token.to_owned()
-        }
-    });
-    let mut macros = BTreeMap::new();
-    let mut rest = tex.as_ref();
-    while let Some(command) = COMMAND.captures(rest) {
-        rest = &rest[command.get(0).unwrap().end()..];
-        let Some(name) = command.get(1).or_else(|| command.get(2)) else {
-            continue;
-        };
-        let arguments = command.get(3).map_or(0, |arg| arg.as_str().as_bytes()[0] - b'0');
-        let mut depth = 1;
-        let mut chars = rest.char_indices();
-        while let Some((i, ch)) = chars.next() {
-            match ch {
-                '\\' => {
-                    chars.next();
+    {
+        for event in fuzukue_cards::latex_book::macro_events(&tex) {
+            if let fuzukue_cards::latex_book::MacroEvent::Definition { name, definition, provide, .. } = event {
+                if !provide || !macros.contains_key(name) {
+                    macros.insert(name.to_owned(), definition);
                 }
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                macros.insert(name.as_str().to_owned(), (rest[..i].to_owned(), arguments));
-                rest = &rest[i + 1..];
-                break;
             }
         }
     }
-    macros
+    // Explicit renderer definitions can supply an equivalent of a package-dependent command.
+    macros.extend(cfg.meta.macros.iter().map(|(name, body)| {
+        (name.clone(), Some(MathMacro::new(name.clone(), body.clone(), 0)))
+    }));
+    macros.extend(cfg.meta.macros_with_args.iter().map(|(name, (body, arguments))| {
+        (name.clone(), Some(MathMacro::new(name.clone(), body.clone(), *arguments)))
+    }));
+    macros.into_values().flatten()
 }
 
 pub(crate) fn deck_display_title(deck: &Path, cfg: Option<&DeckConfig>, structure_title: Option<&str>) -> String {

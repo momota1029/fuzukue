@@ -2515,8 +2515,8 @@ impl Workbench {
                 }
                 self.doc_sections = sections;
                 if math_macros.is_empty() {
-                    math_macros = macros.iter().map(|(name, body)| fuzukue_proto::MathMacro {
-                        name: name.clone(), body: body.clone(), arguments: 0,
+                    math_macros = macros.iter().map(|(name, body)| {
+                        fuzukue_proto::MathMacro::new(name.clone(), body.clone(), 0)
                     }).collect();
                 }
                 presentation_changed |= self.doc_macros != macros || self.doc_math_macros != math_macros;

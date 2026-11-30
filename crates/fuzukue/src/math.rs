@@ -47,7 +47,7 @@ fn text_size(window: &Window) -> f32 {
 }
 
 type Macros = Arc<[MathMacro]>;
-type Key = (SharedString, Macros, u32, [u32; 4], bool);
+type Key = (SharedString, Macros, u32, [u32; 4], bool, bool);
 
 #[derive(Default)]
 struct FormulaCache {
@@ -72,7 +72,17 @@ fn set_macro(parser: &mut Parser<'_>, name: String, body: &str, num_args: usize)
 fn parse_formula(
     latex: &str,
     macros: &[MathMacro],
+    raw_fallback: bool,
 ) -> (Option<Vec<ratex_parser::ParseNode>>, Vec<String>) {
+    // RaTeX handles ordinary mandatory arguments. Lower xparse and optional
+    // arguments with the shared TeX reader before passing them to RaTeX.
+    let expanded;
+    let (latex, macros) = if macros.iter().any(|definition| !definition.parameters.is_empty()) {
+        expanded = fuzukue_view::MathMacros::new(macros).expand_math(latex);
+        (expanded.as_str(), &[][..])
+    } else {
+        (latex, macros)
+    };
     let latex = aliases(latex);
     let mut unknown = Vec::<String>::new();
     loop {
@@ -85,6 +95,7 @@ fn parse_formula(
         }
         match parser.parse() {
             Ok(nodes) => return (Some(nodes), unknown),
+            Err(_) if raw_fallback => return (None, unknown),
             Err(error) => {
                 let Some(name) = error.message.strip_prefix("Undefined control sequence: ") else {
                     return (None, unknown);
@@ -105,6 +116,7 @@ fn rendered(
     font_size: f32,
     color: Hsla,
     display: bool,
+    raw_fallback: bool,
     window: &Window,
     cx: &mut App,
 ) -> FormulaRender {
@@ -116,6 +128,7 @@ fn rendered(
         font_size.to_bits(),
         [rgba.r, rgba.g, rgba.b, rgba.a].map(f32::to_bits),
         display,
+        raw_fallback,
     );
     let cache = cx.global::<FormulaCache>();
     cache
@@ -123,7 +136,7 @@ fn rendered(
         .borrow_mut()
         .entry(key)
         .or_insert_with(|| {
-            let (nodes, unknown_macros) = parse_formula(latex, macros);
+            let (nodes, unknown_macros) = parse_formula(latex, macros, raw_fallback);
             let formula = nodes.and_then(|nodes| {
                 Formula::new(&nodes, font_size, rgba, display, window, &mut cache.fonts.borrow_mut())
                     .map(Rc::new)
@@ -209,7 +222,7 @@ fn macro_error(names: &[String], cx: &App) -> Option<AnyElement> {
 
 const INLINE_MATH: &str = "fuzukue-inline-math";
 
-struct InlineMath(Macros);
+struct InlineMath(Macros, bool);
 
 impl MarkdownPlugin for InlineMath {
     fn name(&self) -> &str {
@@ -245,6 +258,7 @@ impl MarkdownPlugin for InlineMath {
                 size,
                 context.text_style().color,
                 false,
+                self.1,
                 window,
                 cx,
             );
@@ -267,7 +281,7 @@ impl MarkdownPlugin for InlineMath {
     }
 }
 
-struct BlockMath(Macros);
+struct BlockMath(Macros, bool);
 
 impl MarkdownPlugin for BlockMath {
     fn is_block(&self) -> bool {
@@ -293,7 +307,7 @@ impl MarkdownPlugin for BlockMath {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let math = node.data::<MathNode>().expect("block math plugin node");
         let size = scaled_size(text_size(window) * (17.0 / 16.0), cx);
-        let result = rendered(&math.latex, &self.0, size, cx.theme().foreground, true, window, cx);
+        let result = rendered(&math.latex, &self.0, size, cx.theme().foreground, true, self.1, window, cx);
         let error = macro_error(&result.unknown_macros, cx);
         let Some(formula) = result.formula
         else {
@@ -357,17 +371,36 @@ pub fn extensions() -> MarkdownExtensions {
 }
 
 pub(super) fn extensions_with_macros(macros: &[MathMacro]) -> MarkdownExtensions {
+    configured_extensions(macros, false)
+}
+
+pub(super) fn manuscript_extensions() -> MarkdownExtensions {
+    configured_extensions(&[], true)
+}
+
+fn configured_extensions(macros: &[MathMacro], raw_fallback: bool) -> MarkdownExtensions {
     let macros: Macros = Arc::from(macros);
     MarkdownExtensions::default()
         .escape_selection_dollars()
         .inline_spacing(spacing::between)
-        .plugin(InlineMath(macros.clone()))
-        .plugin(BlockMath(macros))
+        .plugin(InlineMath(macros.clone(), raw_fallback))
+        .plugin(BlockMath(macros, raw_fallback))
 }
 
 #[cfg(test)]
 mod alias_tests {
-    use super::aliases;
+    use super::{aliases, parse_formula};
+
+    #[test]
+    fn manuscript_math_uses_raw_tex_for_unknown_commands() {
+        let (manuscript, warnings) = parse_formula(r"\unavailable{x}+y", &[], true);
+        assert!(manuscript.is_none());
+        assert!(warnings.is_empty());
+
+        let (paper, warnings) = parse_formula(r"\unavailable{x}+y", &[], false);
+        assert!(paper.is_some());
+        assert_eq!(warnings, [r"\unavailable"]);
+    }
 
     #[test]
     fn box_becomes_square_but_longer_commands_stay() {

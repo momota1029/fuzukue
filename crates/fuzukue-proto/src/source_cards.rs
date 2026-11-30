@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::SourceRange;
+use crate::{MathMacro, SourceRange};
 
 use std::sync::Arc;
 
@@ -49,6 +49,9 @@ pub struct SourceCardsSummary {
     pub delta_from: Option<u64>,
     pub delta_count: usize,
     pub details_changed: SourceCardsDetailsChanged,
+    /// Sent on open and update. Omitted from replies to page requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math_macros: Option<Arc<[MathMacro]>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

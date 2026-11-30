@@ -389,7 +389,22 @@ impl Formula {
                         window.paint_quad(fill(bounds, *color));
                     }
                 }
-                Draw::Path(path, color) => paint_path(path, origin, *color, window),
+                Draw::Path(path, color) => {
+                    let mut bounds = path.bounds;
+                    let pixel = px(1. / window.scale_factor());
+                    // A stretched vertical delimiter can be narrower than a
+                    // device pixel and disappear at some horizontal positions.
+                    if bounds.size.width > px(0.) && bounds.size.width < pixel
+                        && bounds.size.height >= pixel * 4.
+                    {
+                        bounds.origin += origin;
+                        bounds.origin.x -= (pixel - bounds.size.width) / 2.;
+                        bounds.size.width = pixel;
+                        window.paint_quad(fill(bounds, *color));
+                    } else {
+                        paint_path(path, origin, *color, window);
+                    }
+                }
             }
         }
     }
