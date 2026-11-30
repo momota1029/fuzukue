@@ -52,6 +52,23 @@ pub struct SourceCardsSummary {
     /// Sent on open and update. Omitted from replies to page requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub math_macros: Option<Arc<[MathMacro]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Arc<SourceCardResources>>,
+}
+
+/// Root metadata and bibliography used when rendering a manuscript's cards.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardResources {
+    pub title: String,
+    pub author: String,
+    pub bibliography: Vec<SourceCardReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCardReference {
+    pub key: String,
+    pub label: String,
+    pub text: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

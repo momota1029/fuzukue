@@ -15,6 +15,7 @@ use crate::Workspace;
 
 mod drafts;
 mod manuscript_macros;
+mod resources;
 mod snapshot;
 mod tojihimo_state;
 use snapshot::{PAGE_ROWS, Snapshot};
@@ -26,6 +27,7 @@ type Reply = UnboundedSender<ServerEvent>;
 pub(crate) struct Jobs(Mutex<HashMap<PathBuf, Manuscript>>);
 
 struct Manuscript {
+    build_bbl: Option<PathBuf>,
     running: bool,
     saves: HashSet<PathBuf>,
     macro_candidates: HashSet<PathBuf>,
@@ -62,7 +64,10 @@ impl Workspace {
         };
         let name = wire_path(&document.root);
         match crate::safe_join(&self.project_dir, &name) {
-            Ok(root) => self.source_cards.open(root, name, request, &reply),
+            Ok(root) => {
+                let build_bbl = self.project_dir.join(&document.pdf).with_extension("bbl");
+                self.source_cards.open(root, name, request, &reply, Some(build_bbl));
+            }
             Err(error) => {
                 tracing::debug!(%error, "source cards manuscript path");
                 open_error(request, &reply, Issue::Resolve, Vec::new());
@@ -93,9 +98,13 @@ fn protected_path(path: &Path) -> bool {
 }
 
 impl Jobs {
-    fn open(self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply) {
+    fn open(
+        self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
+        build_bbl: Option<PathBuf>,
+    ) {
         let mut manuscripts = self.0.lock().unwrap();
         let job = manuscripts.entry(root.clone()).or_insert_with(|| Manuscript {
+            build_bbl: build_bbl.clone(),
             running: false,
             saves: HashSet::new(),
             macro_candidates: HashSet::new(),
@@ -107,6 +116,7 @@ impl Jobs {
             had_issue: false,
             subscribers: Vec::new(),
         });
+        job.build_bbl = build_bbl;
         job.subscribers.retain(|subscriber| subscriber.reply.strong_count() > 0);
         match job.subscribers.iter_mut().find(|subscriber| subscriber.matches(&name, reply)) {
             Some(subscriber) => subscriber.requests.push(request),
@@ -146,6 +156,7 @@ impl Jobs {
             request: Some(request), root: Some(root), candidates: Vec::new(),
             summary: snapshot.map(|snapshot| SourceCardsSummary {
                 math_macros: None,
+                resources: None,
                 ..snapshot.summary.clone()
             }),
             page, issue: kind.map(issue),
@@ -218,17 +229,22 @@ impl Jobs {
 
     // Returns true when a save superseded this pass.
     fn pass(&self, root: &Path) -> bool {
-        let (has_pair, previous) = {
+        let (has_pair, previous, build_bbl) = {
             let mut manuscripts = self.0.lock().unwrap();
             let job = manuscripts.get_mut(root).unwrap();
             job.saves.clear();
-            (job.has_pair, job.snapshot.clone())
+            (job.has_pair, job.snapshot.clone(), job.build_bbl.clone())
         };
         let result = tojihimo_state::refresh(
             root,
+            build_bbl.as_deref(),
             has_pair,
             |path| self.0.lock().unwrap().get_mut(root).unwrap().watch_macro_path(path),
-            |sources| self.0.lock().unwrap()[root].superseded(sources),
+            |sources| {
+                let manuscripts = self.0.lock().unwrap();
+                let job = &manuscripts[root];
+                job.build_bbl != build_bbl || job.superseded(sources)
+            },
         );
         let result = match result {
             Ok(None) => return true,
@@ -243,6 +259,9 @@ impl Jobs {
 
         let mut manuscripts = self.0.lock().unwrap();
         let job = manuscripts.get_mut(root).unwrap();
+        if job.build_bbl != build_bbl {
+            return true;
+        }
         let (updated, issue) = match result {
             Ok((mut sources, macro_paths, snapshot)) => {
                 let retry = job.superseded(&sources);

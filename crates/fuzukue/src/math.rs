@@ -2,6 +2,7 @@
 //! 選択とコピーは TextView が扱い、式は区切り付きの TeX として選択に含まれる。
 
 mod glyphs;
+mod parse;
 mod spacing;
 
 use std::cell::RefCell;
@@ -20,9 +21,9 @@ use gpui_kit::{
 };
 use fuzukue_proto::MathMacro;
 use markdown::mdast::Node;
-use ratex_parser::{macro_expander::MacroDefinition, Parser};
 
 use glyphs::{Formula, GlyphFonts};
+use parse::parse_formula;
 
 pub(super) struct MathScale(pub f32);
 impl Global for MathScale {}
@@ -47,7 +48,7 @@ fn text_size(window: &Window) -> f32 {
 }
 
 type Macros = Arc<[MathMacro]>;
-type Key = (SharedString, Macros, u32, [u32; 4], bool, bool);
+type Key = (SharedString, Macros, u32, [u32; 4], bool);
 
 #[derive(Default)]
 struct FormulaCache {
@@ -62,61 +63,12 @@ struct FormulaRender {
     unknown_macros: Vec<String>,
 }
 
-fn set_macro(parser: &mut Parser<'_>, name: String, body: &str, num_args: usize) {
-    let body = aliases(body);
-    let mut tokens: Vec<_> = Parser::new(&body).gullet.lexer.collect();
-    tokens.reverse();
-    parser.gullet.set_macro(name, MacroDefinition::Tokens { tokens, num_args });
-}
-
-fn parse_formula(
-    latex: &str,
-    macros: &[MathMacro],
-    raw_fallback: bool,
-) -> (Option<Vec<ratex_parser::ParseNode>>, Vec<String>) {
-    // RaTeX handles ordinary mandatory arguments. Lower xparse and optional
-    // arguments with the shared TeX reader before passing them to RaTeX.
-    let expanded;
-    let (latex, macros) = if macros.iter().any(|definition| !definition.parameters.is_empty()) {
-        expanded = fuzukue_view::MathMacros::new(macros).expand_math(latex);
-        (expanded.as_str(), &[][..])
-    } else {
-        (latex, macros)
-    };
-    let latex = aliases(latex);
-    let mut unknown = Vec::<String>::new();
-    loop {
-        let mut parser = Parser::new(&latex);
-        for definition in macros {
-            set_macro(&mut parser, format!("\\{}", definition.name), &definition.body, definition.arguments.into());
-        }
-        for name in &unknown {
-            set_macro(&mut parser, name.clone(), r"\text{?}", 0);
-        }
-        match parser.parse() {
-            Ok(nodes) => return (Some(nodes), unknown),
-            Err(_) if raw_fallback => return (None, unknown),
-            Err(error) => {
-                let Some(name) = error.message.strip_prefix("Undefined control sequence: ") else {
-                    return (None, unknown);
-                };
-                // Retry with a placeholder so the surrounding formula remains legible.
-                if unknown.len() == 16 || unknown.iter().any(|seen| seen == name) {
-                    return (None, unknown);
-                }
-                unknown.push(name.to_owned());
-            }
-        }
-    }
-}
-
 fn rendered(
     latex: &SharedString,
     macros: &Macros,
     font_size: f32,
     color: Hsla,
     display: bool,
-    raw_fallback: bool,
     window: &Window,
     cx: &mut App,
 ) -> FormulaRender {
@@ -128,7 +80,6 @@ fn rendered(
         font_size.to_bits(),
         [rgba.r, rgba.g, rgba.b, rgba.a].map(f32::to_bits),
         display,
-        raw_fallback,
     );
     let cache = cx.global::<FormulaCache>();
     cache
@@ -136,7 +87,7 @@ fn rendered(
         .borrow_mut()
         .entry(key)
         .or_insert_with(|| {
-            let (nodes, unknown_macros) = parse_formula(latex, macros, raw_fallback);
+            let (nodes, unknown_macros) = parse_formula(latex, macros);
             let formula = nodes.and_then(|nodes| {
                 Formula::new(&nodes, font_size, rgba, display, window, &mut cache.fonts.borrow_mut())
                     .map(Rc::new)
@@ -144,34 +95,6 @@ fn rendered(
             FormulaRender { formula, unknown_macros }
         })
         .clone()
-}
-
-/// ratex が知らない、よく使う記号の命令を同じ記号に読み替える（amssymb の別名など）。
-fn aliases(latex: &str) -> std::borrow::Cow<'_, str> {
-    const ALIASES: &[(&str, &str)] = &[(r"\Box", r"\square"), (r"\Diamond", r"\lozenge")];
-    let mut out = std::borrow::Cow::Borrowed(latex);
-    for (from, to) in ALIASES {
-        // 後ろに英字が続くもの（\Boxed など）は別の命令なので触らない。
-        let mut rest = out.as_ref();
-        let mut replaced = String::new();
-        let mut hit = false;
-        while let Some(i) = rest.find(from) {
-            let after = &rest[i + from.len()..];
-            replaced.push_str(&rest[..i]);
-            if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                replaced.push_str(from);
-            } else {
-                replaced.push_str(to);
-                hit = true;
-            }
-            rest = after;
-        }
-        if hit {
-            replaced.push_str(rest);
-            out = std::borrow::Cow::Owned(replaced);
-        }
-    }
-    out
 }
 
 #[derive(Clone)]
@@ -205,7 +128,7 @@ impl MathNode {
             .whitespace_normal()
             .font(crate::appearance::code_font(cx))
             .text_color(cx.theme().muted_foreground)
-            .child(self.source.clone())
+            .children(self.latex.lines().map(|line| div().child(line.to_owned())))
             .into_any_element()
     }
 }
@@ -222,7 +145,10 @@ fn macro_error(names: &[String], cx: &App) -> Option<AnyElement> {
 
 const INLINE_MATH: &str = "fuzukue-inline-math";
 
-struct InlineMath(Macros, bool);
+struct InlineMath {
+    macros: Macros,
+    show_unknown: bool,
+}
 
 impl MarkdownPlugin for InlineMath {
     fn name(&self) -> &str {
@@ -254,15 +180,14 @@ impl MarkdownPlugin for InlineMath {
         let size = scaled_size(context.font_size().into(), cx);
         let result = rendered(
                 &math.latex,
-                &self.0,
+                &self.macros,
                 size,
                 context.text_style().color,
                 false,
-                self.1,
                 window,
                 cx,
             );
-        let error = macro_error(&result.unknown_macros, cx);
+        let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
         Some(
             match result.formula {
                 Some(formula) => {
@@ -281,7 +206,10 @@ impl MarkdownPlugin for InlineMath {
     }
 }
 
-struct BlockMath(Macros, bool);
+struct BlockMath {
+    macros: Macros,
+    show_unknown: bool,
+}
 
 impl MarkdownPlugin for BlockMath {
     fn is_block(&self) -> bool {
@@ -307,8 +235,8 @@ impl MarkdownPlugin for BlockMath {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let math = node.data::<MathNode>().expect("block math plugin node");
         let size = scaled_size(text_size(window) * (17.0 / 16.0), cx);
-        let result = rendered(&math.latex, &self.0, size, cx.theme().foreground, true, self.1, window, cx);
-        let error = macro_error(&result.unknown_macros, cx);
+        let result = rendered(&math.latex, &self.macros, size, cx.theme().foreground, true, window, cx);
+        let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
         let Some(formula) = result.formula
         else {
             return div().w_full().min_w_0().py_1().child(math.fallback(cx)).children(error);
@@ -371,48 +299,63 @@ pub fn extensions() -> MarkdownExtensions {
 }
 
 pub(super) fn extensions_with_macros(macros: &[MathMacro]) -> MarkdownExtensions {
-    configured_extensions(macros, false)
+    configured_extensions(macros, true)
 }
 
 pub(super) fn manuscript_extensions() -> MarkdownExtensions {
-    configured_extensions(&[], true)
+    configured_extensions(&[], false)
 }
 
-fn configured_extensions(macros: &[MathMacro], raw_fallback: bool) -> MarkdownExtensions {
+fn configured_extensions(macros: &[MathMacro], show_unknown: bool) -> MarkdownExtensions {
     let macros: Macros = Arc::from(macros);
     MarkdownExtensions::default()
         .escape_selection_dollars()
         .inline_spacing(spacing::between)
-        .plugin(InlineMath(macros.clone(), raw_fallback))
-        .plugin(BlockMath(macros, raw_fallback))
+        .plugin(InlineMath { macros: macros.clone(), show_unknown })
+        .plugin(BlockMath { macros, show_unknown })
 }
 
 #[cfg(test)]
-mod alias_tests {
-    use super::{aliases, parse_formula};
+mod tests {
+    use super::parse_formula;
 
     #[test]
-    fn manuscript_math_uses_raw_tex_for_unknown_commands() {
-        let (manuscript, warnings) = parse_formula(r"\unavailable{x}+y", &[], true);
-        assert!(manuscript.is_none());
-        assert!(warnings.is_empty());
-
-        let (paper, warnings) = parse_formula(r"\unavailable{x}+y", &[], false);
-        assert!(paper.is_some());
-        assert_eq!(warnings, [r"\unavailable"]);
+    fn unknown_command_recovers_locally() {
+        let (nodes, unknown) = parse_formula(r"\frac{\unavailable{x}+1}{y}", &[]);
+        assert!(nodes.is_some());
+        assert_eq!(unknown, [r"\unavailable"]);
+        assert!(parse_formula(r"\frac{x}{", &[]).0.is_none());
     }
 
     #[test]
-    fn box_becomes_square_but_longer_commands_stay() {
-        assert_eq!(
-            aliases(r"\Box^1_\preceq(T,\mathcal A)"),
-            r"\square^1_\preceq(T,\mathcal A)"
+    fn validates_display_tags_and_nested_arrays() {
+        for tex in [
+            r"a=b\tag{A}",
+            r"\begin{aligned} a&=b \nonumber\\ c&=d\tag*{B}\end{aligned}",
+            r"\begin{gathered} a=b \\ c=\begin{cases}1&x>0\\0&x=0\end{cases} \end{gathered}",
+            r"\begin{pmatrix} 1&2\\3&4\end{pmatrix}",
+        ] {
+            let (nodes, unknown) = parse_formula(tex, &[]);
+            assert!(unknown.is_empty(), "{tex} {unknown:?}");
+            let layout = ratex_layout::layout(&nodes.unwrap(), &ratex_layout::LayoutOptions::default());
+            assert!(ratex_layout::validate_layout(&layout).is_ok(), "{tex}");
+        }
+    }
+
+    #[test]
+    fn package_commands_and_unbraced_arguments() {
+        let macros = [fuzukue_proto::MathMacro {
+            name: "bounded".into(),
+            body: r"\operatorname{Bound}_{#1}".into(),
+            arguments: 1,
+            parameters: vec![],
+        }];
+        let (nodes, unknown) = parse_formula(
+            r"Y^{\bounded2}\coloneqq\bm{z}+\Box+\llbracket a \rrbracket",
+            &macros,
         );
-        assert_eq!(aliases(r"\Boxed{x}"), r"\Boxed{x}");
-        assert!(ratex_parser::parse(&aliases(
-            r"\triangle(\mathcal A,\mathcal B)\coloneqq\sup_T\frac{|\Box^1_\preceq(T,\mathcal A)-\Box^1_\preceq(T,\mathcal B)|}{\#T}"
-        ))
-        .is_ok());
+        assert!(nodes.is_some(), "{unknown:?}");
+        assert!(unknown.is_empty(), "{unknown:?}");
     }
 }
 

@@ -41,18 +41,24 @@ pub fn macro_events(tex: &str) -> impl Iterator<Item = MacroEvent<'_>> {
             "{" => depth += 1,
             "}" => depth = depth.saturating_sub(1),
             _ if depth != 0 => {}
-            "\\input" | "\\include" => {
+            "\\input" | "\\include" | "\\subfile" | "\\subfileinclude" => {
                 if let Some((name, end)) = input_name(tex, token.end, command) {
                     consumed = end;
                     return Some(MacroEvent::Dependency { command: token, end, name, extension: "tex" });
                 }
             }
-            "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions" => {
+            "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions"
+            | "\\documentclass" | "\\LoadClass" | "\\LoadClassWithOptions" => {
+                let extension = if matches!(command, "\\documentclass" | "\\LoadClass" | "\\LoadClassWithOptions") {
+                    "cls"
+                } else {
+                    "sty"
+                };
                 let start = scan::optional(tex, token.end);
                 if let Some((names, end)) = scan::argument(tex, start, '{', '}') {
                     consumed = end;
                     events = names.split(',').map(str::trim).filter(|name| !name.is_empty())
-                        .map(|name| MacroEvent::Dependency { command: token.clone(), end, name, extension: "sty" })
+                        .map(|name| MacroEvent::Dependency { command: token.clone(), end, name, extension })
                         .collect::<Vec<_>>().into_iter();
                 }
             }
@@ -69,15 +75,24 @@ pub fn macro_events(tex: &str) -> impl Iterator<Item = MacroEvent<'_>> {
     })
 }
 
-fn name(tex: &str, start: usize) -> Option<(&str, usize)> {
+fn name(tex: &str, start: usize, literal_digits: bool) -> Option<(&str, usize)> {
     let start = scan::whitespace(tex, start);
     if let Some((group, end)) = scan::argument(tex, start, '{', '}') {
         let command = group.trim().strip_prefix('\\')?;
-        return (!command.is_empty() && command.bytes().all(control_letter)).then_some((command, end));
+        let letters = command.bytes().take_while(|&byte| control_letter(byte)).count();
+        let suffix = &command[letters..];
+        // AMS operators may be declared with literal parameter text, as in
+        // `\DeclareMathOperator{\foo1}{Foo}`. Store the full spelling so the
+        // reader can consume the digit after the control word.
+        let single_symbol = letters == 0 && command.chars().count() == 1;
+        return (single_symbol || letters != 0 && (suffix.is_empty()
+            || literal_digits && suffix.bytes().all(|byte| byte.is_ascii_digit())))
+            .then_some((command, end));
     }
     let tail = tex[start..].strip_prefix('\\')?;
     let len = tail.bytes().take_while(|&byte| control_letter(byte)).count();
-    (len != 0).then_some((&tail[..len], start + 1 + len))
+    let len = if len == 0 { tail.chars().next()?.len_utf8() } else { len };
+    Some((&tail[..len], start + 1 + len))
 }
 
 fn control_letter(byte: u8) -> bool {
@@ -95,7 +110,7 @@ fn definition<'a>(
         "\\def" | "\\gdef" => start,
         _ => return None,
     };
-    let (name, end) = name(tex, start)?;
+    let (name, end) = name(tex, start, command == "\\DeclareMathOperator")?;
     let mut cursor = end;
     let mut count = 0;
     let mut parameters = Vec::new();

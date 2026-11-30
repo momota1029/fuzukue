@@ -6,6 +6,21 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
+pub(crate) fn source_card_entries(input: &str) -> Vec<(String, String)> {
+    bibtex::parse(input).unwrap_or_default().into_iter().map(|(key, entry)| {
+        let fields = &entry.fields;
+        let author = fields.get("author").or_else(|| fields.get("editor"))
+            .map(|value| value.replace(" and ", ", "));
+        let venue = fields.get("journaltitle").or_else(|| fields.get("journal"))
+            .or_else(|| fields.get("booktitle")).or_else(|| fields.get("publisher"));
+        let text = [author.as_ref(), fields.get("title"), venue, fields.get("year").or_else(|| fields.get("date"))]
+            .into_iter().flatten().map(|value| value.trim().trim_end_matches('.'))
+            .filter(|value| !value.is_empty()).collect::<Vec<_>>().join(". ");
+        let text = if text.is_empty() { key.clone() } else { text };
+        (key, text)
+    }).collect()
+}
+
 pub(crate) fn check(project: &Path, bib: &str, path: &Path) -> Result<Value> {
     let input = super::read_bounded_text(path).with_context(|| crate::l10n::format(fuzukue_i18n::Locale::JAPANESE, "upload-bib-read-error", &[("path", bib.to_string())]))?;
     let bibliography = bibtex::parse(&input).with_context(|| format!("{bib} の BibTeX が不正"))?;

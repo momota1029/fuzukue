@@ -76,7 +76,7 @@ impl<F: FnMut(&Path)> Loader<'_, F> {
                 }
                 MacroEvent::Dependency { name, extension, .. } => {
                     let Some(input) = self.resolve(path, name, extension) else { continue };
-                    if extension != "sty" || self.packages.insert(input.clone()) {
+                    if extension == "tex" || self.packages.insert(input.clone()) {
                         self.visit(&input);
                     }
                 }
@@ -91,12 +91,12 @@ impl<F: FnMut(&Path)> Loader<'_, F> {
             return None;
         }
         let mut name = name.to_owned();
-        if extension == "sty" && name.extension().is_none_or(|suffix| suffix != "sty") {
-            name.as_mut_os_string().push(".sty");
+        if extension != "tex" && name.extension().is_none_or(|suffix| suffix != extension) {
+            name.as_mut_os_string().push(format!(".{extension}"));
         } else if name.extension().is_none() {
             name.set_extension(extension);
         }
-        let repository = (extension == "sty").then_some(self.repository);
+        let repository = (extension != "tex").then_some(self.repository);
         for directory in [self.base, source.parent()?].into_iter().chain(repository) {
             let requested = directory.join(&name);
             let Some(parent) = requested.parent().and_then(|path| path.canonicalize().ok()) else { continue };

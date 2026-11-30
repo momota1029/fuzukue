@@ -1,7 +1,12 @@
 //! Reader for LaTeX in cards, with Markdown code passed through as literal text.
 
+mod layout;
 mod macros;
 mod markdown;
+mod resources;
+mod table;
+
+pub use resources::{manuscript_bibitems, manuscript_resources, ManuscriptResources, ManuscriptText};
 
 pub use macros::MathMacros;
 
@@ -45,6 +50,9 @@ enum Style {
 enum Flow {
     Paragraph(Vec<Run>),
     Math(String),
+    Table(table::Table),
+    Title { title: Vec<Run>, author: Vec<Run> },
+    Bibliography(Vec<Item>),
     Heading { level: usize, title: Vec<Run> },
     List {
         start: Option<usize>,
@@ -133,7 +141,7 @@ impl<'a> Input<'a> {
         let len = self
             .rest()
             .bytes()
-            .take_while(u8::is_ascii_alphabetic)
+            .take_while(|byte| byte.is_ascii_alphabetic() || *byte == b'@')
             .count();
         if len == 0 {
             self.char();
@@ -239,6 +247,7 @@ struct Reader<'a> {
     cards: BTreeMap<&'a str, &'a DocReference>,
     macros: &'a [(String, String)],
     manuscript_macros: Option<&'a MathMacros>,
+    manuscript_text: Option<ManuscriptText<'a>>,
 }
 
 impl<'a> Reader<'a> {
@@ -262,6 +271,7 @@ impl<'a> Reader<'a> {
             macros,
             cards,
             manuscript_macros,
+            manuscript_text: None,
         }
     }
 
@@ -304,6 +314,26 @@ impl<'a> Reader<'a> {
                         *input = next;
                         self.environment(input, name.rest(), start)
                     }),
+                    Some(command @ ("bibliography" | "printbibliography")) if self.manuscript() => {
+                        *input = next;
+                        if command == "bibliography" {
+                            input.arg('{');
+                        } else {
+                            input.arg('[');
+                        }
+                        Some(self.manuscript_bibliography(start..input.pos))
+                    }
+                    Some("maketitle") if self.manuscript_text.is_some_and(|text| {
+                        !text.resources.title.is_empty() || !text.resources.author.is_empty()
+                    }) => {
+                        *input = next;
+                        let source = start..input.pos;
+                        let text = self.manuscript_text.unwrap();
+                        Some(Flow::Title {
+                            title: self.resource_runs(&text.resources.title, &source),
+                            author: self.resource_runs(&text.resources.author, &source),
+                        })
+                    }
                     Some(command) if self.manuscript() => {
                         let level = match command {
                             "part" | "chapter" => 1,
@@ -401,7 +431,10 @@ impl<'a> Reader<'a> {
             input.char();
             Inline::Text("{".into())
         } else if let Some(command) = input.control() {
-            if let Some(macros) = self.manuscript_macros.filter(|macros| macros.contains(command)) {
+            if self.manuscript() && layout::skip(command, input) {
+                return;
+            }
+            if let Some(macros) = self.manuscript_macros.filter(|macros| macros.contains_call(command, *input)) {
                 if let Some(expanded) = macros.expand_prose(command, input) {
                     let mut expanded = self.runs(Input::literal(&expanded));
                     remap_runs(&mut expanded, &(start..input.pos));
@@ -421,8 +454,49 @@ impl<'a> Reader<'a> {
                 | "tableofcontents" | "listoffigures" | "listoftables" | "frontmatter"
                 | "mainmatter" | "backmatter" | "appendix" | "newpage" | "clearpage"
                 | "cleardoublepage" | "begingroup" | "endgroup" => return,
-                "\\" | "newline" | "linebreak" => Inline::Break,
-                "caption" | "frametitle" if self.manuscript() => {
+                "\\" | "newline" | "linebreak" | "par" => {
+                    input.take("*");
+                    input.arg('[');
+                    Inline::Break
+                }
+                "texorpdfstring" if self.manuscript() => {
+                    let title = input.arg('{');
+                    input.arg('{');
+                    if let Some(title) = title {
+                        runs.extend(self.runs(title));
+                    }
+                    return;
+                }
+                "quad" | "qquad" if self.manuscript() => Inline::Text("\u{2003}".into()),
+                "S" if self.manuscript() => Inline::Text("\u{00a7}".into()),
+                "i" if self.manuscript() => Inline::Text("\u{0131}".into()),
+                "j" if self.manuscript() => Inline::Text("\u{0237}".into()),
+                "textonehalf" if self.manuscript() => Inline::Text("\u{00bd}".into()),
+                "'" | "\"" | "\x60" | "^" | "~" | "u" | "=" | "." | "c" if self.manuscript() => {
+                    let accent = match command {
+                        "'" => '\u{0301}',
+                        "\"" => '\u{0308}',
+                        "\x60" => '\u{0300}',
+                        "^" => '\u{0302}',
+                        "~" => '\u{0303}',
+                        "u" => '\u{0306}',
+                        "=" => '\u{0304}',
+                        "." => '\u{0307}',
+                        _ => '\u{0327}',
+                    };
+                    let value = if let Some(group) = input.arg('{') {
+                        plain_runs(&self.runs(group))
+                    } else {
+                        input.spaces();
+                        match input.char() {
+                            Some(letter) => letter.to_string(),
+                            None => String::new(),
+                        }
+                    };
+                    Inline::Text(format!("{value}{accent}"))
+                }
+                "caption" | "frametitle" | "framesubtitle" if self.manuscript() => {
+                    input.take("*");
                     input.arg('[');
                     if let Some(title) = input.arg('{') {
                         runs.extend(self.runs(title));
@@ -447,15 +521,47 @@ impl<'a> Reader<'a> {
                 "includegraphics" if self.manuscript() => {
                     input.take("*");
                     input.arg('[');
-                    input.arg('{');
-                    Inline::Code(input.tex[start..input.pos].to_owned())
+                    input.arg('[');
+                    let Some(path) = input.arg('{') else { return; };
+                    let name = path.rest().trim().rsplit('/').next().unwrap_or_default();
+                    Inline::Code(name.to_owned())
                 }
+                "url" | "nolinkurl" | "path" if self.manuscript() => {
+                    let Some(url) = input.arg('{') else { return; };
+                    Inline::Text(url.rest().to_owned())
+                }
+                "shortstack" | "parbox" | "colorbox" if self.manuscript() => {
+                    input.arg('[');
+                    if command == "parbox" {
+                        input.arg('[');
+                        input.arg('[');
+                    }
+                    if command != "shortstack" { input.arg('{'); }
+                    if let Some(content) = input.arg('{') {
+                        runs.extend(self.runs(content));
+                    }
+                    return;
+                }
+                "href" | "hyperlink" if self.manuscript() => {
+                    input.arg('{');
+                    if let Some(label) = input.arg('{') {
+                        runs.extend(self.runs(label));
+                    }
+                    return;
+                }
+                "newblock" if self.manuscript() => Inline::Text(" ".into()),
+                "and" if self.manuscript() => Inline::Text(", ".into()),
                 "label" => {
                     input.arg('{');
                     return;
                 }
                 "emph" | "textit" | "textbf" | "footnote" | "mathrm" | "textrm" | "text"
-                | "texttt" => {
+                | "texttt" | "textup" | "textsf" | "textnormal" | "textsc" | "fbox" | "mbox"
+                | "uline" | "uuline" | "textcolor" => {
+                    if command == "textcolor" {
+                        input.arg('[');
+                        input.arg('{');
+                    }
                     let Some(arg) = input.arg('{') else {
                         runs.push(marker(command, start..input.pos));
                         return;
@@ -463,7 +569,8 @@ impl<'a> Reader<'a> {
                     let children = self.runs(arg);
                     match command {
                         "texttt" => Inline::Code(plain_runs(&children)),
-                        "mathrm" | "textrm" | "text" => {
+                        "mathrm" | "textrm" | "text" | "textup" | "textsf" | "textnormal" | "textsc"
+                        | "fbox" | "mbox" | "uline" | "uuline" | "textcolor" => {
                             runs.extend(children);
                             return;
                         }
@@ -472,7 +579,7 @@ impl<'a> Reader<'a> {
                         _ => Inline::Styled(Style::Italic, children),
                     }
                 }
-                "Cref" | "cref" | "ref" | "eqref" | "autoref" => {
+                "Cref" | "cref" | "ref" | "eqref" | "autoref" | "pageref" => {
                     input.take("*");
                     if let Some(arg) = input.arg('{') {
                         self.references(command, arg.rest(), start..input.pos, runs);
@@ -679,6 +786,9 @@ impl<'a> Reader<'a> {
             .split(',')
             .map(str::trim)
             .map(|key| {
+                if let Some(label) = self.manuscript_text.and_then(|text| text.labels.get(key)) {
+                    return label.clone();
+                }
                 self.refs.map_or_else(
                     || key.to_owned(),
                     |refs| {
@@ -751,22 +861,59 @@ impl<'a> Reader<'a> {
     fn environment(&self, input: &mut Input<'_>, name: &str, begin: usize) -> Flow {
         let base = name.trim_end_matches('*');
         match base {
-            "equation" | "align" | "gather" | "multline" => {
+            "equation" | "displaymath" | "align" | "alignat" | "flalign" | "gather" | "multline"
+            | "eqnarray" => {
+                let cols = (base == "alignat").then(|| input.arg('{')).flatten();
                 let math = self.math(input, name, true);
                 let wrapper = match base {
-                    "align" => Some("aligned"),
+                    "align" | "flalign" | "eqnarray" => Some("aligned"),
+                    "alignat" => Some("alignedat"),
                     "gather" | "multline" => Some("gathered"),
                     _ => None,
                 };
-                Flow::Math(wrapper.map_or_else(
-                    || math.clone(),
-                    |name| format!("\\begin{{{name}}}{math}\\end{{{name}}}"),
-                ))
+                Flow::Math(match wrapper {
+                    Some(name) if !math.is_empty() => {
+                        let cols = cols.map_or_else(String::new, |arg| format!("{{{}}}", arg.rest()));
+                        format!("\\begin{{{name}}}{cols}{math}\\end{{{name}}}")
+                    }
+                    _ => math,
+                })
             }
+            "tabular" | "tabularx" | "longtable" | "array" => self.table(input, name),
             "enumerate" | "itemize" | "description" | "thebibliography" => {
                 self.list(input, name, base == "enumerate")
             }
+            "figure" | "table" | "subfigure" | "subtable" | "minipage" | "wrapfigure"
+                | "wraptable" if self.manuscript() =>
+            {
+                input.arg('[');
+                if matches!(base, "minipage" | "subfigure" | "subtable") {
+                    input.arg('[');
+                    input.arg('[');
+                    input.arg('{');
+                } else if matches!(base, "wrapfigure" | "wraptable") {
+                    input.arg('{');
+                    input.arg('[');
+                    input.arg('{');
+                }
+                let body = self.blocks(input, Some(name), None);
+                input.environment_end(name);
+                Flow::Environment { name: name.to_owned(), body }
+            }
             _ if is_literal_environment(name) => Self::code(input, name, base, begin),
+            "columns" | "column" | "tcolorbox" | "beamercolorbox" if self.manuscript() => {
+                input.arg('[');
+                if matches!(base, "column" | "beamercolorbox") { input.arg('{'); }
+                let body = self.blocks(input, Some(name), None);
+                input.environment_end(name);
+                Flow::Environment { name: name.to_owned(), body }
+            }
+            "block" | "alertblock" | "exampleblock" if self.manuscript() => {
+                let heading = input.arg('{').map_or_else(Vec::new, |title| self.runs(title));
+                let body = self.blocks(input, Some(name), None);
+                input.environment_end(name);
+                Flow::Theorem { heading, body }
+            }
             "abstract" => {
                 let body = self.blocks(input, Some(name), None);
                 input.environment_end(name);
@@ -1072,7 +1219,18 @@ pub fn read_manuscript_tex(tex: &str) -> (TexMarkdown, bool) {
 
 /// Render source cards using the cached definitions of the manuscript root.
 pub fn read_manuscript_tex_with_macros(tex: &str, macros: &MathMacros) -> (TexMarkdown, bool) {
-    markdown::serialize_manuscript(tex, &read_blocks(tex, None, &[], Some(macros)))
+    read_manuscript_document(tex, macros, None)
+}
+
+/// Render manuscript TeX with the bibliography and title collected for its root.
+pub fn read_manuscript_document(
+    tex: &str, macros: &MathMacros, text: Option<ManuscriptText<'_>>,
+) -> (TexMarkdown, bool) {
+    let code = markdown_code::ranges(tex);
+    let mut reader = Reader::new(None, &[], Some(macros));
+    reader.manuscript_text = text;
+    let blocks = reader.blocks(&mut Input { tex, code: &code, pos: 0, end: tex.len() }, None, None);
+    markdown::serialize_manuscript(tex, &blocks, text)
 }
 
 fn read_blocks(

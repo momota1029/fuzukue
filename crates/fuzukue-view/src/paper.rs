@@ -8,14 +8,18 @@ use super::{group, link_card_refs_with, tex_to_markdown, tex_to_markdown_with_re
 /// The printed name of a theorem-like card kind.
 pub(super) fn theorem_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "theorem" | "introthm" => "Theorem",
-        "lemma" => "Lemma",
-        "proposition" => "Proposition",
-        "corollary" => "Corollary",
-        "definition" | "introdef" => "Definition",
-        "remark" => "Remark",
-        "example" => "Example",
+        "theorem" | "thm" | "introthm" | "introtheorem" | "pftheorem" => "Theorem",
+        "lemma" | "lem" | "pflemma" | "unnumberedlem" => "Lemma",
+        "proposition" | "prop" | "pfproposition" => "Proposition",
+        "corollary" | "cor" | "pfcorollary" => "Corollary",
+        "definition" | "defn" | "introdef" | "pfdefinition" | "unnumbereddefn" => "Definition",
+        "remark" | "rem" | "unnumberedremark" => "Remark",
+        "example" | "pfexample" => "Example",
         "question" => "Question",
+        "exercise" => "Exercise",
+        "claim" => "Claim",
+        "fact" => "Fact",
+        "problem" => "Problem",
         _ => return None,
     })
 }

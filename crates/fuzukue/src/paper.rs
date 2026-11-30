@@ -18,7 +18,7 @@ use gpui_kit::component::{
     text::TextView,
     v_flex, ActiveTheme as _, Sizable as _,
 };
-use gpui_kit::{div, prelude::*, px, rems, StyleRefinement};
+use gpui_kit::{div, prelude::*, px, rems, Focusable as _, StyleRefinement};
 use fuzukue_proto::{DocItem, MathMacro, PdfAuditStatus};
 use fuzukue_view::{card_section_ranges, theorem_heading_with_label, truncate, TexMarkdown};
 use std::collections::{HashMap, HashSet};
@@ -1296,6 +1296,11 @@ impl Workbench {
                             .relative()
                             .size_full()
                             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if this.comment_input.read(cx).focus_handle(cx).is_focused(window)
+                                    || this.input.read(cx).focus_handle(cx).is_focused(window)
+                                {
+                                    return;
+                                }
                                 if scroll_list_by_key(&this.read_list, &event.keystroke, window) {
                                     if this.paper_jump.take().is_some() {
                                         let end = this.read_rows.len();

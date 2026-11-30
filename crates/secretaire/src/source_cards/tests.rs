@@ -45,9 +45,9 @@ async fn two_roots_with_the_same_file_name_have_independent_pairs() {
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let jobs = Arc::new(Jobs::default());
-    jobs.open(first.clone(), "main.tex".into(), 1, &tx);
+    jobs.open(first.clone(), "main.tex".into(), 1, &tx, None);
     // This subscriber's workspace is the root's subdirectory.
-    jobs.open(second.clone(), "main.tex".into(), 2, &tx);
+    jobs.open(second.clone(), "main.tex".into(), 2, &tx, None);
     for _ in 0..2 {
         let result = receive(&mut rx).await;
         assert!(result.issue.is_none(), "{:?}", result.issue);
@@ -79,14 +79,14 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
     let jobs = Arc::new(Jobs::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
-    jobs.open(root.clone(), "main.tex".into(), 1, &tx);
+    jobs.open(root.clone(), "main.tex".into(), 1, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.issue.unwrap().kind, Issue::Locked);
     assert!(result.summary.is_none());
     assert!(!map.exists() && !patch.exists() && lock.exists());
 
     cli_lock.unlock().unwrap();
-    jobs.open(root.clone(), "main.tex".into(), 2, &tx);
+    jobs.open(root.clone(), "main.tex".into(), 2, &tx, None);
     let first = receive(&mut rx).await.summary.unwrap();
     let saved_patch = fs::read(&patch).unwrap();
     cli_lock.try_lock().unwrap();
@@ -122,7 +122,7 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
 
     fs::remove_file(&patch).unwrap();
     let restarted = Arc::new(Jobs::default());
-    restarted.open(root.clone(), "main.tex".into(), 3, &tx);
+    restarted.open(root.clone(), "main.tex".into(), 3, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
     assert_eq!(fs::read(&map).unwrap(), original);
@@ -142,7 +142,7 @@ async fn cli_lock_and_invalid_pairs_preserve_the_previous_view() {
     fs::remove_file(&map).unwrap();
     fs::remove_file(&patch).unwrap();
     let restarted = Arc::new(Jobs::default());
-    restarted.open(root, "main.tex".into(), 4, &tx);
+    restarted.open(root, "main.tex".into(), 4, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.issue.unwrap().kind, Issue::InvalidState);
     assert!(!map.exists() && !patch.exists());
@@ -158,7 +158,7 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
     manuscript(&root, "The paragraph to confirm.");
     let initial_jobs = Arc::new(Jobs::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    initial_jobs.open(root.clone(), "main.tex".into(), 1, &tx);
+    initial_jobs.open(root.clone(), "main.tex".into(), 1, &tx, None);
     assert!(receive(&mut rx).await.issue.is_none());
     let first = snapshot(&initial_jobs, &root);
     let id = first.view.units[0].index.id.as_deref().unwrap();
@@ -172,7 +172,7 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
     assert_eq!(fs::read(&map_path).unwrap(), old_map_bytes);
 
     let jobs = Arc::new(Jobs::default());
-    jobs.open(root.clone(), "main.tex".into(), 2, &tx);
+    jobs.open(root.clone(), "main.tex".into(), 2, &tx, None);
     let result = receive(&mut rx).await;
     assert!(result.issue.is_none(), "{:?}", result.issue);
     let reopened = snapshot(&jobs, &root);
@@ -200,7 +200,7 @@ async fn ignored_deck_master_has_no_state_but_a_source_master_can_read_cards() {
 
     let jobs = Arc::new(Jobs::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    jobs.open(root.clone(), "papers/topic/build/paper.tex".into(), 1, &tx);
+    jobs.open(root.clone(), "papers/topic/build/paper.tex".into(), 1, &tx, None);
     let issue = receive(&mut rx).await.issue.unwrap();
     assert!(issue.message.contains("Git-ignored"));
     assert!(issue.diagnostics.is_empty());
@@ -209,7 +209,7 @@ async fn ignored_deck_master_has_no_state_but_a_source_master_can_read_cards() {
     let source = paper.join("source/paper.tex");
     fs::create_dir(source.parent().unwrap()).unwrap();
     manuscript(&source, r"\include{../cards/result/statement}");
-    jobs.open(source.clone(), "papers/topic/source/paper.tex".into(), 2, &tx);
+    jobs.open(source.clone(), "papers/topic/source/paper.tex".into(), 2, &tx, None);
     let update = receive(&mut rx).await;
     assert!(update.issue.is_none(), "{:?}", update.issue);
     let current = snapshot(&jobs, &source);
@@ -244,7 +244,7 @@ async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
         ("missing", missing, "absent"),
         ("outside", outside, "inside the base directory"),
     ] {
-        jobs.open(root, format!("writing/topic/{name}.tex"), 1, &tx);
+        jobs.open(root, format!("writing/topic/{name}.tex"), 1, &tx, None);
         let issue = receive(&mut rx).await.issue.unwrap();
         assert_eq!(issue.kind, Issue::Scan);
         assert!(issue.diagnostics.iter().any(|diagnostic| {
@@ -255,7 +255,7 @@ async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
         }
     }
 
-    jobs.open(math.clone(), "writing/topic/math.tex".into(), 2, &tx);
+    jobs.open(math.clone(), "writing/topic/math.tex".into(), 2, &tx, None);
     let result = receive(&mut rx).await;
     assert!(result.issue.is_none(), "{:?}", result.issue);
     let current = snapshot(&jobs, &math);
@@ -275,7 +275,7 @@ async fn incomplete_scan_keeps_the_pair_and_last_view() {
     fs::write(&child, "One included paragraph.\n").unwrap();
     let jobs = Arc::new(Jobs::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    jobs.open(root.clone(), "main.tex".into(), 1, &tx);
+    jobs.open(root.clone(), "main.tex".into(), 1, &tx, None);
     let first = receive(&mut rx).await.summary.unwrap();
     let saved = fs::read(&patch).unwrap();
 
@@ -305,7 +305,7 @@ async fn current_view_exposes_deleted_and_unkeyed_items() {
     manuscript(&root, "A confirmed paragraph.\n\n\\begin{theorem}A complete result.\\end{theorem}");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let jobs = Arc::new(Jobs::default());
-    jobs.open(root.clone(), "main.tex".into(), 1, &tx);
+    jobs.open(root.clone(), "main.tex".into(), 1, &tx, None);
     let result = receive(&mut rx).await;
     assert_eq!(result.summary.unwrap().units, 2);
 
@@ -342,10 +342,10 @@ fn superseded_scan_does_not_publish_its_patch() {
     let root = base.join("main.tex");
     let patch_path = base.join(".tojihimo/main.patch");
     manuscript(&root, "The initial body.");
-    assert!(matches!(tojihimo_state::refresh(&root, false, |_| {}, |_| false), Ok(Some(_))));
+    assert!(matches!(tojihimo_state::refresh(&root, None, false, |_| {}, |_| false), Ok(Some(_))));
     let first = fs::read(&patch_path).unwrap();
     manuscript(&root, "The body changed during scanning.");
-    assert!(matches!(tojihimo_state::refresh(&root, true, |_| {}, |sources| sources.contains(&root)), Ok(None)));
+    assert!(matches!(tojihimo_state::refresh(&root, None, true, |_| {}, |sources| sources.contains(&root)), Ok(None)));
     assert_eq!(fs::read(patch_path).unwrap(), first);
 }
 
@@ -366,7 +366,7 @@ fn legacy_pair_stays_intact_until_parent_inputs_change_the_patch() {
     let body = "An unchanged confirmed paragraph.\n\n\\input{part}";
     manuscript(&root, body);
 
-    let scan = || tojihimo_state::refresh(&root, false, |_| {}, |_| false)
+    let scan = || tojihimo_state::refresh(&root, None, false, |_| {}, |_| false)
         .map_err(|failure| failure.issue).unwrap().unwrap();
     let first = scan();
     assert_eq!(first.view.units[0].index.id.as_deref(), Some("p-322b3a4ade60"));
@@ -405,7 +405,7 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
         fs::create_dir_all(base.join(path)).unwrap();
         fs::write(base.join(path).join("dummy.tex"), "Synthetic protected content.\n").unwrap();
         manuscript(&root, &format!(r"\input{{../../{path}/dummy}}"));
-        let Err(failure) = tojihimo_state::refresh(&root, false, |_| {}, |_| false) else {
+        let Err(failure) = tojihimo_state::refresh(&root, None, false, |_| {}, |_| false) else {
             panic!("source cards accepted a protected input: {path}");
         };
         assert_eq!(failure.issue.kind, Issue::Scan);

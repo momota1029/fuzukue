@@ -2509,6 +2509,7 @@ impl Table {
                             width: None,
                         })
                         .collect(),
+                    ..Default::default()
                 })
                 .collect(),
             column_aligns,
@@ -2637,6 +2638,14 @@ impl From<mdast::AlignKind> for ColumnumnAlign {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableRow {
     pub children: Vec<TableCell>,
+    pub column_spans: Vec<usize>,
+    pub rule_above: bool,
+}
+
+impl TableRow {
+    fn column_span(&self, column: usize) -> usize {
+        self.column_spans.get(column).copied().unwrap_or(1)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -3966,14 +3975,22 @@ fn measure_table_columns(
         let width = window.with_text_style(Some(style), |window| {
             super::inline_flow::intrinsic_width(&items, &gaps, window, cx)
         });
-        let border = if ix + 1 < col_count {
-            CELL_BORDER_PX
-        } else {
-            0.
-        };
-        col_w[ix] = col_w[ix].max(f32::from(width) + CELL_PAD_PX + border);
+        fit_table_cell(&mut col_w, ix, table.children[row_ix].column_span(ix), f32::from(width));
     }
     col_w
+}
+
+fn fit_table_cell(columns: &mut [f32], index: usize, span: usize, content_width: f32) {
+    let end = (index + span).min(columns.len());
+    let border = if end < columns.len() { CELL_BORDER_PX } else { 0. };
+    let covered = &mut columns[index..end];
+    let extra = content_width + CELL_PAD_PX + border - covered.iter().sum::<f32>();
+    if extra > 0. {
+        let share = extra / covered.len() as f32;
+        for width in covered {
+            *width += share;
+        }
+    }
 }
 
 // The first measurement still visits all ordinary cells. This cache avoids
@@ -3992,9 +4009,9 @@ fn measure_table_text_columns(
         let text_style = text_styles.row(row_ix);
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         for (ix, cell) in row.children.iter().enumerate() {
-            let Some(slot) = col_w.get_mut(ix) else {
+            if ix >= col_count {
                 continue;
-            };
+            }
             if cell
                 .children
                 .children
@@ -4012,12 +4029,7 @@ fn measure_table_text_columns(
                     let width = window.with_text_style(Some(style), |window| {
                         super::inline_flow::intrinsic_width(&items, &gaps, window, cx)
                     });
-                    let border = if ix + 1 < col_count {
-                        CELL_BORDER_PX
-                    } else {
-                        0.
-                    };
-                    *slot = slot.max(f32::from(width) + CELL_PAD_PX + border);
+                    fit_table_cell(&mut col_w, ix, row.column_span(ix), f32::from(width));
                     continue;
                 }
             }
@@ -4068,12 +4080,9 @@ fn measure_table_text_columns(
             }
             // Border-box widths, so the padding and border the cell draws
             // must leave the measured text its full width.
-            let border = if ix + 1 < col_count {
-                CELL_BORDER_PX
-            } else {
-                0.
-            };
-            *slot = slot.max(w + CELL_PAD_PX + border);
+            if !text.is_empty() {
+                fit_table_cell(&mut col_w, ix, row.column_span(ix), w);
+            }
         }
     }
     (col_w, custom_cells)
@@ -4797,18 +4806,26 @@ impl BlockNode {
         let mut cell_ordinal = 0;
         for (row_ix, row) in table.children.iter().enumerate() {
             let mut cells = Vec::with_capacity(col_count * 2);
-            for (ix, column) in columns.iter().enumerate() {
-                let is_last_col = ix + 1 == col_count;
+            let mut ix = 0;
+            while ix < col_count {
+                let span = row.column_span(ix).min(col_count - ix);
+                let end = ix + span;
+                let is_last_col = end == col_count;
+                let covered = &columns[ix..end];
+                let width = |get: fn(&TableColumn) -> f32| {
+                    covered.iter().map(get).sum::<f32>()
+                        + covered[..span - 1].iter().map(|column| column.divider).sum::<f32>()
+                };
                 let align = table.column_align(ix);
                 let content = row.children.get(ix).map(|cell| {
                     let fade_key = table
                         .span
                         .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
-                    cell_ordinal += 1;
+                    cell_ordinal += span;
                     cell.children.render(fade_key, node_cx, window, cx)
                 });
 
-                let grow = SLACK_GROW * column.max / total_w;
+                let grow = SLACK_GROW * covered.iter().map(|column| column.max).sum::<f32>() / total_w;
                 let (lead, trail) = match align {
                     ColumnumnAlign::None | ColumnumnAlign::Left => (0., grow),
                     ColumnumnAlign::Center => (grow / 2., grow / 2.),
@@ -4822,8 +4839,8 @@ impl BlockNode {
                         div()
                             .flex_basis(px(0.))
                             .flex_grow(CELL_GROW)
-                            .min_w(px(column.min))
-                            .max_w(px(column.max))
+                            .min_w(px(width(|column| column.min)))
+                            .max_w(px(width(|column| column.max)))
                             .overflow_hidden()
                             // Align the content box, not its text: GPUI
                             // paints `text_align` with an offset that
@@ -4851,6 +4868,7 @@ impl BlockNode {
                             .into_any_element(),
                     );
                 }
+                ix = end;
             }
             rows.push(
                 div()
@@ -4858,7 +4876,13 @@ impl BlockNode {
                     // its own for its hover highlight to follow the pointer.
                     .id(("row", row_ix))
                     .w_full()
-                    .when(row_ix < row_count - 1, |this| this.border_b_1())
+                    .when(row_ix < row_count - 1, |this| {
+                        if table.children[row_ix + 1].rule_above {
+                            this.border_b_2()
+                        } else {
+                            this.border_b_1()
+                        }
+                    })
                     .border_color(colors.border)
                     .when(row_ix > 0 && row_ix % 2 == 0 && colors.stripe.a > 0., |this| {
                         this.bg(colors.stripe)
@@ -6240,6 +6264,7 @@ mod tests {
                     children: paragraph,
                     width: None,
                 }],
+                ..Default::default()
             }],
             column_aligns: vec![],
             span: None,
@@ -6297,6 +6322,7 @@ mod tests {
                     children: paragraph,
                     width: None,
                 }],
+                ..Default::default()
             }],
             column_aligns: vec![],
             span: None,
@@ -6888,9 +6914,11 @@ mod tests {
             children: vec![
                 TableRow {
                     children: vec![cell("Name"), cell("Age")],
+                    ..Default::default()
                 },
                 TableRow {
                     children: vec![cell("Alice"), cell("30")],
+                    ..Default::default()
                 },
             ],
             column_aligns: vec![ColumnumnAlign::Left, ColumnumnAlign::Right],
@@ -6940,7 +6968,7 @@ mod tests {
         Table {
             children: rows
                 .into_iter()
-                .map(|children| TableRow { children })
+                .map(|children| TableRow { children, ..Default::default() })
                 .collect(),
             column_aligns,
             span: None,

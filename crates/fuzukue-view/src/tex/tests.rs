@@ -429,3 +429,127 @@ fn source_card_leaves_unsupported_and_recursive_invocations_readable() {
     }
     assert_eq!(defs.expand_math(&exponential), exponential);
 }
+
+
+#[test]
+fn manuscript_table_cells_and_caption_map_to_tex() {
+    use fuzukue_proto::MathMacro;
+    use super::{MathMacros, read_manuscript_tex_with_macros};
+
+    let macros = MathMacros::new(&[MathMacro::new("Scale".into(), r"\mathsf{S}".into(), 0)]);
+    let tex = r"
+\renewcommand{\arraystretch}{1.3}
+\begin{table}[ht]
+\centering
+\small
+\caption[Short]{Measured values}
+\label{tab:measure}
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}Xp{4cm}}
+\toprule
+Model & Parameter & Outcome \\[2pt]
+\midrule
+\multicolumn{2}{l}{Merged explanation} & $|\Scale|$ \\
+\multirow{2}{*}{Group} & Stable & Good \\
+ & Changing & Better \\
+\bottomrule
+\end{tabularx}
+\end{table}
+";
+    let (output, raw) = read_manuscript_tex_with_macros(tex, &macros);
+    assert!(!raw, "{}", output.markdown);
+    let nodes = rendered(&output.markdown);
+    let table = walk(&nodes).find_map(|node| match node {
+        Node::Table(table) => Some(table),
+        _ => None,
+    }).unwrap();
+    assert_eq!(table.align.len(), 3);
+    assert_eq!(table.children.len(), 4);
+    assert!(walk(&nodes).any(|node| matches!(node, Node::InlineMath(math)
+        if math.value == r"\vert \mathsf{S}\vert ")));
+    assert!(output.markdown.contains("<!--gpui-cell:2:1-->"));
+    for needle in ["Measured values", "Merged explanation", "Group"] {
+        let start = output.markdown.find(needle).unwrap();
+        let range = output.tex_range(start..start + needle.len()).unwrap();
+        assert_eq!(&tex[range.clone()], needle);
+        assert_eq!(output.markdown_range(range), Some(start..start + needle.len()));
+    }
+    let start = output.markdown.find(r"$\vert").unwrap();
+    let end = output.markdown[start + 1..].find('$').unwrap() + start + 2;
+    assert_eq!(&tex[output.tex_range(start..end).unwrap()], r"$|\Scale|$");
+}
+
+#[test]
+fn manuscript_displays_and_layout_directives_are_readable() {
+    use super::read_manuscript_tex;
+    let tex = r"
+\maketitle
+\tableofcontents
+\noindent
+\renewcommand{\arraystretch}{1.3}
+\setlength{\parindent}{0pt}
+\newpage
+
+Before \begin{equation*} a=b\label{eq:test}\tag*{A}\end{equation*} after.
+\begin{align} a&=b \nonumber\\ c&=d\tag{B}\end{align}
+\begin{gather*} a=b \\ c=d \end{gather*}
+\begin{multline} a+b \\ +c=d \end{multline}
+\[ \begin{cases}1&x>0\\0&x=0\end{cases} \]
+$$\begin{pmatrix} 1&2\\3&4\end{pmatrix}$$
+\begin{tabular*}{\linewidth}[t]{r@{}l} a&b\\ c&d\end{tabular*}
+\begin{longtable}{lX} \caption{Values}\\ a&b\\\end{longtable}
+\begin{array}{lc} x&\mathbb{R}\\ y&z\end{array}
+";
+    let (output, raw) = read_manuscript_tex(tex);
+    assert!(!raw, "{}", output.markdown);
+    let nodes = rendered(&output.markdown);
+    let displays: Vec<&str> = walk(&nodes).filter_map(|node| match node {
+        Node::Math(math) => Some(math.value.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(displays.len(), 6);
+    assert_eq!(displays[0], r"a=b\tag*{A}");
+    assert!(displays[1].contains(r"\nonumber"));
+    assert!(displays[3].contains(r"\begin{gathered}"));
+    assert_eq!(walk(&nodes).filter(|node| matches!(node, Node::Table(_))).count(), 3);
+    assert!(!output.markdown.contains("arraystretch"));
+    let (empty, raw) = read_manuscript_tex(r"\renewcommand{\arraystretch}{1.3}\centering\small\label{x}\hline");
+    assert!(!raw && empty.markdown.is_empty());
+}
+
+#[test]
+fn manuscript_references_and_title_use_resolved_resources() {
+    use super::{ManuscriptText, MathMacros, manuscript_bibitems, manuscript_resources, read_manuscript_document};
+    use fuzukue_proto::SourceCardResources;
+    let tex = r"\title{A Model}\author{A. Researcher}\addbibresource{source.bib}
+\maketitle
+See \cite{result}.
+
+\bibliographystyle{abbrv}
+\printbibliography[heading=bibintoc]";
+    let metadata = manuscript_resources(tex);
+    assert_eq!(metadata.bibliography, ["source.bib"]);
+    let entries = manuscript_bibitems(r"\begin{thebibliography}{1}
+\bibitem[Proof]{result} A. Researcher. \emph{The result}. \newblock 2026.
+\end{thebibliography}");
+    let labels = entries.iter().map(|entry| (entry.key.clone(), entry.label.clone())).collect();
+    let resources = SourceCardResources {
+        title: metadata.title.unwrap().into(),
+        author: metadata.author.unwrap().into(),
+        bibliography: entries,
+    };
+    let (output, raw) = read_manuscript_document(tex, &MathMacros::default(), Some(ManuscriptText {
+        resources: &resources, labels: &labels, references_heading: "References",
+        references_empty: "No entries available.",
+    }));
+    assert!(!raw, "{}", output.markdown);
+    assert!(output.markdown.contains("# A Model"));
+    assert!(output.markdown.contains("## References"));
+    assert!(output.markdown.contains("<em>The result</em>"));
+    assert!(!output.markdown.contains("source.bib"));
+    let position = output.markdown.find("The result").unwrap();
+    let span = output.tex_range(position..position + "The result".len()).unwrap();
+    assert_eq!(&tex[span], r"\printbibliography[heading=bibintoc]");
+    let (empty, raw) = super::read_manuscript_tex(r"\bibliographystyle{abbrv}\bibliography{absent}");
+    assert!(!raw);
+    assert_eq!(empty.markdown, "## References\n\nNo bibliography entries available.");
+}

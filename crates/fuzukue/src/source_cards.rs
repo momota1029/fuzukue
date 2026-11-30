@@ -3,7 +3,7 @@ use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, syn
 use fuzukue_proto::{
     ClientMsg, MathMacro, SOURCE_CARDS_PROTOCOL, SOURCE_CARD_COMMENTS_PROTOCOL, SourceCardAnchor,
     SourceCardAnchorStatus, SourceCardBody, SourceCardDiagnosticKind, SourceCardDraft, SourceCardDraftIssue, SourceCardDraftOp,
-    SourceCardIndex, SourceCardKind, SourceCardSpan, SourceCardStatus, SourceCardsChange,
+    SourceCardIndex, SourceCardKind, SourceCardResources, SourceCardSpan, SourceCardStatus, SourceCardsChange,
     SourceCardsIssue, SourceCardsIssueKind, SourceCardsList, SourceCardsPage, SourceCardsRows,
     SourceCardsSummary, SourceRange,
 };
@@ -44,6 +44,9 @@ struct Book {
     summary: Option<SourceCardsSummary>,
     definitions: Arc<[MathMacro]>,
     macros: MathMacros,
+    resources: Arc<SourceCardResources>,
+    citation_labels: HashMap<String, String>,
+    title: Option<Entity<TextViewState>>,
     rows: Vec<Arc<SourceCardIndex>>,
     bodies: HashMap<String, Body>,
     failed_bodies: HashSet<String>,
@@ -121,6 +124,9 @@ impl Book {
             summary: None,
             definitions: Arc::default(),
             macros: MathMacros::default(),
+            resources: Arc::default(),
+            citation_labels: HashMap::new(),
+            title: None,
             rows: Vec::new(),
             bodies: HashMap::new(),
             failed_bodies: HashSet::new(),
@@ -215,16 +221,31 @@ impl Book {
         self.rows = new;
     }
 
-    fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
-        let (mut display, contains_raw) =
-            fuzukue_view::read_manuscript_tex_with_macros(&source.text, &self.macros);
-        let raw = !source.text.trim().is_empty() && (display.markdown.trim().is_empty()
-            || self.rows.get(offset).is_some_and(|row| row.statuses.contains(&SourceCardStatus::Blocked)));
-        if raw {
-            display = TexMarkdown::raw_source(&source.text);
+    fn manuscript_text(&self) -> fuzukue_view::ManuscriptText<'_> {
+        fuzukue_view::ManuscriptText {
+            resources: &self.resources,
+            labels: &self.citation_labels,
+            references_heading: tr!("source-card-references"),
+            references_empty: tr!("source-card-references-empty"),
         }
+    }
+
+    fn refresh_title(&mut self, cx: &mut Context<Workbench>) {
+        let (title, _) = fuzukue_view::read_manuscript_document(
+            r"\maketitle", &self.macros, Some(self.manuscript_text()),
+        );
+        self.title = (!title.markdown.is_empty()).then(|| {
+            cx.new(|cx| TextViewState::markdown(&title.markdown, cx))
+        });
+        self.list.remeasure_items(0..1);
+    }
+
+    fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
+        let (display, raw) = fuzukue_view::read_manuscript_document(
+            &source.text, &self.macros, Some(self.manuscript_text()),
+        );
         let view = cx.new(|cx| TextViewState::markdown(&display.markdown, cx));
-        self.bodies.insert(source.key.clone(), Body { source, display, view, raw: raw || contains_raw });
+        self.bodies.insert(source.key.clone(), Body { source, display, view, raw });
         self.list.remeasure_items(offset..offset + 1);
     }
 
@@ -444,9 +465,19 @@ impl Workbench {
                 reload = page.as_ref().is_none_or(|page| !matches!(page.rows, SourceCardsRows::Index(_)));
             }
         }
-        if let Some(definitions) = summary.math_macros.take().filter(|defs| defs != &book.definitions) {
-            book.macros = MathMacros::new(&definitions);
-            book.definitions = definitions;
+        let definitions = summary.math_macros.take().filter(|defs| defs != &book.definitions);
+        let resources = summary.resources.take().filter(|resources| resources != &book.resources);
+        if definitions.is_some() || resources.is_some() {
+            if let Some(definitions) = definitions {
+                book.macros = MathMacros::new(&definitions);
+                book.definitions = definitions;
+            }
+            if let Some(resources) = resources {
+                book.citation_labels = resources.bibliography.iter()
+                    .map(|entry| (entry.key.clone(), entry.label.clone())).collect();
+                book.resources = resources;
+            }
+            book.refresh_title(cx);
             let loaded: Vec<_> = book.rows.iter().enumerate().filter_map(|(offset, row)| {
                 book.bodies.get(&row.key).map(|body| (offset, body.source.clone()))
             }).collect();
@@ -769,7 +800,13 @@ impl Workbench {
             if let Some((book, row)) = this.source_cards.book.as_ref().filter(|book| book.root == root)
                 .and_then(|book| book.rows.get(index).map(|row| (book, row)))
             {
-                return this.render_source_card_row(book, row, index, &entity, cx);
+                let card = this.render_source_card_row(book, row, index, &entity, cx);
+                return if index == 0 && book.title.is_some() {
+                    v_flex().min_w_0().w_full()
+                        .children(this.render_source_title(book, cx)).child(card).into_any_element()
+                } else {
+                    card
+                };
             }
             div().h(tail).into_any_element()
         }).with_height_estimates(0, move |_, _| px(CARD_HEIGHT_ESTIMATE));
@@ -833,6 +870,13 @@ impl Workbench {
             .track_focus(&self.paper_focus).tab_index(0)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let Some(book) = &this.source_cards.book else { return };
+                // Let the platform deliver text (including Space) to the focused editor.
+                if this.source_card_input.read(cx).focus_handle(cx).is_focused(window)
+                    || this.comment_input.read(cx).focus_handle(cx).is_focused(window)
+                    || this.input.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    return;
+                }
                 if scroll_list_by_key(&book.list, &event.keystroke, window) {
                     cx.stop_propagation();
                     cx.notify();
@@ -865,12 +909,24 @@ impl Workbench {
             .into_any_element()
     }
 
+    fn render_source_title(&self, book: &Book, cx: &App) -> Option<AnyElement> {
+        let title = book.title.as_ref()?;
+        let body = self.appearance.style_paper(div().max_w(px(760.)).w_full().min_w_0())
+            .px(px(18.)).pt_5().pb_3()
+            .child(crate::paper::manuscript_text(TextView::new(title), cx));
+        Some(div().id("source-card-title").w_full().flex().justify_center().px_3()
+            .child(body).into_any_element())
+    }
+
     fn render_source_card_row(
         &self, book: &Book, row: &SourceCardIndex, index: usize,
         entity: &Entity<Self>, cx: &App,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let body = book.bodies.get(&row.key);
+        if body.is_some_and(|body| body.display.markdown.trim().is_empty()) {
+            return div().into_any_element();
+        }
         let mut labels = [
             (SourceCardStatus::Blocked, tr!("source-card-review")),
             (SourceCardStatus::Deleted, tr!("source-card-deleted")),
@@ -1214,6 +1270,43 @@ impl Workbench {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Workbench {
+    #[cfg(test)]
+    pub(super) fn prepare_source_card_key_test(
+        &mut self, root: &str, window: &mut Window, cx: &mut Context<Self>,
+    ) -> ListState {
+        let mut book = Book::new(root.to_owned(), self.active.clone());
+        book.ready = true;
+        book.summary = Some(SourceCardsSummary {
+            generation: 1, units: 32, pending_count: 0, initial_additions: false,
+            missing: 0, blocked: 0, diagnostics: 0, delta_from: None, delta_count: 0,
+            details_changed: Default::default(), math_macros: None, resources: None,
+        });
+        let text = "A synthetic passage for keyboard navigation.";
+        let rows = (0..32).map(|index| {
+            let key = format!("passage-{index}");
+            Arc::new(SourceCardIndex {
+                id: Some(key.clone()), key, kind: SourceCardKind::Paragraph, section_path: vec![],
+                statuses: vec![], entry_key: None, content_hash: String::new(), bytes: text.len(),
+                revision: "revision".into(), first_span: None,
+            })
+        }).collect();
+        book.replace_rows(rows);
+        for (index, row) in book.rows.clone().iter().enumerate() {
+            book.set_body(index, Arc::new(SourceCardBody {
+                key: row.key.clone(), text: text.to_owned(), spans: vec![],
+            }), cx);
+        }
+        let anchor = SourceCardAnchor {
+            unit: book.rows[0].key.clone(), revision: "revision".into(),
+            range: SourceRange { start: 0, end: text.len() }, quote: text.to_owned(),
+        };
+        let list = book.list.clone();
+        self.source_cards.shown = Some(root.to_owned());
+        self.source_cards.book = Some(book);
+        self.start_source_card_draft(anchor, window, cx);
+        list
+    }
+
     pub(super) fn source_card_shot_body(&self, row: usize) -> Option<&str> {
         if !self.source_cards_visible() { return None; }
         let book = self.source_cards.book.as_ref()?;

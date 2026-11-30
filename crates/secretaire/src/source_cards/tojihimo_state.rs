@@ -172,7 +172,7 @@ fn existing_file(path: &Path) -> Result<Option<File>, Failure> {
 }
 
 pub(super) fn refresh(
-    root: &Path, has_pair: bool, mut watch: impl FnMut(&Path),
+    root: &Path, build_bbl: Option<&Path>, has_pair: bool, mut watch: impl FnMut(&Path),
     superseded: impl FnOnce(&HashSet<PathBuf>) -> bool,
 ) -> Result<Option<Scan>, Failure> {
     let started = Instant::now();
@@ -266,6 +266,14 @@ pub(super) fn refresh(
     let from_empty_map = map.units.is_empty() && map.retired.is_empty();
     let mut view = project_view(&current, diagnostics, from_empty_map, &repository, root_dir);
     view.math_macros = macros;
+    let source_texts = current.snapshot.sources.iter().map(|source| {
+        (repository.join(&source.path), source.original_text.as_str())
+    });
+    view.resources = super::resources::collect(root, build_bbl, &repository, source_texts, |path| {
+        if macro_paths.insert(path.to_owned()) {
+            watch(path);
+        }
+    });
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
     let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, &current, root, root_dir);
     if superseded(&sources) {
@@ -380,7 +388,7 @@ fn project_view(
     let initial_additions = from_empty_map && !units.is_empty() && pending_count == units.len()
         && units.iter().all(|unit| unit.index.statuses == [SourceCardStatus::Added]);
     View { units, missing, blocked, diagnostics, pending_count, initial_additions, source_revisions,
-        repository: repository.to_owned(), math_macros: Arc::default() }
+        repository: repository.to_owned(), math_macros: Arc::default(), resources: Arc::default() }
 }
 
 fn unit_revision(text: &str, spans: &[SourceCardSpan]) -> String {

@@ -427,7 +427,22 @@ fn parse_table_cell(
     cx: &mut NodeContext,
 ) {
     let mut paragraph = Paragraph::default();
-    parse_inline_children(source, &mut paragraph, &node.children, cx);
+    let column = row.children.len();
+    let mut children = node.children.as_slice();
+    if let Some(Node::Html(html)) = children.first()
+        && let Some(marker) = html.value.strip_prefix("<!--gpui-cell:")
+            .and_then(|value| value.strip_suffix("-->"))
+        && let Some((span, rule)) = marker.split_once(':')
+        && let Ok(span) = span.parse::<usize>()
+        && (1..=256).contains(&span)
+        && matches!(rule, "0" | "1")
+    {
+        row.column_spans.resize(column + 1, 1);
+        row.column_spans[column] = span;
+        row.rule_above |= column == 0 && rule == "1";
+        children = &children[1..];
+    }
+    parse_inline_children(source, &mut paragraph, children, cx);
     let table_cell = node::TableCell {
         children: paragraph,
         ..Default::default()

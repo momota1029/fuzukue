@@ -310,6 +310,7 @@ A second paragraph with $\Included$.
     fs::write(root.join("draft/local.sty"), r"\RequirePackage{helper}
 \renewcommand*{\First}{\Platform}
 \DeclareMathOperator{\Lip}{Lip}
+\DeclareMathOperator{\Bound1}{Bound}
 \DeclareMathOperator*{\Ext}{Ext}
 ")?;
     fs::write(root.join("draft/helper.sty"), r"\providecommand{\Platform}{y}")?;
@@ -331,6 +332,10 @@ A second paragraph with $\Included$.
     assert_eq!(find("First").body, r"\Platform");
     assert_eq!(find("Outer").body, r"\Lip(#1)");
     assert_eq!(find("Lip").body, r"\operatorname{Lip}");
+    assert_eq!(find("Bound1").body, r"\operatorname{Bound}");
+    let view_macros = fuzukue_view::MathMacros::new(macros);
+    assert_eq!(view_macros.expand_math(r"\Bound1(x)+\Bound 1(y)"),
+        r"\operatorname{Bound}(x)+\operatorname{Bound}(y)");
     assert_eq!(find("Ext").body, r"\operatorname*{Ext}");
     assert_eq!(find("Included").body, "7");
     assert_eq!(find("Body").arguments, 2);

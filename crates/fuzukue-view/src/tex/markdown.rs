@@ -1,6 +1,6 @@
 //! Serialization for GPUI and the corresponding TeX source map.
 
-use super::{marker, plain_runs, Block, Flow, Inline, Range, Run, Style};
+use super::{marker, plain_runs, table, Block, Flow, Inline, ManuscriptText, Range, Run, Style};
 
 /// Prefix of the inline code span used for a hanging list label in the paper view.
 pub const ITEM_LABEL_PREFIX: &str = "fuzukue-item:";
@@ -102,6 +102,9 @@ struct Markdown<'a> {
     prefix: String,
     manuscript: bool,
     unreadable: bool,
+    in_table: bool,
+    references_heading: &'a str,
+    references_empty: &'a str,
 }
 
 impl Markdown<'_> {
@@ -183,7 +186,12 @@ impl Markdown<'_> {
                     self.write(">)");
                 }
                 Inline::Math(math) if !math.is_empty() => {
-                    self.mapped(&math_markdown(math, false), source, false);
+                    let math = if self.in_table {
+                        std::borrow::Cow::Owned(table_math(math))
+                    } else {
+                        std::borrow::Cow::Borrowed(math.as_str())
+                    };
+                    self.mapped(&math_markdown(&math, false), source, false);
                 }
                 Inline::Math(_) => {}
                 Inline::Code(code) => {
@@ -196,7 +204,17 @@ impl Markdown<'_> {
                     } else {
                         " "
                     };
+                    let code = if self.in_table {
+                        std::borrow::Cow::Owned(code.replace('|', r"\|").replace('\n', " "))
+                    } else {
+                        std::borrow::Cow::Borrowed(code.as_str())
+                    };
                     self.mapped(&format!("{fence}{pad}{code}{pad}{fence}"), source, false);
+                }
+                Inline::MarkdownCode(code) if self.in_table => {
+                    let fence = fence(code, '\x60', 1);
+                    let code = code.replace('|', r"\|").replace('\n', " ");
+                    self.mapped(&format!("{fence} {code} {fence}"), source, false);
                 }
                 Inline::MarkdownCode(_) => self.mapped(&self.tex[source.clone()], source, true),
                 Inline::Styled(style, children) => {
@@ -211,7 +229,7 @@ impl Markdown<'_> {
                         self.write(close);
                     }
                 }
-                Inline::Break => self.mapped("\\\n", source, false),
+                Inline::Break => self.mapped(if self.in_table { " " } else { "\\\n" }, source, false),
             }
         }
     }
@@ -237,6 +255,18 @@ impl Markdown<'_> {
                 self.mapped(&math_markdown(math, true), source, false);
             }
             Flow::Math(_) => {}
+            Flow::Table(table) => self.table(table),
+            Flow::Title { title, author } => {
+                if !title.is_empty() {
+                    self.write("# ");
+                    self.runs(title);
+                    if !author.is_empty() {
+                        self.write("\n\n");
+                    }
+                }
+                self.runs(author);
+            }
+            Flow::Bibliography(items) => self.bibliography(items),
             Flow::Code { info, text } => {
                 let delimiter = if info.contains('`') { '~' } else { '`' };
                 let fence = fence(text, delimiter, 3);
@@ -269,7 +299,12 @@ impl Markdown<'_> {
                 });
             }
             Flow::Environment { name, .. } if self.manuscript && !matches!(
-                name.trim_end_matches('*'), "document" | "figure" | "frame" | "proof"
+                name.trim_end_matches('*'),
+                "document" | "figure" | "table" | "subfigure" | "subtable" | "minipage"
+                | "wrapfigure" | "wraptable" | "frame" | "proof" | "flushleft" | "flushright"
+                | "titlepage" | "sloppypar" | "samepage" | "singlespace" | "doublespace"
+                | "columns" | "column" | "tcolorbox" | "beamercolorbox" | "ack" | "acknowledgment"
+                | "acknowledgements"
             ) => self.raw_tex(source),
             Flow::Environment { body, .. } if self.manuscript => self.blocks(body),
             Flow::Environment { name, body } => {
@@ -279,6 +314,7 @@ impl Markdown<'_> {
                     self.blocks(body);
                 }
             }
+            Flow::List { bibliography: true, items, .. } if self.manuscript => self.bibliography(items),
             Flow::List { start, items, bibliography } => {
                 if *bibliography {
                     self.write("**References**\n\n");
@@ -320,6 +356,68 @@ impl Markdown<'_> {
                         self.blocks(&item.body);
                         self.prefix.truncate(old);
                     }
+                }
+            }
+        }
+    }
+
+    fn bibliography(&mut self, items: &[super::Item]) {
+        self.write("## ");
+        self.write(self.references_heading);
+        if items.is_empty() {
+            self.write("\n\n");
+            self.write(self.references_empty);
+        }
+        for item in items {
+            self.write("\n\n");
+            self.write("- ");
+            let old = self.prefix.len();
+            self.prefix.push_str("  ");
+            if let Some(label) = &item.label {
+                self.runs(label);
+                self.write(" ");
+            }
+            self.blocks(&item.body);
+            self.prefix.truncate(old);
+        }
+    }
+
+    fn table(&mut self, table: &table::Table) {
+        for caption in &table.captions {
+            self.runs(caption);
+            self.write("\n\n");
+        }
+        for (index, row) in table.rows.iter().enumerate() {
+            if index != 0 {
+                self.write("\n");
+            }
+            self.write("|");
+            self.in_table = true;
+            let mut columns = 0;
+            for (index, cell) in row.cells.iter().enumerate() {
+                self.write(" ");
+                if cell.span > 1 || index == 0 && row.rule_above {
+                    self.write(&format!("<!--gpui-cell:{}:{}-->", cell.span, u8::from(index == 0 && row.rule_above)));
+                }
+                self.runs(&cell.content);
+                self.write(" |");
+                for _ in 1..cell.span {
+                    self.write(" |");
+                }
+                columns += cell.span;
+            }
+            for _ in columns..table.columns.len() {
+                self.write(" |");
+            }
+            self.in_table = false;
+            if index == 0 {
+                self.write("\n|");
+                for align in &table.columns {
+                    self.write(match align {
+                        table::Align::Left => " :--- |",
+                        table::Align::Center => " :---: |",
+                        table::Align::Right => " ---: |",
+                    });
                 }
             }
         }
@@ -371,6 +469,34 @@ pub fn math_markdown(latex: &str, display: bool) -> String {
     format!("{fence}{pad}{latex}{pad}{fence}")
 }
 
+fn table_math(math: &str) -> String {
+    let mut output = String::with_capacity(math.len());
+    let mut rest = math;
+    while let Some(index) = rest.find(['\\', '|', '\n', '\r']) {
+        output.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let delimiter = match rest.as_bytes()[0] {
+            b'\\' if rest.starts_with(r"\|") => {
+                rest = &rest[2..];
+                output.push_str(r"\Vert ");
+                continue;
+            }
+            b'\\' => {
+                let len = 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+                output.push_str(&rest[..len]);
+                rest = &rest[len..];
+                continue;
+            }
+            b'|' => r"\vert ",
+            _ => " ",
+        };
+        output.push_str(delimiter);
+        rest = &rest[1..];
+    }
+    output.push_str(rest);
+    output
+}
+
 fn fence(value: &str, delimiter: char, minimum: usize) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -382,20 +508,27 @@ fn fence(value: &str, delimiter: char, minimum: usize) -> String {
 }
 
 pub(super) fn serialize(tex: &str, blocks: &[Block]) -> TexMarkdown {
-    serialize_blocks(tex, blocks, false).0
+    serialize_blocks(tex, blocks, false, None).0
 }
 
-pub(super) fn serialize_manuscript(tex: &str, blocks: &[Block]) -> (TexMarkdown, bool) {
-    serialize_blocks(tex, blocks, true)
+pub(super) fn serialize_manuscript(
+    tex: &str, blocks: &[Block], text: Option<ManuscriptText<'_>>,
+) -> (TexMarkdown, bool) {
+    serialize_blocks(tex, blocks, true, text)
 }
 
-fn serialize_blocks(tex: &str, blocks: &[Block], manuscript: bool) -> (TexMarkdown, bool) {
+fn serialize_blocks(
+    tex: &str, blocks: &[Block], manuscript: bool, text: Option<ManuscriptText<'_>>,
+) -> (TexMarkdown, bool) {
     let mut markdown = Markdown {
         tex,
         output: TexMarkdown::default(),
         prefix: String::new(),
         manuscript,
         unreadable: false,
+        in_table: false,
+        references_heading: text.map_or("References", |text| text.references_heading),
+        references_empty: text.map_or("No bibliography entries available.", |text| text.references_empty),
     };
     markdown.blocks(blocks);
     (markdown.output, markdown.unreadable)

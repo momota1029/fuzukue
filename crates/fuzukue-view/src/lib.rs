@@ -17,7 +17,8 @@ pub mod xml_components;
 
 pub use paper::{paper_markdown, theorem_heading, theorem_heading_with_label};
 pub use tex::{
-    math_markdown, read_card_tex, read_manuscript_tex, read_manuscript_tex_with_macros, MathMacros,
+    manuscript_bibitems, manuscript_resources, math_markdown, read_card_tex, read_manuscript_document,
+    read_manuscript_tex, read_manuscript_tex_with_macros, ManuscriptResources, ManuscriptText, MathMacros,
     TexMarkdown, ITEM_LABEL_PREFIX,
 };
 

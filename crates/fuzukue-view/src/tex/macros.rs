@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fuzukue_proto::{MathMacro, MathMacroParameter as Parameter};
 
@@ -12,13 +12,21 @@ const MAX_BYTES: usize = 256 * 1024;
 #[derive(Default)]
 pub struct MathMacros {
     definitions: HashMap<String, MathMacro>,
+    literal_prefixes: HashSet<String>,
 }
 
 impl MathMacros {
     pub fn new(definitions: &[MathMacro]) -> Self {
-        Self { definitions: definitions.iter().map(|definition| {
-            (definition.name.clone(), definition.clone())
-        }).collect() }
+        let literal_prefixes = definitions.iter().filter_map(|definition| {
+            let prefix = definition.name.trim_end_matches(|c: char| c.is_ascii_digit());
+            (!prefix.is_empty() && prefix.len() != definition.name.len()).then(|| prefix.to_owned())
+        }).collect();
+        Self {
+            definitions: definitions.iter().map(|definition| {
+                (definition.name.clone(), definition.clone())
+            }).collect(),
+            literal_prefixes,
+        }
     }
 
     /// Expand literal macros using the same input rules as the TeX reader.
@@ -28,8 +36,27 @@ impl MathMacros {
         self.expand(Input::literal(tex), &mut budget).unwrap_or_else(|| tex.to_owned())
     }
 
-    pub(super) fn contains(&self, name: &str) -> bool {
-        self.definitions.contains_key(name)
+    pub(super) fn contains_call(&self, name: &str, mut input: Input<'_>) -> bool {
+        self.definition(name, &mut input).is_some()
+    }
+
+    fn definition(&self, name: &str, input: &mut Input<'_>) -> Option<&MathMacro> {
+        if self.literal_prefixes.contains(name) {
+            let mut next = *input;
+            next.skip_ignored();
+            let digits = next.rest().bytes().take_while(u8::is_ascii_digit).count();
+            if digits != 0 {
+                let spelling = format!("{name}{}", &next.rest()[..digits]);
+                for end in (name.len() + 1..=spelling.len()).rev() {
+                    if let Some(definition) = self.definitions.get(&spelling[..end]) {
+                        next.pos += end - name.len();
+                        *input = next;
+                        return Some(definition);
+                    }
+                }
+            }
+        }
+        self.definitions.get(name)
     }
 
     pub(super) fn expand_prose(&self, name: &str, input: &mut Input<'_>) -> Option<String> {
@@ -50,13 +77,18 @@ impl MathMacros {
                 input.comment();
                 literal = input.pos;
             } else if let Some(name) = input.control() {
-                if self.contains(name) || conditional(name).is_some()
-                    || budget.math && matches!(name, "ensuremath" | "xspace")
+                if self.contains_call(name, input) || conditional(name).is_some()
+                    || budget.math && matches!(name, "ensuremath" | "xspace" | "protect" | "texorpdfstring")
                 {
-                    append(&mut output, &input.tex[literal..start]);
-                    let value = self.expand_call(name, &mut input, budget)?;
-                    append(&mut output, &value);
-                    literal = input.pos;
+                    let mut next = input;
+                    if let Some(value) = self.expand_call(name, &mut next, budget) {
+                        append(&mut output, &input.tex[literal..start]);
+                        append(&mut output, &value);
+                        input = next;
+                        literal = input.pos;
+                    } else if budget.depth != 0 || !budget.math {
+                        return None;
+                    }
                 }
             } else {
                 input.char();
@@ -81,11 +113,13 @@ impl MathMacros {
     }
 
     fn expand_definition(&self, name: &str, input: &mut Input<'_>, budget: &mut Budget) -> Option<String> {
-        let body = if let Some(definition) = self.definitions.get(name) {
+        let body = if let Some(definition) = self.definition(name, input) {
             invocation(definition, input)?
-        } else if budget.math && name == "ensuremath" {
-            input.arg('{')?.rest().to_owned()
-        } else if budget.math && name == "xspace" {
+        } else if budget.math && matches!(name, "ensuremath" | "texorpdfstring") {
+            let value = input.arg('{')?.rest().to_owned();
+            if name == "texorpdfstring" { input.arg('{')?; }
+            value
+        } else if budget.math && matches!(name, "xspace" | "protect") {
             String::new()
         } else {
             let (test, branches) = conditional(name)?;
@@ -101,7 +135,7 @@ impl MathMacros {
         // A literal alias can take its arguments from the calling input.
         let mut alias = Input::literal(body.trim());
         match alias.control() {
-            Some(name) if alias.rest().is_empty() && self.contains(name) => {
+            Some(name) if alias.rest().is_empty() && self.contains_call(name, *input) => {
                 self.expand_call(name, input, budget)
             }
             _ => self.expand(Input::literal(&body), budget),
