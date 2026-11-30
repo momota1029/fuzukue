@@ -777,7 +777,7 @@ impl Workbench {
                 cx.notify();
             }));
         let hover_key = (workspace.clone(), id.clone());
-        let hovered = window.last_input_was_touch() || self.sidebar.hovered_thread.as_ref() == Some(&hover_key);
+        let hovered = !window.last_input_was_touch() && self.sidebar.hovered_thread.as_ref() == Some(&hover_key);
         let menu_open = self.sidebar.thread_menu_owner.as_ref() == Some(&hover_key);
         let materials_open = self.thread_materials_open(workspace.as_deref(), &id);
         let show_actions = selected || hovered || menu_open || materials_open;

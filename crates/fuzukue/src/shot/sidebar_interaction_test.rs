@@ -365,6 +365,12 @@ fn hovered_thread_controls_remain_clickable() {
                 runner.frame(cx)?;
                 runner.hover_element(cx, "thread-row-title-idle")?;
                 runner.frame(cx)?;
+                runner.tap_element(cx, "chat-input")?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-close-button-idle").is_none())?,
+                    "unselected thread actions should hide after tapping outside the row");
+                runner.hover_element(cx, "thread-row-title-idle")?;
+                runner.frame(cx)?;
                 let (close, menu) = runner.update(cx, |_, window, _| (
                     window.shot_element_bounds("thread-close-button-idle").unwrap(),
                     window.shot_element_bounds("thread-menu-idle").unwrap(),
