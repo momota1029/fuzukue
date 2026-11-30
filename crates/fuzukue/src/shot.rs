@@ -5807,6 +5807,10 @@ mod tests {
                         let crlf_code = expected.replace('\n', "\r\n");
                         let fenced = format!("```sh\n{}\n```", crlf_code.trim_end_matches('\n'));
                         ensure!(clipboard(cx)?.as_deref() == Some(expected.as_str()), "unexpected selection copy: {:?}", clipboard(cx)?);
+                        let quote = runner.update(cx, |_, window, cx| {
+                            gpui_kit::base::TextSelection::markdown_quote_text(&"chat-code-copy-fixture".into(), window, cx)
+                        })?;
+                        ensure!(quote == fenced, "code quote should retain fences: {quote:?}");
 
                         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
                         cx.update_window(handle, |_, window, cx| {
@@ -5854,7 +5858,7 @@ mod tests {
         use gpui_kit::{base::TextSelection, Focusable as _};
 
         const PILL: &str = "chat-quote-reply";
-        const QUOTE: &str = "> First paragraph\n> \n> list one\n> list two\n> \n> ~~~\n> let n = 1;\n> ~~~\n> \n> Last message";
+        const QUOTE: &str = "> **First** paragraph\n> \n> - list one\n> - list two\n> \n> ```rust\n> let n = 1;\n> ```\n> \n> Last message";
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless()
             .with_assets(gpui_kit::assets::Assets)

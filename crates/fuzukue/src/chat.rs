@@ -2210,7 +2210,7 @@ impl Workbench {
         if window.has_active_dialog(cx) || composing(&self.input, window, cx) {
             return false;
         }
-        let selected = TextSelection::quote_text(&chat_transcript_id(&self.active), window, cx);
+        let selected = TextSelection::markdown_quote_text(&chat_transcript_id(&self.active), window, cx);
         let input = self.input.read(cx);
         let caret = input.cursor();
         let Some((edit, reply)) = quote_insertion(&input.value(), caret, &selected) else {

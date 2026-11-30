@@ -665,6 +665,7 @@ type ContentKeyResolver = Rc<dyn Fn(Point<Pixels>, &App) -> Option<TextSelection
 pub(crate) enum CopyPurpose {
     Text,
     Clipboard,
+    MarkdownQuote,
     Quote,
 }
 
@@ -721,7 +722,7 @@ fn resolve_selection_copies(copies: Vec<SelectionCopy>, purpose: CopyPurpose) ->
         .filter_map(|copy| {
             match copy {
                 SelectionCopy::CodeOrMarkdown { code, markdown } => {
-                    if count == 1 { Some((code, true, false)) } else { Some((markdown, false, true)) }
+                    if count == 1 && purpose != CopyPurpose::MarkdownQuote { Some((code, true, false)) } else { Some((markdown, false, true)) }
                 }
                 SelectionCopy::Text(text) => (!text.trim().is_empty()).then_some((text, false, false)),
                 SelectionCopy::Markdown(text) => (!text.trim().is_empty()).then_some((text, false, true)),
@@ -729,7 +730,7 @@ fn resolve_selection_copies(copies: Vec<SelectionCopy>, purpose: CopyPurpose) ->
             }
         })
         .collect::<Vec<_>>();
-    if purpose == CopyPurpose::Clipboard {
+    if matches!(purpose, CopyPurpose::Clipboard | CopyPurpose::MarkdownQuote) {
         if let Some((text, false, _)) = parts.first_mut() {
             *text = text.trim_start().to_owned();
         }
@@ -3157,9 +3158,18 @@ impl TextSelection {
             .then_some(edge)
     }
 
+    /// Returns selected Markdown within the given ancestor element, retaining code fences.
+    pub fn markdown_quote_text(region: &ElementId, window: &Window, cx: &mut App) -> String {
+        Self::quote_text_for(region, window, cx, CopyPurpose::MarkdownQuote)
+    }
+
     /// Returns selected rendered text within the given ancestor element.
     /// Code blocks retain fences so they can be quoted as Markdown.
     pub fn quote_text(region: &ElementId, window: &Window, cx: &mut App) -> String {
+        Self::quote_text_for(region, window, cx, CopyPurpose::Quote)
+    }
+
+    fn quote_text_for(region: &ElementId, window: &Window, cx: &mut App, purpose: CopyPurpose) -> String {
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return String::new();
         };
@@ -3177,7 +3187,7 @@ impl TextSelection {
                 participant.read(cx).copy_item(registration.document_order)
             })
             .collect();
-        resolve_selection_items(items, CopyPurpose::Quote, cx)
+        resolve_selection_items(items, purpose, cx)
     }
 
     /// Returns whether the window has a geometry selection or any participant
@@ -3980,6 +3990,7 @@ mod tests {
             markdown: "```\n  code\n```".into(),
         };
         assert_eq!(resolve_selection_copies(vec![code()], CopyPurpose::Clipboard), "  code\n");
+        assert_eq!(resolve_selection_copies(vec![code()], CopyPurpose::MarkdownQuote), "```\n  code\n```");
         assert_eq!(
             resolve_selection_copies(
                 vec![code(), SelectionCopy::Markdown("other message".into())],

@@ -884,6 +884,20 @@ mod tests {
     }
 
     #[test]
+    fn quoted_markdown_renders_as_nested_blocks() {
+        use gpui_kit::base::text::editor_host::{parse_markdown, BlockNode};
+
+        let source = "# Heading\n\n- one\n- two\n\n`code` [link](https://example.com) $x$\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```rust\nfirst\n\nlast\n```";
+        let (quoted, _) = crate::chat_quote::quote_insertion("", 0, source).unwrap();
+        assert!(quoted.contains("> first\n> \n> last"));
+        let blocks = parse_markdown(&quoted, Default::default()).unwrap();
+        assert!(matches!(blocks.as_slice(), [BlockNode::Blockquote { children, .. }]
+            if matches!(children.as_slice(), [BlockNode::Heading { .. }, BlockNode::List { .. },
+                BlockNode::Paragraph(_), BlockNode::Table(_), BlockNode::CodeBlock(code)]
+                if code.code() == "first\n\nlast")));
+    }
+
+    #[test]
     fn links_and_math_use_exact_source_ranges() {
         let text = "[x](https://a.test) https://b.test\n\n$x$ and $$y$$\n\n$$\nz+1\n$$";
         assert_eq!(ranges(text, None, Style::Link), [1..2, 20..34]);

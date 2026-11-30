@@ -272,7 +272,7 @@ impl TextViewSelectionAdapter {
                     current.block_range(selection_id, last)
                 };
                 match purpose {
-                    CopyPurpose::Clipboard => state.clipboard_selection(blocks),
+                    CopyPurpose::Clipboard | CopyPurpose::MarkdownQuote => state.clipboard_selection(blocks),
                     CopyPurpose::Quote => SelectionCopy::Text(state.selected_quote_text_in(blocks)),
                     CopyPurpose::Text => SelectionCopy::Text(state.selected_text_in(blocks)),
                 }
