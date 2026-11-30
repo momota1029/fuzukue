@@ -23,6 +23,7 @@ pub(super) struct TexEditor {
     builds: HashMap<String, TexBuildStatus>,
     stale_pdfs: HashSet<String>,
     build_details: bool,
+    pub(super) line_open: bool,
 }
 
 struct Resolution {
@@ -116,6 +117,16 @@ impl Workbench {
         }
         self.source.tex.builds.insert(root, status);
         cx.notify();
+    }
+
+    pub(super) fn render_narrow_tex_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let (id, label) = if self.materials.narrow_tex {
+            ("tex-editor-source", tr!("material-tex"))
+        } else {
+            ("tex-editor-pdf", tr!("material-pdf"))
+        };
+        Button::new(id).ghost().xsmall().compact().flex_none().label(label)
+            .on_click(cx.listener(|this, _, _, cx| this.narrow_tex_preview(cx)))
     }
 
     pub(super) fn render_tex_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {

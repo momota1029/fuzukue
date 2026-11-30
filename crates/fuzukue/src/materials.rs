@@ -226,11 +226,17 @@ struct Tabs {
     manuscripts: std::collections::BTreeMap<String, ManuscriptPosition>,
 }
 
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct ManuscriptPosition {
     cards: bool,
     bookmark: Option<crate::source_cards::Bookmark>,
+}
+
+impl Default for ManuscriptPosition {
+    fn default() -> Self {
+        Self { cards: true, bookmark: None }
+    }
 }
 
 pub(super) struct CachedPdf {
@@ -439,7 +445,7 @@ impl Workbench {
     }
 
     pub(super) fn manuscript_cards_selected(&self, root: &str) -> bool {
-        self.materials.tabs.manuscripts.get(root).is_some_and(|position| position.cards)
+        self.materials.tabs.manuscripts.get(root).is_none_or(|position| position.cards)
     }
 
     pub(super) fn set_manuscript_cards_selected(&mut self, root: String, cards: bool, cx: &mut Context<Self>) {
@@ -813,7 +819,7 @@ impl Workbench {
                     self.materials.tabs.closed.iter().find(|tab| tab.item == Material::tex(&path))
                 }).and_then(|tab| tab.tex_line);
                 let lines = (!self.source.has_cached_path(&path)).then_some(line).flatten().map(|line| line..=line);
-                self.open_source_file(path, lines, window, cx);
+                self.open_workspace_source(path, lines, window, cx);
             }
         }
     }
@@ -1189,13 +1195,22 @@ impl Workbench {
     }
 
     pub(super) fn render_tex_header(&self, path: &str, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
-        self.render_document_header(Material::tex(path), Some(path.to_owned()), false, cx)
+        self.render_document_header(Material::tex(path), Some(path.to_owned()), false, false, cx)
+    }
+
+    pub(super) fn render_manuscript_source_controls(&self, cx: &Context<Self>) -> Option<gpui_kit::Stateful<Div>> {
+        let item = Material::tex(self.source.active_path()?);
+        Some(self.render_document_header(item, None, false, true, cx))
     }
 
     fn render_document_header(
-        &self, item: Material, toggle_path: Option<String>, cards: bool, cx: &Context<Self>,
+        &self, item: Material, toggle_path: Option<String>, cards: bool, title_bar: bool, cx: &Context<Self>,
     ) -> gpui_kit::Stateful<Div> {
-        let name = self.materials.tab(&item).map_or_else(|| item.name().to_owned(), |tab| tab.title.clone());
+        let name = if title_bar {
+            item.name().to_owned()
+        } else {
+            self.materials.tab(&item).map_or_else(|| item.name().to_owned(), |tab| tab.title.clone())
+        };
         let (icon, label) = if cards {
             (Symbol::FilePenLine, tr!("paper-tex-edit"))
         } else {
@@ -1204,12 +1219,18 @@ impl Workbench {
         let mapped = (!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL)
             .then(|| self.tex_card_destination(cx)).flatten().cloned();
         let use_legacy_toggle = cards || self.protocol < fuzukue_proto::TEX_EDITOR_PROTOCOL;
-        h_flex().id("source-pane-header").h_8().flex_none().min_w_0().px_3().gap_1()
-            .border_b_1().border_color(cx.theme().sidebar_border)
-            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(name))
+        h_flex().id(if title_bar { "manuscript-source-controls" } else { "source-pane-header" })
+            .min_w_0().gap_1()
+            .when(title_bar, |header| header.h_full().occlude())
+            .when(!title_bar, |header| header.h_8().flex_none().px_3()
+                .border_b_1().border_color(cx.theme().sidebar_border))
+            .child(div().id("tex-document-name").min_w_0().truncate().text_sm().font_semibold()
+                .when(!title_bar, |name| name.flex_1())
+                .child(name))
             .when(self.source.material_dirty(item.location()), |header| header.child(crate::source::editing::dirty_dot(cx)))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL).then(|| {
                 Button::new("tex-save").ghost().xsmall().label(tr!("editor-save"))
+                    .when(title_bar, |button| button.compact().flex_none())
                     .disabled(!self.source.material_dirty(item.location()) || self.source.save_in_progress())
                     .on_click(cx.listener(|this, _, _, cx| this.save_source(false, cx)))
             }))
@@ -1219,8 +1240,10 @@ impl Workbench {
             }))
             .children(mapped.map(|link| {
                 let title = if link.title.is_empty() { link.card.clone() } else { link.title.clone() };
-                Button::new("tex-card-at-cursor").ghost().xsmall().label(title.clone())
-                    .icon(Symbol::Copy.icon()).tooltip(tr!("tex-editor-card", title = title))
+                Button::new("tex-card-at-cursor").ghost().xsmall().icon(Symbol::Copy.icon())
+                    .when(!title_bar, |button| button.label(title.clone()))
+                    .when(title_bar, |button| button.compact().flex_none())
+                    .tooltip(tr!("tex-editor-card", title = title))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_card_material(link.deck.clone(), link.card.clone(), false, None, cx);
                     }))
@@ -1242,7 +1265,7 @@ impl Workbench {
 
     pub(super) fn render_document_card_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let header = if let Some(path) = self.tex_card_path() {
-            Some(self.render_document_header(Material::tex(path), Some(path.into()), true, cx))
+            Some(self.render_document_header(Material::tex(path), Some(path.into()), true, false, cx))
         } else if self.document_cards_selected() {
             self.materials.tabs.chat.clone().map(|item| {
                 let path = match &item {
@@ -1259,7 +1282,7 @@ impl Workbench {
                     }
                     _ => None,
                 };
-                self.render_document_header(item, path, true, cx)
+                self.render_document_header(item, path, true, false, cx)
             })
         } else {
             None

@@ -322,6 +322,8 @@ impl Workbench {
                                     this.change_app_menu(MenuInput::Toggle { from_button: true }, window, cx);
                                 }))))
                         .children(expanded.then_some(groups))))
+                    .children((!expanded || cfg!(target_os = "macos"))
+                        .then(|| self.render_manuscript_title_controls(window, cx)).flatten())
                     .child(h_flex().h_full().flex_none().occlude().gap_2()
                         .child(crate::sidebar::row_button(SEARCH_BUTTON, Symbol::Search, tr!("sidebar-search")).size_6()
                             .tooltip(tr!("search-button-tooltip", shortcut = SEARCH_SHORTCUT))

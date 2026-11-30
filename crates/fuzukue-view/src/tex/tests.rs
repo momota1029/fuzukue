@@ -432,6 +432,48 @@ fn source_card_leaves_unsupported_and_recursive_invocations_readable() {
 
 
 #[test]
+fn manuscript_run_in_headings_and_captions_preserve_source_ranges() {
+    let tex = r"\begin{lemma}[A bound]
+The result holds for $x^2$.
+
+\[
+y = x^2.
+\]
+\end{lemma}
+\begin{proof}[Proof of the bound]
+Apply the estimate.
+\end{proof}
+\begin{figure}
+\caption{Measured values for $x^2$.}
+\end{figure}";
+    let (output, raw) = super::read_manuscript_tex(tex);
+    assert!(!raw, "{}", output.markdown);
+    let nodes = rendered(&output.markdown);
+    let headings: Vec<_> = walk(&nodes)
+        .filter(|node| matches!(node, Node::Strong(_)))
+        .map(plain)
+        .collect();
+    assert_eq!(headings, ["Lemma (A bound).", "Proof of the bound.", "Figure."]);
+    for opening in ["Lemma (A bound). The result holds", "Proof of the bound. Apply the estimate."] {
+        assert!(walk(&nodes).any(|node| matches!(node, Node::Paragraph(_))
+            && plain(node).starts_with(opening)));
+    }
+    let formula = walk(&nodes).find_map(|node| match node {
+        Node::Math(math) => math.position.as_ref(),
+        _ => None,
+    }).unwrap();
+    let range = output.tex_range(formula.start.offset..formula.end.offset).unwrap();
+    assert_eq!(&tex[range], "\\[\ny = x^2.\n\\]");
+    for needle in ["The result holds", "$x^2$", "Apply the estimate", "Measured values"] {
+        let start = output.markdown.find(needle).unwrap();
+        let range = start..start + needle.len();
+        let source = output.tex_range(range.clone()).unwrap();
+        assert_eq!(&tex[source.clone()], needle);
+        assert_eq!(output.markdown_range(source), Some(range));
+    }
+}
+
+#[test]
 fn manuscript_table_cells_and_caption_map_to_tex() {
     use fuzukue_proto::MathMacro;
     use super::{MathMacros, read_manuscript_tex_with_macros};
@@ -520,7 +562,7 @@ $$\begin{pmatrix} 1&2\\3&4\end{pmatrix}$$
 fn manuscript_references_and_title_use_resolved_resources() {
     use super::{ManuscriptText, MathMacros, manuscript_bibitems, manuscript_resources, read_manuscript_document};
     use fuzukue_proto::SourceCardResources;
-    let tex = r"\title{A Model}\author{A. Researcher}\addbibresource{source.bib}
+    let tex = r"\title{A Model}\author{A. Researcher \and B. Reader}\addbibresource{source.bib}
 \maketitle
 See \cite{result}.
 
@@ -543,6 +585,7 @@ See \cite{result}.
     }));
     assert!(!raw, "{}", output.markdown);
     assert!(output.markdown.contains("# A Model"));
+    assert!(plain(&rendered(&output.markdown)).contains("A. Researcher, B. Reader"));
     assert!(output.markdown.contains("## References"));
     assert!(output.markdown.contains("<em>The result</em>"));
     assert!(!output.markdown.contains("source.bib"));

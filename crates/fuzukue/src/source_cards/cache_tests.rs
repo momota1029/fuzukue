@@ -121,7 +121,10 @@ fn fixture(count: usize, check_paths: bool) {
             editor.set_selected_range(4..4, cx);
         });
 
-        click(window, cx, "source-cards-show");
+        assert!(view.read(cx).source_cards_visible());
+        let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
+        let switch = window.shot_element_bounds("source-cards-hide").unwrap();
+        assert!(title_bar.contains(&switch.center()));
         populate(view, window, cx, count);
         let expected = bookmark(view, cx);
         assert_eq!(expected.item, count / 2);
@@ -207,6 +210,12 @@ fn verify_navigation(
 
     click(window, cx, "source-cards-hide");
     assert!(window.shot_element_bounds("source-editor").is_some());
+    assert!(window.shot_element_bounds("source-pane-header").is_none());
+    let title_bar = window.shot_element_bounds("workbench-title-bar").unwrap();
+    for id in ["source-cards-show", "tex-document-name", "tex-save", "tex-document-close"] {
+        let bounds = window.shot_element_bounds(id).unwrap();
+        assert!(title_bar.contains(&bounds.center()), "{id} is outside the title bar");
+    }
     assert_eq!(view.read(cx).source.active_editor(), Some(editor));
     assert_eq!(editor.read(cx).text().to_string(), EDITED);
     assert_eq!(editor.read(cx).cursor(), 4);

@@ -195,6 +195,7 @@ for font in \
     /usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; do
     [[ -f $font ]] || { echo "Missing capture font $font. See docs/headless.md." >&2; exit 2; }
     ln -s "$font" "$run/fonts/"

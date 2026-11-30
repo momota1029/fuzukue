@@ -19,7 +19,7 @@ use gpui_kit::Focusable as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{scroll::ScrollableElement as _, tooltip::Tooltip};
 
 use crate::{Workbench, composing, scroll_list_by_key};
 
@@ -27,6 +27,7 @@ pub(super) const MANUSCRIPT_CACHE_LIMIT: usize = 6;
 const BODY_PAGE: usize = 16;
 const BODY_CACHE_RADIUS: usize = 64;
 const CARD_HEIGHT_ESTIMATE: f32 = 124.;
+const MANUSCRIPT_WIDTH: f32 = 740.;
 
 #[derive(Default)]
 pub(super) struct SourceCards {
@@ -388,9 +389,13 @@ impl Book {
 }
 
 impl Workbench {
+    pub(super) fn manuscript_modes_available(&self) -> bool {
+        self.tex_screen() && source_cards_available(self.protocol) && self.tex_document().is_some()
+    }
+
     pub(super) fn source_cards_visible(&self) -> bool {
-        self.tex_screen() && self.tex_document()
-            .is_some_and(|document| self.manuscript_cards_selected(&document.root))
+        self.manuscript_modes_available() && !self.source.tex.line_open
+            && self.tex_document().is_some_and(|doc| self.manuscript_cards_selected(&doc.root))
     }
 
     pub(super) fn sync_source_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -398,6 +403,11 @@ impl Workbench {
             return;
         }
         let Some(root) = self.tex_document().map(|document| document.root.clone()) else { return };
+        if self.source_cards_visible() && self.source.active_editor()
+            .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.paper_focus.focus(window, cx);
+        }
         let origin = self.source_cards.origin.take();
         if self.source_cards.book.as_ref().is_none_or(|book| book.root != root) {
             let (cached, previous) = self.source_cards.restore_cached(&root);
@@ -886,31 +896,42 @@ impl Workbench {
     fn show_source_cards(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.tex_document().map(|doc| doc.root.clone()) else { return };
         self.capture_material_positions(cx);
+        self.source.tex.line_open = false;
         self.set_manuscript_cards_selected(root, shown, cx);
         if shown {
             self.sync_source_cards(window, cx);
             self.paper_focus.focus(window, cx);
+        } else if !crate::materials::split_hidden(window) || !self.materials.narrow_tex {
+            if let Some(id) = self.source.active_id() {
+                self.select_source(id, window, cx);
+            }
         }
         cx.notify();
     }
 
-    pub(super) fn render_source_cards_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards = self.source_cards_visible();
-        let resolved = self.tex_document().is_some();
-        let bar = h_flex().id("source-cards-switch").relative().flex_none().w_full().min_w_0().gap_1()
-            .px_3().py_1().border_b_1().border_color(cx.theme().sidebar_border);
-        bar.children([
-            ("source-cards-show", tr!("source-card-view"), true),
-            ("source-cards-hide", tr!("source-card-source-and-pdf"), false),
-        ].map(|(id, label, shown)| {
-            let selected = cards == shown;
-            Button::new(id).label(label).ghost()
-                .when(selected, |button| button.primary()).selected(selected)
-                .disabled(shown && !resolved)
-                .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(shown, window, cx)))
-        })).child(div().flex_1().min_w_0())
-            .children(cards.then(|| self.render_source_card_status(cx)).flatten())
-            .children((!cards).then(|| self.render_tex_build_indicator(cx)).flatten())
+    pub(super) fn render_manuscript_title_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.manuscript_modes_available() {
+            return None;
+        }
+        let edit = self.source_cards_visible();
+        let (id, label) = if edit {
+            ("source-cards-hide", tr!("source-card-source-and-pdf"))
+        } else {
+            ("source-cards-show", tr!("source-card-view"))
+        };
+        let switch = Button::new(id).ghost().xsmall().compact().label(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(!edit, window, cx)));
+        let status = if edit { self.render_source_card_status(cx) } else { self.render_tex_build_indicator(cx) };
+        let controls = h_flex().id("manuscript-title-controls")
+            .h_full().flex_1().w_0().min_w_0().overflow_hidden().gap_1().px_1()
+            .child(div().flex_none().occlude().child(switch))
+            .children((!edit && crate::materials::split_hidden(window)).then(|| {
+                div().flex_none().occlude().child(self.render_narrow_tex_toggle(cx))
+            }))
+            .children((!edit).then(|| self.render_manuscript_source_controls(cx)).flatten())
+            .child(div().flex_1().min_w_0())
+            .children(status.map(|status| div().min_w_0().max_w(px(320.)).occlude().child(status)));
+        Some(controls.into_any_element())
     }
 
     fn render_source_card_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1040,11 +1061,12 @@ impl Workbench {
 
     fn render_source_title(&self, book: &Book, cx: &App) -> Option<AnyElement> {
         let title = book.title.as_ref()?;
-        let body = self.appearance.style_paper(div().max_w(px(760.)).w_full().min_w_0())
-            .px(px(18.)).pt_5().pb_3()
-            .child(crate::paper::manuscript_text(TextView::new(title), cx));
+        let title_size = px(self.appearance.settings.paper_font_size * 1.75);
+        let title = crate::paper::manuscript_text(TextView::new(title), Some(title_size), cx);
         Some(div().id("source-card-title").w_full().flex().justify_center().px_3()
-            .child(body).into_any_element())
+            .child(self.appearance.style_manuscript(div().w_full().max_w(px(MANUSCRIPT_WIDTH)).min_w_0())
+                .px_4().pt_7().pb_5().text_center().child(title))
+            .into_any_element())
     }
 
     fn render_source_card_row(
@@ -1079,22 +1101,18 @@ impl Workbench {
         if body.is_some_and(|body| body.raw) {
             labels.push(tr!("source-card-raw"));
         }
-        let kind = match row.kind {
-            SourceCardKind::Paragraph | SourceCardKind::Heading => "",
-            SourceCardKind::Theorem => tr!("source-card-theorem"),
-            SourceCardKind::Proof => tr!("source-card-proof"),
-            SourceCardKind::Figure => tr!("source-card-figure"),
-            SourceCardKind::Frame => tr!("source-card-frame"),
-        };
-        if !kind.is_empty() {
-            labels.insert(0, kind);
-        }
-        let has_status = !labels.is_empty();
+        let status = (!labels.is_empty()).then(|| {
+            let label = labels.join(" · ");
+            div().id("source-card-status-mark").absolute().left_0().top_1().bottom_1()
+                .w_3().flex().justify_center()
+                .child(div().w(px(2.)).h_full().bg(theme.muted_foreground.alpha(0.55)))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        });
         let content = if let Some(body) = body {
             let entity = entity.clone();
             let key = row.key.clone();
             let target = book.selection.as_ref().filter(|(key, _)| *key == row.key);
-            let mut content = self.appearance.style_paper(div().relative().w_full().min_w_0())
+            let mut content = self.appearance.style_manuscript(div().relative().w_full().min_w_0())
                 .id(format!("source-card-body-{index}"))
                 .capture_any_mouse_down({
                     let entity = entity.clone();
@@ -1110,7 +1128,7 @@ impl Workbench {
                         }
                     }
                 })
-                .child(crate::paper::manuscript_text(TextView::new(&body.view), cx).selectable(true));
+                .child(crate::paper::manuscript_text(TextView::new(&body.view), None, cx).selectable(true));
             if let Some((_, selection)) = target {
                 let dismiss = entity.clone();
                 let popup = h_flex().id("source-card-selection").absolute().left(selection.offset.x).top(selection.offset.y)
@@ -1138,15 +1156,13 @@ impl Workbench {
                 .child(if book.failed_bodies.contains(&row.key) { tr!("source-card-load-error") } else { tr!("source-card-loading") })
                 .into_any_element()
         };
-        div().w_full().flex().justify_center().px_3().pb_2().pt_1()
-            .child(v_flex().id(format!("source-card-{index}")).w_full().max_w(px(760.)).min_w_0()
-                .gap_1().rounded_md().border_1().border_l_2()
-                .border_color(if row.kind == SourceCardKind::Heading { gpui_kit::transparent_black() }
-                    else if has_status { theme.border } else { theme.sidebar_border })
-                .bg(theme.background).px(px(18.)).py_2()
-                .child(div().w_full().h(px(17.)).text_xs().text_color(theme.muted_foreground)
-                    .truncate().child(labels.join(" · ")))
-                .child(content))
+        div().w_full().flex().justify_center().px_3()
+            .child(div().id(format!("source-card-{index}")).relative()
+                .w_full().max_w(px(MANUSCRIPT_WIDTH)).min_w_0().px_4()
+                .when(index == 0 && book.title.is_none(), |row| row.pt_6())
+                .when(row.kind == SourceCardKind::Heading && index != 0, |row| row.pt_3())
+                .when(row.kind == SourceCardKind::Figure, |row| row.pt_2())
+                .pb_2().child(content).children(status))
             .into_any_element()
     }
 }

@@ -15,7 +15,7 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
-    text::TextView,
+    text::{TextView, TextViewStyle},
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{div, prelude::*, px, rems, Focusable as _, StyleRefinement};
@@ -99,8 +99,26 @@ pub(super) fn paper_text_with_macros(view: TextView, macros: &[MathMacro], cx: &
     styled_paper_text(view, paper_extensions(macros), cx)
 }
 
-pub(super) fn manuscript_text(view: TextView, cx: &App) -> TextView {
-    styled_paper_text(view, paper_surfaces(math::manuscript_extensions()), cx)
+pub(super) fn manuscript_text(view: TextView, title_size: Option<Pixels>, cx: &App) -> TextView {
+    let transparent = gpui_kit::transparent_black();
+    let mut table = StyleRefinement::default().bg(transparent).border_l_0().border_r_0();
+    table.overflow.x = Some(gpui_kit::Overflow::Scroll);
+    let mut style = TextViewStyle::default()
+        .table(table)
+        .table_head(StyleRefinement::default().bg(transparent)
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD))
+        .table_cell(StyleRefinement::default().border_color(transparent));
+    if let Some(size) = title_size {
+        style = style.heading_font_size(move |_, _| size);
+    }
+
+    let extensions = paper_surfaces(math::manuscript_extensions())
+        .block_surface("fuzukue-theorem", |_, _| v_flex())
+        .block_surface("fuzukue-caption", |window, cx| {
+            let size = window.text_style().font_size.to_pixels(window.rem_size());
+            v_flex().text_size(size * 0.88).text_color(cx.theme().muted_foreground)
+        });
+    styled_paper_text(view, extensions, cx).style(style)
 }
 
 fn styled_paper_text(view: TextView, extensions: MarkdownExtensions, cx: &App) -> TextView {

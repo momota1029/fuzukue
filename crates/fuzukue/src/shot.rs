@@ -1774,16 +1774,15 @@ impl Runner {
     async fn measure_source_cards(&self, cx: &mut AsyncApp, path: String, units: usize) -> Result<()> {
         let started = Instant::now();
         self.update(cx, |view, window, cx| view.open_source_file(path, None, window, cx))?;
-        self.wait_for(cx, "resolved manuscript root", TIMEOUT_MS, |view, window| {
-            view.tex_document().is_some() && window.shot_element_bounds("source-cards-show").is_some()
+        self.wait_for(cx, "resolved manuscript root", TIMEOUT_MS, |view, _| {
+            view.source_cards_visible()
         }).await?;
         let resolved = started.elapsed();
-        self.click(cx, ClickTarget::Element { id: "source-cards-show".into() })?;
-        let clicked = Instant::now();
+        let opened = Instant::now();
         let mut first = None;
         let mut frames = Vec::new();
         let mut heartbeat_max = Duration::ZERO;
-        let mut prior = clicked;
+        let mut prior = opened;
         loop {
             let now = Instant::now();
             heartbeat_max = heartbeat_max.max(now.duration_since(prior));
@@ -1794,19 +1793,19 @@ impl Runner {
                 view.source_card_shot_counts(window)
             })?;
             if let Some(row) = painted.filter(|_| first.is_none()) {
-                first = Some((row, clicked.elapsed()));
+                first = Some((row, opened.elapsed()));
             }
             if let Some((first_row, first)) = first.filter(|_| index == units) {
                 ensure!(cached <= 128, "cached {cached} bodies for {index} cards");
                 frames.sort_unstable();
                 let p95 = frames[(frames.len() - 1) * 95 / 100];
                 eprintln!("source-cards measurement units={index} cached={cached} first_row={first_row} resolve_ms={} first_card_ms={} index_ms={} frames={} draw_p95_ms={:.1} draw_max_ms={:.1} heartbeat_max_ms={:.1}",
-                    resolved.as_millis(), first.as_millis(), clicked.elapsed().as_millis(),
+                    resolved.as_millis(), first.as_millis(), opened.elapsed().as_millis(),
                     frames.len(), p95.as_secs_f64() * 1000., frames.last().unwrap().as_secs_f64() * 1000.,
                     heartbeat_max.as_secs_f64() * 1000.);
                 return Ok(());
             }
-            ensure!(clicked.elapsed() < Duration::from_millis(TIMEOUT_MS * 4),
+            ensure!(opened.elapsed() < Duration::from_millis(TIMEOUT_MS * 4),
                 "source cards did not open: indexed {index} of {units} units, cached {cached}");
             pause(cx, 16).await;
         }

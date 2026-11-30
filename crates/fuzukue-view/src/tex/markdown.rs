@@ -256,6 +256,7 @@ impl Markdown<'_> {
             }
             Flow::Math(_) => {}
             Flow::Table(table) => self.table(table),
+            Flow::Caption { label, text } => self.caption(*label, text),
             Flow::Title { title, author } => {
                 if !title.is_empty() {
                     self.write("# ");
@@ -286,6 +287,9 @@ impl Markdown<'_> {
                     self.write("\n\n");
                     self.blocks(body);
                 }
+            }
+            Flow::Theorem { heading, body } if self.manuscript => {
+                self.run_in(heading, body);
             }
             Flow::Theorem { heading, body } => {
                 self.blockquote(Some("fuzukue-theorem"), |out| {
@@ -324,29 +328,7 @@ impl Markdown<'_> {
                         self.write("\n\n");
                     }
                     if let (None, Some(label)) = (start, &item.label) {
-                        // A quote gives the entire item a shared indent, including
-                        // continuation paragraphs, nested lists and display math.
-                        self.blockquote(None, |out| {
-                            let value = plain_runs(label).replace(['\n', '\r'], " ");
-                            let fence = fence(&value, '`', 1);
-                            let source = label
-                                .first()
-                                .zip(label.last())
-                                .map_or(0..0, |(first, last)| first.source.start..last.source.end);
-                            out.mapped(
-                                &format!("{fence} {ITEM_LABEL_PREFIX}{value} {fence}"),
-                                source,
-                                false,
-                            );
-                            if item
-                                .body
-                                .first()
-                                .is_some_and(|block| !matches!(block.value, Flow::Paragraph(_)))
-                            {
-                                out.write("\n\n");
-                            }
-                            out.blocks(&item.body);
-                        });
+                        self.labeled_item(label, &item.body);
                     } else {
                         let marker = start
                             .map_or_else(|| "- ".into(), |start| format!("{}. ", start + index));
@@ -361,6 +343,64 @@ impl Markdown<'_> {
         }
     }
 
+    fn run_in(&mut self, heading: &[Run], body: &[Block]) {
+        if heading.is_empty() {
+            self.blocks(body);
+            return;
+        }
+        self.write("**");
+        self.runs(heading);
+        if !plain_runs(heading).trim_end().ends_with(['.', ':', '?', '!']) {
+            self.write(".");
+        }
+        self.write("**");
+        match body.split_first() {
+            Some((Block { value: Flow::Paragraph(runs), .. }, rest)) => {
+                self.write(" ");
+                self.runs(runs);
+                if !rest.is_empty() {
+                    self.write("\n\n");
+                    self.blocks(rest);
+                }
+            }
+            Some(_) => {
+                self.write("\n\n");
+                self.blocks(body);
+            }
+            None => {}
+        }
+    }
+
+    fn caption(&mut self, label: Option<&str>, text: &[Run]) {
+        self.blockquote(Some("fuzukue-caption"), |out| {
+            if let Some(label) = label {
+                out.write(&format!("**{label}.** "));
+            }
+            out.runs(text);
+        });
+    }
+
+    fn labeled_item(&mut self, label: &[Run], body: &[Block]) {
+        // The quote keeps continuation paragraphs aligned with the first.
+        self.blockquote(None, |out| {
+            let value = plain_runs(label).replace(['\n', '\r'], " ");
+            let fence = fence(&value, '`', 1);
+            let source = label
+                .first()
+                .zip(label.last())
+                .map_or(0..0, |(first, last)| first.source.start..last.source.end);
+            out.mapped(
+                &format!("{fence} {ITEM_LABEL_PREFIX}{value} {fence}"),
+                source,
+                false,
+            );
+            if body.first().is_some_and(|block| !matches!(block.value, Flow::Paragraph(_))) {
+                out.write("\n\n");
+            }
+            out.blocks(body);
+        });
+    }
+
     fn bibliography(&mut self, items: &[super::Item]) {
         self.write("## ");
         self.write(self.references_heading);
@@ -370,21 +410,21 @@ impl Markdown<'_> {
         }
         for item in items {
             self.write("\n\n");
-            self.write("- ");
-            let old = self.prefix.len();
-            self.prefix.push_str("  ");
             if let Some(label) = &item.label {
-                self.runs(label);
-                self.write(" ");
+                self.labeled_item(label, &item.body);
+            } else {
+                self.blocks(&item.body);
             }
-            self.blocks(&item.body);
-            self.prefix.truncate(old);
         }
     }
 
     fn table(&mut self, table: &table::Table) {
         for caption in &table.captions {
-            self.runs(caption);
+            if self.manuscript {
+                self.caption(Some("Table"), caption);
+            } else {
+                self.runs(caption);
+            }
             self.write("\n\n");
         }
         for (index, row) in table.rows.iter().enumerate() {

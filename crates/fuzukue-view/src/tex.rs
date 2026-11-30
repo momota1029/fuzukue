@@ -51,6 +51,7 @@ enum Flow {
     Paragraph(Vec<Run>),
     Math(String),
     Table(table::Table),
+    Caption { label: Option<&'static str>, text: Vec<Run> },
     Title { title: Vec<Run>, author: Vec<Run> },
     Bibliography(Vec<Item>),
     Heading { level: usize, title: Vec<Run> },
@@ -323,6 +324,19 @@ impl<'a> Reader<'a> {
                         }
                         Some(self.manuscript_bibliography(start..input.pos))
                     }
+                    Some("caption") if self.manuscript() => {
+                        let unnumbered = next.take("*");
+                        next.arg('[');
+                        next.arg('{').map(|caption| {
+                            *input = next;
+                            let label = match (unnumbered, end.map(|name| name.trim_end_matches('*'))) {
+                                (false, Some("figure" | "wrapfigure")) => Some("Figure"),
+                                (false, Some("table" | "wraptable")) => Some("Table"),
+                                _ => None,
+                            };
+                            Flow::Caption { label, text: self.runs(caption) }
+                        })
+                    }
                     Some("maketitle") if self.manuscript_text.is_some_and(|text| {
                         !text.resources.title.is_empty() || !text.resources.author.is_empty()
                     }) => {
@@ -550,7 +564,13 @@ impl<'a> Reader<'a> {
                     return;
                 }
                 "newblock" if self.manuscript() => Inline::Text(" ".into()),
-                "and" if self.manuscript() => Inline::Text(", ".into()),
+                "and" if self.manuscript() => {
+                    if let Some(Spanned { value: Inline::Text(value), .. }) = runs.last_mut() {
+                        value.truncate(value.trim_end().len());
+                    }
+                    input.spaces();
+                    Inline::Text(", ".into())
+                }
                 "label" => {
                     input.arg('{');
                     return;
@@ -928,6 +948,16 @@ impl<'a> Reader<'a> {
                     Flow::Quote(body)
                 }
             }
+            "proof" if self.manuscript() => {
+                let heading_source = begin..input.pos;
+                let heading = input.arg('[').map_or_else(
+                    || vec![text("Proof", heading_source)],
+                    |title| self.runs(title),
+                );
+                let body = self.blocks(input, Some(name), None);
+                input.environment_end(name);
+                Flow::Theorem { heading, body }
+            }
             _ if theorem_kind(base).is_some() => {
                 let heading_source = begin..input.pos;
                 let title = input
@@ -963,8 +993,16 @@ impl<'a> Reader<'a> {
                 };
                 let mut heading = vec![text(&heading, number_source)];
                 if let Some(first) = title.first() {
-                    heading.push(text(" · ", first.source.start..first.source.start));
-                    heading.extend(title);
+                    let start = first.source.start;
+                    if self.manuscript() {
+                        let end = title.last().unwrap().source.end;
+                        heading.push(text(" (", start..start));
+                        heading.extend(title);
+                        heading.push(text(")", end..end));
+                    } else {
+                        heading.push(text(" · ", start..start));
+                        heading.extend(title);
+                    }
                 }
                 let body = self.blocks(input, Some(name), None);
                 input.environment_end(name);

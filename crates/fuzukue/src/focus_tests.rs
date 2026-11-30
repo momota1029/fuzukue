@@ -419,8 +419,9 @@ fn failed_source_cards_offer_diagnostics_and_keep_the_selected_view() {
                 pdf: "papers/topic/build/paper.pdf".into(), existing_pdf: None }],
         };
         event(view, window, cx, resolved(resolve()));
-        assert!(window.shot_element_bounds("source-editor").is_some());
-        click(window, cx, "source-cards-show");
+        assert!(view.read(cx).source_cards_visible());
+        assert!(window.shot_element_bounds("source-editor").is_none());
+        assert!(window.shot_element_bounds("source-cards-hide").is_some());
         let request = messages.try_iter().find_map(|message| match message {
             ClientMsg::OpenSourceCards { request, path, root: Some(selected) } if path == root && selected == root => Some(request),
             _ => None,

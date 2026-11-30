@@ -241,7 +241,7 @@ impl Workbench {
                 self.render_source_pane(cx).into_any_element()
             };
             let document = v_flex().size_full().min_h_0().relative()
-                .child(self.render_tex_switch(cx))
+                .children((!self.manuscript_modes_available()).then(|| self.render_tex_switch(cx)))
                 .child(div().flex_1().min_h_0().child(document))
                 .children(self.render_tex_status_overlay(cx));
             return row.child(self.render_editor_column(document.into_any_element(), true, window, cx));
@@ -315,19 +315,12 @@ impl Workbench {
         }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
         if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
-            if !crate::source_cards::source_cards_available(self.protocol) {
-                return self.render_tex_editor_columns(row, available, window, cx);
-            }
-            let switch = self.render_source_cards_switch(cx).into_any_element();
-            let editor = if self.source_cards_visible() {
+            if self.source_cards_visible() {
                 self.cancel_hidden_pane_drag(None);
-                let cards = self.render_source_cards(window, cx);
-                self.render_editor_column(cards, true, window, cx).into_any_element()
-            } else {
-                self.render_tex_editor_columns(h_flex().size_full().min_w_0(), available, window, cx).into_any_element()
-            };
-            return row.child(v_flex().size_full().min_w_0().min_h_0().child(switch)
-                .child(div().flex_1().min_h_0().w_full().child(editor)));
+                let manuscript = self.render_source_cards(window, cx);
+                return row.child(self.render_editor_column(manuscript, true, window, cx));
+            }
+            return self.render_tex_editor_columns(row, available, window, cx);
         }
         if self.document_view_selected() {
             let source = if self.document_cards_selected() || self.has_tex_material() {

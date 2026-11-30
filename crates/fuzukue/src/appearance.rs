@@ -677,6 +677,7 @@ pub(super) struct Appearance {
     pub(super) code_font: Font,
     pub(super) ui_font: Font,
     reading_font: Font,
+    manuscript_font: Font,
     fonts: FontCatalog,
     font_selects: [Entity<FontSelect>; 3],
     pub(super) server_mode: ServerMode,
@@ -895,6 +896,9 @@ impl Appearance {
             code_font: FontRole::Code.resolve(&fonts, &settings),
             ui_font: FontRole::Ui.resolve(&fonts, &settings),
             reading_font: FontRole::Reading.resolve(&fonts, &settings),
+            manuscript_font: fonts.resolve(
+                FontRole::Reading, "Noto Serif CJK JP, Noto Serif, Georgia, Times New Roman, DejaVu Serif",
+            ),
             host_tailnet: settings.server.host_tailnet,
             keep_running: settings.server.keep_running,
             settings,
@@ -1081,6 +1085,10 @@ impl Appearance {
             .font(self.reading_font.clone())
             .text_size(px(self.settings.reading_font_size))
             .line_height(relative(self.settings.reading_line_height))
+    }
+
+    pub(super) fn style_manuscript<E: Styled>(&self, element: E) -> E {
+        self.style_paper(element.font(self.manuscript_font.clone()))
     }
 
     pub(super) fn style_paper<E: Styled>(&self, element: E) -> E {

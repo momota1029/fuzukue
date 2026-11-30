@@ -76,7 +76,7 @@ pub(super) enum SourceView {
 enum SourceOpen {
     Editor,
     Peek,
-    Focus,
+    Focus { at_line: bool },
     Preview,
     Background,
 }
@@ -170,12 +170,10 @@ impl SourcePane {
         self.tabs.iter().find(|tab| Some(tab.id) == self.active)
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(super) fn active_id(&self) -> Option<u64> {
         self.active
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(super) fn active_editor(&self) -> Option<&Entity<EditorState>> {
         Some(&self.active_tab()?.document.as_ref()?.editor)
     }
@@ -311,14 +309,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_source_file(path, lines, SourceOpen::Focus, window, cx);
+        let mode = SourceOpen::Focus { at_line: lines.is_some() };
+        self.load_source_file(path, lines, mode, window, cx);
     }
 
     pub(super) fn open_workspace_source(
         &mut self, path: String, lines: Option<RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let mode = if crate::materials::is_tex(&path) { SourceOpen::Focus } else { SourceOpen::Editor };
+        let mode = if crate::materials::is_tex(&path) { SourceOpen::Focus { at_line: false } } else { SourceOpen::Editor };
         self.load_source_file(path, lines, mode, window, cx);
     }
 
@@ -379,7 +378,11 @@ impl Workbench {
     ) {
         let tex = crate::materials::is_tex(&path)
             || (self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL && crate::tex_editor::is_tex_input(&path));
-        let mode = if tex && matches!(mode, SourceOpen::Peek | SourceOpen::Editor) { SourceOpen::Focus } else { mode };
+        let mode = if tex && matches!(mode, SourceOpen::Peek | SourceOpen::Editor) {
+            SourceOpen::Focus { at_line: lines.is_some() && matches!(mode, SourceOpen::Peek) }
+        } else {
+            mode
+        };
         let reveal = !matches!(mode, SourceOpen::Background);
         let path = if matches!(mode, SourceOpen::Peek) {
             self.leave_tex_screen();
@@ -404,6 +407,7 @@ impl Workbench {
             path
         };
         if reveal {
+            self.source.tex.line_open = matches!(mode, SourceOpen::Focus { at_line: true });
             self.release_source_peek(Some(&path), window);
             self.settings_open = false;
             self.source.view = match mode {
@@ -429,7 +433,7 @@ impl Workbench {
                 self.source.tab_mut(id).unwrap().peek_only = false;
             }
             match mode {
-                SourceOpen::Focus | SourceOpen::Editor => self.select_source(id, window, cx),
+                SourceOpen::Focus { .. } | SourceOpen::Editor => self.select_source(id, window, cx),
                 SourceOpen::Preview | SourceOpen::Peek => self.source.active = Some(id),
                 SourceOpen::Background => return,
             }
@@ -496,7 +500,7 @@ impl Workbench {
             _load: load,
             _watch: watch,
             refresh: None,
-            focus_on_load: matches!(mode, SourceOpen::Focus | SourceOpen::Editor)
+            focus_on_load: matches!(mode, SourceOpen::Focus { .. } | SourceOpen::Editor)
                 .then(|| (window.focus_revision(), window.is_window_active())),
             error: None,
             document: None,
@@ -595,6 +599,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let active = self.source.active == Some(id) && self.right == RightPane::Source;
+        let manuscript = active && self.source_cards_visible();
         let Some(tab) = self.source.tab_mut(id) else { return };
         let focus = tab.focus_on_load.take() == Some((window.focus_revision(), window.is_window_active()));
         let remote = Rc::new(lsp::Remote::new(id, language, self.out.clone(), self.source.lsp_requests.clone()));
@@ -606,7 +611,11 @@ impl Workbench {
             }
         } else if active && focus && !self.settings_open && !window.has_active_dialog(cx) {
             let composer_had_focus = self.input.read(cx).focus_handle(cx).is_focused(window);
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
+            if manuscript {
+                self.paper_focus.focus(window, cx);
+            } else {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
             if composer_had_focus {
                 self.expected_composer_blur = Some(window.focus_revision());
             }
@@ -750,7 +759,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn select_source(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_source(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.source.active = Some(id);
         if self.source_cards_visible() {
             self.paper_focus.focus(window, cx);
@@ -1253,7 +1262,7 @@ impl Workbench {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .children(active.map(|tab| {
+            .children(active.filter(|_| !self.manuscript_modes_available()).map(|tab| {
                 if peek {
                     self.file_peek_header(&tab.path, cx)
                 } else if self.tex_screen() {
