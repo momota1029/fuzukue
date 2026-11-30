@@ -629,24 +629,15 @@ impl Workbench {
                 || self.paper_pdf.maps.get(&pdf).is_some_and(|(mapped, _, _)| mapped == deck)
         });
         let tex = crate::materials::relative_path(&file).filter(|file| crate::materials::is_tex(file));
-        let generated = tex.as_deref().is_some_and(|file| {
-            pdf_build_deck(&pdf).is_some_and(|deck| {
-                let prefix = if deck.is_empty() { "build/".into() } else { format!("{deck}/build/") };
-                file.starts_with(&prefix)
-            })
-        });
-        if self.tex_screen() && tex.is_some() && !generated {
+        if let Some(file) = tex {
             let line = line as usize;
-            self.open_source_file(tex.unwrap(), Some(line..=line), window, cx);
+            self.open_tex_related_source(file, Some(line..=line), window, cx);
         } else if let (Some(deck), Some(card)) = (deck, card.as_ref()) {
             if self.paper_pdf_visible() && deck == self.deck {
                 self.jump_to_pdf_card(card.clone(), file.ends_with("proof.tex"), cx);
             } else {
                 self.open_card_material(deck.into(), card.clone(), file.ends_with("proof.tex"), Some((pdf, page)), cx);
             }
-        } else if let Some(file) = tex.filter(|_| !generated) {
-            let line = line as usize;
-            self.open_source_file(file, Some(line..=line), window, cx);
         } else if file.is_empty() {
             self.notice = Some(tr!("material-no-source").into());
             cx.notify();

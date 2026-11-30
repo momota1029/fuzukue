@@ -49,16 +49,27 @@ use scan::{argument, optional, starred, tokens, whitespace};
 
 pub use verify::Engine;
 
-/// Find literal dependencies used by a LaTeX document or package.
-pub fn document_dependencies(tex: &str) -> (bool, Vec<(String, &'static str)>) {
-    let mut document = false;
-    let mut dependencies = Vec::new();
+#[derive(Default)]
+pub struct DocumentDependencies {
+    pub has_class: bool,
+    pub has_body: bool,
+    pub inputs: Vec<(String, &'static str)>,
+}
+
+/// Find literal dependencies and document boundaries, skipping comments and verbatim.
+pub fn document_dependencies(tex: &str) -> DocumentDependencies {
+    let mut document = DocumentDependencies::default();
     for token in scan::tokens(tex) {
         let command = &tex[token.clone()];
         let (extension, multiple) = match command {
             "\\documentclass" => {
-                document = true;
+                document.has_class = true;
                 ("cls", false)
+            }
+            "\\begin" => {
+                document.has_body |= scan::argument(tex, token.end, '{', '}')
+                    .is_some_and(|(name, _)| name.trim() == "document");
+                continue;
             }
             "\\LoadClass" | "\\LoadClassWithOptions" => ("cls", false),
             "\\input" | "\\include" => ("tex", false),
@@ -77,12 +88,12 @@ pub fn document_dependencies(tex: &str) -> (bool, Vec<(String, &'static str)>) {
             });
         if let Some(name) = name {
             let names = name.split(|ch| multiple && ch == ',');
-            dependencies.extend(names.map(str::trim)
+            document.inputs.extend(names.map(str::trim)
                 .filter(|name| !name.is_empty() && !name.contains(['\\', '{', '}', '%', '#']))
                 .map(|name| (name.to_owned(), extension)));
         }
     }
-    (document, dependencies)
+    document
 }
 
 

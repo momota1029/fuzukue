@@ -96,7 +96,7 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
         ServerEvent::SourceCards { request, root, candidates, summary, page, issue: Some(issue) } => {
             use fuzukue_proto::SourceCardsIssueKind::*;
             let mut issue = issue.clone();
-            issue.message = match issue.kind {
+            let message = match issue.kind {
                 Resolve => locale.text("source-cards-resolve"),
                 NoRoot => locale.text("source-cards-no-root"),
                 SelectRoot => locale.text("source-cards-select-root"),
@@ -110,7 +110,12 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
                 Stale => locale.text("source-cards-stale"),
                 TooLarge => locale.text("source-cards-too-large"),
                 InvalidRange => locale.text("source-cards-invalid-range"),
-            }.into();
+            };
+            issue.message = if issue.message.is_empty() {
+                message.into()
+            } else {
+                format!("{message}\n{}", issue.message)
+            };
             ServerEvent::SourceCards {
                 request: *request, root: root.clone(), candidates: candidates.clone(),
                 summary: summary.clone(), page: page.clone(), issue: Some(issue),

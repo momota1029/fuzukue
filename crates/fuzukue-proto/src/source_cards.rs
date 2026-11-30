@@ -181,6 +181,8 @@ pub struct SourceCardDiagnostic {
     pub span: SourceCardSpan,
     pub kind: SourceCardDiagnosticKind,
     pub severity: SourceCardSeverity,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

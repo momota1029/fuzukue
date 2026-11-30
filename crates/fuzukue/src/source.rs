@@ -343,9 +343,7 @@ impl Workbench {
         // An incoming request may show a source without interrupting typing.
         // Keep other focused controls in place and load a tab in the background.
         let composer_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let mode = if crate::materials::is_tex(&path) && composer_focused {
-            SourceOpen::Background
-        } else if window.focused(cx).is_none()
+        let mode = if crate::materials::is_tex(&path) || window.focused(cx).is_none()
             || composer_focused
             || self.chat_focus.contains_focused(window, cx)
             || self.view_focus.is_focused(window)
@@ -381,6 +379,7 @@ impl Workbench {
             }
             self.remember_tex_material(&path, reveal, cx);
             if reveal {
+                self.source_cards.hide();
                 self.resolve_tex_source(path.clone(), None);
             }
             path

@@ -7425,6 +7425,12 @@ mod tests {
                     assert_eq!(position.page, 1);
                     runner.update(cx, |view, _, cx| {
                         let previous = view.pdf.as_ref().unwrap().1.clone();
+                        let card = serde_json::from_value(serde_json::json!({
+                            "id": "lemma", "title": "Lemma", "kind": "lemma", "status": "",
+                            "path": path, "links": [], "backlinks": [], "files": [],
+                            "body": "", "external": false,
+                        })).unwrap();
+                        view.apply_deck_cards("", vec![card], vec![], cx);
                         view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Failed {
                             message: "Undefined control sequence".into(), diagnostics: vec![TexDiagnostic {
                                 path: path.into(), line: 2, message: "Undefined control sequence".into(),
@@ -7737,7 +7743,10 @@ mod tests {
         // A click beyond the mapped rectangle still consults SyncTeX in both views.
         for standalone in [false, true] {
             if standalone {
-                runner.update(cx, |view, _, cx| view.open_pdf(path.clone(), None, cx))?;
+                runner.update(cx, |view, _, cx| {
+                    view.leave_tex_screen();
+                    view.open_pdf(path.clone(), None, cx);
+                })?;
             }
             runner.step(Step::WaitPdf, cx).await?;
             let position = runner.update(cx, |view, _, cx| {
@@ -7752,18 +7761,19 @@ mod tests {
                 ))
             }).await?;
             runner.update(cx, |view, window, cx| {
-                let card = (!standalone).then(|| "lemma".into());
-                view.on_pdf_source_location(path.clone(), "paper.tex".into(), 42, card, window, cx);
-                if standalone {
-                    assert!(view.right == RightPane::Source);
+                let (file, card) = if standalone {
+                    ("papers/test/section.tex", None)
                 } else {
-                    assert!(view.right == RightPane::Read && !view.paper_pdf_visible());
-                    assert!(view.paper_highlight.as_ref().is_some_and(|(card, _)| card == "lemma"));
-                }
+                    ("papers/test/build/paper.tex", Some("lemma".into()))
+                };
+                view.on_pdf_source_location(path.clone(), file.into(), 42, card, window, cx);
+                assert!(view.tex_screen());
+                assert_eq!(view.source.active_path(), Some(file));
             })?;
         }
 
         runner.update(cx, |view, _, cx| {
+            view.leave_tex_screen();
             view.open_paper_pdf_artifact(view.deck.clone(), path, cx);
         })?;
         runner.step(Step::WaitPdf, cx).await?;

@@ -246,6 +246,205 @@ fn incoming_file_open_keeps_composer_focus_for_loading_and_loaded_tabs() {
     });
 }
 
+const TEX_DECK: &str = "papers/topic";
+const TEX_CHAPTER: &str = "writing/topic/chapter.tex";
+const TEX_STATEMENT: &str = "papers/topic/cards/result/statement.tex";
+const TEX_PROOF: &str = "papers/topic/cards/result/proof.tex";
+
+fn install_tex_deck(view: &mut Workbench, cx: &mut Context<Workbench>) {
+    let card = serde_json::from_value(serde_json::json!({
+        "id": "result", "title": "A result", "kind": "lemma", "status": "",
+        "path": TEX_CHAPTER, "tex": [TEX_STATEMENT, TEX_PROOF],
+        "links": [], "backlinks": [], "files": [], "body": "", "external": false
+    })).unwrap();
+    view.deck = TEX_DECK.into();
+    view.apply_deck_cards(TEX_DECK, vec![card], vec![], cx);
+}
+
+#[test]
+fn tex_paths_open_as_source_and_explicit_cards_open_as_cards() {
+    with_workbench(|view, window, cx| {
+        view.update(cx, |view, cx| {
+            install_tex_deck(view, cx);
+            view.open_paper_from_chat(TEX_DECK.into(), None, cx);
+            assert_eq!(view.right, RightPane::Read);
+
+            for path in [TEX_CHAPTER, TEX_STATEMENT, TEX_PROOF] {
+                view.open_card_link(format!("{TEX_DECK}#result"), cx);
+                assert!(view.material_card_active("result"));
+                assert!(!view.tex_screen());
+                view.open_thread_artifact(path.into(), window, cx);
+                assert!(view.tex_screen(), "thread artifact {path}");
+                assert_eq!(view.source.active_path(), Some(path));
+            }
+
+            view.open_card_link(format!("{TEX_DECK}#result"), cx);
+            view.handle_markdown_link(MarkdownLink::File(format!("{TEX_CHAPTER}#L2")), window, cx);
+            assert!(view.tex_screen(), "conversation file link");
+            assert_eq!(view.source.active_path(), Some(TEX_CHAPTER));
+
+            view.open_card_link(format!("{TEX_DECK}#result"), cx);
+            view.open_sidebar_material(materials::Material::tex(TEX_STATEMENT), window, cx);
+            assert!(view.tex_screen(), "material file");
+            assert_eq!(view.source.active_path(), Some(TEX_STATEMENT));
+
+            view.open_card_link(format!("{TEX_DECK}#result"), cx);
+            view.palette_open(PaletteItem::Source(TEX_PROOF.into()), window, cx);
+            assert!(view.tex_screen(), "palette file search");
+            assert_eq!(view.source.active_path(), Some(TEX_PROOF));
+        });
+
+        event(view, window, cx, ServerEvent::OpenPaper {
+            session: THREAD.into(), deck: TEX_DECK.into(), card: Some("result".into()),
+        });
+        assert!(!view.read(cx).tex_screen());
+        assert!(view.read(cx).material_card_active("result"));
+        let focus = composer(view, cx);
+        focus.focus(window, cx);
+        event(view, window, cx, ServerEvent::OpenFile {
+            session: THREAD.into(), path: TEX_CHAPTER.into(), lines: Some((2, 2)),
+        });
+        assert!(view.read(cx).tex_screen(), "incoming open_file");
+        assert_eq!(view.read(cx).source.active_path(), Some(TEX_CHAPTER));
+        assert!(focus.is_focused(window));
+    });
+}
+
+#[test]
+fn reverse_synctex_prefers_the_source_even_with_a_card_mapping() {
+    with_workbench(|view, window, cx| {
+        let pdf = "papers/topic/build/paper.pdf";
+        let (out, messages) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            install_tex_deck(view, cx);
+            view.open_pdf(pdf.into(), Some(window), cx);
+            let style = view.appearance.pdf_style.clone();
+            let bytes = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/valid.pdf").to_vec();
+            let pdf_view = cx.new(|cx| gpui_pdf::PdfView::from_bytes(
+                pdf.into(), bytes, std::rc::Rc::new(move || style.get()), std::rc::Rc::new(|| 1.0), cx,
+            ));
+            view.on_pdf_event(pdf, &pdf_view, &gpui_pdf::PdfEvent::PageClicked {
+                page: 0, x: 0.4, y: 0.2, position: Default::default(), secondary: true, click_count: 1,
+            }, cx);
+        });
+        assert!(messages.try_iter().any(|message| matches!(message, ClientMsg::LocatePdf { pdf: path, .. } if path == pdf)));
+        event(view, window, cx, ServerEvent::Located {
+            pdf: pdf.into(), file: TEX_PROOF.into(), line: 2, card: Some("result".into()),
+        });
+        assert!(view.read(cx).tex_screen());
+        assert_eq!(view.read(cx).source.active_path(), Some(TEX_PROOF));
+    });
+}
+
+#[test]
+fn workspace_flyout_expands_deck_directories_and_opens_their_real_files() {
+    use fuzukue_proto::{FileEntry, FileKind, FilePage, ResolvedFile};
+    with_workbench(|view, window, cx| {
+        let (out, messages) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            install_tex_deck(view, cx);
+        });
+        let list = |dir, entries, window: &mut Window, cx: &mut App| {
+            let request = messages.try_iter().find_map(|message| match message {
+                ClientMsg::ListFiles { request, dir: path, .. } if path == dir => Some(request),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing folder listing for {dir}"));
+            event(view, window, cx, ServerEvent::FileList {
+                request, result: Ok(FilePage { entries, truncated: false }),
+            });
+        };
+        let entry = |path: &str, kind, document: Option<&str>| FileEntry {
+            path: path.into(), name: path.rsplit('/').next().unwrap().into(), kind,
+            document: document.map(str::to_owned), size: 0, modified_ms: None,
+        };
+
+        click(window, cx, "workspace-folder");
+        list("", vec![entry("papers", FileKind::Directory, None)], window, cx);
+        key(window, cx, "up");
+        key(window, cx, "right");
+        list("papers", vec![entry(TEX_DECK, FileKind::Directory, Some("A card deck"))], window, cx);
+        assert!(window.shot_element_bounds("workspace-flyout-expand-papers/topic").is_some());
+        key(window, cx, "right");
+        list(TEX_DECK, vec![
+            entry("papers/topic/cards", FileKind::Directory, None),
+            entry("papers/topic/structure.yaml", FileKind::File, None),
+        ], window, cx);
+        assert!(window.shot_element_bounds("workspace-flyout-papers/topic/structure.yaml").is_some());
+        key(window, cx, "right");
+        list("papers/topic/cards", vec![entry("papers/topic/cards/result", FileKind::Directory, None)], window, cx);
+        key(window, cx, "right");
+        list("papers/topic/cards/result", vec![
+            entry(TEX_STATEMENT, FileKind::File, None),
+            entry(TEX_PROOF, FileKind::File, None),
+        ], window, cx);
+        key(window, cx, "enter");
+        let request = messages.try_iter().find_map(|message| match message {
+            ClientMsg::ResolveFile { request, path, lookup_deck: false } if path == TEX_STATEMENT => Some(request),
+            _ => None,
+        }).expect("the folder tree did not resolve the selected file");
+        event(view, window, cx, ServerEvent::FileResolved {
+            request, result: Ok(ResolvedFile { absolute: None, deck: None }),
+        });
+        assert!(!view.read(cx).workspace_file_flyout_open());
+        assert!(view.read(cx).tex_screen());
+        assert_eq!(view.read(cx).source.active_path(), Some(TEX_STATEMENT));
+    });
+}
+
+#[test]
+fn failed_source_cards_show_diagnostics_and_reopening_lands_in_source() {
+    use fuzukue_proto::{
+        SourceCardDiagnostic, SourceCardDiagnosticKind, SourceCardSeverity, SourceCardSpan,
+        SourceCardsIssue, SourceCardsIssueKind, SourceRange, TexDocument,
+    };
+    with_workbench(|view, window, cx| {
+        let root = "papers/topic/build/paper.tex";
+        let (out, messages) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            view.open_thread_artifact(root.into(), window, cx);
+            view.complete_source_load_for_shot(view.source.active_id().unwrap(),
+                r"\documentclass{article}\begin{document}\input{../cards/result/statement}\end{document}", window, cx);
+        });
+        let resolve = || messages.try_iter().find_map(|message| match message {
+            ClientMsg::ResolveTex { request, path, root: None } if path == root => Some(request),
+            _ => None,
+        }).expect("missing TeX root resolution");
+        let resolved = |request| ServerEvent::TexResolved {
+            request, message: None, cards: Vec::new(),
+            roots: vec![TexDocument { root: root.into(), deck: None,
+                pdf: "papers/topic/build/paper.pdf".into(), existing_pdf: None }],
+        };
+        event(view, window, cx, resolved(resolve()));
+        assert!(window.shot_element_bounds("source-editor").is_some());
+        click(window, cx, "source-cards-show");
+        let request = messages.try_iter().find_map(|message| match message {
+            ClientMsg::OpenSourceCards { request, path, root: Some(selected) } if path == root && selected == root => Some(request),
+            _ => None,
+        }).expect("source cards did not request the resolved root");
+        event(view, window, cx, ServerEvent::SourceCards {
+            request: Some(request), root: Some(root.into()), candidates: vec![], summary: None, page: None,
+            issue: Some(SourceCardsIssue {
+                kind: SourceCardsIssueKind::Scan, message: "Git-ignored manuscript".into(),
+                diagnostics: vec![SourceCardDiagnostic {
+                    span: SourceCardSpan { path: "paper.tex".into(), range: SourceRange { start: 0, end: 5 } },
+                    kind: SourceCardDiagnosticKind::InvalidInput, severity: SourceCardSeverity::Error,
+                    message: "expected a literal relative TeX path".into(),
+                }],
+            }),
+        });
+        assert!(window.shot_element_bounds("source-card-failure-details").is_some());
+        assert!(window.shot_element_bounds("source-card-retry").is_some());
+
+        view.update(cx, |view, cx| view.open_thread_artifact(root.into(), window, cx));
+        event(view, window, cx, resolved(resolve()));
+        assert!(window.shot_element_bounds("source-editor").is_some());
+        assert!(!view.read(cx).source_cards_visible());
+    });
+}
+
 #[test]
 fn pending_editor_load_leaves_a_newly_focused_field_alone() {
     with_workbench(|view, window, cx| {

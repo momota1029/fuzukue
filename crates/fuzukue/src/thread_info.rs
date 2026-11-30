@@ -309,7 +309,9 @@ impl Workbench {
     }
 
     pub(super) fn open_thread_artifact(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(card) = self
+        if crate::materials::is_tex(&path) {
+            self.open_source_file(path, None, window, cx);
+        } else if let Some(card) = self
             .cards
             .iter()
             .find(|card| card.path == path || card.tex.contains(&path))

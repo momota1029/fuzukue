@@ -81,10 +81,6 @@ fn input(path: &Path) -> String {
     tex
 }
 
-pub(crate) fn generated_input_matches(tex: &str, path: &Path) -> bool {
-    tex.contains(&input(path))
-}
-
 fn card_input(card: &Card, stem: &str) -> Option<String> {
     let file = card
         .tex

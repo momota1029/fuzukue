@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tojihimo::{
     ByteRange, UnitKind,
     publication::{StagedJson, sync_directory},
-    tex::{DiagnosticKind, Severity, TexDiagnostic},
+    tex::{DiagnosticKind, Severity, TexDiagnostic, scan_tex},
     v3::{self, Block, BlockReason, ConfirmedMap, CurrentView, Patch, UnitStatus},
 };
 
@@ -31,14 +31,12 @@ pub(super) struct Scan {
 
 pub(super) struct Failure {
     pub(super) issue: SourceCardsIssue,
-    pub(super) detail: String,
 }
 
 impl Failure {
     pub(super) fn new(kind: Issue, detail: impl std::fmt::Display) -> Self {
         Self {
-            issue: SourceCardsIssue { kind, message: String::new(), diagnostics: Vec::new() },
-            detail: detail.to_string(),
+            issue: SourceCardsIssue { kind, message: detail.to_string(), diagnostics: Vec::new() },
         }
     }
 }
@@ -125,6 +123,23 @@ fn repository(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(Path::new(path).canonicalize()?)
 }
 
+fn ignored_root(repository: &Path, root: &Path) -> anyhow::Result<bool> {
+    let output = git_at(repository).args(["check-ignore", "--quiet", "--"]).arg(root).output()?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr)),
+    }
+}
+
+fn scan_failure(root: &Path, detail: impl std::fmt::Display) -> Failure {
+    let scan = scan_tex(root, "diagnostics");
+    let mut failure = Failure::new(Issue::Scan, detail);
+    failure.issue.diagnostics = scan.diagnostics.iter()
+        .map(|item| wire_diagnostic(root.parent().unwrap(), item)).collect();
+    failure
+}
+
 // The CLI locks the open file and leaves its directory entry in place.
 struct MapLock {
     _file: File,
@@ -157,6 +172,9 @@ pub(super) fn refresh(
 ) -> Result<Option<Scan>, Failure> {
     let started = Instant::now();
     let repository = repository(root).map_err(|error| Failure::new(Issue::Repository, error))?;
+    if ignored_root(&repository, root).map_err(|error| Failure::new(Issue::Repository, error))? {
+        return Err(scan_failure(root, "Source cards are unavailable for a Git-ignored manuscript root."));
+    }
     let paths = PairPaths::for_root(root, &repository).map_err(|error| Failure::new(Issue::Storage, error))?;
     let _lock = MapLock::acquire(&paths.lock)?;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
@@ -193,7 +211,7 @@ pub(super) fn refresh(
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
     let reconciling = Instant::now();
     // This pinned API runs v3::refresh internally and returns C and its patch from one scan.
-    let current = v3::current(&map, &saved, root).map_err(|error| Failure::new(Issue::Scan, error))?;
+    let current = v3::current(&map, &saved, root).map_err(|error| scan_failure(root, error))?;
     let current_ms = reconciling.elapsed().as_secs_f64() * 1000.0;
     for diagnostic in &current.diagnostics {
         tracing::debug!(path = %root.display(), %diagnostic, "Tojihimo reconciliation");
@@ -202,13 +220,6 @@ pub(super) fn refresh(
     let sources: HashSet<_> = current.snapshot.sources.iter().map(|source| base.join(&source.path)).collect();
     let diagnostics: Vec<_> = current.procedure.as_ref().and_then(|procedure| procedure.tex_scan.as_ref())
         .into_iter().flat_map(|scan| &scan.diagnostics).collect();
-    // A malformed construct can be shown as an unassigned unit. An incomplete
-    // source set would instead make absent inputs look like deletions.
-    if !sources.contains(root) || diagnostics.iter().any(|diagnostic| incomplete_source_set(diagnostic)) {
-        let mut failure = Failure::new(Issue::Scan, "the scan did not read the complete source set");
-        failure.issue.diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
-        return Err(failure);
-    }
     for source in &current.snapshot.sources {
         let path = Path::new(&source.path);
         if path.iter().any(|part| [".git", ".fuzukue", ".tojihimo"].iter().any(|reserved| part == *reserved))
@@ -216,6 +227,16 @@ pub(super) fn refresh(
         {
             return Err(Failure::new(Issue::Scan, "the scan included protected workspace data"));
         }
+    }
+    // A malformed construct can be shown as an unassigned unit. An incomplete
+    // manuscript would instead make absent units look like deletions.
+    if !sources.contains(root) || diagnostics.iter().any(|item| {
+        incomplete_source_set(item)
+            || item.kind == DiagnosticKind::Incomplete && item.message == r"missing \begin{document}"
+    }) {
+        let mut failure = Failure::new(Issue::Scan, "Tojihimo did not read a complete manuscript.");
+        failure.issue.diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
+        return Err(failure);
     }
     let projecting = Instant::now();
     let diagnostics = diagnostics.into_iter().map(|item| wire_diagnostic(base, item)).collect();
@@ -346,6 +367,7 @@ fn wire_diagnostic(base: &Path, item: &TexDiagnostic) -> SourceCardDiagnostic {
     let path = item.path.strip_prefix(base).unwrap_or(&item.path);
     SourceCardDiagnostic {
         span: wire_span(&super::wire_path(path), &item.range),
+        message: item.message.clone(),
         kind: match item.kind {
             DiagnosticKind::Io => SourceCardDiagnosticKind::Io,
             DiagnosticKind::InvalidUtf8 => SourceCardDiagnosticKind::InvalidUtf8,

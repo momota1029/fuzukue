@@ -186,6 +186,82 @@ async fn open_recovers_a_valid_patch_first_cli_transaction() {
 }
 
 #[tokio::test]
+async fn ignored_deck_master_reports_parent_inputs_without_creating_state() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let paper = base.join("papers/topic");
+    let root = paper.join("build/paper.tex");
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    fs::create_dir_all(paper.join("cards/result")).unwrap();
+    fs::write(base.join(".gitignore"), "build/\n").unwrap();
+    fs::write(paper.join("structure.yaml"), "title: Topic\nsections: []\n").unwrap();
+    fs::write(paper.join("cards/result/statement.tex"), "An observed result.").unwrap();
+    manuscript(&root, r"\input{../cards/result/statement.tex}");
+
+    let jobs = Arc::new(Jobs::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.open(root.clone(), "papers/topic/build/paper.tex".into(), 1, &tx);
+    let issue = receive(&mut rx).await.issue.unwrap();
+    assert!(issue.message.contains("Git-ignored"));
+    assert!(issue.diagnostics.iter().any(|diagnostic| {
+        diagnostic.span.path == "paper.tex"
+            && diagnostic.message.contains("expected a literal relative TeX path")
+            && diagnostic.message.contains("../cards/result/statement.tex")
+    }), "{issue:?}");
+    assert!(!base.join(".tojihimo").exists());
+
+    manuscript(&root, "A valid but generated manuscript.");
+    jobs.open(root, "papers/topic/build/paper.tex".into(), 2, &tx);
+    let issue = receive(&mut rx).await.issue.unwrap();
+    assert!(issue.message.contains("Git-ignored"));
+    assert!(issue.diagnostics.is_empty());
+    assert!(!base.join(".tojihimo").exists());
+}
+
+#[tokio::test]
+async fn failed_initial_scans_report_files_and_leave_no_canonical_pair() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let directory = base.join("writing/topic");
+    fs::create_dir_all(&directory).unwrap();
+    let preamble = directory.join("preamble.tex");
+    fs::write(&preamble, "\\documentclass{article}\n").unwrap();
+    let missing = directory.join("missing.tex");
+    manuscript(&missing, r"\input{absent}");
+    let outside = directory.join("outside.tex");
+    fs::write(base.join("writing/macros.tex"), r"\newcommand{\examplename}{Example}").unwrap();
+    manuscript(&outside, r"\input{../macros.tex}");
+    let math = directory.join("math.tex");
+    manuscript(&math, "A formula $x with a missing delimiter.");
+    let jobs = Arc::new(Jobs::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    for (name, root, fragment) in [
+        ("preamble", preamble, r"missing \begin{document}"),
+        ("missing", missing, "absent"),
+        ("outside", outside, "expected a literal relative TeX path"),
+    ] {
+        jobs.open(root, format!("writing/topic/{name}.tex"), 1, &tx);
+        let issue = receive(&mut rx).await.issue.unwrap();
+        assert_eq!(issue.kind, Issue::Scan);
+        assert!(issue.diagnostics.iter().any(|diagnostic| {
+            diagnostic.span.path == format!("{name}.tex") && diagnostic.message.contains(fragment)
+        }), "{issue:?}");
+        for extension in ["map", "patch"] {
+            assert!(!base.join(format!(".tojihimo/writing~/topic~/{name}.{extension}")).exists());
+        }
+    }
+
+    jobs.open(math.clone(), "writing/topic/math.tex".into(), 2, &tx);
+    let result = receive(&mut rx).await;
+    assert!(result.issue.is_none(), "{:?}", result.issue);
+    let current = snapshot(&jobs, &math);
+    assert!(current.view.diagnostics.iter().any(|diagnostic| {
+        diagnostic.span.path == "math.tex" && diagnostic.message.to_lowercase().contains("math")
+    }), "{:?}", current.view.diagnostics);
+}
+
+#[tokio::test]
 async fn incomplete_scan_keeps_the_pair_and_last_view() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();

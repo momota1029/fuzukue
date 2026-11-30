@@ -211,11 +211,11 @@ impl Jobs {
                 }
                 (updated, None)
             }
-            Err(Failure { issue, detail }) => {
+            Err(Failure { issue }) => {
                 if !job.saves.is_empty() {
                     return true;
                 }
-                tracing::debug!(path = %root.display(), %detail, "source card refresh");
+                tracing::debug!(path = %root.display(), detail = %issue.message, "source card refresh");
                 (false, Some(issue))
             }
         };

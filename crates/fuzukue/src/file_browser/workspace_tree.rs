@@ -286,6 +286,7 @@ impl Workbench {
     }
 
     fn flyout_document(&self, entry: &FileEntry) -> Option<String> {
+        self.materials_flyout_session()?;
         let deck = entry.path.as_str();
         let tabs = match self.files.tree.workspace.as_ref() {
             Some(id) => self.workspaces.saved.get(id).map_or(&[][..], |saved| saved.tabs.as_slice()),
@@ -299,7 +300,7 @@ impl Workbench {
     fn choose_flyout_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.files.tree.workspace.clone();
         let session = self.materials_flyout_session().map(str::to_owned);
-        let title = session.as_ref().and_then(|_| self.flyout_document(&entry));
+        let title = self.flyout_document(&entry);
         // For an unscoped file, keep the popup open until ResolveFile replies.
         if workspace.is_none() && title.is_none() && entry.kind == FileKind::File {
             self.open_workspace_tree_entry(entry, cx);

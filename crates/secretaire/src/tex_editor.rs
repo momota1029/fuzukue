@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
-use fuzukue_cards::{DeckConfig, latex_book::document_dependencies};
+use fuzukue_cards::{DeckConfig, latex_book::{DocumentDependencies, document_dependencies}};
 use fuzukue_proto::{ServerEvent, TexBuildStatus, TexDocument};
 
 use crate::{Workspace, auto_paths, build, cancellation::Cancellation};
@@ -45,6 +45,10 @@ pub(crate) fn is_source(path: &Path) -> bool {
     })
 }
 
+pub(crate) fn is_tex(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
+}
+
 fn inside(project: &Path, base: &Path, path: &Path) -> Option<PathBuf> {
     let absolute = base.join(path).canonicalize().ok()?;
     let relative = absolute.strip_prefix(project).ok()?;
@@ -64,7 +68,7 @@ fn input_path(project: &Path, base: &Path, name: &str, extension: &str) -> Optio
 
 fn reads(
     project: &Path, root: &Path, target: &Path,
-    parsed: &mut HashMap<PathBuf, (bool, Vec<(String, &'static str)>)>,
+    parsed: &mut HashMap<PathBuf, DocumentDependencies>,
 ) -> bool {
     let root_dir = project.join(root.parent().unwrap_or(Path::new("")));
     let mut stack = vec![root.to_owned()];
@@ -77,8 +81,8 @@ fn reads(
             continue;
         }
         let local = project.join(path.parent().unwrap_or(Path::new("")));
-        let (_, inputs) = parsed.entry(path.clone()).or_insert_with(|| read_inputs(project, &path));
-        for (name, extension) in inputs {
+        let dependencies = parsed.entry(path.clone()).or_insert_with(|| read_inputs(project, &path));
+        for (name, extension) in &dependencies.inputs {
             // TeX runs in the document's working directory.
             if let Some(input) = input_path(project, &root_dir, name, extension)
                 .or_else(|| input_path(project, &local, name, extension))
@@ -90,7 +94,7 @@ fn reads(
     false
 }
 
-fn read_inputs(project: &Path, path: &Path) -> (bool, Vec<(String, &'static str)>) {
+fn read_inputs(project: &Path, path: &Path) -> DocumentDependencies {
     std::fs::read_to_string(project.join(path)).ok()
         .map(|tex| document_dependencies(&tex)).unwrap_or_default()
 }
@@ -112,34 +116,6 @@ fn declared(project: &Path) -> Vec<Document> {
         }
     }
     documents
-}
-
-// Folder cards can be literal inputs of the deck's generated paper.
-fn generated_document(project: &Path, source: &Path) -> Option<Document> {
-    let absolute = project.join(source);
-    if !crate::cards::is_card_source(project, &absolute) {
-        return None;
-    }
-    let deck = absolute.ancestors().skip(1)
-        .take_while(|path| path.starts_with(project)).find(|path| auto_paths::is_deck(path))?;
-    let cfg = DeckConfig::read_in_workspace(deck, project).ok()?;
-    if cfg.meta.imported_latex || cfg.meta.build.as_ref().and_then(|build| build.default_tex_root()).is_some() {
-        return None;
-    }
-    if cfg.harness {
-        let graph = fuzukue_cards::Graph::load_cards_scoped(deck, &cfg.dirs, Some(project)).ok()?;
-        if build::uses_harness(&cfg, &graph) {
-            return None;
-        }
-    }
-    let deck_rel = deck.strip_prefix(project).ok()?;
-    let (name, tex) = build::deck_tex(project, deck_rel.to_str()?).ok()?;
-    if !build::generated_input_matches(&tex, absolute.strip_prefix(deck).ok()?) {
-        return None;
-    }
-    let root = deck_rel.join("build").join(format!("{name}.tex"));
-    let pdf = root.with_extension("pdf");
-    Some(Document { root, pdf, entry: Some((deck_rel.to_owned(), None)) })
 }
 
 fn root_directive(tex: &str) -> Option<&str> {
@@ -164,11 +140,6 @@ fn resolve(project: &Path, requested: &str) -> Result<Vec<Document>> {
     if !exact.is_empty() {
         return Ok(exact);
     }
-    let mut parsed = HashMap::new();
-    let linked: Vec<_> = documents.iter().filter(|doc| reads(project, &doc.root, &source, &mut parsed)).cloned().collect();
-    if !linked.is_empty() {
-        return Ok(linked);
-    }
     let tex = std::fs::read_to_string(project.join(&source))?;
     if let Some(name) = root_directive(&tex) {
         let mut seen = HashSet::from([source.clone()]);
@@ -177,7 +148,7 @@ fn resolve(project: &Path, requested: &str) -> Result<Vec<Document>> {
         loop {
             let base = project.join(previous.parent().unwrap());
             let root = input_path(project, &base, &name, "tex")
-                .filter(|root| root.extension().is_some_and(|ext| ext == "tex"))
+                .filter(|root| is_tex(root))
                 .with_context(|| format!("TeX root is outside the workspace or missing: {name}"))?;
             ensure!(seen.insert(root.clone()), "TeX root directives form a cycle");
             if let Some(doc) = documents.iter().find(|doc| doc.root == root) {
@@ -188,34 +159,50 @@ fn resolve(project: &Path, requested: &str) -> Result<Vec<Document>> {
                 name = next.to_owned();
                 previous = root;
             } else {
-                ensure!(document_dependencies(&contents).0, "TeX root has no document class: {}", root.display());
+                let document = document_dependencies(&contents);
+                ensure!(document.has_body || document.has_class, "TeX root has no document body or class: {}", root.display());
                 return Ok(vec![Document::standalone(root)]);
             }
         }
     }
-    if source.extension().is_some_and(|ext| ext == "tex") && document_dependencies(&tex).0 {
+    let document = document_dependencies(&tex);
+    if is_tex(&source) && document.has_body {
         return Ok(vec![Document::standalone(source)]);
     }
-    let mut candidates = Vec::new();
+    let class_only_source = is_tex(&source) && document.has_class;
+    let mut parsed = HashMap::from([(source.clone(), document)]);
+    let mut candidates: Vec<_> = documents.into_iter()
+        .filter(|doc| reads(project, &doc.root, &source, &mut parsed))
+        .collect();
+    let mut class_only = Vec::new();
     for entry in walkdir::WalkDir::new(project).into_iter().filter_entry(|entry| {
         !entry.path().starts_with(project.join("threads"))
             && !auto_paths::excluded(project, entry.path())
             && entry.file_name() != "build"
     }).filter_map(Result::ok) {
-        if !entry.file_type().is_file() || !entry.path().extension().is_some_and(|ext| ext == "tex") {
+        if !entry.file_type().is_file() || !is_tex(entry.path()) {
             continue;
         }
         let root = entry.path().strip_prefix(project)?.to_owned();
-        if parsed.entry(root.clone()).or_insert_with(|| read_inputs(project, &root)).0
-            && reads(project, &root, &source, &mut parsed)
-        {
-            candidates.push(Document::standalone(root));
+        if root == source || candidates.iter().any(|doc| doc.root == root) {
+            continue;
+        }
+        let document = parsed.entry(root.clone()).or_insert_with(|| read_inputs(project, &root));
+        let has_body = document.has_body;
+        if (has_body || document.has_class) && reads(project, &root, &source, &mut parsed) {
+            let matching = if has_body { &mut candidates } else { &mut class_only };
+            matching.push(Document::standalone(root));
+        }
+    }
+    if candidates.is_empty() {
+        // Keep malformed roots editable, with their scan or build diagnostics.
+        if class_only_source {
+            candidates.push(Document::standalone(source));
+        } else {
+            candidates = class_only;
         }
     }
     candidates.sort_by(|a, b| a.root.cmp(&b.root));
-    if candidates.is_empty() {
-        candidates.extend(generated_document(project, &source));
-    }
     Ok(candidates)
 }
 
@@ -255,7 +242,7 @@ fn card_links(project: &Path, requested: &str, roots: &[Document]) -> Vec<fuzuku
                 deck: deck_path.clone(), card: card.id.clone(), title: card.title.clone(), lines,
             });
             if card.tex.iter().chain(std::iter::once(&card.path))
-                .any(|path| deck.join(path) == project.join(&source))
+                .any(|path| inside(&project, &deck, path).as_ref() == Some(&source))
             {
                 add(None);
             }
@@ -455,18 +442,64 @@ mod tests {
     }
 
     #[test]
-    fn uses_declared_entry_before_standalone_root_and_its_pdf_path() {
+    fn honors_root_directives_and_preserves_the_declared_entry_pdf() {
         let dir = TestDir::new();
         dir.write("paper/deck.toml", "[[build.entries]]\ntex_root = 'manuscript/main.tex'\n");
-        dir.write("paper/manuscript/main.tex", r"\documentclass{article}\input{chapter}");
-        dir.write("paper/manuscript/other.tex", r"\documentclass{article}\input{chapter}");
+        dir.write("paper/manuscript/main.tex", r"\documentclass{article}\begin{document}\input{chapter}\end{document}");
+        dir.write("paper/manuscript/other.tex", r"\documentclass{article}\begin{document}\input{chapter}\end{document}");
         dir.write("paper/manuscript/chapter.tex", "% !TEX root = other.tex\n");
-        let doc = resolve(dir.path(), "paper/manuscript/chapter.tex").unwrap().remove(0);
+        assert_eq!(roots(dir.path(), "paper/manuscript/chapter.tex"), [PathBuf::from("paper/manuscript/other.tex")]);
+        dir.write("paper/manuscript/chapter.tex", "An included chapter.\n");
+        assert_eq!(roots(dir.path(), "paper/manuscript/chapter.tex"),
+            [PathBuf::from("paper/manuscript/main.tex"), PathBuf::from("paper/manuscript/other.tex")]);
+        let doc = resolve(dir.path(), "paper/manuscript/main.tex").unwrap().remove(0);
         assert_eq!(doc.root, Path::new("paper/manuscript/main.tex"));
         assert_eq!(doc.pdf, Path::new("paper/build/entries/manuscript/main.pdf"));
         assert!(doc.info(dir.path()).existing_pdf.is_none());
         dir.write("paper/build/entries/manuscript/main.pdf", "%PDF-1.7");
         assert_eq!(doc.info(dir.path()).existing_pdf.as_deref(), doc.pdf.to_str());
+    }
+
+    #[test]
+    fn resolves_the_writing_tree_even_with_a_deck_and_generated_master() {
+        use sha2::{Digest, Sha256};
+
+        let dir = TestDir::new();
+        let root = "writing/topic/main.tex";
+        let section = "writing/topic/section.tex";
+        let preamble = "writing/topic/preamble.tex";
+        let statement = "papers/topic/cards/result/statement.tex";
+        let proof = "papers/topic/cards/result/proof.tex";
+        let generated = "papers/topic/build/paper.tex";
+        dir.write("papers/topic/deck.toml",
+            "kind = 'book'\nmanuscript_main = '../../writing/topic/main.tex'\n");
+        dir.write("papers/topic/structure.yaml", "title: Topic\nsections: []\n");
+        let hash = format!("{:x}", Sha256::digest(b"A manuscript result.\n"));
+        dir.write("papers/topic/cards/result/card.md", &format!(
+            "---\nid: result\nkind: lemma\ntitle: A result\nsource: 'section.tex:1-1'\nsource_sha256:\n  'section.tex:1-1': '{hash}'\n---\n"
+        ));
+        dir.write(root, r"\input{preamble}\begin{document}\input{section}\end{document}");
+        dir.write(section, "A manuscript result.\n");
+        dir.write(preamble, r"\documentclass{article}\newcommand{\sample}{Sample}");
+        dir.write(statement, "A folder statement.\n");
+        dir.write(proof, "A folder proof.\n");
+        dir.write(generated, r"\documentclass{article}\begin{document}\input{../cards/result/statement}\input{../cards/result/proof}\input{../../../writing/topic/section}\end{document}");
+        dir.write("papers/topic/build/paper.pdf", "%PDF-1.7");
+
+        for file in [root, preamble, section] {
+            assert_eq!(roots(dir.path(), file), [PathBuf::from(root)], "{file}");
+        }
+        for file in [statement, proof] {
+            assert!(roots(dir.path(), file).is_empty(), "{file}");
+            assert_eq!(card_links(dir.path(), file, &[])[0].card, "result");
+        }
+        let docs = resolve(dir.path(), section).unwrap();
+        let links = card_links(dir.path(), section, &docs);
+        assert_eq!(links[0].deck, "papers/topic");
+        assert_eq!(links[0].lines, Some((1, 1)));
+        let master = resolve(dir.path(), generated).unwrap().remove(0);
+        assert_eq!(master.root, Path::new(generated));
+        assert_eq!(master.info(dir.path()).existing_pdf.as_deref(), Some("papers/topic/build/paper.pdf"));
     }
 
     #[test]

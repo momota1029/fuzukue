@@ -29,7 +29,7 @@ const CARD_HEIGHT_ESTIMATE: f32 = 124.;
 
 #[derive(Default)]
 pub(super) struct SourceCards {
-    shown: HashSet<String>,
+    shown: Option<String>,
     book: Option<Book>,
     origin: Option<String>,
     pub(super) jump: Option<SourceJump>,
@@ -100,6 +100,10 @@ enum DraftEdit {
 }
 
 impl SourceCards {
+    pub(super) fn hide(&mut self) {
+        self.shown = None;
+    }
+
     pub(super) fn remember_origin(&mut self, thread: String) {
         self.origin = Some(thread);
     }
@@ -274,7 +278,7 @@ impl Book {
 impl Workbench {
     pub(super) fn source_cards_visible(&self) -> bool {
         self.tex_screen() && self.tex_document()
-            .is_some_and(|document| self.source_cards.shown.contains(&document.root))
+            .is_some_and(|document| self.source_cards.shown.as_ref() == Some(&document.root))
     }
 
     pub(super) fn sync_source_cards(&mut self, cx: &mut Context<Self>) {
@@ -664,11 +668,11 @@ impl Workbench {
 
     fn show_source_cards(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.tex_document().map(|doc| doc.root.clone()) else { return };
-        if shown == self.source_cards.shown.contains(&root) {
+        if shown == (self.source_cards.shown.as_ref() == Some(&root)) {
             return;
         }
         if shown {
-            self.source_cards.shown.insert(root);
+            self.source_cards.shown = Some(root);
             self.sync_source_cards(cx);
             let position = self.source.card_source_position(cx)
                 .map(|(path, offset)| (path.to_owned(), offset));
@@ -678,7 +682,7 @@ impl Workbench {
                 book.go_to_source_cursor();
             }
         } else {
-            self.source_cards.shown.remove(&root);
+            self.source_cards.hide();
             let jump = self.source_cards.book.as_mut().and_then(|book| {
                 book.selection = None;
                 book.selecting = None;
@@ -717,8 +721,7 @@ impl Workbench {
                 .when(selected, |button| button.primary()).selected(selected)
                 .disabled(shown && !resolved)
                 .on_click(cx.listener(move |this, _, window, cx| this.show_source_cards(shown, window, cx)))
-        })).when(!resolved, |bar| bar.child(div().text_xs().text_color(cx.theme().muted_foreground)
-            .child(tr!("source-card-no-root"))))
+        }))
     }
 
     pub(super) fn render_source_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -755,9 +758,9 @@ impl Workbench {
         }).with_height_estimates(0, move |_, _| px(CARD_HEIGHT_ESTIMATE));
         let status = if book.open.is_some() && !book.rows.is_empty() {
             Some(tr!("source-card-updating").to_owned())
-        } else if let Some(issue) = &book.issue {
+        } else if book.issue.is_some() {
             let label = if book.rows.is_empty() { tr!("source-card-load-error") } else { tr!("source-card-stale") };
-            Some(format!("{label} · {}", issue.message))
+            Some(label.to_owned())
         } else if book.open.is_some() || book.summary.is_none() {
             Some(tr!("source-card-loading").to_owned())
         } else if !book.ready {
@@ -820,7 +823,20 @@ impl Workbench {
             .text_selection_region(self.reader_selection_scope);
         v_flex().id("source-cards-pane").size_full().min_h_0().min_w_0()
             .child(status_bar)
-            .child(div().flex_1().min_h_0().w_full().child(list_section))
+            .children(book.issue.as_ref().map(|issue| {
+                v_flex().id("source-card-failure-details").w_full().min_h_0()
+                    .when(book.rows.is_empty(), |panel| panel.flex_1())
+                    .when(!book.rows.is_empty(), |panel| panel.flex_none().max_h(px(180.)))
+                    .overflow_y_scroll().px_4().py_2().gap_2().text_sm()
+                    .children((!issue.message.is_empty()).then(|| div().child(issue.message.clone())))
+                    .children(issue.diagnostics.iter().enumerate().map(|(index, diagnostic)| {
+                        div().id(("source-card-failure-diagnostic", index))
+                            .child(source_card_diagnostic_label(diagnostic))
+                    }))
+            }))
+            .when(book.issue.is_none() || !book.rows.is_empty(), |pane| {
+                pane.child(div().flex_1().min_h_0().w_full().child(list_section))
+            })
             .into_any_element()
     }
 
@@ -1069,6 +1085,24 @@ impl Workbench {
 }
 
 
+fn source_card_diagnostic_label(row: &fuzukue_proto::SourceCardDiagnostic) -> String {
+    let message = if row.message.is_empty() {
+        match row.kind {
+            SourceCardDiagnosticKind::Io => tr!("source-card-diagnostic-io"),
+            SourceCardDiagnosticKind::InvalidUtf8 => tr!("source-card-diagnostic-utf8"),
+            SourceCardDiagnosticKind::InvalidInput => tr!("source-card-diagnostic-input"),
+            SourceCardDiagnosticKind::InputCycle => tr!("source-card-diagnostic-cycle"),
+            SourceCardDiagnosticKind::Incomplete => tr!("source-card-diagnostic-incomplete"),
+            SourceCardDiagnosticKind::Unsupported => tr!("source-card-raw"),
+            SourceCardDiagnosticKind::SkippedLatexdiff => tr!("source-card-diagnostic-latexdiff"),
+            SourceCardDiagnosticKind::Limit => tr!("source-card-diagnostic-limit"),
+        }
+    } else {
+        &row.message
+    };
+    format!("{} · {message}", row.span.path)
+}
+
 impl Details {
     fn push(&mut self, page: &SourceCardsPage) {
         match &page.rows {
@@ -1083,19 +1117,7 @@ impl Details {
                 }));
             }
             SourceCardsRows::Diagnostics(rows) => {
-                self.items.extend(rows.iter().map(|row| {
-                    let message = match row.kind {
-                        SourceCardDiagnosticKind::Io => tr!("source-card-diagnostic-io"),
-                        SourceCardDiagnosticKind::InvalidUtf8 => tr!("source-card-diagnostic-utf8"),
-                        SourceCardDiagnosticKind::InvalidInput => tr!("source-card-diagnostic-input"),
-                        SourceCardDiagnosticKind::InputCycle => tr!("source-card-diagnostic-cycle"),
-                        SourceCardDiagnosticKind::Incomplete => tr!("source-card-diagnostic-incomplete"),
-                        SourceCardDiagnosticKind::Unsupported => tr!("source-card-raw"),
-                        SourceCardDiagnosticKind::SkippedLatexdiff => tr!("source-card-diagnostic-latexdiff"),
-                        SourceCardDiagnosticKind::Limit => tr!("source-card-diagnostic-limit"),
-                    };
-                    format!("{} · {message}", row.span.path)
-                }));
+                self.items.extend(rows.iter().map(source_card_diagnostic_label));
             }
             _ => return,
         }

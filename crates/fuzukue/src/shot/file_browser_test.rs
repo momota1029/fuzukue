@@ -54,12 +54,27 @@ fn folder_screen_lists_filters_and_searches_at_desktop_and_narrow_widths() {
                     }).context("workspace search was not requested")?;
                     runner.update(cx, |view, _, cx| {
                         view.on_file_matches(request, Ok(FilePage {
-                            entries: vec![entry("notes/readme.md", FileKind::File)], truncated: false,
+                            entries: vec![entry("writing/topic/readme.tex", FileKind::File)], truncated: false,
                         }));
                         cx.notify();
                     })?;
                     runner.frame(cx)?;
-                    assert!(visible(cx, "workspace-entry-notes/readme.md")?);
+                    let path = "writing/topic/readme.tex";
+                    runner.click(cx, ClickTarget::Element { id: format!("workspace-entry-{path}") })?;
+                    let request = messages.try_iter().find_map(|message| match message {
+                        ClientMsg::ResolveFile { request, path: target, lookup_deck: false } if target == path => Some(request),
+                        _ => None,
+                    }).context("the search result did not resolve the TeX file")?;
+                    runner.update(cx, |view, window, cx| {
+                        view.on_file_resolved(request, Ok(fuzukue_proto::ResolvedFile {
+                            absolute: None, deck: None,
+                        }), window, cx);
+                        assert!(view.tex_screen());
+                        assert_eq!(view.source.active_path(), Some(path));
+                        view.return_to_sidebar_conversation(cx);
+                    })?;
+                    runner.key(cx, "Ctrl+O")?;
+                    runner.frame(cx)?;
                     runner.click(cx, ClickTarget::Element { id: "file-browser-hidden".into() })?;
                     assert!(messages.try_iter().any(|msg| matches!(msg, ClientMsg::ListFiles { hidden: true, .. })));
                     runner.click(cx, ClickTarget::Element { id: "close-pane".into() })?;

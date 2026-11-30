@@ -207,6 +207,22 @@ fn material_listing_uses_deck_titles_in_lab_layouts() -> Result<()> {
     project.write("papers/topic/build/cards.pdf", "synthetic file");
     assert_eq!(list_materials(project.path(), "", false)?.entries.iter()
         .filter_map(|entry| entry.document.as_ref()).count(), 0);
+    project.write("papers/topic/cards/item/statement.tex", "A statement.");
+    project.write("papers/topic/cards/item/proof.tex", "A proof.");
+    project.write("writing/topic/main.tex", r"\documentclass{article}\input{chapter}");
+    project.write("writing/topic/chapter.tex", "A chapter.");
+    let files = list(project.path(), "papers", false)?;
+    assert_eq!(files.entries.len(), 1);
+    assert_eq!(files.entries[0].kind, FileKind::Directory);
+    assert_eq!(files.entries[0].document, None);
+    let contents = list(project.path(), "papers/topic", false)?;
+    assert!(contents.entries.iter().all(|entry| entry.document.is_none()));
+    for name in ["cards", "outline.yml", "harness.toml", "build"] {
+        assert!(contents.entries.iter().any(|entry| entry.name == name), "{name}");
+    }
+    let contents = list(project.path(), "papers/topic/cards/item", false)?;
+    assert_eq!(contents.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+        ["proof.tex", "statement.tex"]);
     let research = list_materials(project.path(), "research", false)?;
     let paper = list_materials(project.path(), "papers", false)?;
     assert_eq!(research.entries.len(), 1);
@@ -404,7 +420,7 @@ pub(crate) fn resolve_file(app: &Workspace, path: &str, lookup_deck: bool) -> Re
     let root = Root::new(&app.project_dir)?;
     let (relative, _) = root.open_file(path)?;
     let absolute = root.path.join(relative);
-    let deck = lookup_deck
+    let deck = (lookup_deck && !crate::tex_editor::is_tex(Path::new(path)))
         .then(|| {
             app.graph
                 .deck_for_file(&app.project_dir, &app.state_dir, &absolute)
