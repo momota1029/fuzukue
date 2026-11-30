@@ -564,6 +564,7 @@ impl Workbench {
             let foreground = cx.theme().foreground;
             let workspace = workspace.map(str::to_owned);
             let archive_workspace = workspace.clone();
+            let archive_guide = TreeGuide::default();
             let target = if archive == ArchiveSection::Header {
                 let id = background.map_or_else(|| "archived-threads-toggle".to_owned(),
                     |id| format!("archived-threads-toggle-{id}"));
@@ -571,7 +572,9 @@ impl Workbench {
                     .gap(TREE_NAME_GAP).cursor_pointer().aria_expanded(open)
                     .text_sm().line_height(UI_LINE_HEIGHT).text_color(cx.theme().muted_foreground)
                     .when(self.workspace_tree_nested(), |row| row.child(guide.branch()))
-                    .child(crate::sidebar::tree_disclosure_slot(open, cx).id("archived-threads-arrow"))
+                    .child(archive_guide.disclosure(open, cx)
+                        .id(background.map_or_else(|| "archived-threads-arrow".to_owned(),
+                            |id| format!("archived-threads-arrow-{id}"))))
                     .child(div().id("archived-threads-label").child(tr!("threads-archive")))
                     .child(div().id("archived-threads-rule").ml_1().flex_1().h(px(1.)).bg(cx.theme().sidebar_border))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -598,9 +601,12 @@ impl Workbench {
                         let _ = this.out.send(ClientMsg::ArchiveThread { id: drag.id.clone(), archived: true });
                     }
                 }));
-            list = list.child(target).when(open, |list| list.children(archived.map(|thread| {
-                self.render_thread(background, thread, is_dragged(thread), row_width, window, cx, guide)
-            })));
+            list = list.child(target).when(open, |list| {
+                let width = row_width - crate::sidebar::TREE_CHILD_INDENT;
+                list.child(archive_guide.children(true, cx).children(archived.map(|thread| {
+                    self.render_thread(background, thread, is_dragged(thread), width, window, cx, &archive_guide)
+                })))
+            });
         }
         list
     }
@@ -702,7 +708,7 @@ impl Workbench {
             Symbol::MessageSquare
         };
         let id = thread.id.clone();
-        let nested = diary || self.workspace_tree_nested();
+        let nested = diary || thread.archived || self.workspace_tree_nested();
         if let Some((_, input)) = self
             .thread_title_edit
             .as_ref()
@@ -751,6 +757,7 @@ impl Workbench {
         let keyboard_id = id.clone();
         let mark_color = if needs_input { theme.link } else { theme.muted_foreground };
         let mark_icon = mark.tinted(mark_color).flex_none();
+        let materials_guide = TreeGuide::default();
         let has_documents = self.has_sidebar_materials(background, Some(&id));
         let open = if let Some(workspace) = background {
             !self.workspaces.saved.get(workspace).is_some_and(|saved| saved.sidebar.closed_threads.contains(&id))
@@ -762,7 +769,7 @@ impl Workbench {
         let select_workspace = workspace.clone();
         let keyboard_workspace = workspace.clone();
         let close_workspace = workspace.clone();
-        let disclosure = crate::sidebar::tree_disclosure_slot(open, cx)
+        let disclosure = materials_guide.disclosure(open, cx)
             .id(format!("thread-documents-toggle-{id}")).cursor_pointer()
             .aria_label(tr!("thread-documents")).aria_expanded(open)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -951,15 +958,6 @@ impl Workbench {
             v_flex().id(format!("thread-row-all-{id}")).relative().min_w_0().rounded_md()
                 .children(selected.then(|| crate::sidebar::tree_selection(nested, theme.muted)
                     .id(format!("thread-row-selection-{id}"))))
-                // Join the disclosure to the child guide across a wrapped title.
-                // Paint after the selection and stop at this row's bottom; the
-                // child guide continues from there to the last child's elbow.
-                .when(has_documents && open, |row| row.child(
-                    div().id(format!("thread-child-guide-{id}"))
-                        .absolute().left(crate::sidebar::TREE_CHILD_INDENT - px(1.))
-                        .top(crate::sidebar::TREE_ROW_PITCH / 2.).bottom_0()
-                        .w(px(1.)).bg(theme.sidebar_border.opacity(0.55)),
-                ))
                 .when(is_dragged, |row| row.opacity(THREAD_DRAG_SOURCE_OPACITY))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if *hovering {
@@ -976,7 +974,6 @@ impl Workbench {
                 .children((controls_width > px(0.)).then_some(right))
                 .when(background.is_none() && cx.has_active_drag(), |row| row.children(drop_targets)),
         ).children((has_documents && open).then(|| {
-            let materials_guide = TreeGuide::default();
             self.render_workspace_material_tabs(background, &id, row_width, window, cx, &materials_guide)
         }))
     }

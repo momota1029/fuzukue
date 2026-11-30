@@ -17,7 +17,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    canvas, div, fill, point, prelude::*, px, size, Anchor, Bounds, Context, Div, ElementId,
+    canvas, div, point, prelude::*, px, Anchor, Bounds, Context, Div, ElementId,
     Entity, FocusHandle, PathBuilder, Pixels, SharedString, Stateful, WeakEntity, Window,
 };
 use toml::{Table, Value};
@@ -129,63 +129,92 @@ pub(super) fn tree_selection(nested: bool, color: gpui_kit::Hsla) -> Stateful<Di
 }
 
 #[derive(Clone, Default)]
-pub(super) struct TreeGuide(Rc<RefCell<Vec<Pixels>>>);
+pub(super) struct TreeGuide {
+    branches: Rc<RefCell<Vec<Pixels>>>,
+    start: Rc<Cell<Option<Pixels>>>,
+}
 
 impl TreeGuide {
+    pub(super) fn disclosure(&self, open: bool, cx: &Context<Workbench>) -> Div {
+        tree_first_line().w(TREE_ROW_HEIGHT).justify_center()
+            .relative()
+            .mr(TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
+            .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
+            .child(tree_disclosure(open, cx))
+            .when(open, |slot| {
+                let start = self.start.clone();
+                slot.on_prepaint(move |bounds, _, _| {
+                    start.set(Some(bounds.center().y + SIDEBAR_ICON_SIZE / 2. + px(1.)));
+                })
+            })
+    }
+
     pub(super) fn branch(&self) -> Stateful<Div> {
-        let rows = self.clone();
-        div().id("tree-branch").absolute().left_0().top(TREE_ROW_PITCH / 2.).w(TREE_ELBOW_END).h(px(1.))
-            .on_prepaint(move |bounds, _, _| rows.0.borrow_mut().push(bounds.top()))
+        let branches = self.branches.clone();
+        div().id("tree-branch").absolute().left_0().top_0().size(px(1.))
+            .on_prepaint(move |bounds, _, _| {
+                // Add the first-line offset after layout so it stays fractional
+                // at display scales where half a row is between device pixels.
+                branches.borrow_mut().push(bounds.top() + TREE_ROW_PITCH / 2.);
+            })
     }
 
     pub(super) fn children(&self, nested: bool, cx: &Context<Workbench>) -> Div {
-        let color = cx.theme().sidebar_border.opacity(0.55);
+        let theme = cx.theme();
+        // Use the sidebar as the compositing surface for every guide, including
+        // the part that passes over the parent row's selection or hover color.
+        let color = theme.sidebar.blend(theme.sidebar_border.opacity(0.55));
         v_flex().relative().min_w_0().when(nested, |list| {
             let clear = self.clone();
             let guide = self.clone();
             list.ml(TREE_CHILD_INDENT).child(canvas(
-                move |_, _, _| clear.0.borrow_mut().clear(),
+                move |_, _, _| clear.branches.borrow_mut().clear(),
                 move |bounds, _, window, _| {
                     // Each row's first line registers its branch during prepaint.
                     // An expanded last row can extend below that branch.
-                    let rows = guide.0.borrow();
-                    let Some((&last, middle)) = rows.split_last() else { return };
-                    let left = bounds.left() + px(1.);
-                    let right = left + TREE_ELBOW_END;
-                    let spine_x = left - px(0.5);
-                    let bend_x = left + px(3.);
-                    let center = last + px(0.5);
+                    let rows = guide.branches.borrow();
+                    let (Some(start), Some((&last, middle))) = (guide.start.get(), rows.split_last()) else {
+                        return;
+                    };
+                    let spine_right = bounds.left();
+                    let spine_left = spine_right - px(1.);
+                    let elbow_end = spine_right + TREE_ELBOW_END;
+                    let bend_x = spine_right + px(3.);
+                    let bend_y = last - px(3.);
+                    let last_bottom = last + px(1.);
 
-                    let mut spine = PathBuilder::stroke(px(1.));
-                    spine.move_to(point(spine_x, bounds.top()));
-                    spine.line_to(point(spine_x, center - (bend_x - spine_x)));
-                    spine.curve_to(point(bend_x, center), point(spine_x, center));
-                    if let Ok(spine) = spine.build() {
-                        window.paint_path(spine, color);
+                    // Trace the outer edge down into the last elbow, then walk
+                    // back up the inner edge and around each earlier branch.
+                    let mut outline = PathBuilder::fill();
+                    outline.move_to(point(spine_left, start));
+                    outline.line_to(point(spine_left, bend_y));
+                    outline.curve_to(point(bend_x, last_bottom), point(spine_left, last_bottom));
+                    outline.line_to(point(elbow_end, last_bottom));
+                    outline.line_to(point(elbow_end, last));
+                    outline.line_to(point(bend_x, last));
+                    outline.curve_to(point(spine_right, bend_y), point(spine_right, last));
+
+                    for &y in middle.iter().rev() {
+                        outline.line_to(point(spine_right, y + px(1.)));
+                        outline.line_to(point(elbow_end, y + px(1.)));
+                        outline.line_to(point(elbow_end, y));
+                        outline.line_to(point(spine_right, y));
                     }
-                    // Horizontal strokes start at the spine's edge, so the
-                    // translucent guide is painted once at each junction.
-                    for &y in middle {
-                        window.paint_quad(fill(Bounds::new(point(left, y), size(right - left, px(1.))), color));
+                    outline.line_to(point(spine_right, start));
+                    outline.close();
+                    if let Ok(path) = outline.build() {
+                        window.paint_path(path, color);
                     }
-                    window.paint_quad(fill(Bounds::new(point(bend_x, last), size(right - bend_x, px(1.))), color));
                 },
-            ).absolute().left(px(-1.)).top_0().bottom_0().w(TREE_ELBOW_END + px(1.)))
+            ).absolute().left_0().top_0().bottom_0().w(TREE_ELBOW_END))
         })
     }
 }
 
-pub(super) fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
-    h_flex().size(px(16.)).flex_none().justify_center()
+fn tree_disclosure(open: bool, cx: &Context<Workbench>) -> Div {
+    h_flex().size(SIDEBAR_ICON_SIZE).flex_none().justify_center()
         .child((if open { Symbol::ChevronDown } else { Symbol::ChevronRight })
-            .tinted(cx.theme().muted_foreground).size(px(16.)))
-}
-
-pub(super) fn tree_disclosure_slot(open: bool, cx: &Context<Workbench>) -> Div {
-    tree_first_line().w(TREE_ROW_HEIGHT).justify_center()
-        .mr(TREE_LEADING_WIDTH - TREE_ROW_HEIGHT)
-        .pl(SIDEBAR_ROW_INSET * 2. - SIDEBAR_ICON_SIZE)
-        .child(tree_disclosure(open, cx))
+            .tinted(cx.theme().muted_foreground).size(SIDEBAR_ICON_SIZE))
 }
 
 pub(super) fn sidebar_icon(icon: impl IntoElement) -> Div {
@@ -438,6 +467,7 @@ pub(super) fn section_header(
     id: &'static str,
     label: &'static str,
     open: bool,
+    guide: &TreeGuide,
     cx: &Context<Workbench>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
@@ -447,7 +477,7 @@ pub(super) fn section_header(
         .text_xs()
         .text_color(theme.muted_foreground)
         .cursor_pointer()
-        .child(tree_disclosure_slot(open, cx))
+        .child(guide.disclosure(open, cx).id(format!("{id}-disclosure")))
         .child(div().id(format!("{id}-name")).child(label))
 }
 
@@ -1160,20 +1190,22 @@ impl Workbench {
         let mut tree = v_flex().min_w_0()
             .child(self.render_diary_sidebar(workspace_width, window, cx));
         if !self.diary_active() && self.workspaces.current().is_none() && !self.active_workspace_closed() {
-            tree = tree.child(self.workspace_tree_row(None, true, workspace_width, window, cx))
+            let guide = TreeGuide::default();
+            tree = tree.child(self.workspace_tree_row(None, true, workspace_width, window, cx, &guide))
                 .children(self.workspace_expanded(self.workspaces.active.as_deref()).then(|| {
-                    self.render_active_workspace(row_width, window, cx)
+                    self.render_active_workspace(row_width, window, cx, &guide)
                 }));
         }
         for workspace in self.workspaces.entries.iter().filter(|entry| !self.workspaces.closed.contains(&entry.id)) {
             let active = Some(&workspace.id) == self.workspaces.active.as_ref();
+            let guide = TreeGuide::default();
             tree = tree.child(v_flex().id(format!("workspace-tree-{}", workspace.id))
-                .child(self.workspace_tree_row(Some(workspace), active, workspace_width, window, cx))
+                .child(self.workspace_tree_row(Some(workspace), active, workspace_width, window, cx, &guide))
                 .children(self.workspace_expanded(Some(&workspace.id)).then(|| {
                     if active {
-                        self.render_active_workspace(row_width, window, cx)
+                        self.render_active_workspace(row_width, window, cx, &guide)
                     } else {
-                        self.render_background_workspace(&workspace.id, row_width, window, cx)
+                        self.render_background_workspace(&workspace.id, row_width, window, cx, &guide)
                     }
                 })));
         }
@@ -1208,7 +1240,7 @@ impl Workbench {
 
     fn workspace_tree_row(
         &self, workspace: Option<&WorkspaceInfo>, active: bool, width: Pixels,
-        window: &Window, cx: &Context<Self>,
+        window: &Window, cx: &Context<Self>, guide: &TreeGuide,
     ) -> impl IntoElement {
         let id = workspace.map(|entry| entry.id.clone());
         let title = workspace.map(|entry| entry.title.as_str())
@@ -1262,7 +1294,7 @@ impl Workbench {
         let (inline, below) = if active && !stacked || !active && window.last_input_was_touch() { (actions, None) } else { (None, actions) };
         let name = h_flex().min_w_0().min_h(TREE_ROW_PITCH).items_stretch()
             .when(disclosure, |row| row.child(
-                tree_disclosure_slot(open, cx).id(format!("workspace-disclosure-{}", id.as_deref().unwrap_or_default()))
+                guide.disclosure(open, cx).id(format!("workspace-disclosure-{}", id.as_deref().unwrap_or_default()))
                 .cursor_pointer().rounded_sm()
                 .aria_label(title.to_owned())
                 .aria_expanded(open)
@@ -1312,43 +1344,41 @@ impl Workbench {
             .children(below)
     }
 
-    fn render_active_workspace(&self, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
-        let guide = TreeGuide::default();
+    fn render_active_workspace(&self, row_width: Pixels, window: &Window, cx: &mut Context<Self>, guide: &TreeGuide) -> Div {
         let items = [
-            self.render_workspace_material_tabs(None, "", row_width, window, cx, &guide).into_any_element(),
-            self.render_open_workspace_folders(row_width, window, cx, &guide).into_any_element(),
+            self.render_workspace_material_tabs(None, "", row_width, window, cx, guide).into_any_element(),
+            self.render_open_workspace_folders(row_width, window, cx, guide).into_any_element(),
         ];
         let list = guide.children(self.workspace_tree_nested(), cx)
             .children(ViewDestination::WORKSPACE_MENU.into_iter()
                 .filter(|destination| self.sidebar.destinations.contains(destination))
-                .map(|destination| self.render_workspace_tool(None, WorkspaceTool::View(destination), row_width, window, cx, &guide)))
+                .map(|destination| self.render_workspace_tool(None, WorkspaceTool::View(destination), row_width, window, cx, guide)))
             .children(self.sidebar.workspace_settings_open.then(||
-                self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx, &guide)));
+                self.render_workspace_tool(None, WorkspaceTool::Settings, row_width, window, cx, guide)));
         if self.protocol >= 4 {
-            list.child(self.render_workspace_threads(None, self.active_sidebar_threads(), row_width, items, window, cx, &guide))
+            list.child(self.render_workspace_threads(None, self.active_sidebar_threads(), row_width, items, window, cx, guide))
         } else {
             list.children(items)
         }
     }
 
-    fn render_background_workspace(&self, id: &str, row_width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
-        let guide = TreeGuide::default();
+    fn render_background_workspace(&self, id: &str, row_width: Pixels, window: &Window, cx: &mut Context<Self>, guide: &TreeGuide) -> Div {
         let saved = self.workspaces.saved.get(id);
         let listing = self.workspaces.sidebar_listings.get(id);
         let items = listing.and_then(|listing| listing.error.as_ref()).map(|message| {
             div().px_2().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element()
         }).into_iter().chain([
-            self.render_workspace_material_tabs(Some(id), "", row_width, window, cx, &guide).into_any_element(),
-            self.render_saved_workspace_folders(id, row_width, window, cx, &guide).into_any_element(),
+            self.render_workspace_material_tabs(Some(id), "", row_width, window, cx, guide).into_any_element(),
+            self.render_saved_workspace_folders(id, row_width, window, cx, guide).into_any_element(),
         ]);
         guide.children(self.workspace_tree_nested(), cx)
             .children(ViewDestination::WORKSPACE_MENU.into_iter()
                 .filter(|destination| saved.is_some_and(|saved| saved.sidebar.destinations.contains(destination)))
-                .map(|destination| self.render_workspace_tool(Some(id), WorkspaceTool::View(destination), row_width, window, cx, &guide)))
+                .map(|destination| self.render_workspace_tool(Some(id), WorkspaceTool::View(destination), row_width, window, cx, guide)))
             .children(saved.filter(|saved| saved.sidebar.settings_open)
-                .map(|_| self.render_workspace_tool(Some(id), WorkspaceTool::Settings, row_width, window, cx, &guide)))
+                .map(|_| self.render_workspace_tool(Some(id), WorkspaceTool::Settings, row_width, window, cx, guide)))
             .child(self.render_workspace_threads(Some(id),
-                listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx, &guide))
+                listing.map_or(&[][..], |listing| listing.threads.as_slice()), row_width, items, window, cx, guide))
     }
 
     fn render_workspace_tool(

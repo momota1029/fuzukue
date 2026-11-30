@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     materials::Material,
     sidebar::{
-        row_button, sidebar_icon, tree_disclosure_slot, tree_row_button, TreeGuide, ViewDestination, SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
+        row_button, sidebar_icon, tree_row_button, TreeGuide, ViewDestination, SIDEBAR_ROW_INSET, TREE_LEADING_WIDTH, TREE_NAME_GAP, TREE_ROW_HEIGHT, TREE_ROW_PITCH,
     },
     sidebar_flyout::{child_column, column_height, flyout_row_height, root_column, FlyoutScroll},
 };
@@ -457,6 +457,7 @@ impl Workbench {
         let disclosable = files.listings.get(&path).and_then(|page| page.as_ref().ok())
             .is_none_or(|page| !page.entries.is_empty() || page.truncated);
         let expanded = disclosable && files.tree.expanded.contains(&path);
+        let children_guide = TreeGuide::default();
         let selected = workspace.is_none() && self.right == RightPane::WorkspaceFolder && files.tree.folder.as_ref() == Some(&path);
         let name_insets = if disclosable { TREE_LEADING_WIDTH } else { SIDEBAR_ROW_INSET + px(16.) }
             + TREE_NAME_GAP + window.rem_size() / 2.;
@@ -484,7 +485,7 @@ impl Workbench {
                 .child(h_flex().relative().min_w_0().min_h(TREE_ROW_PITCH).items_stretch()
                 .line_height(crate::appearance::UI_LINE_HEIGHT).rounded_sm()
                 .when(self.workspace_tree_nested(), |row| row.child(guide.branch()))
-                .children(disclosable.then(|| tree_disclosure_slot(expanded, cx)
+                .children(disclosable.then(|| children_guide.disclosure(expanded, cx)
                     .id(format!("workspace-expand-{path}")).cursor_pointer()
                     .aria_label(tr!("sidebar-folder-contents")).aria_expanded(expanded)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -533,7 +534,6 @@ impl Workbench {
                         }
                     }))))))
             .when(expanded, |folder| {
-                let children_guide = TreeGuide::default();
                 folder.child(children_guide.children(true, cx)
                     .children(files.listings.get(&entry.path).and_then(|page| page.as_ref().ok())
                         .into_iter().flat_map(|page| &page.entries).map(|child| {

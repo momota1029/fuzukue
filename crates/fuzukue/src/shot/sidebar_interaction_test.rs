@@ -1100,7 +1100,7 @@ fn archive_is_a_divider_at_thread_depth_and_waiting_threads_can_stop() {
                 for (header, row) in [("archived-threads-toggle", "archived-wait"), ("archived-threads-toggle-bravo", "archived-bravo")] {
                     let header = bounds(cx, header)?.context("missing archive divider")?;
                     let thread = bounds(cx, &format!("thread-row-all-{row}"))?.context("missing archived thread")?;
-                    assert_eq!(header.left(), thread.left());
+                    assert_eq!(header.left() + crate::sidebar::TREE_CHILD_INDENT, thread.left());
                     assert_eq!(header.bottom(), thread.top());
                 }
                 click(cx, "thread-row-title-archived-wait")?;
@@ -1173,6 +1173,45 @@ impl SidebarRowOffsets {
     }
 }
 
+fn assert_single_spine(
+    window: &Window, theme: &gpui_kit::component::Theme, disclosure: &str, last_child: &str,
+) -> Result<()> {
+    let scale = window.scale_factor();
+    let arrow = window.shot_element_bounds(disclosure)
+        .with_context(|| format!("missing disclosure {disclosure}"))?.scale(scale);
+    let child = window.shot_element_bounds(last_child)
+        .with_context(|| format!("missing last child {last_child}"))?.scale(scale);
+    let x = arrow.left().0 + 20. * scale;
+    let top = arrow.center().y.0 + 9. * scale;
+    let elbow_y = child.top().0 + f32::from(crate::sidebar::TREE_ROW_PITCH) * scale / 2.;
+    let color = Some(theme.sidebar.blend(theme.sidebar_border.opacity(0.55)));
+    let close = |actual: f32, expected: f32| (actual - expected).abs() < 0.02;
+    let paths = window.painted_paths();
+    let mut spines = paths.iter().filter(|path| {
+        path.color.as_solid() == color
+            && close(path.bounds.left().0, x - scale)
+            && close(path.bounds.top().0, top)
+    });
+    let spine = spines.next().with_context(|| format!("missing spine for {disclosure}"))?;
+    assert!(spines.next().is_none(), "additional spine for {disclosure}");
+    assert!(close(spine.bounds.bottom().0, elbow_y + scale),
+        "end of spine for {disclosure}: got {:?}, expected {}", spine.bounds.bottom(), elbow_y + scale);
+    let top_edge: Vec<_> = spine.vertices.iter()
+        .filter(|vertex| close(vertex.xy_position.y.0, top))
+        .map(|vertex| vertex.xy_position.x.0)
+        .collect();
+    assert!(top_edge.iter().any(|&edge| close(edge, x - scale)), "left edge for {disclosure}");
+    assert!(top_edge.iter().any(|&edge| close(edge, x)), "right edge for {disclosure}");
+
+    let elbow_end = child.left().0 + 7. * scale;
+    for y in [elbow_y, elbow_y + scale] {
+        assert!(spine.vertices.iter().any(|vertex| {
+            close(vertex.xy_position.x.0, elbow_end) && close(vertex.xy_position.y.0, y)
+        }), "last elbow for {disclosure}");
+    }
+    Ok(())
+}
+
 fn assert_sidebar_sibling_columns(
     window: &Window,
     theme: &gpui_kit::component::Theme,
@@ -1186,6 +1225,8 @@ fn assert_sidebar_sibling_columns(
     let bounds = |id| window.shot_element_bounds(id)
         .with_context(|| format!("missing sidebar element {id}"));
     let quads = window.painted_quads();
+    let paths = window.painted_paths();
+    let guide_color = theme.sidebar.blend(theme.sidebar_border.opacity(0.55));
     let mut columns = None;
     for &(row_id, name_id) in rows {
         let row = bounds(row_id)?;
@@ -1210,14 +1251,19 @@ fn assert_sidebar_sibling_columns(
         assert!((center_x - row.left().0 - 20. * scale).abs() <= 0.5, "glyph inset in {row_id}");
         assert!(painted_name_x - glyph.right().0 <= 9. * scale, "name gap in {row_id}");
 
-        let elbow = quads.iter().find(|quad| {
-            let tick = quad.bounds;
-            quad.background.as_solid() == Some(theme.sidebar_border.opacity(0.55))
-                && tick.left().0 >= row.left().0 && tick.right().0 <= glyph.left().0
-                && tick.size.height.0 == scale
-                && tick.top() >= row.top() && tick.bottom() <= row.bottom()
-        }).with_context(|| format!("no painted elbow in {row_id}"))?.bounds;
-        assert!(glyph.left().0 - elbow.right().0 >= 3. * scale, "elbow gap in {row_id}");
+        let elbow_end = row.left().0 + 7. * scale;
+        let elbow_top = row.top().0 + f32::from(crate::sidebar::TREE_ROW_PITCH) * scale / 2.;
+        let elbow = paths.iter().any(|path| {
+            path.color.as_solid() == Some(guide_color)
+                && [elbow_top, elbow_top + scale].into_iter().all(|y| {
+                    path.vertices.iter().any(|vertex| {
+                        (vertex.xy_position.x.0 - elbow_end).abs() < 0.02
+                            && (vertex.xy_position.y.0 - y).abs() < 0.02
+                    })
+                })
+        });
+        assert!(elbow, "no painted elbow in {row_id}");
+        assert!(glyph.left().0 - elbow_end >= 3. * scale, "elbow gap in {row_id}");
 
         let selection = quads.iter().find(|quad| {
             let background = quad.bounds;
@@ -1228,7 +1274,7 @@ fn assert_sidebar_sibling_columns(
         });
         assert_eq!(selection.is_some(), selected.contains(&row_id), "selection in {row_id}");
         if let Some(selection) = selection {
-            assert!(selection.bounds.left() >= elbow.right(), "selection overlaps guide in {row_id}");
+            assert!(selection.bounds.left().0 >= elbow_end, "selection overlaps guide in {row_id}");
             assert!(glyph.left().0 - selection.bounds.left().0 >= 3. * scale, "selection padding in {row_id}");
         }
     }
@@ -1278,8 +1324,8 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     ("workspace-folder-row-empty", "workspace-folder-name-empty"),
                     ("archived-threads-toggle", "archived-threads-label"),
                     ("tool-library-row", "tool-library-name"),
-                    ("thread-row-all-archived", "thread-row-title-archived"),
                 ];
+                let archive_children = [("thread-row-all-archived", "thread-row-title-archived")];
                 let folder_children = [
                     ("workspace-child-folder/nested", "workspace-child-name-folder/nested"),
                     ("workspace-child-folder/note.md", "workspace-child-name-folder/note.md"),
@@ -1300,7 +1346,8 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                         view.remember_workspace_expansion(workspace.into(), true);
                         view.remember_workspace_expansion(other.into(), false);
                         let mut threads = sidebar_fixture_threads(&[
-                            ("plain", "Plain thread"), ("docs", "Thread with files"),
+                            ("plain", "Plain thread"),
+                            ("docs", "Review the source materials and confirm the reference links and all open questions"),
                             ("archived", "Archived thread"),
                         ]);
                         threads[2].archived = true;
@@ -1342,22 +1389,105 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     })??;
                     runner.frame(cx)?;
                     click(cx, "archived-threads-toggle")?;
+                    let workspace_arrow = format!("workspace-disclosure-{workspace}");
+                    let guides = [
+                        ("sidebar-diary-disclosure", "diary-memos-row"),
+                        (workspace_arrow.as_str(), "archived-threads-toggle"),
+                        ("thread-documents-toggle-docs", "material-tab-2"),
+                        ("workspace-expand-folder", "workspace-child-folder/note.md"),
+                        ("archived-threads-arrow", "thread-row-all-archived"),
+                    ];
+
+                    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                        for font_size in [16., 20.] {
+                            runner.update(cx, |_, window, cx| {
+                                window.set_scale_factor(scale);
+                                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(font_size));
+                                window.set_rem_size(px(font_size));
+                                cx.notify();
+                            })?;
+                            runner.frame(cx)?;
+                            runner.update(cx, |_, window, cx| -> Result<()> {
+                                for (disclosure, last) in guides {
+                                    assert_single_spine(window, cx.theme(), disclosure, last)?;
+                                }
+                                Ok(())
+                            })??;
+                        }
+                    }
+                    // Exercise a fractional scroll input with the real sidebar scroll handler.
+                    let scroll_delta = px(20.75);
+                    runner.update(cx, |view, window, cx| {
+                        window.set_scale_factor(1.25);
+                        // Overflow below the rows under test, keeping their elbows visible.
+                        view.workspaces.entries.extend((0..32).map(|n| WorkspaceInfo {
+                            id: format!("overflow-{n}"),
+                            title: "Overflow fixture".into(),
+                            path: format!("/fixture/overflow-{n}"),
+                            last_opened: None,
+                            running: false,
+                        }));
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
+                    let before_scroll = runner.update(cx, |_, window, cx| -> Result<_> {
+                        // Send the wheel event inside the sidebar's scroll viewport.
+                        let row = window.shot_element_bounds("workspace-folder-row-folder")
+                            .context("missing folder before scrolling")?;
+                        let sidebar = window.shot_element_bounds("workspace-sidebar")
+                            .context("missing workspace sidebar")?;
+                        window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                            position: point(row.center().x, sidebar.center().y),
+                            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), -scroll_delta)),
+                            touch_phase: gpui_kit::TouchPhase::Moved,
+                            ..Default::default()
+                        }), cx);
+                        Ok(row.top())
+                    })??;
+                    runner.frame(cx)?;
+                    runner.update(cx, |_, window, cx| -> Result<()> {
+                        let after = window.shot_element_bounds("workspace-folder-row-folder")
+                            .context("missing scrolled folder")?.top();
+                        // GPUI snaps the scroll translation to the device pixel grid.
+                        assert!((before_scroll - after - window.pixel_snap(scroll_delta)).abs() < px(0.01),
+                            "sidebar scroll offset: {}", before_scroll - after);
+                        assert_single_spine(window, cx.theme(), "workspace-expand-folder",
+                            "workspace-child-folder/note.md")?;
+                        Ok(())
+                    })??;
+
+                    runner.update(cx, |view, window, cx| {
+                        view.workspaces.entries.retain(|entry| !entry.id.starts_with("overflow-"));
+                        window.set_scale_factor(1.);
+                        gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(16.));
+                        window.set_rem_size(px(16.));
+                        cx.notify();
+                    })?;
+                    runner.frame(cx)?;
 
                     let headers = [
                         ("sidebar-diary-row", "sidebar-diary-name"),
                         ("workspace-alpha-header", "workspace-alpha-name"),
                         ("workspace-bravo-header", "workspace-bravo-name"),
                     ];
-                    let rows = [workspace_rows.as_slice(), &folder_children, &thread_children, &diary_children, &headers];
+                    let sibling_groups = [workspace_rows.as_slice(), &folder_children, &thread_children,
+                        &diary_children, &archive_children];
+                    let rows = sibling_groups.into_iter().chain([headers.as_slice()]);
                     let measure = |cx: &mut AsyncApp, row, name| {
                         runner.update(cx, |_, window, _| sidebar_row_offsets(window, row, name))?
                     };
                     let mut initial = HashMap::new();
-                    for (row, name) in rows.into_iter().flatten().copied() {
+                    for (row, name) in rows.clone().flatten().copied() {
                         initial.insert(row, measure(cx, row, name)?);
                         runner.hover_element(cx, name)?;
                         runner.frame(cx)?;
                         initial[row].assert_matches(measure(cx, row, name)?, row);
+                        runner.update(cx, |_, window, cx| -> Result<()> {
+                            for (disclosure, last) in guides {
+                                assert_single_spine(window, cx.theme(), disclosure, last)?;
+                            }
+                            Ok(())
+                        })??;
                     }
                     for (toggle, row, name) in [
                         ("sidebar-diary", headers[0].0, headers[0].1),
@@ -1429,13 +1559,16 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                             } else {
                                 std::slice::from_ref(&selected)
                             };
-                            for rows in [workspace_rows.as_slice(), &folder_children, &thread_children, &diary_children] {
+                            for (disclosure, last) in guides {
+                                assert_single_spine(window, theme, disclosure, last)?;
+                            }
+                            for rows in sibling_groups {
                                 assert_sidebar_sibling_columns(window, theme, rows, selected_rows)
                                     .with_context(|| format!("workspace {workspace}, selected {selected}"))?;
                             }
                             Ok(())
                         })??;
-                        for (row, name) in rows.into_iter().flatten().copied() {
+                        for (row, name) in rows.clone().flatten().copied() {
                             initial[row].assert_matches(measure(cx, row, name)?, row);
                         }
                     }
@@ -1445,9 +1578,9 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     click(cx, "workspace-expand-folder")?;
                     click(cx, "archived-threads-toggle")?;
                     runner.update(cx, |_, window, cx| {
-                        assert_sidebar_sibling_columns(window, cx.theme(), &workspace_rows[..9], &["thread-row-all-docs"])
+                        assert_sidebar_sibling_columns(window, cx.theme(), &workspace_rows, &["thread-row-all-docs"])
                     })??;
-                    for &(row, name) in &workspace_rows[..9] {
+                    for &(row, name) in &workspace_rows {
                         initial[row].assert_matches(measure(cx, row, name)?, row);
                     }
                     click(cx, "thread-documents-toggle-docs")?;
@@ -1504,11 +1637,13 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                     for ((row, name), (initial_row, _)) in saved_rows.into_iter().zip(workspace_rows) {
                         initial[initial_row].assert_matches(measure(cx, row, name)?, row);
                     }
-                    for (row, name) in folder_children.into_iter().chain(thread_children) {
+                    for (row, name) in folder_children.into_iter().chain(thread_children).chain(archive_children) {
                         initial[row].assert_matches(measure(cx, row, name)?, row);
                     }
                     runner.update(cx, |_, window, cx| {
-                        for rows in [saved_rows.as_slice(), &folder_children, &thread_children] {
+                        let archive_arrow = format!("archived-threads-arrow-{workspace}");
+                        assert_single_spine(window, cx.theme(), &archive_arrow, "thread-row-all-archived")?;
+                        for rows in [saved_rows.as_slice(), &folder_children, &thread_children, &archive_children] {
                             assert_sidebar_sibling_columns(window, cx.theme(), rows, &[])
                                 .with_context(|| format!("inactive workspace {workspace}"))?;
                         }

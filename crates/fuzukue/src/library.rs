@@ -107,9 +107,8 @@ impl Workbench {
     }
 
 
-    pub(super) fn render_sidebar_memos(&self, width: gpui_kit::Pixels, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar_memos(&self, width: gpui_kit::Pixels, window: &Window, cx: &Context<Self>, guide: &crate::sidebar::TreeGuide) -> impl IntoElement {
         use crate::sidebar::{action, tree_row_button, SIDEBAR_ICON_GAP, SIDEBAR_ROW_INSET, TREE_ROW_HEIGHT};
-        let guide = crate::sidebar::TreeGuide::default();
         let mut rows = guide.children(true, cx);
         let memos = self.sidebar.memo_hits.iter().filter_map(|hit| match &hit.location {
             LibraryLocation::Memo { path, .. } => Some((path.clone(), hit.title.clone())),

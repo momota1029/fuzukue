@@ -3131,6 +3131,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the paths painted in the most recent frame.
+    #[cfg(any(test, feature = "test-support", feature = "shot-element-bounds"))]
+    pub fn painted_paths(&self) -> Vec<Path<ScaledPixels>> {
+        self.rendered_frame.scene.paths.clone()
+    }
+
     /// Returns the bounds and colors of the most recently painted text glyphs.
     #[cfg(feature = "shot-element-bounds")]
     pub fn painted_glyphs(&self) -> impl Iterator<Item = (Bounds<ScaledPixels>, Hsla)> + '_ {
@@ -3375,7 +3381,7 @@ impl Window {
     }
 
     /// Overrides the display scale factor for tests.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "shot-element-bounds"))]
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         self.scale_factor = scale_factor;
         self.refresh();

@@ -14,10 +14,11 @@ impl Workbench {
     }
 
     pub(super) fn render_diary_sidebar(&self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+        let guide = TreeGuide::default();
         let open = !self.sidebar.diary_collapsed;
         let available = self.protocol >= DIARY_PROTOCOL;
         let memos = self.protocol >= MEMOS_PROTOCOL;
-        let header = section_header("sidebar-diary", tr!("sidebar-diary"), open, cx)
+        let header = section_header("sidebar-diary", tr!("sidebar-diary"), open, &guide, cx)
             .flex_1()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.diary_collapsed = !this.sidebar.diary_collapsed;
@@ -33,7 +34,7 @@ impl Workbench {
                 .child(tree_row_button("sidebar-memo-settings", Symbol::Settings, tr!("menu-memos"), cx)
                     .disabled(!memos)
                     .on_click(cx.listener(|this, _, window, cx| this.show_memos(window, cx)))))
-                .children((open && memos).then(|| self.render_sidebar_memos(width - TREE_CHILD_INDENT, window, cx)));
+                .children((open && memos).then(|| self.render_sidebar_memos(width - TREE_CHILD_INDENT, window, cx, &guide)));
         }
         let header = header
             .child(tree_row_button("diary-new-thread", Symbol::Plus, tr!("diary-new-thread"), cx)
@@ -54,10 +55,10 @@ impl Workbench {
                     cx.notify();
                 })));
         v_flex().child(header)
-            .children(open.then(|| self.diary_sidebar_rows(width - TREE_CHILD_INDENT, window, cx)))
+            .children(open.then(|| self.diary_sidebar_rows(width - TREE_CHILD_INDENT, window, cx, &guide)))
     }
 
-    fn diary_sidebar_rows(&self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn diary_sidebar_rows(&self, width: Pixels, window: &Window, cx: &mut Context<Self>, guide: &TreeGuide) -> Div {
         let background = (!self.diary_active()).then_some(DIARY_WORKSPACE);
         let listing = self.workspaces.sidebar_listings.get(DIARY_WORKSPACE);
         let threads = if background.is_none() {
@@ -74,7 +75,6 @@ impl Workbench {
         let show_archive = more && archived.clone().next().is_some();
         let show_control = threads.len() > RECENT_THREADS || archived.clone().next().is_some();
         let count = if more { threads.len() } else { RECENT_THREADS };
-        let guide = TreeGuide::default();
         let mut list = guide.children(true, cx)
             .children(recent.take(count).map(|thread| self.render_thread(background, thread, false, width, window, cx, &guide)))
             .children(show_control.then(|| action("diary-more", if more { Symbol::ChevronUp } else { Symbol::ChevronDown },
