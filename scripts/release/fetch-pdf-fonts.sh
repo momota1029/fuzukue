@@ -6,10 +6,10 @@ revision=f0f692c1e39593751a4796082fa5232185d91ecd
 base=https://raw.githubusercontent.com/trueroad/HaranoAjiFonts/$revision
 verify() (
     cd "$1"
-    if command -v sha256sum >/dev/null 2>&1; then
-        set -- sha256sum
-    else
+    if command -v shasum >/dev/null 2>&1; then
         set -- shasum -a 256
+    else
+        set -- sha256sum
     fi
     "$@" -c <<'CHECKSUMS'
 66ef3270e68690612e8bf982acfad0e8b40212ce64661cce2bb6d3a98ac84717  HaranoAjiMincho-Regular.otf
