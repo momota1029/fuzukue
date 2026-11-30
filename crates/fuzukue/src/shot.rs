@@ -35,6 +35,8 @@ mod navigation_shortcuts_test;
 #[cfg(test)]
 mod source_card_keys_test;
 #[cfg(test)]
+mod source_card_selection_test;
+#[cfg(test)]
 mod workspace_requests_test;
 #[cfg(test)]
 mod file_browser_test;

@@ -820,10 +820,13 @@ impl Workbench {
         }
         let Some(book) = &mut self.source_cards.book else { return };
         let Some((key, start)) = book.selecting.take() else { return };
+        let Some(index) = book.rows.iter().position(|row| row.key == key) else { return };
         let root = book.root.clone();
         let workbench = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
             let selected = TextSelection::selected_text(window, cx);
+            let region = format!("source-card-body-{index}").into();
+            let within_unit = !TextSelection::quote_text(&region, window, cx).is_empty();
             let _ = workbench.update(cx, |this, cx| {
                 let Some(book) = this.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
                 let Some(body) = book.bodies.get(&key) else { return };
@@ -831,7 +834,7 @@ impl Workbench {
                 let bounds = state.bounds();
                 let distance = position - start;
                 let click = distance.x.abs() <= px(3.) && distance.y.abs() <= px(3.);
-                let range = if !selected.trim().is_empty() && selected.trim() == state.selected_text().trim() {
+                let range = if within_unit && !selected.trim().is_empty() && selected.trim() == state.selected_text().trim() {
                     state.selected_source_range()
                 } else if selected.is_empty() && click {
                     state.source_range_at(position).filter(|range| {
@@ -843,8 +846,8 @@ impl Workbench {
                 } else {
                     None
                 };
-                let Some(range) = range else { return };
-                let target = book.rows.iter().find(|row| row.key == key)
+                if range.is_none() && selected.trim().is_empty() { return; }
+                let target = range.and_then(|range| book.rows.iter().find(|row| row.key == key)
                     .filter(|row| book.open.is_none() && book.issue.is_none() && book.ready
                         && book.has_current_body(&row.key) && !row.revision.is_empty()
                         && !row.statuses.contains(&SourceCardStatus::Blocked))
@@ -857,7 +860,7 @@ impl Workbench {
                             range: SourceRange { start: range.start, end: range.end },
                             quote: quote.to_owned(),
                         })
-                    });
+                    }));
                 let mut offset = position - bounds.origin;
                 offset.x = offset.x.clamp(px(0.), (bounds.size.width - px(180.)).max(px(0.)));
                 offset.y = (offset.y - px(33.)).clamp(px(0.), (bounds.size.height - px(24.)).max(px(0.)));
@@ -1029,7 +1032,39 @@ impl Workbench {
                 });
             });
         }
+        let owner = cx.weak_entity();
+        let gesture_capture = gpui_kit::canvas(|bounds, _, _| bounds, move |_, bounds, window, _| {
+            let owner = owner.clone();
+            window.on_mouse_event(move |event: &gpui_kit::LongPressEvent, phase, window, cx| {
+                if !phase.capture() { return; }
+                match event.phase {
+                    gpui_kit::TouchPhase::Started if bounds.contains(&event.start_position)
+                        && TextSelection::is_selectable_at(event.start_position, window, cx) => {
+                        let _ = owner.update(cx, |this, cx| {
+                            if let Some(book) = &mut this.source_cards.book {
+                                let key = book.rows.iter().find_map(|row| {
+                                    let body = book.bodies.get(&row.key)?;
+                                    body.view.read(cx).bounds().contains(&event.start_position).then(|| row.key.clone())
+                                });
+                                book.selecting = key.map(|key| (key, event.start_position));
+                                book.selection = None;
+                            }
+                        });
+                    }
+                    gpui_kit::TouchPhase::Ended => {
+                        let _ = owner.update(cx, |this, cx| this.finish_source_card_selection(event.position, window, cx));
+                    }
+                    gpui_kit::TouchPhase::Cancelled => {
+                        let _ = owner.update(cx, |this, _| {
+                            if let Some(book) = &mut this.source_cards.book { book.selecting = None; }
+                        });
+                    }
+                    _ => {}
+                }
+            });
+        }).absolute().inset_0().size_full();
         let list_section = div().id("source-cards-viewport").size_full().relative().min_h_0()
+            .child(gesture_capture)
             .track_focus(&self.paper_focus).tab_index(0)
             .when(book.view_sync.edit_jump.is_some(), |viewport| {
                 let owner = cx.weak_entity();
@@ -1143,9 +1178,11 @@ impl Workbench {
                 .capture_any_mouse_down({
                     let entity = entity.clone();
                     move |event, window, cx| {
-                        if event.button == MouseButton::Left && TextSelection::is_selectable_at(event.position, window, cx) {
+                        if event.button == MouseButton::Left {
+                            let selectable = TextSelection::is_selectable_at(event.position, window, cx);
                             entity.update(cx, |this, cx| {
                                 if let Some(book) = &mut this.source_cards.book {
+                                    if book.selection.is_some() && !selectable { return; }
                                     book.selecting = Some((key.clone(), event.position));
                                     book.selection = None;
                                 }
@@ -1465,6 +1502,20 @@ impl Workbench {
         self.source_cards.book = Some(book);
         self.start_source_card_draft(anchor, window, cx);
         list
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare_source_card_selection_test(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_source_card_key_test(root, window, cx);
+        let book = self.source_cards.book.as_mut().unwrap();
+        book.editing = None;
+        book.remeasure_tail();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_card_selection_test_result(&self) -> Option<Option<SourceCardAnchor>> {
+        self.source_cards.book.as_ref()?.selection.as_ref().map(|(_, selection)| selection.target.clone())
     }
 
     pub(super) fn source_card_shot_body(&self, row: usize) -> Option<&str> {
