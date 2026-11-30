@@ -6,7 +6,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 use fuzukue_proto::{
@@ -149,17 +150,42 @@ fn scan_failure(root: &Path, repository: &Path, options: &ScanOptions, detail: i
 
 // The CLI locks the open file and leaves its directory entry in place.
 struct MapLock {
-    _file: File,
+    file: File,
 }
 
 impl MapLock {
     fn acquire(path: &Path) -> Result<Self, Failure> {
+        const LOCK_WAIT: Duration = Duration::from_millis(250);
+        const LOCK_RETRY: Duration = Duration::from_millis(10);
+
+        let deadline = Instant::now() + LOCK_WAIT;
+        Self::acquire_with_retry(path, || {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            thread::sleep(remaining.min(LOCK_RETRY));
+            Instant::now() < deadline
+        })
+    }
+
+    fn acquire_with_retry(path: &Path, mut wait_for_retry: impl FnMut() -> bool) -> Result<Self, Failure> {
         let file = open_lock(path).map_err(|error| Failure::new(Issue::Storage, error))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(Failure::new(Issue::Locked, path.display())),
-            Err(TryLockError::Error(error)) => Err(Failure::new(Issue::Storage, error)),
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) if wait_for_retry() => continue,
+                Err(TryLockError::WouldBlock) => return Err(Failure::new(Issue::Locked, path.display())),
+                Err(TryLockError::Error(error)) => return Err(Failure::new(Issue::Storage, error)),
+            }
         }
+    }
+}
+
+impl Drop for MapLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the file description until the child execs.
+        let _ = self.file.unlock();
     }
 }
 
@@ -494,5 +520,44 @@ fn wire_status(status: UnitStatus) -> SourceCardStatus {
         UnitStatus::MergeRetired => SourceCardStatus::MergeRetired,
         UnitStatus::Deleted => SourceCardStatus::Deleted,
         UnitStatus::Blocked => SourceCardStatus::Blocked,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{open_lock, MapLock, TryLockError};
+
+    #[test]
+    fn map_lock_releases_with_a_duplicated_descriptor_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.map.lock");
+        let guard = MapLock::acquire(&path).unwrap_or_else(|failure| panic!("{:?}", failure.issue));
+        // A forked child would retain a reference to the same open file description.
+        let inherited = guard.file.try_clone().unwrap();
+        let contender = open_lock(&path).unwrap();
+        assert!(matches!(contender.try_lock(), Err(TryLockError::WouldBlock)));
+
+        drop(guard);
+        contender.try_lock().unwrap();
+        drop(inherited);
+    }
+
+    #[test]
+    fn map_lock_retries_transient_contention() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.map.lock");
+        let external = open_lock(&path).unwrap();
+        external.try_lock().unwrap();
+
+        let mut retried = false;
+        let _guard = MapLock::acquire_with_retry(&path, || {
+            // Release only after the first acquisition attempt detects contention.
+            assert!(!retried, "the lock should be free after one retry");
+            retried = true;
+            external.unlock().unwrap();
+            true
+        })
+        .unwrap_or_else(|failure| panic!("{:?}", failure.issue));
+        assert!(retried);
     }
 }

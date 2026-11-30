@@ -8,7 +8,7 @@ use anyhow::{ensure, Context};
 use sha2::{Digest, Sha256};
 use tojihimo::publication::sync_directory;
 
-use super::{ensure_directory, open_lock, Failure, Issue, MapLock};
+use super::{ensure_directory, Failure, Issue, MapLock};
 use crate::workspace_layout;
 
 pub(super) const LEGACY_DIR: &str = ".tojihimo";
@@ -54,8 +54,7 @@ fn ensure_state_gitignore(directory: &Path) -> anyhow::Result<()> {
 
 fn migrate(legacy: &Path, directory: &Path) -> Result<(), Failure> {
     // Serialize migrations from different manuscript roots in this worktree.
-    let lock = open_lock(&directory.join(".migration.lock")).map_err(storage_failure)?;
-    lock.lock().map_err(storage_failure)?;
+    let _migration_lock = MapLock::acquire(&directory.join(".migration.lock"))?;
     let Some(metadata) = workspace_layout::metadata(legacy).map_err(storage_failure)? else {
         return Ok(());
     };
