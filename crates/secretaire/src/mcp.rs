@@ -463,7 +463,7 @@ impl Tool {
                 json!({"action": {"type": "string", "enum": ["list", "switch", "create"], "default": "list"},
                     "name": {"type": "string", "description": harness_text!("Branch to switch to or create.", "切り替え先または作成するブランチ名。")}}), &[]),
             Self::Delegate => (
-                harness_text!("Assign work to a worker and return a job ID immediately. Completion is reported in a separate turn. For regular assignments, include background, scope, constraints, and acceptance criteria. For blind review, set isolation to blind and pass only the exact text to review or instructions to assess, plus optional inline artifacts with neutral labels. Supply backend and its API model ID.", "作業役に仕事を渡し、すぐにジョブ ID を返す。完了時は別のターンに通知する。通常の依頼は背景、対象、制約、完了条件を含めて書く。ブラインド査読は isolation を blind にし、査読対象や評価してほしい指示の原文だけを渡す。必要なら出所を伏せたラベルと成果物の本文を添える。backend と API のモデル ID を指定する。"),
+                harness_text!("Assign work to a worker and return a job ID immediately. Completion is reported in a separate turn. For regular assignments, include background, scope, constraints, and acceptance criteria. When setting tier or min_tier to heavy, explain why in tier_reason. For blind review, set isolation to blind and pass only the exact text to review or instructions to assess, plus optional inline artifacts with neutral labels. Supply backend and its API model ID.", "作業役に仕事を渡し、すぐにジョブ ID を返す。完了時は別のターンに通知する。通常の依頼は背景、対象、制約、完了条件を含めて書く。tier または min_tier に heavy を指定するときは、tier_reason に理由を書く。ブラインド査読は isolation を blind にし、査読対象や評価してほしい指示の原文だけを渡す。必要なら出所を伏せたラベルと成果物の本文を添える。backend と API のモデル ID を指定する。"),
                 json!({ "prompt": { "type": "string", "description": harness_text!("Self-contained assignment for the worker.", "作業役への依頼") },
                     "isolation": {"type": "string", "enum": ["blind"], "description": harness_text!("Give the reviewer only the prompt and optional inline artifacts, with no file or tool access.", "査読役には依頼の原文と、指定した成果物の本文だけが渡る。ファイルやツールへのアクセスはない。")},
                     "backend": {"type": "string", "enum": ["codex", "claude"], "description": harness_text!("Provider for blind review only.", "ブラインド査読に使う API の提供元。")},
@@ -477,6 +477,7 @@ impl Tool {
                     "touches": { "type": "array", "items": { "type": "string" }, "description": harness_text!("Workspace-relative write globs. Use [] for read-only work. If omitted, the server estimates the write set from the prompt or previous job.", "変更予定のワークスペース相対パスの glob。読み取りだけの場合は []。省略時は依頼文または前の作業から推定する。") },
                     "tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "min_tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
+                    "tier_reason": {"type": "string", "description": harness_text!("Give a reason when requesting heavy.", "heavy を指定する場合は理由を書く。")},
                     "issue": {"type": "integer", "minimum": 1, "description": harness_text!("Linked GitHub issue number. Run in its worktree.", "紐づく Issue 番号。その作業ツリーで実行する。")},
                     "folder_grants": {"type": "array", "maxItems": 100, "uniqueItems": true,
                         "items": {"type": "string"}, "description": harness_text!("Active folder grant IDs to share with this worker's MCP read tools.", "この作業役の MCP 読み取りツールに引き継ぐ、有効なフォルダー許可の ID。")},
@@ -486,12 +487,13 @@ impl Tool {
                     "plan_step": { "type": "boolean", "description": harness_text!("Set to true to execute a step from next. Pass its agent and task unchanged as agent and prompt.", "方針の next を実行する場合に true。agent と prompt にはその手順の agent と task をそのまま渡す。") } }),
                 &["prompt"],
             ),
-            Self::Plan => (harness_text!("Set the goal, completion criteria, and next steps for work with several steps. Set long_running for an ongoing goal. Pass the same goal and an explicit pace to change its parallel setting.", "複数の手順を要する仕事の目標、完了条件、次の手順を決める。長く続ける目標は long_running を true にする。同じ目標と pace を渡すと並行数設定を変更できる。"),
+            Self::Plan => (harness_text!("Set the goal, completion criteria, and next steps for work with several steps. Set long_running for an ongoing goal. Pass the same goal and an explicit pace to change its parallel setting. When setting tier or min_tier to heavy, explain why in tier_reason.", "複数の手順を要する仕事の目標、完了条件、次の手順を決める。長く続ける目標は long_running を true にする。同じ目標と pace を渡すと並行数設定を変更できる。tier または min_tier に heavy を指定するときは、tier_reason に理由を書く。"),
                 json!({"goal":{"type":"string", "description": harness_text!("Goal shown in the user's thread details. Write it in the user's conversation language.", "スレッドの情報欄に表示する目標。利用者が会話で使っている言語で書く。")},
                     "context":{"type":"string"}, "long_running":{"type":"boolean"},
                      "include_history":{"type":"boolean","default":false,"description":"Include completed work and rejected approaches."},
                     "tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "min_tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
+                    "tier_reason": {"type": "string", "description": harness_text!("Give a reason when requesting heavy.", "heavy を指定する場合は理由を書く。")},
                     "pace":{"type":"string","enum":["full","normal","economy"]}}), &["goal","context"]),
             Self::Replan => (harness_text!("Revise the current plan to get next steps or a question for the user. Set pace to update only the parallel setting.", "今の方針を見直し、次の手順または利用者に確認する質問を得る。pace を指定すると並行数設定だけを更新する。"),
                 json!({"reason":{"type":"string"}, "pace":{"type":"string","enum":["full","normal","economy"]},
@@ -1833,6 +1835,7 @@ impl EscalateArgs {
 struct DelegateArgs {
     tier: Option<fuzukue_proto::Tier>,
     min_tier: Option<fuzukue_proto::Tier>,
+    tier_reason: Option<String>,
     prompt: String,
     touches: Option<Vec<String>>,
     title: Option<String>,
@@ -1859,6 +1862,7 @@ struct PlanArgs {
     include_history: bool,
     tier: Option<fuzukue_proto::Tier>,
     min_tier: Option<fuzukue_proto::Tier>,
+    tier_reason: Option<String>,
     goal: String,
     context: String,
     #[serde(default)]
@@ -2501,10 +2505,10 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             } else {
                 AgentCaller::FrontDesk
             };
-            let routing = fuzukue_proto::TierRequest { tier: args.tier, min_tier: args.min_tier };
+            let routing = fuzukue_proto::TierRequest { tier: args.tier, min_tier: args.min_tier, tier_reason: args.tier_reason };
             let job = if args.isolation.is_some() {
                 ensure!(!args.plan_step && args.issue.is_none() && args.agent.is_none()
-                    && args.tier.is_none() && args.min_tier.is_none()
+                    && routing.tier.is_none() && routing.min_tier.is_none() && routing.tier_reason.is_none()
                     && args.touches.as_ref().is_none_or(Vec::is_empty) && args.folder_grants.is_empty(),
                     "Blind review is a standalone job with a fixed backend and no write set");
                 Box::pin(crate::delegate::blind::start(
@@ -2548,7 +2552,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let preferences = trusted.then(|| crate::preferences::current(app, session)).flatten();
             let plan = crate::planner::start_plan(
                 app, session, args.goal, args.context, args.long_running, args.pace,
-                fuzukue_proto::TierRequest { tier: args.tier, min_tier: args.min_tier }, preferences,
+                fuzukue_proto::TierRequest { tier: args.tier, min_tier: args.min_tier, tier_reason: args.tier_reason }, preferences,
             ).await?;
             plan_result(app, session, &plan, args.include_history)
         }

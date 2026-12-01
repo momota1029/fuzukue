@@ -93,7 +93,7 @@ fn planner_thread(workspace: &Workspace, task: &str) -> Result<String> {
     })))?;
     crate::planner::write_test_plan_steps(workspace, &session, vec![PlanStep {
         task: task.into(), agent: None, reason: String::new(),
-        routing: Default::default(), tier_reason: None, blocker: None,
+        routing: Default::default(), blocker: None,
     }])?;
     Ok(session)
 }

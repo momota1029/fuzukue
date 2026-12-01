@@ -19,7 +19,7 @@ fn consult_model(
     app: &Workspace, session: &str, agent: &AgentInfo, scope: &str, request: TierRequest,
 ) -> Result<(TierDecision, TierModel)> {
     // Keep the planner's policy checks and routing when no consultation model is set.
-    let route = planner_route(app, session, agent, scope, request, 1, Some(AgentCaller::FrontDesk))?;
+    let route = planner_route(app, session, agent, scope, request, Some(AgentCaller::FrontDesk))?;
     let (decision, mut model) = route.initial(app, None);
     if app.hub.agent_override(session, ROLE).is_none() {
         if let Some(selection) = app.agent_settings().consult {
@@ -219,6 +219,7 @@ pub(crate) async fn consult(
         TierRequest {
             tier: Some(Tier::Heavy),
             min_tier: Some(Tier::Heavy),
+            tier_reason: None,
         },
     )?;
 

@@ -98,8 +98,7 @@ impl From<OutputStep> for PlanStep {
             task: step.task,
             agent: step.agent,
             reason: step.reason,
-            routing: TierRequest { tier: step.tier, min_tier: step.min_tier },
-            tier_reason: step.tier_reason,
+            routing: TierRequest { tier: step.tier, min_tier: step.min_tier, tier_reason: step.tier_reason },
             blocker: step.blocker,
         }
     }
@@ -683,11 +682,11 @@ impl State {
             let worker = app.hub.role_settings(session)
                 .map_or_else(|| app.hub.role_defaults().1, |roles| roles.1);
             let primary = crate::agents::worker_default(app, self.next_default.clone(), worker);
-            let classified = crate::tiers::classify(&next.task, None, next.routing, 1);
+            let classified = crate::tiers::classify(&next.task, None, &next.routing);
             let pinned = role == "worker" && app.hub.read_threads(|store| store.worker_pinned(session));
             let mut route = crate::tiers::Route::new(app, session, role, primary, pinned, classified);
             route.keep_thread_model(app, session, role != "worker");
-            route.sensitive |= crate::tiers::sensitive(&next.task, next.routing);
+            route.sensitive |= crate::tiers::sensitive(&next.task, &next.routing);
             route.initial(app, Some(pace)).1.selection.backend
         });
         let active = || self.jobs.values().filter(|job| !job.finished);
@@ -930,7 +929,7 @@ fn save_plan(app: &Workspace, session: &str, thread: &ThreadPlan, state: &mut St
 fn verification_step(question: String) -> PlanStep {
     PlanStep {
         task: "Verify the remaining requirement".into(), agent: None, reason: String::new(),
-        routing: Default::default(), tier_reason: None,
+        routing: Default::default(),
         blocker: Some(StepBlocker { reason: trimmed(&question, 160), needs: None }),
     }
 }
@@ -1876,7 +1875,6 @@ fn planner_route(
     agent: &fuzukue_proto::AgentInfo,
     scope: &str,
     routing: fuzukue_proto::TierRequest,
-    steps: usize,
     caller: Option<AgentCaller>,
 ) -> Result<crate::tiers::Route> {
     let settings = app.agent_settings();
@@ -1885,7 +1883,7 @@ fn planner_route(
     if caller == Some(AgentCaller::FrontDesk) {
         ensure!(policy.allows(AgentCaller::FrontDesk), "受付から方針役を呼ぶことは許可されていない");
     }
-    let classified = crate::tiers::classify(scope, agent.tier, routing, steps);
+    let classified = crate::tiers::classify(scope, agent.tier, &routing);
     Ok(crate::tiers::Route::new(app, session, ROLE, agent.default_selection(), false, classified)
         .with_codex_defaults(app, agent.path.is_none()))
 }
@@ -1913,7 +1911,7 @@ async fn revise(
     let agents = app.agent_catalog().await?;
     let agent = &agents[ROLE].info;
     let scope = format!("{}\n{reason}", plan.goal);
-    let route = planner_route(app, session, agent, &scope, routing, plan.next.len(), caller)?;
+    let route = planner_route(app, session, agent, &scope, routing, caller)?;
     let (decision, model) = route.initial(app, plan.pace);
     let selection = model.selection.clone();
     let settings = app.agent_settings();
@@ -2044,11 +2042,12 @@ async fn revise(
                 return None;
             }
             let hint = step.agent.as_ref().and_then(|name| agents.get(name)).and_then(|agent| agent.info.tier);
-            let (decision, min) = crate::tiers::classify_in_english(&step.task, hint, step.routing, 1);
-            step.tier_reason = Some(step.tier_reason.as_deref().filter(|reason| !reason.trim().is_empty())
-                .filter(|_| step.routing.tier == Some(decision.tier))
-                .map_or(decision.reason, |reason| trimmed(reason.lines().next().unwrap_or(""), 160)));
-            step.routing = fuzukue_proto::TierRequest { tier: Some(decision.tier), min_tier: Some(min) };
+            let rationale = step.routing.tier_reason.take();
+            let (decision, min) = crate::tiers::classify_in_english(&step.task, hint, &step.routing);
+            let rationale = rationale.as_deref().filter(|reason| !reason.trim().is_empty())
+                .filter(|_| step.routing.tier == Some(decision.tier) || step.routing.min_tier == Some(decision.tier))
+                .map_or(decision.reason, |reason| trimmed(reason.lines().next().unwrap_or(""), 160));
+            step.routing = TierRequest { tier: Some(decision.tier), min_tier: Some(min), tier_reason: Some(rationale) };
             (!step.task.is_empty()
                 && !step.reason.is_empty()
                 && (step.blocker.is_some() || !attempted.contains(&normalized(&step.task)))
@@ -2247,7 +2246,7 @@ mod tests {
     fn queue_test_job(app: &Workspace, session: &str, id: &str) -> Result<Ticket> {
         let route = crate::tiers::Route::new(
             app, session, "worker", AgentSelection { backend: AgentBackend::Claude, model: None, effort: None },
-            true, crate::tiers::classify("Test", None, Default::default(), 1),
+            true, crate::tiers::classify("Test", None, &Default::default()),
         );
         Ticket::queue(app, session, id, route)
     }
@@ -2403,7 +2402,7 @@ timeout = 10
         app.usage.update_codex(&json!({"primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset}}));
         let route = |pinned| crate::tiers::Route::new(
             &app, &session, "worker", AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), pinned,
-            crate::tiers::classify("Update the notes", None, Default::default(), 1),
+            crate::tiers::classify("Update the notes", None, &Default::default()),
         );
         let pinned = Ticket::queue(&app, &session, "pinned", route(true))?;
         let routed = Ticket::queue(&app, &session, "routed", route(false))?;
@@ -2449,7 +2448,7 @@ timeout = 10
         app.usage.update_claude(&json!({"unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": reset}}}));
         let route = crate::tiers::Route::new(
             &app, &session, "worker", AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), false,
-            crate::tiers::classify("Update the notes", None, Default::default(), 1),
+            crate::tiers::classify("Update the notes", None, &Default::default()),
         );
         let ticket = Ticket::queue(&app, &session, "job", route.clone())?;
         let lanes = std::cell::RefCell::new(Vec::new());
@@ -2504,7 +2503,7 @@ timeout = 10
         app.usage.update_claude(&json!({"unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": reset}}}));
         let route = |model: &str, pinned| crate::tiers::Route::new(
             &app, &session, "worker", AgentSelection::from_model(Some(model.into()), None), pinned,
-            crate::tiers::classify("Update the notes", None, Default::default(), 1),
+            crate::tiers::classify("Update the notes", None, &Default::default()),
         );
         let _paused = Ticket::queue(&app, &session, "paused", route("gpt-6.2-sol", true))?;
         let open = Ticket::queue(&app, &session, "open", route("claude-sonnet-5-5", true))?;
@@ -2612,7 +2611,6 @@ null
             agent: agent.map(str::to_owned),
             reason: String::new(),
             routing: Default::default(),
-            tier_reason: None,
             blocker: blocker.map(|reason| StepBlocker { reason: reason.into(), needs: None }),
         };
         let previous = [

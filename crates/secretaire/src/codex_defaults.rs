@@ -6,35 +6,43 @@ pub(crate) struct Defaults {
     light: AgentSelection,
     standard: AgentSelection,
     heavy: AgentSelection,
-    catalog_fallback: [bool; 3],
+    catalog_fallback: [Option<Tier>; 3],
 }
 
 impl Defaults {
     fn from_catalog(models: &[CodexModel]) -> Option<Self> {
-        let select = |slugs: &[&str], effort: &str| {
-            let model = slugs.iter().find_map(|slug| models.iter().find(|model| model.slug == *slug))
-                .or_else(|| models.first())?;
+        let slugs: [&[&str]; 3] = [
+            &["gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"],
+            &["gpt-6.1-terra", "gpt-5.6-terra"],
+            &["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"],
+        ];
+        let available = slugs.map(|names| {
+            names.iter().find_map(|slug| models.iter().find(|model| model.slug == *slug))
+        });
+        let select = |tier: Tier, effort: &str, order: [usize; 3]| {
+            let (source, model) = order.into_iter()
+                .find_map(|index| available[index].map(|model| (Tier::ALL[index], model)))?;
             let effort = model.effort_levels.iter().find(|level| *level == effort)
                 .cloned().or_else(|| model.default_effort.clone());
-            Some(AgentSelection {
+            let selection = AgentSelection {
                 backend: AgentBackend::Codex,
                 model: Some(model.slug.clone()),
                 effort,
-            })
+            };
+            Some((selection, (source != tier).then_some(source)))
         };
-        let light = ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"];
-        let standard = ["gpt-6.1-terra", "gpt-5.6-terra"];
-        let heavy = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"];
-        let fallback = |slugs: &[&str]| !slugs.iter().any(|slug| models.iter().any(|model| model.slug == *slug));
+        let (light, light_fallback) = select(Tier::Light, "low", [0, 1, 2])?;
+        let (standard, standard_fallback) = select(Tier::Standard, "medium", [1, 0, 2])?;
+        let (heavy, heavy_fallback) = select(Tier::Heavy, "high", [2, 1, 0])?;
         Some(Self {
-            light: select(&light, "low")?,
-            standard: select(&standard, "medium")?,
-            heavy: select(&heavy, "high")?,
-            catalog_fallback: [fallback(&light), fallback(&standard), fallback(&heavy)],
+            light,
+            standard,
+            heavy,
+            catalog_fallback: [light_fallback, standard_fallback, heavy_fallback],
         })
     }
 
-    pub(crate) fn catalog_fallback(&self, tier: Tier) -> bool {
+    pub(crate) fn catalog_fallback(&self, tier: Tier) -> Option<Tier> {
         self.catalog_fallback[match tier { Tier::Light => 0, Tier::Standard => 1, Tier::Heavy => 2 }]
     }
 
@@ -92,6 +100,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nearest_available_tier_is_selected_instead_of_catalog_order() {
+        let model = |slug: &str| CodexModel {
+            slug: slug.into(), label: slug.into(),
+            effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+            default_effort: None,
+        };
+        let defaults = Defaults::from_catalog(&[
+            model("unrelated"), model("gpt-6.2-sol"), model("gpt-6-luna"),
+        ]).unwrap();
+        assert_eq!(defaults.worker(Tier::Standard).model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(defaults.catalog_fallback(Tier::Standard), Some(Tier::Light));
+        assert!(Defaults::from_catalog(&[model("unrelated")]).is_none());
+        let heavy = Defaults::from_catalog(&[model("gpt-6-luna")]).unwrap();
+        assert_eq!(heavy.catalog_fallback(Tier::Heavy), Some(Tier::Light));
+    }
+
+    #[test]
+    fn planner_uses_the_requested_tier_and_records_the_catalog_fallback() {
+        let project = crate::test_support::TestDir::new();
+        let app = Workspace::new(
+            project.path().into(), "127.0.0.1:0".into(), project.path().join("state"),
+            std::sync::Arc::new(crate::Hub::new()),
+        );
+        let defaults = Defaults::from_catalog(&[CodexModel {
+            slug: "gpt-6-luna".into(), label: "Luna".into(),
+            effort_levels: vec!["low".into(), "medium".into()], default_effort: None,
+        }]).unwrap();
+        assert!(app.codex_defaults.set(Some(defaults)).is_ok());
+        let primary = AgentSelection::from_model(Some("gpt-6.2-sol".into()), None);
+        let decision = crate::tiers::classify_in_english("Check the notes", None, &Default::default());
+        let route = crate::tiers::Route::new(&app, "fixture", crate::planner::ROLE, primary, false, decision)
+            .with_codex_defaults(&app, true);
+        let (decision, model) = route.initial(&app, None);
+        assert_eq!(decision.tier, Tier::Standard);
+        assert_eq!(model.selection.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(model.selection.effort.as_deref(), Some("medium"));
+        assert!(decision.reason.contains(harness_text!(
+            "preferred models unavailable; using light-tier model",
+            "優先モデルが利用できないため light ティアのモデルを使用"
+        )));
+    }
+
+    #[test]
     fn catalog_fallback_records_when_standard_preferences_are_missing() {
         let model = |slug: &str| CodexModel {
             slug: slug.into(),
@@ -101,10 +152,10 @@ mod tests {
         };
         let defaults = Defaults::from_catalog(&[model("gpt-6.2-sol")]).unwrap();
         assert_eq!(defaults.worker(Tier::Standard).model.as_deref(), Some("gpt-6.2-sol"));
-        assert!(defaults.catalog_fallback(Tier::Standard));
-        assert!(!defaults.catalog_fallback(Tier::Heavy));
+        assert_eq!(defaults.catalog_fallback(Tier::Standard), Some(Tier::Heavy));
+        assert_eq!(defaults.catalog_fallback(Tier::Heavy), None);
         let defaults = Defaults::from_catalog(&[model("gpt-6.2-sol"), model("gpt-6.1-terra")]).unwrap();
         assert_eq!(defaults.worker(Tier::Standard).model.as_deref(), Some("gpt-6.1-terra"));
-        assert!(!defaults.catalog_fallback(Tier::Standard));
+        assert_eq!(defaults.catalog_fallback(Tier::Standard), None);
     }
 }

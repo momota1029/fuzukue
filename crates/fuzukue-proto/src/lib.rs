@@ -608,10 +608,12 @@ impl Tier {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierRequest {
     pub tier: Option<Tier>,
     pub min_tier: Option<Tier>,
+    #[serde(default)]
+    pub tier_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1028,8 +1030,6 @@ pub struct PlanStep {
     pub reason: String,
     #[serde(flatten)]
     pub routing: TierRequest,
-    #[serde(default)]
-    pub tier_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocker: Option<StepBlocker>,
 }

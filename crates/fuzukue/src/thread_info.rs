@@ -452,7 +452,7 @@ impl Workbench {
                         .children((!step.reason.is_empty()).then(|| status_row(
                             &format!("{worker}{STATUS_SEPARATOR}{}", step.reason), muted,
                         ).text_color(muted)))
-                        .children(step.routing.tier.zip(step.tier_reason.as_deref()).map(|(tier, reason)| {
+                        .children(step.routing.tier.zip(step.routing.tier_reason.as_deref()).map(|(tier, reason)| {
                             status_row(&tr!("tiers-decision", tier = crate::chat::tier_label(tier), reason = reason), muted).text_color(muted)
                         }))
                 }))))
@@ -632,7 +632,7 @@ mod goal_tests {
         };
         let blocked = |reason: &str| fuzukue_proto::PlanStep {
             task: String::new(), agent: None, reason: String::new(), routing: Default::default(),
-            tier_reason: None, blocker: Some(fuzukue_proto::StepBlocker {
+            blocker: Some(fuzukue_proto::StepBlocker {
                 reason: reason.into(), needs: None,
             }),
         };

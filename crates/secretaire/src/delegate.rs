@@ -872,10 +872,13 @@ async fn launch_assignment(
     if let Some(number) = issue {
         crate::github::ensure_worktree(&app.project_dir, number).await?;
     }
-    let mut classified = crate::tiers::classify(&prompt, agent.as_ref().and_then(|agent| agent.info.tier), routing, 1);
-    if let Some(reason) = step.as_ref().filter(|step| step.routing.tier == Some(classified.0.tier))
-        .and_then(|step| step.tier_reason.as_ref()) {
-        classified.0.reason.clone_from(reason);
+    let (mut decision, minimum) =
+        crate::tiers::classify(&prompt, agent.as_ref().and_then(|agent| agent.info.tier), &routing);
+    if routing.tier_reason.as_deref().is_none_or(|reason| reason.trim().is_empty()) {
+        if let Some(reason) = step.as_ref().filter(|step| step.routing.tier == Some(decision.tier))
+            .and_then(|step| step.routing.tier_reason.as_ref()) {
+            decision.reason.clone_from(reason);
+        }
     }
     app.prepare_codex_defaults().await;
     app.hub.refresh_model_defaults();
@@ -885,13 +888,13 @@ async fn launch_assignment(
     let selection = selection.unwrap_or_else(|| crate::agents::worker_default(app, agent.as_ref().map(|agent| agent.info.default_selection()), worker));
     let role = adopted.as_ref().map(|worker| worker.role.clone())
         .unwrap_or_else(|| agent.as_ref().map_or(if blind { blind::ROLE } else { "worker" }, |agent| agent.info.name.as_str()).to_owned());
-    let mut route = crate::tiers::Route::new(app, session, &role, selection, locked, classified);
+    let mut route = crate::tiers::Route::new(app, session, &role, selection, locked, (decision, minimum));
     if request.selection.is_none() {
         route.keep_thread_model(app, session, agent.is_some());
     }
     route = route.with_codex_defaults(app, agent.as_ref().is_none_or(|agent| agent.info.path.is_none()));
     route.urgent = matches!(caller, None | Some(AgentCaller::FrontDesk));
-    route.sensitive |= crate::tiers::sensitive(&prompt, routing);
+    route.sensitive |= crate::tiers::sensitive(&prompt, &routing);
     // The blind path uses the provider API and its own quota, so it needs no CLI session for admission.
     let bounded_edit = app.codex_defaults().is_some() && !blind && adopted.is_none() && issue.is_none()
         && !route.sensitive && route.decision.tier <= fuzukue_proto::Tier::Standard
@@ -1399,7 +1402,7 @@ async fn launch_assignment(
                         let reason = bounded_completion(&format!("{error:#}"), 4 * 1024);
                         let next = match attempts.len() {
                             0 => route.repeat(tier, &model, &reason),
-                            1 => route.retry(&app, tier, 0, &reason)?,
+                            1 if error.is::<crate::tiers::Retry>() => route.retry(&app, tier, 0, &reason)?,
                             _ => return None,
                         };
                         Some((next, reason))

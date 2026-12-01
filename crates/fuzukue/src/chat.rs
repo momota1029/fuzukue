@@ -6834,7 +6834,7 @@ mod one_voice_tests {
                 status: fuzukue_proto::PlanStatus::Active, pace: None, done: vec![],
                 next: vec![fuzukue_proto::PlanStep {
                     task: "Compare citations with the source".into(), reason: "Check the edition".into(),
-                    agent: None, routing: Default::default(), tier_reason: None, blocker: None,
+                    agent: None, routing: Default::default(), blocker: None,
                 }],
                 rejected: vec![], question: None, verification: None, paused_by_user: false,
             };

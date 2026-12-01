@@ -65,7 +65,7 @@ pub(crate) struct Routed {
 }
 
 /// Whether an assignment must not be moved to a cheaper tier without being asked.
-pub(crate) fn sensitive(text: &str, request: TierRequest) -> bool {
+pub(crate) fn sensitive(text: &str, request: &TierRequest) -> bool {
     let text = text.to_lowercase();
     request.tier == Some(Tier::Heavy)
         || request.min_tier > Some(Tier::Light)
@@ -78,135 +78,71 @@ pub(crate) fn sensitive(text: &str, request: TierRequest) -> bool {
         .any(|term| text.contains(term))
 }
 
+/// Whether the assignment mentions an irreversible or destructive operation.
+fn high_risk(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let english = [
+        "irreversible", "destructive", "deletion", "delete", "deletes", "deleted", "deleting",
+        "remove file", "remove files", "force push", "force-push", "hard reset",
+        "git reset --hard", "history rewrite", "rewrite history", "rm -rf", "drop table",
+    ];
+    let contains_words = |text: &str, term: &str| {
+        text.match_indices(term).any(|(start, matched)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            !text[..start].chars().next_back().is_some_and(word)
+                && !text[start + matched.len()..].chars().next().is_some_and(word)
+        })
+    };
+    english.iter().any(|term| contains_words(&text, term))
+        || text.lines().any(|line| {
+            contains_words(line, "git push")
+                && line.split_whitespace().any(|part| {
+                    let part = part.trim_matches(['`', '"', '\'', '.', ',', ')', ';']);
+                    matches!(part, "-f" | "--force" | "--force-with-lease")
+                        || part.starts_with("--force-with-lease=")
+                })
+        })
+        || [harness_text!("不可逆", "不可逆"), harness_text!("破壊的", "破壊的"), harness_text!("削除", "削除")].iter().any(|term| text.contains(term))
+}
+
 pub(crate) fn classify(
-    text: &str,
-    hint: Option<Tier>,
-    request: TierRequest,
-    steps: usize,
+    text: &str, hint: Option<Tier>, request: &TierRequest,
 ) -> (TierDecision, Tier) {
-    classify_with_reason_language(text, hint, request, steps, crate::harness::japanese())
+    classify_with_reason_language(text, hint, request, crate::harness::japanese())
 }
 
 pub(crate) fn classify_in_english(
-    text: &str,
-    hint: Option<Tier>,
-    request: TierRequest,
-    steps: usize,
+    text: &str, hint: Option<Tier>, request: &TierRequest,
 ) -> (TierDecision, Tier) {
-    classify_with_reason_language(text, hint, request, steps, false)
+    classify_with_reason_language(text, hint, request, false)
 }
 
 fn classify_with_reason_language(
-    text: &str,
-    hint: Option<Tier>,
-    request: TierRequest,
-    steps: usize,
-    japanese: bool,
+    text: &str, hint: Option<Tier>, request: &TierRequest, japanese: bool,
 ) -> (TierDecision, Tier) {
-    let text = text.to_lowercase();
-    let has = |terms: &[&str]| terms.iter().any(|term| text.contains(term));
     let reason_text = |en, ja| if japanese { ja } else { en };
-    let high_risk = has(&[
-        "irreversible",
-        "destructive",
-        "force push",
-        "force-push",
-        "hard reset",
-        "rm -rf",
-        "delete permanently",
-        "drop table",
-        "不可逆",
-        "破壊的",
-        "完全に削除",
-    ]);
-    let large_count = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|words| {
-            matches!(
-                words[1].trim_matches(|c: char| !c.is_alphanumeric()),
-                "files" | "steps" | "ファイル" | "手順"
-            ) && words[0].parse::<usize>().is_ok_and(|count| count >= 4)
-        });
-    let min = request.min_tier.unwrap_or(Tier::Light);
-    let min = if high_risk {
-        min.max(Tier::Standard)
-    } else {
-        min
-    };
     let (tier, reason) = if let Some(tier) = request.tier {
-        (
-            tier,
-            reason_text("Requested tier", "依頼で指定された段階"),
-        )
-    } else if has(&[
-        "lean proof",
-        "formaliz",
-        "proof",
-        "architecture",
-        "design judgement",
-        "cross-cutting",
-        "証明",
-        "形式化",
-        "設計判断",
-        "横断",
-    ]) {
-        (
-            Tier::Heavy,
-            reason_text("Proof or cross-cutting design", "証明または横断的な設計"),
-        )
-    } else if steps >= 4
-        || large_count
-        || text.chars().count() >= 1000
-        || has(&[
-            "ambiguous",
-            "investigate tradeoffs",
-            "要件が曖昧",
-            "多数のファイル",
-        ])
-    {
-        (
-            Tier::Heavy,
-            reason_text("Large or ambiguous assignment", "規模が大きいか要件が曖昧"),
-        )
+        (tier, reason_text("Requested tier", harness_text!("依頼で指定された段階", "依頼で指定された段階")))
     } else if let Some(tier) = hint {
-        (
-            tier,
-            reason_text("Definition's tier hint", "定義の段階指定"),
-        )
-    } else if steps <= 1
-        && has(&[
-            "format",
-            "look up",
-            "lookup",
-            "typo",
-            "mechanical",
-            "整形",
-            "誤字",
-            "検索",
-            "機械的",
-        ])
-    {
-        (
-            Tier::Light,
-            reason_text("Mechanical edit or lookup", "機械的な編集または検索"),
-        )
+        (tier, reason_text("Definition's tier hint", harness_text!("定義の段階指定", "定義の段階指定")))
     } else {
-        (Tier::Standard, reason_text("Normal scope", "通常の規模"))
+        (Tier::Standard, reason_text("Default tier", harness_text!("既定の段階", "既定の段階")))
     };
-    let reason = if tier < min {
-        reason_text("Required minimum tier", "リスクまたは指定による最低段階")
+    let destructive = high_risk(text);
+    let min = if destructive { Tier::Heavy } else { request.min_tier.unwrap_or(Tier::Light) };
+    let reason = if destructive && tier < Tier::Heavy {
+        reason_text("Irreversible or destructive operation", harness_text!("不可逆または破壊的な操作", "不可逆または破壊的な操作"))
+    } else if tier < min {
+        reason_text("Required minimum tier", harness_text!("リスクまたは指定による最低段階", "リスクまたは指定による最低段階"))
     } else {
         reason
     };
-    (
-        TierDecision {
-            tier: tier.max(min),
-            reason: reason.into(),
-        },
-        min,
-    )
+    let mut reason = reason.to_owned();
+    if let Some(detail) = request.tier_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        reason.push_str(": ");
+        reason.push_str(detail);
+    }
+    (TierDecision { tier: tier.max(min), reason }, min)
 }
 
 impl Route {
@@ -255,9 +191,7 @@ impl Route {
 
     pub fn with_codex_defaults(mut self, app: &Workspace, built_in: bool) -> Self {
         if built_in && !self.pinned && !self.configured_default {
-            self.codex_defaults = app.codex_defaults().map(|defaults| Tier::ALL.map(|tier| {
-                defaults.worker(if self.role == crate::planner::ROLE { Tier::Heavy } else { tier })
-            }));
+            self.codex_defaults = app.codex_defaults().map(|defaults| Tier::ALL.map(|tier| defaults.worker(tier)));
         }
         self
     }
@@ -314,31 +248,25 @@ impl Route {
                 model = self.model(&settings, &windows, lower, pace);
             }
         }
-        let source = if self.pinned {
-            harness_text!("pinned model", "指定されたモデル")
+        let source: String = if self.pinned {
+            harness_text!("pinned model", "指定されたモデル").into()
         } else if (self.role != crate::planner::ROLE && settings.tier_models.contains_key(&decision.tier))
             || settings.tiers.models.get(&decision.tier).is_some_and(|models| !models.is_empty()) {
-            harness_text!("configured tier model", "ティアに設定されたモデル")
+            harness_text!("configured tier model", "ティアに設定されたモデル").into()
         } else if decision.tier == Tier::Light && settings.fallbacks.contains_key(&self.role) {
-            harness_text!("configured role fallback model", "役割に設定された代替モデル")
+            harness_text!("configured role fallback model", "役割に設定された代替モデル").into()
         } else if self.codex_defaults.is_some() {
-            let model_tier = if self.role == crate::planner::ROLE { Tier::Heavy } else { decision.tier };
-            if app.codex_defaults().is_some_and(|defaults| defaults.catalog_fallback(model_tier)) {
-                if self.role == crate::planner::ROLE {
-                    harness_text!("planner uses the heavy-tier default; preferred models unavailable, so the first catalog model was selected", "プランナーは重いティアの既定を使用し、優先モデルが利用できないためカタログの先頭モデルを選択")
-                } else {
-                    harness_text!("first catalog model (preferred tier models unavailable)", "カタログの先頭モデル（優先ティアのモデルが利用できないため）")
-                }
-            } else if self.role == crate::planner::ROLE {
-                harness_text!("planner uses the heavy-tier default model", "プランナーは重いティアの既定モデルを使用")
+            if let Some(source) = app.codex_defaults().and_then(|defaults| defaults.catalog_fallback(decision.tier)) {
+                let source = source.key();
+                harness_format!("preferred models unavailable; using {source}-tier model", "優先モデルが利用できないため {source} ティアのモデルを使用")
             } else {
-                harness_text!("built-in tier model", "組み込みのティア別モデル")
+                harness_text!("built-in tier model", "組み込みのティア別モデル").into()
             }
         } else {
-            harness_text!("worker default model", "ワーカーの既定モデル")
+            harness_text!("worker default model", "ワーカーの既定モデル").into()
         };
         decision.reason.push_str(harness_text!("; model selection: ", "。モデルの選択: "));
-        decision.reason.push_str(source);
+        decision.reason.push_str(&source);
         let mut routed = Routed { decision, model, note: None, limit: None, hold: None };
         if !queued {
             return routed;
@@ -565,7 +493,7 @@ mod tests {
         let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
             project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
         let selection = AgentSelection::from_model(Some("fixture-model".into()), None);
-        let (base, min) = classify("Update notes", None, TierRequest::default(), 1);
+        let (base, min) = classify("Update notes", None, &TierRequest::default());
         let route = Route::new(&app, "fixture", "worker", selection, false, (base.clone(), min));
         let reason = route.plan(&app, None).decision.reason;
         assert!(reason.starts_with(&base.reason), "{reason}");
@@ -581,7 +509,7 @@ mod tests {
         let heavy = AgentSelection::from_model(Some("heavy-fixture-model".into()), None);
         app.agent_settings.lock().unwrap().tier_models.insert(Tier::Standard, heavy.clone());
         let route = Route::new(&app, "fixture", "worker", heavy.clone(), false,
-            classify_in_english("Update notes", None, TierRequest::default(), 1));
+            classify_in_english("Update notes", None, &TierRequest::default()));
         let routed = route.plan(&app, None);
         assert_eq!(routed.decision.tier, Tier::Standard);
         assert_eq!(routed.model.selection, heavy);
@@ -596,7 +524,7 @@ mod tests {
         app.agent_settings.lock().unwrap().tiers.max_escalations = 1;
         let route = Route::new(&app, "fixture", "worker",
             AgentSelection::from_model(Some("fixture-model".into()), None), false,
-            classify_in_english("Update notes", None, TierRequest::default(), 1));
+            classify_in_english("Update notes", None, &TierRequest::default()));
         for trigger in [Retry::Tests("fixture tests".into()), Retry::Stalled("fixture stall".into()),
             Retry::Confidence("fixture confidence".into()), Retry::Rejected("fixture rejection".into())] {
             let reason = trigger.to_string();
@@ -608,93 +536,59 @@ mod tests {
     }
 
     #[test]
-    fn standard_hint_and_request_follow_distinct_paths() {
-        let standard_hint = Some(Tier::Standard);
-        for (text, steps, expected, reason) in [
-            ("Proof of a result", 1, Tier::Heavy, "Proof or cross-cutting design"),
-            ("Update 4 files", 1, Tier::Heavy, "Large or ambiguous assignment"),
-            ("Update notes", 4, Tier::Heavy, "Large or ambiguous assignment"),
-            ("Update notes", 1, Tier::Standard, "Definition's tier hint"),
-        ] {
-            let (decision, _) = classify_in_english(text, standard_hint, TierRequest::default(), steps);
-            assert_eq!(decision.tier, expected);
-            assert_eq!(decision.reason, reason);
+    fn old_tier_requests_deserialize_without_a_reason() {
+        let request: TierRequest = serde_json::from_str(r#"{"tier":"heavy","min_tier":null}"#).unwrap();
+        assert_eq!(request.tier, Some(Tier::Heavy));
+        assert_eq!(request.tier_reason, None);
+    }
+
+    #[test]
+    fn old_plan_step_retains_its_flattened_tier_reason() {
+        let original = serde_json::json!({
+            "task": "Verify references", "agent": null, "reason": "Review the release evidence",
+            "tier": "heavy", "min_tier": null, "tier_reason": "Two independent sources are needed"
+        });
+        let step: fuzukue_proto::PlanStep = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(step.routing.tier, Some(Tier::Heavy));
+        assert_eq!(serde_json::to_value(step).unwrap(), original);
+    }
+
+    #[test]
+    fn requested_tiers_defaults_and_risk_are_distinct() {
+        for text in ["Proof of a result", "Update 4 files", "ambiguous design", "Format one paragraph"] {
+            let (decision, _) = classify_in_english(text, None, &TierRequest::default());
+            assert_eq!(decision.tier, Tier::Standard, "{text}");
         }
-        let request = TierRequest { tier: Some(Tier::Standard), min_tier: None };
-        let (decision, _) = classify_in_english("Proof of a result", standard_hint, request, 4);
-        assert_eq!(decision.tier, Tier::Standard);
-        assert_eq!(decision.reason, "Requested tier");
-        let request = TierRequest { tier: Some(Tier::Standard), min_tier: Some(Tier::Heavy) };
-        let (decision, _) = classify_in_english("Update notes", standard_hint, request, 1);
+        let request = TierRequest { tier: Some(Tier::Light), ..Default::default() };
+        assert_eq!(classify_in_english("Proof", Some(Tier::Heavy), &request).0.tier, Tier::Light);
+        assert_eq!(classify_in_english("Delete the file", None, &request).0.tier, Tier::Heavy);
+        for text in [
+            "force push", "git push origin main --force-with-lease", "git push -f origin main",
+            "git push origin main --force-with-lease=refs/heads/main",
+            "hard reset", "history rewrite", "rm -rf", "drop table", "deletion",
+        ] {
+            assert_eq!(classify_in_english(text, None, &TierRequest::default()).0.tier, Tier::Heavy, "{text}");
+        }
+        for text in [
+            "undelete the file", "delete_cache", "indestructible", "proof", "architecture",
+            "security review", "git push origin main --force-if-includes",
+        ] {
+            assert_eq!(classify_in_english(text, None, &TierRequest::default()).0.tier, Tier::Standard, "{text}");
+        }
+        assert_eq!(classify_in_english("notes", Some(Tier::Light), &TierRequest::default()).0.tier, Tier::Light);
+        let request = TierRequest { tier: Some(Tier::Light), min_tier: Some(Tier::Heavy), tier_reason: Some("specific reason".into()) };
+        let decision = classify_in_english("notes", None, &request).0;
         assert_eq!(decision.tier, Tier::Heavy);
-        assert_eq!(decision.reason, "Required minimum tier");
+        assert!(decision.reason.contains("specific reason"));
     }
 
     #[test]
-    fn classifies_scope_hints_explicit_requests_and_risk() {
-        for (text, hint, request, steps, expected) in [
-            (
-                "Format one paragraph",
-                None,
-                TierRequest::default(),
-                1,
-                Tier::Light,
-            ),
-            (
-                "Prove a Lean proof",
-                None,
-                TierRequest::default(),
-                1,
-                Tier::Heavy,
-            ),
-            (
-                "Check the citation",
-                Some(Tier::Light),
-                TierRequest::default(),
-                1,
-                Tier::Light,
-            ),
-            (
-                "Check and update the reference",
-                None,
-                TierRequest::default(),
-                4,
-                Tier::Heavy,
-            ),
-            (
-                "Permanently destructive cleanup",
-                None,
-                TierRequest {
-                    tier: Some(Tier::Light),
-                    min_tier: None,
-                },
-                1,
-                Tier::Standard,
-            ),
-            (
-                "Fix a typo",
-                None,
-                TierRequest {
-                    tier: Some(Tier::Heavy),
-                    min_tier: None,
-                },
-                1,
-                Tier::Heavy,
-            ),
-        ] {
-            let (decision, _) = classify(text, hint, request, steps);
-            assert_eq!(decision.tier, expected, "{text}");
-            assert!(!decision.reason.is_empty());
-        }
-    }
-
-    #[test]
-    fn risk_keeps_the_tier_and_an_ordered_list_replaces_built_in_fallbacks() {
+    fn an_ordered_list_replaces_built_in_fallbacks() {
         let request = TierRequest::default();
-        assert!(sensitive("Do a security review of the parser", request));
-        assert!(sensitive("承認の設計判断", request));
-        assert!(sensitive("Tidy", TierRequest { tier: None, min_tier: Some(Tier::Standard) }));
-        assert!(!sensitive("Run the tests and fix small failures", request));
+        assert!(sensitive("Do a security review of the parser", &request));
+        assert!(sensitive("承認の設計判断", &request));
+        assert!(sensitive("Tidy", &TierRequest { min_tier: Some(Tier::Standard), ..Default::default() }));
+        assert!(!sensitive("Run the tests and fix small failures", &request));
 
         let project = crate::test_support::TestDir::new();
         let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
@@ -709,7 +603,7 @@ mod tests {
             }));
             let route = Route::new(&app, "fixture", "worker",
                 AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), false,
-                classify("Update the notes", None, request, 1));
+                classify("Update the notes", None, &request));
             let routed = route.plan(&app, None);
             assert_eq!(routed.model.selection.model.as_deref(), Some(expected));
             assert!(routed.decision.reason.contains(harness_text!("worker default model", "ワーカーの既定モデル")));
@@ -725,7 +619,7 @@ mod tests {
         }]);
         let mut route = Route::new(&app, "fixture", "worker",
             AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), false,
-            classify("Security review", Some(Tier::Standard), request, 1));
+            classify("Security review", Some(Tier::Standard), &request));
         route.sensitive = true;
         assert!(matches!(route.plan(&app, None).hold, Some((AgentBackend::Codex, Some(_), Cause::Paused))));
     }
@@ -750,7 +644,7 @@ mod tests {
         }));
         let mut route = Route::new(&app, &session, "reviewer",
             AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), false,
-            classify("Update the notes", None, TierRequest::default(), 1));
+            classify("Update the notes", None, &TierRequest::default()));
         assert_eq!(route.plan(&app, None).model.selection.backend, AgentBackend::Claude);
         route.keep_thread_model(&app, &session, true);
         let routed = route.plan(&app, None);
@@ -784,8 +678,8 @@ mod tests {
         };
         let route = |app: &Workspace, text: &str| {
             let mut route = Route::new(app, "fixture", "worker", selection("gpt-6.2-sol"), false,
-                classify(text, Some(Tier::Standard), TierRequest::default(), 1));
-            route.sensitive |= sensitive(text, TierRequest::default());
+                classify(text, Some(Tier::Standard), &TierRequest::default()));
+            route.sensitive |= sensitive(text, &TierRequest::default());
             route.plan(app, None)
         };
         let app = workspace(true);

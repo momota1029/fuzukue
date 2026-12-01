@@ -2161,9 +2161,9 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
             ("attention_patterns", "array"), ("attention_marked_lines", "boolean"), ("sources", "array"),
             ("route", "string"), ("operation_id", "string"), ("event", "object")],
             &["action"]),
-        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("touches", "array"),
+        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("touches", "array"),
             ("isolation", "string"), ("backend", "string"), ("model", "string"), ("effort", "string"), ("artifacts", "array")], &["prompt"]),
-        ("plan", &[("goal", "string"), ("context", "string"), ("long_running", "boolean"), ("pace", "string"), ("tier", "string"), ("min_tier", "string"), ("include_history", "boolean")],
+        ("plan", &[("goal", "string"), ("context", "string"), ("long_running", "boolean"), ("pace", "string"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("include_history", "boolean")],
             &["goal", "context"]),
         ("replan", &[("reason", "string"), ("pace", "string"), ("include_history", "boolean")], &["reason"]),
         ("consult", &[("question", "string"), ("context", "string")], &["question"]),
@@ -8018,7 +8018,7 @@ async fn queued_planner_worker_checks_paper_when_admitted() -> Result<()> {
     let hold = crate::delegate::hold_all_slots(&app).await;
     let step = &plan.next[0];
     let job = crate::delegate::start_with_grants(&app, &session, step.task.clone(), None, None,
-        step.agent.as_deref(), AgentCaller::Planner, step.routing, None, Vec::new(),
+        step.agent.as_deref(), AgentCaller::Planner, step.routing.clone(), None, Vec::new(),
         Some(AgentSelection { backend: AgentBackend::Codex, model: None, effort: None }),
         false, selection, Vec::new()).await?;
     app.hub.edit_threads(|store| {
@@ -8487,7 +8487,13 @@ async fn planner_retries_verification_once_and_preserves_the_saved_goal() -> Res
 
     let started = thread_tool(&app, &session, "plan", json!({
         "goal": "Verify the release", "context": "fixture steps",
+        "tier": "heavy", "tier_reason": "Cross-check the release criteria against independent evidence",
     })).await;
+    let usage = fs::read_to_string(app.state_dir.join("agent-usage.jsonl"))?;
+    let invocation: fuzukue_proto::AgentInvocation = serde_json::from_str(usage.lines().next().unwrap())?;
+    let routing = invocation.routing.unwrap();
+    assert_eq!(routing.tier, fuzukue_proto::Tier::Heavy);
+    assert!(routing.reason.contains("Cross-check the release criteria against independent evidence"));
     assert_eq!(
         started["plan"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
         ["next", "question"]
@@ -11330,9 +11336,9 @@ async fn tiers_shift_down_and_use_alternatives_without_crossing_the_minimum_or_o
     let primary = model(AgentBackend::Claude, "fixture-primary");
     let alternative = model(AgentBackend::Codex, "fixture-alternative");
     app.agent_settings.lock().unwrap().tiers.models.insert(Tier::Heavy, vec![primary.clone(), alternative.clone()]);
-    let request = |min_tier| TierRequest { tier: Some(Tier::Heavy), min_tier };
+    let request = |min_tier| TierRequest { tier: Some(Tier::Heavy), min_tier, tier_reason: None };
     let route = |min_tier, selection| {
-        Route::new(&app, &session, "prose", selection, false, classify("Check the work", None, request(min_tier), 1))
+        Route::new(&app, &session, "prose", selection, false, classify("Check the work", None, &request(min_tier)))
     };
     let ordinary = route(None, primary.selection.clone());
     assert_eq!(ordinary.initial(&app, Some(GoalPace::Economy)).0.tier, Tier::Standard);

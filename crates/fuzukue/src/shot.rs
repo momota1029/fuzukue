@@ -593,7 +593,7 @@ fn seed_sidebar_plan(view: &mut Workbench, cx: &mut Context<Workbench>) {
             pace: Some(fuzukue_proto::GoalPace::Normal),
             done: vec!["Check the expanded workspace list".into()],
             next: vec![fuzukue_proto::PlanStep {
-                routing: Default::default(), tier_reason: None, blocker: None, agent: None,
+                routing: Default::default(), blocker: None, agent: None,
                 task: "Confirm the remaining display setting".into(), reason: "Review the final capture".into(),
             }],
             rejected: vec![],
@@ -4960,7 +4960,7 @@ mod tests {
                                 status: fuzukue_proto::PlanStatus::Active, pace: Some(fuzukue_proto::GoalPace::Normal),
                                 done: vec!["出典を整理した".into()],
                                 next: vec![fuzukue_proto::PlanStep {
-                                    routing: Default::default(), tier_reason: None, blocker: None,
+                                    routing: Default::default(), blocker: None,
                                     task: "引用を照合する".into(), agent: Some("prose".into()), reason: "版を確かめる".into(),
                                 }],
                                 rejected: vec![], question: None, verification: None, paused_by_user: false,
