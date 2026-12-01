@@ -143,6 +143,12 @@ impl ConnectionStatus {
     }
 }
 
+enum PdfOpenStatus {
+    PathError(Option<String>),
+    Fetching(String),
+    FetchError(String),
+}
+
 struct Workbench {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     shot_activity: Option<shot::Activity>,
@@ -206,7 +212,7 @@ struct Workbench {
     materials: materials::Materials,
     retired_pdfs: Vec<Entity<PdfView>>,
     cached_pdfs: VecDeque<materials::CachedPdf>,
-    pdf_status: Option<SharedString>,
+    pdf_status: Option<PdfOpenStatus>,
     pdf_path: Option<String>,
     pdf_request: u64,
     pdf_refreshes: HashMap<gpui_kit::EntityId, u64>,
@@ -3060,7 +3066,7 @@ impl Workbench {
             if let Some(path) = relative {
                 self.load_pdf(path, Some(window), cx);
             } else {
-                self.show_pdf_path_error(path, "expected a workspace-relative PDF path", cx);
+                self.show_pdf_path_error(path, None, cx);
             }
         } else {
             self.open_source_peek(path, lines, window, cx);
@@ -3069,7 +3075,7 @@ impl Workbench {
 
     fn open_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(relative) = materials::relative_path(&path) else {
-            self.show_pdf_path_error(path, "expected a workspace-relative PDF path", cx);
+            self.show_pdf_path_error(path, None, cx);
             return;
         };
         let path = relative;
@@ -3077,14 +3083,14 @@ impl Workbench {
         self.load_pdf(path, window, cx);
     }
 
-    fn show_pdf_path_error(&mut self, path: String, error: &str, cx: &mut Context<Self>) {
+    fn show_pdf_path_error(&mut self, path: String, error: Option<String>, cx: &mut Context<Self>) {
         self.leave_tex_screen();
         self.right = RightPane::Pdf;
         self.source.view = source::SourceView::Peek;
         self.park_pdf();
         self.pdf_request += 1;
         self.pdf_path = Some(path);
-        self.pdf_status = Some(format!("Path: {error}").into());
+        self.pdf_status = Some(PdfOpenStatus::PathError(error));
         cx.notify();
     }
 
@@ -3094,23 +3100,46 @@ impl Workbench {
             self.server_build.as_deref().unwrap_or("build unknown"), self.protocol)
     }
 
-    fn pdf_diagnostic_panel(&self, stage: &str, path: Option<&str>, window: &Window, cx: &Context<Self>) -> gpui_kit::Div {
+    fn pdf_open_status_panel(
+        &self, status: &PdfOpenStatus, path: Option<&str>, window: &Window, cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        let (message, stage) = match status {
+            PdfOpenStatus::PathError(error) => {
+                let detail = error.as_deref().unwrap_or(tr!("pdf-workspace-path-required"));
+                let raw = error.as_deref().unwrap_or("expected a workspace-relative PDF path");
+                (format!("{}\n{detail}", tr!("pdf-path-error")), format!("Path: {raw}"))
+            }
+            PdfOpenStatus::Fetching(path) => {
+                let pending = tr!("workbench-fetching", path = path.as_str());
+                let stage = format!("Fetch · {pending}");
+                (pending, stage)
+            }
+            PdfOpenStatus::FetchError(error) => {
+                (format!("{}\n{error}", tr!("pdf-download-failed")), format!("Fetch: {error}"))
+            }
+        };
+        self.pdf_diagnostic_panel(&message, &stage, path, matches!(status, PdfOpenStatus::FetchError(_)), window, cx)
+    }
+
+    fn pdf_diagnostic_panel(
+        &self, message: &str, stage: &str, path: Option<&str>, retry_download: bool,
+        window: &Window, cx: &Context<Self>,
+    ) -> gpui_kit::Div {
         use gpui_kit::component::{button::{Button, ButtonVariants as _}, Sizable as _};
 
-        let retry = path.filter(|_| stage.starts_with("Fetch: ")).and_then(materials::relative_path);
-        let text = format!("{stage}\nPath: {}\n{}\nScale: {:.2}",
+        let retry = path.filter(|_| retry_download).and_then(materials::relative_path);
+        let details = format!("Path: {}\n{}\nScale: {:.2}",
             path.unwrap_or("(unresolved)"), self.pdf_diagnostic_context(), window.scale_factor());
+        // Keep the raw stage and environment fields in bug reports.
+        let clipboard = format!("{stage}\n{details}");
         v_flex().min_w_0().gap_1().p_2().border_b_1().border_color(cx.theme().border)
             .text_xs().text_color(cx.theme().muted_foreground)
             .child(h_flex().gap_2()
-                .child(Button::new("copy-pdf-open-diagnostics").ghost().xsmall().label("Copy PDF diagnostics")
-                    .on_click({
-                        let text = text.clone();
-                        move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()))
-                    }))
-                .children(retry.map(|path| Button::new("retry-pdf-download").ghost().xsmall().label("Retry")
+                .child(Button::new("copy-pdf-open-diagnostics").ghost().xsmall().label(tr!("pdf-copy-diagnostics"))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(clipboard.clone()))))
+                .children(retry.map(|path| Button::new("retry-pdf-download").ghost().xsmall().label(tr!("pdf-retry-download"))
                     .on_click(cx.listener(move |this, _, _, cx| this.load_pdf(path.clone(), None, cx))))))
-            .child(div().id("pdf-open-diagnostic-lines").max_h(px(105.)).overflow_y_scroll().child(text))
+            .child(div().id("pdf-open-diagnostic-lines").max_h(px(105.)).overflow_y_scroll().child(format!("{message}\n{details}")))
     }
 
     fn park_pdf(&mut self) {
@@ -3159,8 +3188,7 @@ impl Workbench {
             return;
         }
         let fit_width = self.paper_pdf_visible() || self.material_pdf_loaded(&path);
-        let pending = tr!("workbench-fetching", path = path.to_string());
-        self.pdf_status = Some(format!("Fetch · {pending}").into());
+        self.pdf_status = Some(PdfOpenStatus::Fetching(path.clone()));
         cx.notify();
         let epoch = self.connection_epoch;
         let http = self.http.clone();
@@ -3183,7 +3211,7 @@ impl Workbench {
                         let diagnostic_context = format!("Fetch: HTTP download complete\n{}", this.pdf_diagnostic_context());
                         view.update(cx, |v, cx| {
                             v.set_diagnostic_context(diagnostic_context, cx);
-                            v.set_page_count_label(|count| tr!("material-pdf-page-count", count = count), cx);
+                            v.set_locale(i18n::current, cx);
                             v.fit_page(cx);
                             if fit_width {
                                 v.set_outline_enabled(!this.paper_pdf_visible(), cx);
@@ -3211,7 +3239,7 @@ impl Workbench {
                         this.pdf = Some((path, view));
                         this.pdf_status = None;
                     }
-                    Err(e) => this.pdf_status = Some(format!("Fetch: {e}").into()),
+                    Err(e) => this.pdf_status = Some(PdfOpenStatus::FetchError(e.to_string())),
                 }
                 cx.notify();
             });
@@ -3273,16 +3301,23 @@ impl Workbench {
             let path = self.tex_document().map(|doc| doc.pdf.as_str());
             let message = match self.tex_build_status() {
                 Some(fuzukue_proto::TexBuildStatus::Failed { message, log, .. }) => {
+                    let log_label = log.as_deref().map_or_else(
+                        || tr!("pdf-build-log-unavailable").to_owned(),
+                        |path| tr!("pdf-build-log", path = path),
+                    );
                     let log = log.as_deref().unwrap_or("(unavailable)");
-                    Some(format!("Build: failed\nLog: {log}\n{message}"))
+                    Some((format!("{}\n{log_label}\n{message}", tr!("pdf-build-failed")), format!("Build: failed\nLog: {log}\n{message}")))
                 }
                 Some(fuzukue_proto::TexBuildStatus::Building) if empty => {
-                    Some(format!("Build · {}", tr!("tex-editor-building")))
+                    let pending = tr!("tex-editor-building");
+                    Some((pending.to_owned(), format!("Build · {pending}")))
                 }
-                _ if empty && path.is_some() => Some(format!("Build · {}", tr!("material-no-pdf"))),
+                _ if empty && path.is_some() => Some((
+                    tr!("pdf-build-output-missing").to_owned(), format!("Build · {}", tr!("material-no-pdf")),
+                )),
                 _ => None,
             };
-            message.map(|message| self.pdf_diagnostic_panel(&message, path, window, cx))
+            message.map(|(message, stage)| self.pdf_diagnostic_panel(&message, &stage, path, false, window, cx))
         } else {
             None
         };
@@ -3319,8 +3354,8 @@ impl Workbench {
                                 .child(materials::Material::pdf(path).name().to_owned())
                         }))
                 }))
-                .when_some(status.as_deref().filter(|_| !empty), |pane, status| {
-                    pane.child(self.pdf_diagnostic_panel(status, self.pdf_path.as_deref(), window, cx))
+                .when_some(status.as_ref().filter(|_| !empty), |pane, status| {
+                    pane.child(self.pdf_open_status_panel(status, self.pdf_path.as_deref(), window, cx))
                 })
                 .when(status.is_none() && !peek && !(tex_editor && empty), |pane| {
                     let label = if empty { tr!("material-no-pdf") }

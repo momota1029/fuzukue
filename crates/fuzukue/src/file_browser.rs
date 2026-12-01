@@ -553,7 +553,7 @@ impl Workbench {
                     }
                     Err(error) if crate::materials::is_pdf(&entry.path) => {
                         self.close_workspace_file_flyout(cx);
-                        self.show_pdf_path_error(entry.path, &error, cx);
+                        self.show_pdf_path_error(entry.path, Some(error), cx);
                     }
                     Err(error) => {
                         self.files.sidebar_error = Some(tr!("workbench-cannot-open", path = entry.path, e = error));
@@ -575,7 +575,7 @@ impl Workbench {
                         }
                     }
                     Err(error) if crate::materials::is_pdf(&path) => {
-                        self.show_pdf_path_error(path, &error, cx);
+                        self.show_pdf_path_error(path, Some(error), cx);
                     }
                     Err(error) => {
                         self.notice = Some(tr!("workbench-cannot-open", path = path, e = error).into());

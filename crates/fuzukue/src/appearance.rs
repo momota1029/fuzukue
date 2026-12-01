@@ -1331,6 +1331,7 @@ impl Workbench {
         for chat in self.chats.values() {
             chat.scroller.remeasure();
         }
+        window.refresh();
         cx.notify();
     }
 

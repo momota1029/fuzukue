@@ -45,6 +45,7 @@ use gpui::Pixels;
 // Forms and page markup map normalized rectangles to window space.
 #[cfg(any(feature = "forms", feature = "markup"))]
 use gpui::Bounds;
+use fuzukue_i18n::{FluentArgs, Locale};
 use gpui::prelude::FluentBuilder as _;
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode};
 mod pdf_fonts;
@@ -668,7 +669,8 @@ pub struct PdfView {
     path: PathBuf,
     style: PdfStyleFn,
     quality: PdfQualityFn,
-    page_count_label: fn(usize) -> String,
+    locale: fn() -> Locale,
+    page_count_label: Option<fn(usize) -> String>,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
     pdf: Option<Arc<Document>>,
@@ -821,9 +823,15 @@ impl PdfView {
         Self::open(path, None, style, quality, cx)
     }
 
-    /// Format the page count in the header using the host's current locale.
+    /// Read the host's current locale each time the viewer renders.
+    pub fn set_locale(&mut self, locale: fn() -> Locale, cx: &mut Context<Self>) {
+        self.locale = locale;
+        cx.notify();
+    }
+
+    /// Override the default localized page count in the header.
     pub fn set_page_count_label(&mut self, format: fn(usize) -> String, cx: &mut Context<Self>) {
-        self.page_count_label = format;
+        self.page_count_label = Some(format);
         cx.notify();
     }
 
@@ -894,7 +902,8 @@ impl PdfView {
             path,
             style,
             quality,
-            page_count_label: |total| format!("{total} pages"),
+            locale: || Locale::supported("en").unwrap(),
+            page_count_label: None,
             pdf: None,
             bytes: None,
             replacement: 0,
@@ -2438,26 +2447,26 @@ impl PdfView {
         let header = pane_header(style).id("pdf-pane-header")
             .when(compact, |header| header.px(px(8.)).gap(px(2.)).overflow_x_scroll())
             .children(prefix);
+        let locale = (self.locale)();
         let (details, diagnostic_failed) = self.diagnostic_summary(window);
         let diagnostic = (self.show_diagnostics || diagnostic_failed)
-            .then(|| diagnostic_panel(style, details));
+            .then(|| diagnostic_panel(style, locale, details));
         let diagnostic_button = self.control("pdf-diagnostics", "ⓘ")
             .flex_shrink_0()
-            .tooltip(self.tip("PDF diagnostics"))
+            .tooltip(self.tip(locale.text("pdf-diagnostics")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_diagnostics = !this.show_diagnostics;
                 cx.notify();
             }));
         let placeholder = if let Some(err) = &self.load_error {
-            Some(load_failed(style, err.clone(), self.on_open_external.clone()).into_any_element())
+            Some(load_failed(style, locale, err.clone(), self.on_open_external.clone()).into_any_element())
         } else if self.locked {
-            let message = format!(
-                "{} is password-protected. Open it in a PDF viewer that supports passwords.",
-                self.path.display()
-            );
-            Some(load_failed(style, message.into(), self.on_open_external.clone()).into_any_element())
+            let mut args = FluentArgs::new();
+            args.set("path", self.path.to_string_lossy());
+            let message = locale.format("pdf-password-protected", &args);
+            Some(load_failed(style, locale, message.into(), self.on_open_external.clone()).into_any_element())
         } else if self.dims.is_empty() {
-            Some(loading(style).into_any_element())
+            Some(loading(style, locale).into_any_element())
         } else {
             None
         };
@@ -2512,16 +2521,15 @@ impl PdfView {
                 },
                 // No bitmap yet: a sized placeholder so layout is stable; it fills in
                 // once rasterized.
-                None => slot
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(style.placeholder_bg)
-                    .child(
-                        div()
-                            .text_color(style.placeholder_fg)
-                            .child(format!("Page {}", i + 1)),
-                    ),
+                None => {
+                    let mut args = FluentArgs::new();
+                    args.set("page", i + 1);
+                    slot.flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(style.placeholder_bg)
+                        .child(div().text_color(style.placeholder_fg).child(locale.format("pdf-page-placeholder", &args)))
+                }
             };
             // Markup: overlay a translucent, clickable box on each line of every
             // located quote on this page.
@@ -2732,7 +2740,7 @@ impl PdfView {
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))
-            .tooltip(self.tip("Go to page (⌘⌥G)"));
+            .tooltip(self.tip(locale.text("pdf-go-to-page")));
 
         // The table-of-contents toggle sits at the left, next to the title, since the
         // panel opens on that side. Only shown when the PDF has an outline.
@@ -2745,9 +2753,17 @@ impl PdfView {
             self.control("pdf-toc", "≡")
                 .bg(toc_bg)
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_toc(cx)))
-                .tooltip(self.tip("Table of contents"))
+                .tooltip(self.tip(locale.text("pdf-table-of-contents")))
         });
 
+        let page_count = self.page_count_label.map_or_else(
+            || {
+                let mut args = FluentArgs::new();
+                args.set("count", total);
+                locale.format("material-pdf-page-count", &args)
+            },
+            |format| format(total),
+        );
         // Header: [☰] filename · N pages … (spacer) … page nav · zoom.
         let header = header
             .children(toc_toggle)
@@ -2758,25 +2774,25 @@ impl PdfView {
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(style.header_muted)
-                    .child(format!("· {}", (self.page_count_label)(total))),
+                    .child(format!("· {page_count}")),
             )
             .child(div().flex_1().min_w_0())
             .child(
                 self.control("pdf-prev", "‹")
                     .on_click(cx.listener(|this, _, _window, cx| this.prev_page(cx)))
-                    .tooltip(self.tip("Previous page (PageUp)")),
+                    .tooltip(self.tip(locale.text("pdf-previous-page"))),
             )
             .child(counter)
             .child(
                 self.control("pdf-next", "›")
                     .on_click(cx.listener(|this, _, _window, cx| this.next_page(cx)))
-                    .tooltip(self.tip("Next page (PageDown)")),
+                    .tooltip(self.tip(locale.text("pdf-next-page"))),
             )
             .children((!compact).then(|| div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(style.border)))
             .child(
                 self.control("pdf-zoom-out", "−")
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_out(cx)))
-                    .tooltip(self.tip("Zoom out (⌘−)")),
+                    .tooltip(self.tip(locale.text("pdf-zoom-out"))),
             )
             .child(
                 self.control(
@@ -2784,23 +2800,23 @@ impl PdfView {
                     format!("{}%", (self.zoom * 100.0).round() as i32),
                 )
                 .on_click(cx.listener(|this, _, _window, cx| this.reset_zoom(cx)))
-                .tooltip(self.tip("Reset zoom (⌘0)")),
+                .tooltip(self.tip(locale.text("pdf-reset-zoom"))),
             )
             .child(
                 self.control("pdf-zoom-in", "+")
                     .on_click(cx.listener(|this, _, _window, cx| this.zoom_in(cx)))
-                    .tooltip(self.tip(if cfg!(target_os = "macos") {
-                        "Zoom in (⌘+)"
-                    } else {
-                        "Zoom in (Ctrl+=)"
-                    })),
+                    .tooltip({
+                        let mut args = FluentArgs::new();
+                        args.set("shortcut", if cfg!(target_os = "macos") { "⌘+" } else { "Ctrl+=" });
+                        self.tip(locale.format("pdf-zoom-in", &args))
+                    }),
             )
             .children((!compact).then(|| div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(style.border)))
             .child({
                 let mut c = self
                     .control("pdf-fit-width", "↔")
                     .on_click(cx.listener(|this, _, _window, cx| this.fit_width(cx)))
-                    .tooltip(self.tip("Fit width"));
+                    .tooltip(self.tip(locale.text("pdf-fit-width")));
                 if self.fit == Some(FitMode::Width) {
                     c = c.bg(style.placeholder_bg);
                 }
@@ -2810,7 +2826,7 @@ impl PdfView {
                 let mut c = self
                     .control("pdf-fit-page", "⤢")
                     .on_click(cx.listener(|this, _, _window, cx| this.fit_page(cx)))
-                    .tooltip(self.tip("Fit page"));
+                    .tooltip(self.tip(locale.text("pdf-fit-page")));
                 if self.fit == Some(FitMode::Page) {
                     c = c.bg(style.placeholder_bg);
                 }
@@ -2845,7 +2861,7 @@ impl PdfView {
                 .child("✎")
                 .child(div().w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(active))
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_select_mode(cx)))
-                .tooltip(self.tip("Highlight — pick a color (⌘⇧H)"));
+                .tooltip(self.tip(locale.text("pdf-highlight")));
             // The area (box) tool: same pen state + palette, but a drag marks a
             // page region instead of selecting text — for figures and scans.
             let area_bg = if self.selecting && self.area_mode {
@@ -2871,7 +2887,7 @@ impl PdfView {
                 .child("⬚")
                 .child(div().w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(active))
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_area_mode(cx)))
-                .tooltip(self.tip("Area highlight — drag a box over a region"));
+                .tooltip(self.tip(locale.text("pdf-area-highlight")));
 
             // Color-picker dropdown, deferred so it paints over the page area below.
             let dropdown = if self.palette_open && !self.palette.is_empty() {
@@ -2942,7 +2958,7 @@ impl PdfView {
                 self.control("pdf-find", "🔍")
                     .bg(bg)
                     .on_click(cx.listener(|this, _, _window, cx| this.toggle_search(cx)))
-                    .tooltip(self.tip("Find (⌘F)")),
+                    .tooltip(self.tip(locale.text("pdf-find"))),
             )
         };
 
@@ -3150,9 +3166,9 @@ impl PdfView {
                 .values()
                 .any(|s| matches!(s, TextSlot::Loading))
             {
-                "searching…".to_string()
+                locale.text("pdf-searching").to_owned()
             } else if self.matches.is_empty() {
-                "no results".to_string()
+                locale.text("pdf-no-results").to_owned()
             } else {
                 format!(
                     "{} / {}",
@@ -3185,7 +3201,7 @@ impl PdfView {
             } else {
                 field
                     .child(caret())
-                    .child(div().text_color(style.header_muted).child("Find…"))
+                    .child(div().text_color(style.header_muted).child(locale.text("pdf-find-placeholder")))
             };
             root.child(deferred(
                 div()
@@ -3208,17 +3224,17 @@ impl PdfView {
                     .child(
                         self.control("pdf-find-prev", "‹")
                             .on_click(cx.listener(|this, _, _w, cx| this.prev_match(cx)))
-                            .tooltip(self.tip("Previous match (⇧⏎ / ⌘⇧G)")),
+                            .tooltip(self.tip(locale.text("pdf-previous-match"))),
                     )
                     .child(
                         self.control("pdf-find-next", "›")
                             .on_click(cx.listener(|this, _, _w, cx| this.next_match(cx)))
-                            .tooltip(self.tip("Next match (⏎ / ⌘G)")),
+                            .tooltip(self.tip(locale.text("pdf-next-match"))),
                     )
                     .child(
                         self.control("pdf-find-close", "✕")
                             .on_click(cx.listener(|this, _, _w, cx| this.close_search(cx)))
-                            .tooltip(self.tip("Close (Esc)")),
+                            .tooltip(self.tip(locale.text("pdf-close-search"))),
                     ),
             ))
         } else {
@@ -3250,7 +3266,7 @@ impl PdfView {
                     .cursor_pointer()
                     .hover(|s| s.bg(style.placeholder_bg))
                     .child("↑")
-                    .tooltip(self.tip("Scroll to top (Home)"))
+                    .tooltip(self.tip(locale.text("pdf-scroll-to-top")))
                     .on_click(cx.listener(|this, _, _window, cx| this.go_to_page(0, cx)))
             })
         };
@@ -3360,11 +3376,11 @@ impl PdfView {
     }
 }
 
-fn diagnostic_panel(style: PdfStyle, details: String) -> gpui::Stateful<gpui::Div> {
+fn diagnostic_panel(style: PdfStyle, locale: Locale, details: String) -> gpui::Stateful<gpui::Div> {
     let clipboard = details.clone();
     div().id("pdf-diagnostic-details").flex_shrink_0().flex().flex_col().gap(px(4.))
         .bg(style.placeholder_bg).text_color(style.header_fg).text_size(px(11.)).p(px(6.))
-        .child(div().id("copy-pdf-diagnostics").cursor_pointer().child("Copy PDF diagnostics")
+        .child(div().id("copy-pdf-diagnostics").cursor_pointer().child(locale.text("pdf-copy-diagnostics"))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(clipboard.clone()));
             }))
@@ -3374,6 +3390,7 @@ fn diagnostic_panel(style: PdfStyle, details: String) -> gpui::Stateful<gpui::Di
 /// The terminal-failure pane keeps the document open and explains the failure.
 fn load_failed(
     style: PdfStyle,
+    locale: Locale,
     err: SharedString,
     open_external: Option<OpenExternalFn>,
 ) -> impl IntoElement {
@@ -3389,7 +3406,7 @@ fn load_failed(
         .child(
             div()
                 .text_color(style.placeholder_fg)
-                .child("This PDF couldn’t be opened"),
+                .child(locale.text("pdf-load-failed")),
         )
         .child(
             div()
@@ -3413,19 +3430,19 @@ fn load_failed(
                 .text_color(style.header_fg)
                 .cursor_pointer()
                 .hover(|s| s.bg(style.placeholder_bg))
-                .child("Open in system viewer")
+                .child(locale.text("pdf-open-external"))
                 .on_click(move |_, window, cx| handler(window, cx))
         }))
 }
 
-fn loading(style: PdfStyle) -> impl IntoElement {
+fn loading(style: PdfStyle, locale: Locale) -> impl IntoElement {
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(style.bg)
-        .child(div().text_color(style.placeholder_fg).child("Loading PDF…"))
+        .child(div().text_color(style.placeholder_fg).child(locale.text("pdf-loading")))
 }
 
 /// A minimal themed tooltip view — gpui's `.tooltip()` takes any view, and we don't

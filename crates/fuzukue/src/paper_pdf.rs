@@ -780,7 +780,8 @@ impl Workbench {
             .overflow_hidden()
             .bg(cx.theme().muted)
             .children(self.paper_pdf_build_error().map(|error| {
-                self.pdf_diagnostic_panel(&format!("Build: {error}"), path.as_deref(), window, cx)
+                let message = format!("{}\n{error}", tr!("pdf-build-failed"));
+                self.pdf_diagnostic_panel(&message, &format!("Build: {error}"), path.as_deref(), false, window, cx)
             }));
         let entry = path.as_ref().and_then(|pdf| {
             let target = self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
@@ -823,8 +824,8 @@ impl Workbench {
         let body = v_flex().flex_1().min_h_0().p_4().gap_2().text_sm()
             .text_color(cx.theme().muted_foreground);
         if path.is_some() {
-            return pane.child(toolbar).child(body.children(self.pdf_status.as_deref()
-                .map(|status| self.pdf_diagnostic_panel(status, path.as_deref(), window, cx))));
+            return pane.child(toolbar).child(body.children(self.pdf_status.as_ref()
+                .map(|status| self.pdf_open_status_panel(status, path.as_deref(), window, cx))));
         }
         let browse = Button::new("choose-paper-pdf")
             .small()

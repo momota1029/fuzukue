@@ -239,6 +239,9 @@ fn catalogs_parse_and_match_code_and_each_other() {
             usage.visit_file(&syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap());
         }
     }
+    for path in sources(&root().join("vendor/gpui-pdf/src")) {
+        usage.visit_file(&syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap());
+    }
     // The selector builds language option keys from the same locale list as the bundles.
     for tag in std::iter::once("system").chain(Locale::available().map(Locale::tag)) {
         let key = format!("settings-language-{tag}");

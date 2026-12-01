@@ -2792,6 +2792,7 @@ dependencies = [
 name = "gpui-pdf"
 version = "0.7.0"
 dependencies = [
+ "fuzukue-i18n",
  "gpui-base",
  "gpui-pre",
  "hayro",

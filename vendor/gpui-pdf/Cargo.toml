@@ -64,6 +64,9 @@ name = "forms_check"
 path = "examples/forms_check.rs"
 required-features = ["forms"]
 
+[dependencies.fuzukue-i18n]
+path = "../../crates/fuzukue-i18n"
+
 [dependencies.gpui]
 version = "0.3"
 package = "gpui-pre"
