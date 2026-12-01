@@ -13,7 +13,11 @@ pub(crate) struct ValidatedAnswer {
 }
 
 pub(crate) type ValidatedAnswers = BTreeMap<String, ValidatedAnswer>;
-pub(crate) type QuestionReply = Option<ValidatedAnswers>;
+pub(crate) enum QuestionReply {
+    Answered(ValidatedAnswers, Option<Value>),
+    Dismissed,
+    Cancelled,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +81,9 @@ pub(crate) fn parse(input: &Value, claude: bool) -> Result<Vec<Question>> {
                 multi_select: claude && question.multi_select,
                 allow_other: claude || question.is_other || options.is_empty(),
                 secret: question.is_secret,
+                optional: false,
+                preserve_text: false,
+                allow_empty: false,
                 options,
             })
         })
@@ -87,24 +94,23 @@ pub(crate) fn validate(
     questions: &[Question],
     answers: &BTreeMap<String, QuestionAnswer>,
 ) -> Result<ValidatedAnswers> {
-    ensure!(answers.len() == questions.len(), "Answer every question");
+    ensure!(answers.keys().all(|id| questions.iter().any(|question| &question.id == id)), "Unknown question");
     questions
         .iter()
+        .filter(|question| !question.optional || answers.contains_key(&question.id))
         .map(|question| {
             let answer = answers
                 .get(&question.id)
                 .ok_or_else(|| anyhow::anyhow!("Missing answer"))?;
-            let text = answer
-                .text
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty());
+            let text = answer.text.as_deref()
+                .map(|text| if question.preserve_text { text } else { text.trim() })
+                .filter(|text| question.allow_empty || !text.is_empty());
             ensure!(
                 text.is_none() || question.allow_other,
                 "Free text is unavailable for this question"
             );
             let count = answer.selected.len() + usize::from(text.is_some());
-            ensure!(count > 0, "Empty answer");
+            ensure!(count > 0 || question.allow_empty, "Empty answer");
             ensure!(question.multi_select || count == 1, "Choose one answer");
             let mut seen = HashSet::new();
             let labels = answer
@@ -134,8 +140,8 @@ pub(crate) fn validate(
 pub(crate) fn display(questions: &[Question], answers: &ValidatedAnswers) -> DisplayAnswers {
     questions
         .iter()
-        .map(|question| {
-            let answer = &answers[&question.id];
+        .filter_map(|question| {
+            let answer = answers.get(&question.id)?;
             let values = if question.secret {
                 vec![SECRET_ANSWER_MASK.into()]
             } else {
@@ -146,7 +152,7 @@ pub(crate) fn display(questions: &[Question], answers: &ValidatedAnswers) -> Dis
                     .cloned()
                     .collect()
             };
-            (question.id.clone(), values)
+            Some((question.id.clone(), values))
         })
         .collect()
 }
@@ -159,7 +165,7 @@ pub(crate) fn claude_response(
 ) -> Value {
     // The SDK preserves updatedInput verbatim. Anthropic documents comma-joined labels
     // and uses that form in its TypeScript example.
-    let response = if let Some(answers) = reply {
+    let response = if let QuestionReply::Answered(answers, _) = reply {
         let answers: BTreeMap<_, _> = questions
             .iter()
             .map(|question| {
@@ -186,9 +192,11 @@ pub(crate) fn claude_response(
 pub(crate) fn codex_response(id: Value, reply: QuestionReply) -> Value {
     // Codex 0.169.0's app-server test client marks typed input as user_note.
     // The backend also uses an empty map when a client declines to provide answers.
-    let answers: BTreeMap<_, _> = reply
-        .unwrap_or_default()
-        .into_iter()
+    let answers = match reply {
+        QuestionReply::Answered(answers, _) => answers,
+        _ => BTreeMap::new(),
+    };
+    let answers: BTreeMap<_, _> = answers.into_iter()
         .map(|(id, answer)| {
             let mut values = answer.labels;
             values.extend(answer.text.map(|text| format!("user_note: {text}")));
@@ -220,7 +228,7 @@ mod tests {
             "control-id",
             input.clone(),
             &questions,
-            Some(validate(&questions, &answers)?),
+            QuestionReply::Answered(validate(&questions, &answers)?, None),
         );
         assert_eq!(reply["response"]["request_id"], "control-id");
         assert_eq!(reply["response"]["response"]["behavior"], "allow");
@@ -231,7 +239,7 @@ mod tests {
             updated["answers"],
             json!({"Format?": "Summary", "Sections?": "Intro, End", "Notes?": "Custom"})
         );
-        let dismissed = claude_response("control-id", input, &questions, None);
+        let dismissed = claude_response("control-id", input, &questions, QuestionReply::Dismissed);
         assert_eq!(
             dismissed["response"]["response"],
             json!({"behavior": "deny", "message": "The user dismissed the question."})
@@ -258,7 +266,7 @@ mod tests {
             [SECRET_ANSWER_MASK]
         );
         assert_eq!(
-            codex_response(json!("rpc-id"), Some(answers)),
+            codex_response(json!("rpc-id"), QuestionReply::Answered(answers, None)),
             json!({
                 "jsonrpc": "2.0", "id": "rpc-id", "result": {"answers": {
                     "one": {"answers": ["First"]}, "two": {"answers": ["user_note: Different"]},
@@ -267,7 +275,7 @@ mod tests {
             })
         );
         assert_eq!(
-            codex_response(json!(12), None),
+            codex_response(json!(12), QuestionReply::Dismissed),
             json!({"jsonrpc":"2.0", "id":12, "result":{"answers":{}}})
         );
         Ok(())

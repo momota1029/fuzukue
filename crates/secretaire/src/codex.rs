@@ -23,6 +23,8 @@ use crate::hub::Hub;
 use crate::session_stats::{SessionStats, SessionStatsStore};
 use crate::usage::Usage;
 
+pub(crate) mod elicitation;
+
 /// ツールの出力をタイムラインに載せるときの上限（文字数）。
 const OUTPUT_LIMIT: usize = 4000;
 const WORKER_PERMISSIONS: &str = "labo-worker";
@@ -91,7 +93,7 @@ impl PartnerOptions {
         self.settings.permission_mode
     }
 
-    fn policy(&self) -> &'static str {
+    fn policy(&self) -> Value {
         approval_policy(self.mode())
     }
 
@@ -114,7 +116,7 @@ impl PartnerOptions {
         let mut params = json!({
             "model": self.settings.model,
             "effort": self.settings.effort,
-            "approvalPolicy": if restricted && self.mode() != PermissionMode::Plan { "untrusted" } else { self.policy() },
+            "approvalPolicy": if restricted && self.mode() != PermissionMode::Plan { json!("untrusted") } else { self.policy() },
             "approvalsReviewer": "user",
             "sandboxPolicy": sandbox,
             "summary": "auto",
@@ -126,12 +128,20 @@ impl PartnerOptions {
     }
 }
 
-fn approval_policy(mode: PermissionMode) -> &'static str {
+fn approval_policy(mode: PermissionMode) -> Value {
     match mode {
-        PermissionMode::Default | PermissionMode::AllowAll => "untrusted",
-        PermissionMode::Plan => "never",
-        _ => "on-request",
+        PermissionMode::Default | PermissionMode::AllowAll => json!("untrusted"),
+        PermissionMode::Plan => elicitation_only_policy(),
+        _ => json!("on-request"),
     }
+}
+
+fn elicitation_only_policy() -> Value {
+    // "never" also makes Codex decline MCP elicitations before sending a request.
+    json!({"granular": {
+        "mcp_elicitations": true, "rules": false, "sandbox_approval": false,
+        "request_permissions": false, "skill_approval": false,
+    }})
 }
 
 fn collaboration(mode: PermissionMode, model: &str, effort: Option<&str>) -> Value {
@@ -189,9 +199,44 @@ struct PendingApproval {
     rpc_id: Value,
     thread_id: String,
     human_only: bool,
-    permissions: Option<Value>,
+    response: ApprovalResponse,
     sweepable: bool,
     _alive: Arc<()>,
+}
+
+enum ApprovalResponse {
+    CommandOrPermission(Option<Value>),
+    Elicitation(Option<Value>),
+    Unsupported { method: String, elicitation: bool },
+}
+
+impl ApprovalResponse {
+    fn message(self, id: Value, decision: &str) -> Value {
+        let action = match decision {
+            "accept" => "accept",
+            "decline" => "decline",
+            _ => "cancel",
+        };
+        match self {
+            Self::CommandOrPermission(permissions) => {
+                json!({"jsonrpc": "2.0", "id": id, "result": approval_result(permissions, decision)})
+            }
+            Self::Elicitation(content) => {
+                elicitation::response(id, action, if action == "accept" { content } else { None })
+            }
+            Self::Unsupported { elicitation: true, .. } if action != "accept" => {
+                elicitation::response(id, action, None)
+            }
+            Self::Unsupported { method, .. } => {
+                let (code, message) = match action {
+                    "accept" => (-32601, format!("Fuzukue cannot fulfill {method}")),
+                    "decline" => (-32000, format!("The user declined {method}")),
+                    _ => (-32000, format!("The user cancelled {method}")),
+                };
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+        }
+    }
 }
 
 struct SummaryThread {
@@ -294,6 +339,7 @@ pub struct Codex {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     threads: Mutex<HashMap<String, ThreadInfo>>,
+    request_context: Mutex<Option<(String, Option<String>)>>,
     /// クライアントに見せる承認 ID → JSON-RPC の要求 ID
     approvals: Mutex<HashMap<String, PendingApproval>>,
     models: OnceCell<Vec<CodexModel>>,
@@ -346,6 +392,7 @@ impl Codex {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             threads: Mutex::new(HashMap::new()),
+            request_context: Mutex::new(None),
             approvals: Mutex::new(HashMap::new()),
             models: OnceCell::new(),
             hub,
@@ -469,6 +516,7 @@ impl Codex {
         &self, session: &str, saved: Option<&str>, mut options: PartnerOptions,
     ) -> Result<(String, bool)> {
         let mut roots = self.skill_roots.lock().await;
+        *self.request_context.lock().unwrap() = Some((session.into(), None));
         self.set_skill_roots(&mut roots, Default::default()).await?;
         if let Some(id) = saved {
             let mut threads = self.threads.lock().unwrap();
@@ -798,6 +846,7 @@ impl Codex {
         preferences: &str,
     ) -> Result<String> {
         let mut skill_roots = self.skill_roots.lock().await;
+        *self.request_context.lock().unwrap() = Some((session.into(), parent_tool_use.clone()));
         let rule_project = if worker.is_some() { project.to_path_buf() } else { self.project_dir.clone() };
         let workspace_review = launch.is_some_and(crate::mcp::workspace_read::is_review_launch);
         let mut instructions = if let Some(launch) = launch.filter(|launch| !workspace_review && !launch.instructions.is_empty()) {
@@ -827,9 +876,9 @@ impl Codex {
         }
         let (sandbox, initial_approval_policy) = if read_only {
             instructions.push_str(harness_text!("\n\nReview is read-only. Do not change the project or comment drafts, write to external services (including via MCP), or delegate edits.", "\n\n査読は読み取り専用。プロジェクトやコメントの下書きを変更しない。MCP を含む外部サービスへの書き込みや、変更作業の委任も行わない。"));
-            ("read-only", "never")
+            ("read-only", elicitation_only_policy())
         } else {
-            ("workspace-write", "on-request")
+            ("workspace-write", json!("on-request"))
         };
         let mut params = json!({
             "cwd": project,
@@ -852,7 +901,7 @@ impl Codex {
             let mode = worker.permission_mode;
             if !read_only && matches!(mode, PermissionMode::Default | PermissionMode::Plan) {
                 params["sandbox"] = json!("read-only");
-                params["approvalPolicy"] = json!(approval_policy(mode));
+                params["approvalPolicy"] = approval_policy(mode);
             }
             params["ephemeral"] = json!(true);
             params["model"] = json!(worker.model);
@@ -910,7 +959,7 @@ impl Codex {
             params.as_object_mut().unwrap().remove("sandbox");
             params["permissions"] = json!(WORKER_PERMISSIONS);
             params["runtimeWorkspaceRoots"] = json!([scope.cwd]);
-            params["approvalPolicy"] = json!(if read_only { "never" } else { approval_policy(mode.unwrap_or_default()) });
+            params["approvalPolicy"] = if read_only { elicitation_only_policy() } else { approval_policy(mode.unwrap_or_default()) };
             params["config"]["default_permissions"] = json!(WORKER_PERMISSIONS);
             params["config"]["permissions"] = json!({
                 (WORKER_PERMISSIONS): {
@@ -1325,11 +1374,15 @@ impl Codex {
 
     /// 承認要求に答える。`decision` は "accept" / "decline" など app-server の値そのまま。
     pub async fn resolve(&self, request_id: &str, decision: &str, automatic: bool) -> Result<bool> {
-        if request_id.starts_with(WORKER_APPROVAL_PREFIX) {
-            anyhow::ensure!(matches!(decision, "accept" | "decline"), "Worker approvals are for a single request");
-        }
         let pending = {
             let mut approvals = self.approvals.lock().unwrap();
+            if let Some(approval) = approvals.get(request_id) {
+                if !matches!(approval.response, ApprovalResponse::CommandOrPermission(_)) {
+                    anyhow::ensure!(matches!(decision, "accept" | "decline" | "cancel"), "Expected a request decision");
+                } else if request_id.starts_with(WORKER_APPROVAL_PREFIX) {
+                    anyhow::ensure!(matches!(decision, "accept" | "decline"), "Worker approvals are for a single request");
+                }
+            }
             if approvals.get(request_id).is_some_and(|approval| {
                 automatic && approval.human_only
                     || approval.sweepable && !self.hub.claim_legacy_approval(request_id)
@@ -1339,8 +1392,7 @@ impl Codex {
             approvals.remove(request_id)
         };
         let Some(pending) = pending else { return Ok(false) };
-        let result = approval_result(pending.permissions, decision);
-        if let Err(error) = self.write(json!({ "jsonrpc": "2.0", "id": pending.rpc_id, "result": result })).await {
+        if let Err(error) = self.write(pending.response.message(pending.rpc_id, decision)).await {
             self.approval_cancelled(request_id.into());
             return Err(error);
         }
@@ -1366,25 +1418,32 @@ impl Codex {
 
     fn register_approval(
         self: &Arc<Self>, thread_id: &str, rpc_id: Value, summary: fuzukue_proto::LocalizedMessage,
-        permissions: Option<Value>, full: Option<crate::hub::approval_store::Registration>,
+        response: ApprovalResponse, full: Option<crate::hub::approval_store::Registration>,
     ) -> Result<crate::hub::approval_store::FullAuthorization> {
         use crate::hub::approval_store::FullAuthorization::*;
         let threads = self.threads.lock().unwrap();
-        let Some(thread) = threads.get(thread_id) else { return Ok(AlreadyConsumed) };
+        let thread = threads.get(thread_id);
+        let interactive = !matches!(response, ApprovalResponse::CommandOrPermission(_));
+        if thread.is_none() && !interactive {
+            return Ok(AlreadyConsumed);
+        }
         let mut approvals = self.approvals.lock().unwrap();
         if approvals.values().any(|pending| pending.rpc_id == rpc_id) {
             tracing::warn!(%rpc_id, "Codex reused a pending approval RPC ID");
             return Ok(AlreadyConsumed);
         }
-        let actor = Actor::Codex { thread_id: thread_id.into(), parent_tool_use: thread.parent_tool_use.clone() };
-        // The authenticated app-server binding identifies the worker. Even a literal
-        // command description cannot constrain what a Codex permission grant executes.
-        let worker = thread.parent_tool_use.is_some();
-        let prefix = if worker { WORKER_APPROVAL_PREFIX } else { "codex-" };
+        let (session, parent_tool_use) = match thread {
+            Some(thread) => (thread.session.clone(), thread.parent_tool_use.clone()),
+            None => self.request_context.lock().unwrap().clone().unwrap_or_default(),
+        };
+        let worker = parent_tool_use.is_some();
+        let actor = Actor::Codex { thread_id: thread_id.into(), parent_tool_use };
+        // Unbound requests are resolved by looking in both worker and desk backends.
+        let prefix = if worker || thread.is_none() { WORKER_APPROVAL_PREFIX } else { "codex-" };
         let request_id = format!("{prefix}{}", crate::mail::session_key());
         let alive = Arc::new(());
         let event = ServerEvent::ApprovalRequested {
-            session: thread.session.clone(), request_id: request_id.clone(), actor,
+            session, request_id: request_id.clone(), actor,
             summary: crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, &summary), localized: Some(summary), shell_directory: None, shell_prefix: None,
         };
         let sweepable = full.is_some();
@@ -1392,7 +1451,8 @@ impl Codex {
             let backend = Arc::downgrade(self);
             let resume_id = request_id.clone();
             let reply_id = rpc_id.clone();
-            let reply_permissions = permissions.clone();
+            let ApprovalResponse::CommandOrPermission(reply_permissions) = &response else { unreachable!() };
+            let reply_permissions = reply_permissions.clone();
             let runtime = tokio::runtime::Handle::current();
             let authorization = self.hub.publish_sweepable_approval(event, Arc::downgrade(&alive), registration, move |granted| {
                 runtime.spawn(async move {
@@ -1408,8 +1468,9 @@ impl Codex {
             self.hub.publish_local_approval(event, &alive);
         }
         approvals.insert(request_id, PendingApproval {
-            rpc_id, thread_id: thread_id.into(), human_only: worker || thread.partner.is_some(),
-            permissions, sweepable, _alive: alive,
+            rpc_id, thread_id: thread_id.into(),
+            human_only: interactive || worker || thread.is_some_and(|thread| thread.partner.is_some()),
+            response, sweepable, _alive: alive,
         });
         Ok(Human)
     }
@@ -1473,17 +1534,23 @@ impl Codex {
 
     async fn on_server_request(self: &Arc<Self>, method: &str, id: Value, p: &Value) {
         let thread_id = p["threadId"].as_str().unwrap_or("");
-        if method == "item/tool/requestUserInput" {
-            self.request_user_input(id, thread_id, p).await;
-            return;
+        match method {
+            "item/tool/requestUserInput" => {
+                self.request_user_input(id, thread_id, p);
+                return;
+            }
+            "mcpServer/elicitation/request" => {
+                self.request_elicitation(id, thread_id, p);
+                return;
+            }
+            _ => {}
         }
         if !matches!(method,
             "item/commandExecution/requestApproval"
                 | "item/fileChange/requestApproval"
                 | "item/permissions/requestApproval"
         ) {
-            tracing::warn!(method, thread_id, "Unhandled Codex server request");
-            let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("fuzukue does not handle {method}") } })).await;
+            self.request_unsupported(method, id, thread_id, None, false);
             return;
         }
         let (plan, allow_all) = self.threads.lock().unwrap().get(thread_id).map_or((false, false), |thread| {
@@ -1608,7 +1675,7 @@ impl Codex {
             }
             (Some(summary), Some((_, _, false))) => {
                 use crate::hub::approval_store::FullAuthorization::*;
-                let accept = match self.register_approval(thread_id, id.clone(), summary, permissions.clone(), full) {
+                let accept = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
                     Ok(Human | AlreadyConsumed) => return,
                     Ok(Granted) => true,
                     Err(error) => {
@@ -1620,25 +1687,77 @@ impl Codex {
                 let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
             }
             _ => {
-                tracing::warn!(method, thread_id, "Unhandled Codex server request");
-                let _ = self
-                    .write(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("fuzukue does not handle {method}") } }))
-                    .await;
+                self.request_unsupported(method, id, thread_id, None, false);
             }
         }
     }
 
-    async fn request_user_input(self: &Arc<Self>, id: Value, thread_id: &str, params: &Value) {
+    fn request_elicitation(self: &Arc<Self>, id: Value, thread_id: &str, params: &Value) {
+        const METHOD: &str = "mcpServer/elicitation/request";
+        let server = params["serverName"].as_str().unwrap_or("MCP");
+        let message = params["message"].as_str().or_else(|| params["description"].as_str()).unwrap_or("");
+        let response = match params["mode"].as_str() {
+            Some("form" | "openai/form" | "openaiForm") => match elicitation::Form::parse(params) {
+                Ok(form) if form.questions.is_empty() => Some((message.to_owned(), Some(json!({})))),
+                Ok(form) => {
+                    let mut threads = self.threads.lock().unwrap();
+                    if let Some(thread) = threads.get_mut(thread_id) {
+                        thread.acted_or_asked = true;
+                        let actor = Actor::Codex { thread_id: thread_id.into(), parent_tool_use: thread.parent_tool_use.clone() };
+                        let receiver = self.hub.ask_form(thread.session.clone(), actor, id.clone(), form);
+                        self.send_question_reply(id, receiver, elicitation::form_response);
+                        return;
+                    }
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(%error, thread_id, "Invalid Codex MCP elicitation form");
+                    None
+                }
+            },
+            Some("url") => params["url"].as_str().map(|url| (format!("{message}\n{url}"), None)),
+            _ => None,
+        };
+        if let Some((message, content)) = response {
+            let summary = fuzukue_proto::LocalizedMessage::new(
+                "approval-codex-mcp-elicitation", [("server", server.into()), ("message", message)],
+            );
+            self.register_interactive_request(thread_id, id, summary, ApprovalResponse::Elicitation(content));
+        } else {
+            let detail = format!("{server} · {message}");
+            self.request_unsupported(METHOD, id, thread_id, Some(detail), true);
+        }
+    }
+
+    fn request_unsupported(
+        self: &Arc<Self>, method: &str, id: Value, thread_id: &str, detail: Option<String>, elicitation: bool,
+    ) {
+        tracing::warn!(method, thread_id, "Unhandled Codex server request");
+        let summary = fuzukue_proto::LocalizedMessage::new(
+            "approval-codex-unsupported-request",
+            [("method", method.into()), ("detail", detail.map(|detail| format!("\n{detail}")).unwrap_or_default())],
+        );
+        self.register_interactive_request(thread_id, id, summary, ApprovalResponse::Unsupported {
+            method: method.into(), elicitation,
+        });
+    }
+
+    fn register_interactive_request(
+        self: &Arc<Self>, thread_id: &str, id: Value, summary: fuzukue_proto::LocalizedMessage, response: ApprovalResponse,
+    ) {
+        if let Err(error) = self.register_approval(thread_id, id, summary, response, None) {
+            tracing::warn!(%error, thread_id, "Codex request card could not be registered");
+        }
+    }
+
+    fn request_user_input(self: &Arc<Self>, id: Value, thread_id: &str, params: &Value) {
+        const METHOD: &str = "item/tool/requestUserInput";
         if params["isBlocking"] == false {
-            let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "error": {
-                "code": -32601, "message": "Fuzukue does not support asynchronous questions."
-            } })).await;
+            self.request_unsupported(METHOD, id, thread_id, Some("Asynchronous question".into()), false);
             return;
         }
         let Ok(questions) = crate::questions::parse(params, false) else {
-            let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "error": {
-                "code": -32602, "message": "The question request was invalid."
-            } })).await;
+            self.request_unsupported(METHOD, id, thread_id, Some("Invalid question".into()), false);
             return;
         };
         let receiver = {
@@ -1650,14 +1769,21 @@ impl Codex {
             })
         };
         let Some(receiver) = receiver else {
-            let _ = self.write(crate::questions::codex_response(id, None)).await;
+            self.request_unsupported(METHOD, id, thread_id, Some("Question has no writable thread".into()), false);
             return;
         };
+        self.send_question_reply(id, receiver, crate::questions::codex_response);
+    }
+
+    fn send_question_reply(
+        self: &Arc<Self>, id: Value, receiver: oneshot::Receiver<crate::questions::QuestionReply>,
+        response: fn(Value, crate::questions::QuestionReply) -> Value,
+    ) {
         let codex = Arc::downgrade(self);
         tokio::spawn(async move {
             let Ok(reply) = receiver.await else { return };
             let Some(codex) = codex.upgrade() else { return };
-            if codex.write(crate::questions::codex_response(id, reply)).await.is_err() {
+            if codex.write(response(id, reply)).await.is_err() {
                 tracing::warn!("Could not write Codex question response");
             }
         });
@@ -1713,6 +1839,15 @@ impl Codex {
             return;
         }
         let thread_id = p["threadId"].as_str().unwrap_or("");
+        if method == "serverRequest/resolved" {
+            if let Some(id) = p.get("requestId") {
+                if let Some((session, actor, _)) = self.thread_context(thread_id) {
+                    self.hub.cancel_questions(&session, &actor, Some(id));
+                }
+                self.cancel_approvals(None, Some(id));
+            }
+            return;
+        }
         let Some((session, actor, read_only)) = self.thread_context(thread_id) else { return };
         if matches!(method, "thread/closed" | "thread/compacted" | "thread/reverted")
             || (method == "item/completed" && p["item"]["type"] == "contextCompaction")
@@ -1720,13 +1855,6 @@ impl Codex {
             self.clear_desk_preference_hash(thread_id);
         }
         match method {
-            "serverRequest/resolved" => {
-                if let Some(id) = p.get("requestId") {
-                    self.hub.cancel_questions(&session, &actor, Some(id));
-                    self.cancel_approvals(Some(thread_id), Some(id));
-                }
-                return;
-            }
             "turn/completed" | "thread/closed" => {
                 self.hub.cancel_questions(&session, &actor, None);
                 self.cancel_approvals(Some(thread_id), None);
@@ -2218,7 +2346,7 @@ mod tests {
         {
             let policy = approval_policy(mode);
             assert_eq!(desk["params"]["approvalPolicy"], policy);
-            let worker_policy = if mode == PermissionMode::AllowAll { "untrusted" } else { policy };
+            let worker_policy = if mode == PermissionMode::AllowAll { json!("untrusted") } else { policy.clone() };
             assert_eq!(worker["params"]["approvalPolicy"], worker_policy);
             let mcp = &worker["params"]["config"]["mcp_servers"]["fuzukue"];
             assert!(mcp["enabled_tools"].as_array().unwrap().contains(&json!("github_issues_read")));
@@ -2276,7 +2404,7 @@ mod tests {
             .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
         let start = &requests.iter().find(|item| item["method"] == "thread/start").context("missing thread/start")?["params"];
         assert_eq!(start["sandbox"], "read-only");
-        assert_eq!(start["approvalPolicy"], "never");
+        assert_eq!(start["approvalPolicy"], elicitation_only_policy());
         assert_eq!(start["ephemeral"], true);
         let server = &start["config"]["mcp_servers"]["fuzukue"];
         assert_eq!(server["enabled_tools"], json!(["search_library"]));
@@ -2579,6 +2707,193 @@ mod tests {
             json!({"jsonrpc":"2.0", "id":94, "result":{"decision":"accept"}}),
             json!({"jsonrpc":"2.0", "id":95, "result":{"decision":"decline"}}),
         ]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_elicitation_waits_for_a_person_in_every_permission_mode() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let log = project.path().join("rpc.jsonl");
+        let hub = Arc::new(Hub::new());
+        let mut fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        fixture.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
+        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
+            Arc::new(Usage::new(hub.clone())), Default::default()).await?;
+        let scope = crate::worker_scope::Scope::open(project.path(), project.path(), project.path())?;
+        let mut expected = BTreeMap::new();
+        for mode in PermissionMode::LEVELS {
+            let session = format!("desk-{mode:?}");
+            let (desk, _) = codex.open_partner(&session, None, PartnerOptions {
+                settings: ChatSettings { permission_mode: mode, ..Default::default() },
+                context: String::new(), mcp_url: "http://127.0.0.1:1/mcp".into(), mcp_key: "key".into(),
+                agent_settings: Default::default(), mail_enabled: false,
+            }).await?;
+            let launch = crate::delegate::WorkerLaunch {
+                execution: crate::worker_execution::for_mode(mode), scope: Some(scope.clone()),
+                instructions: String::new(), mcp_url: None, key: String::new(), tools: Vec::new(),
+            };
+            let worker = codex.start_thread(&session, Some("delegate:elicitation".into()), &launch, "", mode).await?;
+            if mode == PermissionMode::Plan {
+                let mut events = hub.subscribe(u64::MAX).1;
+                let respond = async {
+                    loop {
+                        if let ServerEvent::QuestionAsked { request_id, .. } = events.recv().await?.event {
+                            hub.answer_question(&request_id, BTreeMap::from([("confirmed".into(),
+                                fuzukue_proto::QuestionAnswer { selected: vec!["true".into()], text: None })]), false)?;
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                    }
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::try_join!(codex.run_turn(&desk, "codex-elicitation fixture"), respond)
+                }).await??;
+            }
+            for (thread, is_worker) in [(desk, false), (worker, true)] {
+                let mut events = hub.subscribe(u64::MAX).1;
+                let id = format!("{mode:?}-{is_worker}");
+                codex.dispatch(json!({
+                    "id": id, "method": "mcpServer/elicitation/request", "params": {
+                        "threadId": thread, "serverName": "synthetic", "mode": "url",
+                        "message": "Local fixture", "url": "http://127.0.0.1:1/fixture", "elicitationId": "fixture",
+                    },
+                })).await;
+                let ServerEvent::ApprovalRequested { session: owner, request_id, actor, summary, .. } = events.try_recv()?.event
+                else { bail!("expected a URL approval card") };
+                assert_eq!(owner, session);
+                assert!(matches!(actor, Actor::Codex { parent_tool_use, .. } if parent_tool_use.is_some() == is_worker));
+                assert!(summary.contains("http://127.0.0.1:1/fixture"));
+                assert!(!codex.resolve(&request_id, "accept", true).await?);
+                let action = if is_worker { "decline" } else { "accept" };
+                assert!(codex.resolve(&request_id, action, false).await?);
+                assert!(!codex.resolve(&request_id, action, false).await?);
+                expected.insert(id, json!({"action": action, "content": null}));
+
+                if mode == PermissionMode::Plan {
+                    for method in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
+                        let id = format!("{method}-{is_worker}");
+                        codex.dispatch(json!({"id": id, "method": method, "params": {"threadId": thread}})).await;
+                        expected.insert(id, json!({"decision": "decline"}));
+                    }
+                    assert!(events.try_recv().is_err());
+                }
+            }
+        }
+        // Codex uses an empty form for its own MCP tool approval.
+        let mut events = hub.subscribe(u64::MAX).1;
+        codex.dispatch(json!({"id": "tool-approval", "method": "mcpServer/elicitation/request", "params": {
+            "serverName": "synthetic", "mode": "form", "message": "Allow the fixture tool?",
+            "_meta": {"codex_approval_kind": "mcp_tool_call"},
+            "requestedSchema": {"type": "object", "properties": {}},
+        }})).await;
+        let ServerEvent::ApprovalRequested { request_id, summary, .. } = events.try_recv()?.event
+        else { bail!("expected a tool approval card") };
+        assert!(summary.contains("Allow the fixture tool?"));
+        assert!(codex.resolve(&request_id, "accept", false).await?);
+        expected.insert("tool-approval".into(), json!({"action": "accept", "content": {}}));
+
+        // A request with no thread is surfaced in the launch context and removed if Codex cancels it.
+        codex.dispatch(json!({"id": "unknown", "method": "fixture/futureMethod", "params": {}})).await;
+        let ServerEvent::ApprovalRequested { request_id, summary, .. } = events.try_recv()?.event
+        else { bail!("expected an approval card for an unknown method") };
+        assert!(summary.contains("fixture/futureMethod"));
+        assert!(!codex.resolve(&request_id, "accept", true).await?);
+        codex.on_notification("serverRequest/resolved", &json!({"requestId": "unknown"}));
+        assert!(!codex.resolve(&request_id, "accept", false).await?);
+        assert!(matches!(events.try_recv()?.event, ServerEvent::ApprovalResolved { decision, .. } if decision == "cancelled"));
+        codex.dispatch(json!({"id": "unsupported", "method": "fixture/futureMethod", "params": {}})).await;
+        let ServerEvent::ApprovalRequested { request_id, .. } = events.try_recv()?.event
+        else { bail!("expected an approval card for an unsupported request") };
+        assert!(codex.resolve(&request_id, "accept", false).await?);
+        let replies = fixture_replies(&codex, &log).await?;
+        let unsupported = &replies["unsupported"];
+        assert_eq!(unsupported["error"]["code"], -32601);
+        assert!(!replies.contains_key("unknown"));
+        for (id, result) in expected {
+            assert_eq!(replies[&id]["result"], result, "{id}");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    async fn fixture_replies(codex: &Codex, log: &Path) -> Result<BTreeMap<String, Value>> {
+        // The fixture logs input in arrival order, so this RPC is a barrier.
+        codex.request("fixture/barrier", json!({})).await?;
+        Ok(std::fs::read_to_string(log)?.lines().filter_map(|line| {
+            let reply = serde_json::from_str::<Value>(line).ok()?;
+            let id = reply["id"].as_str()?.to_owned();
+            reply.get("method").is_none().then_some((id, reply))
+        }).collect())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_elicitation_forms_preserve_typed_values_and_omitted_fields() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let log = project.path().join("rpc.jsonl");
+        let hub = Arc::new(Hub::new());
+        let mut fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        fixture.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
+        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
+            Arc::new(Usage::new(hub.clone())), Default::default()).await?;
+        let thread = start_worker_fixture(&codex, "delegate:form").await?;
+        let mut events = hub.subscribe(u64::MAX).1;
+        let request = json!({
+            "threadId": thread, "serverName": "synthetic", "mode": "form", "message": "Local form",
+            "requestedSchema": {
+                "type": "object", "required": ["count", "ready", "choices", "note"],
+                "properties": {
+                    "ready": {"type": "boolean"},
+                    "count": {"type": "integer", "minimum": 1},
+                    "ratio": {"type": "number"},
+                    "choices": {"type": "array", "items": {"anyOf": [{"const": "a", "title": "Display label"}]}},
+                    "omitted": {"type": "string"},
+                    "note": {"type": "string"},
+                    "empty": {"type": "string"},
+                },
+            },
+        });
+        let method = "mcpServer/elicitation/request";
+        codex.dispatch(json!({"id": "form", "method": method, "params": request})).await;
+        let ServerEvent::QuestionAsked { request_id, questions, .. } = events.try_recv()?.event
+        else { bail!("expected a form question card") };
+        assert!(questions.iter().any(|field| field.id == "omitted" && field.optional));
+        let mut answers = serde_json::from_value::<BTreeMap<String, fuzukue_proto::QuestionAnswer>>(json!({
+            "ready": {"selected": ["false"]}, "count": {"text": "0"}, "ratio": {"text": "1.25"},
+            "choices": {"selected": ["a"]}, "note": {"text": " two spaces "}, "empty": {"text": ""},
+        }))?;
+        assert!(hub.answer_question(&request_id, answers.clone(), false).is_err());
+        assert!(!fixture_replies(&codex, &log).await?.contains_key("form"));
+        answers.get_mut("count").unwrap().text = Some("4".into());
+        hub.answer_question(&request_id, answers, false)?;
+        for (id, outcome) in [("decline", fuzukue_proto::QuestionOutcome::Dismissed),
+                              ("cancel", fuzukue_proto::QuestionOutcome::Cancelled)] {
+            codex.dispatch(json!({"id": id, "method": method, "params": request})).await;
+            let envelope = events.try_recv()?;
+            assert!(matches!(envelope.event, ServerEvent::QuestionResolved { .. }));
+            let ServerEvent::QuestionAsked { request_id, .. } = events.try_recv()?.event
+            else { bail!("expected another form question card") };
+            if outcome == fuzukue_proto::QuestionOutcome::Dismissed {
+                hub.answer_question(&request_id, BTreeMap::new(), true)?;
+            } else {
+                hub.expire_orphaned_approvals(std::time::Duration::ZERO);
+            }
+        }
+        let replies = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let replies = fixture_replies(&codex, &log).await?;
+                if ["form", "decline", "cancel"].iter().all(|id| replies.contains_key(*id)) {
+                    break Ok::<_, anyhow::Error>(replies);
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await??;
+        assert_eq!(replies["form"]["result"], json!({"action": "accept", "content": {
+            "ready": false, "count": 4, "ratio": 1.25, "choices": ["a"], "note": " two spaces ", "empty": "",
+        }}));
+        for id in ["decline", "cancel"] {
+            assert_eq!(replies[id]["result"], json!({"action": id, "content": null}));
+        }
         Ok(())
     }
 

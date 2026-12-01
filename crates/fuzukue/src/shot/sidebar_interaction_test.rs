@@ -236,6 +236,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                         questions: vec![Question {
                             id: "choice".into(), header: None, question: "Continue?".into(),
                             options: vec![], multi_select: false, allow_other: true, secret: false,
+                            optional: false, preserve_text: false, allow_empty: false,
                         }],
                     }, window, cx);
                     assert!(view.thread_row_closed(None, "closed"));

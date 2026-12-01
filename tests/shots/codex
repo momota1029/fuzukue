@@ -142,7 +142,10 @@ lake build: ok
 configs = {}
 workers = {}
 questions = {}
+elicitation_replies = {}
 approval_replies = {}
+elicitation_only = {"granular": {"mcp_elicitations": True, "request_permissions": False,
+                                 "rules": False, "sandbox_approval": False, "skill_approval": False}}
 next_thread = 0
 next_turn = 0
 default_model = "gpt-6.2-sol"
@@ -162,6 +165,15 @@ for line in sys.stdin:
                    delta="Matrix local requests accepted.")
         if matrix["accept"] == matrix["decline"] == 0:
             finish(matrix["thread"], matrix["turn"], "Matrix complete.")
+        continue
+    if "method" not in request and request.get("id") in elicitation_replies:
+        thread_id, turn_id = elicitation_replies.pop(request["id"])
+        result = request["result"]
+        assert result["action"] in ("accept", "decline"), result
+        if result["action"] == "accept":
+            assert result["content"] == {"confirmed": True}, result
+        notify("serverRequest/resolved", thread_id, requestId=request["id"])
+        finish(thread_id, turn_id, "Elicitation fixture completed.")
         continue
     if "method" not in request and request.get("id") in questions:
         thread_id, turn_id, dismiss = questions.pop(request["id"])
@@ -279,6 +291,22 @@ for line in sys.stdin:
             approval_replies[patch_id] = ("accept", matrix)
             send(id=patch_id, method="item/fileChange/requestApproval",
                  params={"threadId": thread_id, "itemId": patch_id})
+        elif "codex-elicitation fixture" in prompt:
+            assert params["collaborationMode"]["mode"] == "plan"
+            assert params["approvalPolicy"] == elicitation_only
+            elicitation_id = f"{turn_id}-elicitation"
+            elicitation_replies[elicitation_id] = (thread_id, turn_id)
+            send(id=elicitation_id, method="mcpServer/elicitation/request", params={
+                "mode": "form", "threadId": thread_id, "turnId": turn_id,
+                "serverName": "fixture", "message": "Review the export settings.",
+                "requestedSchema": {
+                    "type": "object", "required": ["confirmed"],
+                    "properties": {
+                        "confirmed": {"type": "boolean", "title": "Confirm export"},
+                        "note": {"type": "string", "title": "Note"},
+                    },
+                },
+            })
         elif "permission-mode matrix fixture" in prompt:
             if (params.get("collaborationMode") or {}).get("mode") == "plan":
                 notify("item/completed", thread_id, item={"id": "plan-item", "type": "plan", "text": "Draft plan"})
@@ -297,11 +325,11 @@ for line in sys.stdin:
             }
             finish(thread_id, turn_id, json.dumps(plan, ensure_ascii=False))
         elif "points" in (params.get("outputSchema") or {}).get("properties", {}):
-            assert config["sandbox"] == "read-only" and config["approvalPolicy"] == "never"
+            assert config["sandbox"] == "read-only" and config["approvalPolicy"] == elicitation_only
             answer = {"points": [{"lines": [1, 1], "summary": "原稿の説明を補う", "cards": ["intro"]}]}
             finish(thread_id, turn_id, json.dumps(answer, ensure_ascii=False))
         elif os.environ.get("FUZUKUE_REVIEW_SHOT") and "outputSchema" in params:
-            assert config["sandbox"] == "read-only" and config["approvalPolicy"] == "never"
+            assert config["sandbox"] == "read-only" and config["approvalPolicy"] == elicitation_only
             assert config["model"] == default_model
             stopped = threading.Event()
             workers[turn_id] = stopped

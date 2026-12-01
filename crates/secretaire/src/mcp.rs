@@ -1097,8 +1097,7 @@ fn planning_tools(consult: bool) -> &'static [Tool] {
 pub(crate) fn codex_tool_policy(allow: Option<&[String]>) -> Value {
     let mut policy = crate::recipes::codex_tool_policy(allow);
     let approved = policy.as_object_mut().unwrap();
-    // Codex cannot prompt in scoped threads. Preapprove named built-ins that
-    // fuzukue authorizes for the job, planner, or active front desk turn.
+    // Fuzukue authorizes these built-ins for the job, planner, or front desk turn.
     let tools = worker_tools().filter(|tool| !matches!(tool, Tool::Recipe(_)))
         .chain(PLANNER_TOOLS).chain([Tool::Escalate, Tool::Consult, Tool::EscalateRequest])
         .chain(allow.is_none().then_some(Tool::Desk(desk::Tool::Queue)))
@@ -1121,9 +1120,12 @@ pub(crate) fn codex_tool_policy(allow: Option<&[String]>) -> Value {
 pub(crate) fn codex_desk_tool_policy(allow_all: bool) -> Value {
     let mut policy = codex_tool_policy(None);
     let approved = policy.as_object_mut().unwrap();
-    // The office server issues and audits approvals for its own tools.
+    // These tools ask in fuzukue before pushing, publishing, sending or capturing.
     for tool in Tool::available(true).filter(|tool| allow_all || desk_tool_auto_eligible(tool.name())
-        || matches!(tool, Tool::GitHub(_) | Tool::GitHubAuth(_))) {
+        || matches!(tool, Tool::GitPush | Tool::GitHub(_) | Tool::GitHubAuth(_) | Tool::ClientScreenshot
+            | Tool::Handoff(crate::handoff::Tool::Create)
+            | Tool::Research(crate::workshop::mcp::Tool::Accept)
+            | Tool::WorkspaceRequest(crate::workspace_requests::Tool::Draft))) {
         approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
     }
     for tool in workspace_write::Tool::ALL {

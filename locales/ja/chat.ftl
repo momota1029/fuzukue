@@ -272,6 +272,7 @@ command-context-high = 文脈が { $percent }% を超えました。/compact で
 command-codex-rollover-review = 会話が長くなりました。次の章の区切りで、決めたことと未決事項を章のメモに残し、/compact で会話を短くできます。
 chat-wait-compacting = 圧縮中…
 chat-question-other = その他
+chat-question-include-optional = この任意項目に回答する
 chat-question-text-placeholder = 回答を入力
 chat-question-send = 回答を送信
 chat-question-dismiss = 質問を閉じる

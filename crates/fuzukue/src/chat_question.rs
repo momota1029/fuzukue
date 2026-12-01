@@ -4,6 +4,7 @@ use fuzukue_proto::{ClientMsg, Question, QuestionAnswer, QuestionOutcome, SECRET
 use gpui_kit::base::{Checkbox, CheckboxState, Disableable as _, Radio};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox as LabeledCheckbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex, ActiveTheme as _,
@@ -28,6 +29,7 @@ struct QuestionField {
     question: Question,
     selected: Vec<String>,
     other: bool,
+    included: bool,
     input: Option<Entity<InputState>>,
 }
 
@@ -35,15 +37,15 @@ impl QuestionField {
     fn answer(&self, cx: &App) -> Option<QuestionAnswer> {
         let text = if self.other {
             let text = self.input.as_ref()?.read(cx).value();
-            let text = text.trim();
-            if text.is_empty() {
+            let text: &str = if self.question.preserve_text { &text } else { text.trim() };
+            if text.is_empty() && !self.question.allow_empty {
                 return None;
             }
             Some(text.to_owned())
         } else {
             None
         };
-        (!self.selected.is_empty() || text.is_some()).then(|| QuestionAnswer {
+        (!self.selected.is_empty() || text.is_some() || self.question.allow_empty).then(|| QuestionAnswer {
             selected: self.selected.clone(),
             text,
         })
@@ -74,7 +76,8 @@ impl QuestionCard {
             fields: questions
                 .into_iter()
                 .map(|question| QuestionField {
-                    other: question.options.is_empty(),
+                    other: question.allow_other && question.options.is_empty(),
+                    included: !question.optional,
                     question,
                     selected: Vec::new(),
                     input: None,
@@ -121,6 +124,7 @@ impl QuestionCard {
             let Some(answers) = self
                 .fields
                 .iter()
+                .filter(|field| field.included)
                 .map(|field| Some((field.question.id.clone(), field.answer(cx)?)))
                 .collect()
             else {
@@ -337,8 +341,8 @@ impl Render for QuestionCard {
                 cx.stop_propagation();
             }));
         for index in 0..self.fields.len() {
-            let input = self.fields[index]
-                .other
+            let field = &self.fields[index];
+            let input = (field.included && field.other)
                 .then(|| self.make_input(index, window, cx));
             let field = &self.fields[index];
             let question = &field.question;
@@ -364,21 +368,34 @@ impl Render for QuestionCard {
                                 .child(header.clone())
                         }),
                 )
-                .child(
+                .children((!question.question.is_empty()).then(|| {
                     div()
                         .w_full()
                         .text_sm()
                         .whitespace_normal()
-                        .child(question.question.clone()),
-                )
+                        .child(question.question.clone())
+                }))
+                .children(question.optional.then(|| {
+                    let card = cx.entity();
+                    LabeledCheckbox::new(SharedString::from(format!("question-include-{}", question.id)))
+                        .checked(field.included)
+                        .label(tr!("chat-question-include-optional"))
+                        .on_change(move |checked, _, cx| {
+                            card.update(cx, |card, cx| {
+                                card.fields[index].included = *checked;
+                                cx.notify();
+                            });
+                        })
+                }))
                 .children(
                     question
                         .options
                         .iter()
+                        .filter(|_| field.included)
                         .map(|option| self.option(index, Some(option), cx)),
                 )
                 .children(
-                    (question.allow_other && !question.options.is_empty())
+                    (field.included && question.allow_other && !question.options.is_empty())
                         .then(|| self.option(index, None, cx)),
                 )
                 .children(input.map(|input| {
@@ -399,7 +416,7 @@ impl Render for QuestionCard {
                     Button::new("question-send")
                         .primary()
                         .label(tr!("chat-question-send"))
-                        .disabled(!self.fields.iter().all(|field| field.answer(cx).is_some()))
+                        .disabled(!self.fields.iter().filter(|field| field.included).all(|field| field.answer(cx).is_some()))
                         .on_click(cx.listener(|card, _, _, cx| card.submit(false, cx))),
                 )
                 .child(

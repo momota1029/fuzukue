@@ -153,6 +153,7 @@ struct PendingQuestion {
     envelope: Envelope,
     observed: Observed,
     backend: Option<(Value, oneshot::Sender<QuestionReply>)>,
+    form: Option<crate::codex::elicitation::Form>,
 }
 
 impl PendingQuestion {
@@ -517,13 +518,28 @@ impl Hub {
     pub(crate) fn ask_question(
         &self, session: String, actor: Actor, backend_id: Value, questions: Vec<Question>,
     ) -> oneshot::Receiver<QuestionReply> {
+        self.ask_question_inner(session, actor, backend_id, questions, None)
+    }
+
+    pub(crate) fn ask_form(
+        &self, session: String, actor: Actor, backend_id: Value, form: crate::codex::elicitation::Form,
+    ) -> oneshot::Receiver<QuestionReply> {
+        self.ask_question_inner(session, actor, backend_id, form.questions.clone(), Some(form))
+    }
+
+    fn ask_question_inner(
+        &self, session: String, actor: Actor, backend_id: Value, questions: Vec<Question>,
+        form: Option<crate::codex::elicitation::Form>,
+    ) -> oneshot::Receiver<QuestionReply> {
         let request_id = crate::user_item().replacen("user:", "question:", 1);
         let (reply, response) = oneshot::channel();
         let mut inner = self.inner.lock().unwrap();
         self.publish_locked(&mut inner, ServerEvent::QuestionAsked {
             session, request_id: request_id.clone(), actor, questions,
         }, None, ApprovalWaiter::Backend);
-        inner.questions.get_mut(&request_id).unwrap().backend = Some((backend_id, reply));
+        let pending = inner.questions.get_mut(&request_id).unwrap();
+        pending.backend = Some((backend_id, reply));
+        pending.form = form;
         if let ServerEvent::QuestionAsked { session, .. } = &inner.questions[&request_id].envelope.event {
             notifications::send_notice(&inner, session, fuzukue_proto::NotificationKind::Question);
         }
@@ -540,8 +556,14 @@ impl Hub {
         };
         let ServerEvent::QuestionAsked { session, questions, .. } = &pending.envelope.event else { unreachable!() };
         let session = session.clone();
-        let reply = if dismiss { None } else { Some(questions::validate(questions, &answers)?) };
-        let answers = reply.as_ref().map(|answers| questions::display(questions, answers)).unwrap_or_default();
+        let (reply, answers) = if dismiss {
+            (QuestionReply::Dismissed, BTreeMap::new())
+        } else {
+            let validated = questions::validate(questions, &answers)?;
+            let content = pending.form.as_ref().map(|form| form.content(&answers)).transpose()?;
+            let display = questions::display(questions, &validated);
+            (QuestionReply::Answered(validated, content), display)
+        };
         let (_, sender) = inner.questions.get_mut(request_id).unwrap().backend.take().unwrap();
         let outcome = match sender.send(reply) {
             Ok(()) if dismiss => QuestionOutcome::Dismissed,
@@ -574,7 +596,7 @@ impl Hub {
         for (request_id, session) in ids {
             if release_backend {
                 if let Some((_, sender)) = inner.questions.get_mut(&request_id).unwrap().backend.take() {
-                    let _ = sender.send(None);
+                    let _ = sender.send(QuestionReply::Cancelled);
                 }
             }
             self.publish_locked(inner, ServerEvent::QuestionResolved {
@@ -1820,7 +1842,7 @@ fn observe_question(questions: &mut HashMap<String, PendingQuestion>, envelope: 
     match &envelope.event {
         ServerEvent::QuestionAsked { request_id, .. } => {
             questions.insert(request_id.clone(), PendingQuestion {
-                envelope: envelope.clone(), observed: Observed::now(), backend: None,
+                envelope: envelope.clone(), observed: Observed::now(), backend: None, form: None,
             });
         }
         ServerEvent::QuestionResolved { request_id, .. } => {
@@ -2139,7 +2161,7 @@ mod tests {
         drop(client);
         let orphan = hub.ask_question("session".into(), Actor::Claude, json!("control"), sample_question());
         hub.expire_orphaned_approvals(Duration::ZERO);
-        assert!(orphan.await?.is_none());
+        assert!(matches!(orphan.await?, QuestionReply::Cancelled));
         assert!(hub.live_approval_threads().is_empty());
         assert_eq!(hub.subscribe(0).0.iter().filter(|env| matches!(env.event,
             ServerEvent::QuestionResolved { outcome: QuestionOutcome::Cancelled, .. })).count(), 3);

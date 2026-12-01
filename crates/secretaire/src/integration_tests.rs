@@ -3244,7 +3244,7 @@ while IFS= read -r request; do
             echo '{"id":3,"result":{}}' ;;
         *'"method":"thread/start"'*)
             case "$request" in
-                *'"approvalPolicy":"never"'*) ;;
+                *'"approvalPolicy":{"granular":{'*'"mcp_elicitations":true'*) ;;
                 *) exit 1 ;;
             esac
             case "$request" in
@@ -4342,7 +4342,9 @@ for line in sys.stdin:
     params = request.get("params", {})
     result = {}
     if request["method"] == "thread/start":
-        assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+        assert params["sandbox"] == "read-only"
+        assert params["approvalPolicy"] == {"granular": {"mcp_elicitations": True, "request_permissions": False,
+            "rules": False, "sandbox_approval": False, "skill_approval": False}}
         assert params["model"] == "gpt-6.2-sol"
         assert params["config"]["model_reasoning_effort"] == "medium"
         result = {"thread": {"id": str(rpc)}}

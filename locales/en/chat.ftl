@@ -298,6 +298,7 @@ command-context-high = Context usage is above { $percent }%. Use /compact to red
 command-codex-rollover-review = This conversation has grown long. At the next chapter break, save the decisions and open questions in your chapter notes. Then use /compact to shorten the conversation.
 chat-wait-compacting = Compacting…
 chat-question-other = Other
+chat-question-include-optional = Include this optional field
 chat-question-text-placeholder = Type your answer
 chat-question-send = Send
 chat-question-dismiss = Dismiss
