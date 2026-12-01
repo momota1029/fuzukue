@@ -564,3 +564,49 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
         assert!(!base.join(".fuzukue/tojihimo/writing~/example~/main.patch").exists());
     }
 }
+
+#[test]
+fn opening_parked_headings_recovers_unique_labels_and_preserves_other_ids() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("main.tex");
+    let state = base.join(".fuzukue/tojihimo");
+    let map_path = state.join("main.map");
+    let patch_path = state.join("main.patch");
+    let options = tojihimo::tex::ScanOptions { base: Some(base.clone()) };
+    let empty = ConfirmedMap::default();
+
+    manuscript(&root, r"\subsection{An old heading}\label{sec:stable}
+\subsection{Unclear west}
+\subsection{Unclear east}");
+    let initial = v3::current_with_options(&empty, &Patch::empty(&empty).unwrap(), &root, &options).unwrap();
+    let ids = &initial.patch.target_order;
+    let confirmed = v3::compose(&empty, &initial.patch).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    for (map, pending) in [(&empty, initial.patch.clone()), (&confirmed, Patch::empty(&confirmed).unwrap())] {
+        manuscript(&root, r"\subsection{A completely different title}\label{sec:stable}
+\subsection{Unclear north}
+\subsection{Unclear south}");
+        let parked = v3::current_with_options(map, &pending, &root, &options).unwrap();
+        assert_eq!(parked.missing.len(), 3);
+        let map_bytes = serde_json::to_vec(map).unwrap();
+        fs::write(&map_path, &map_bytes).unwrap();
+        fs::write(&patch_path, serde_json::to_vec(&parked.patch).unwrap()).unwrap();
+        let refresh = || tojihimo_state::refresh(&root, None, true, false, |_| {}, |_| false, |_| {})
+            .map_err(|error| error.issue).unwrap().unwrap().view;
+
+        let view = refresh();
+        assert_eq!(view.units[0].index.id.as_deref(), Some(ids[0].as_str()));
+        assert_eq!(view.missing.len(), 2);
+        assert!(ids[1..].iter().all(|id| view.missing.iter().any(|unit| unit.id == id.as_str())));
+        assert_eq!(fs::read(&map_path).unwrap(), map_bytes);
+        let patch_bytes = fs::read(&patch_path).unwrap();
+        let repaired: Patch = serde_json::from_slice(&patch_bytes).unwrap();
+        assert_eq!(repaired.entries[&ids[0]].kind,
+            if map.units.is_empty() { v3::EntryKind::Add } else { v3::EntryKind::Change });
+
+        assert!(refresh() == view);
+        assert_eq!(fs::read(&patch_path).unwrap(), patch_bytes);
+    }
+}

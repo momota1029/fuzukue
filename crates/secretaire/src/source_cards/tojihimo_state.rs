@@ -28,6 +28,7 @@ use super::manuscript_macros;
 use super::snapshot::{SourceRevision, Unit, View};
 
 mod migration;
+mod relink;
 
 pub(super) struct Scan {
     pub(super) view: View,
@@ -333,6 +334,8 @@ pub(super) fn refresh(
             .map(|item| wire_diagnostic(&repository, root_dir, item)).collect();
         return Err(failure);
     }
+    let repaired = relink::refresh(&map, &saved, &current, root, &options);
+    let current = repaired.as_ref().unwrap_or(&current);
     let projecting = Instant::now();
     let diagnostics = diagnostics.into_iter()
         .map(|item| wire_diagnostic(&repository, root_dir, item)).collect();
@@ -347,7 +350,7 @@ pub(super) fn refresh(
         }
     });
     let numbering = super::numbers::Numbering::collect(&current.snapshot, aux.as_ref());
-    let mut view = project_view(&current, diagnostics, from_empty_map, &repository, root_dir, &numbering);
+    let mut view = project_view(current, diagnostics, from_empty_map, &repository, root_dir, &numbering);
     view.math_macros = macros;
     let source_texts = current.snapshot.sources.iter().map(|source| {
         (repository.join(&source.path), source.original_text.as_str())
@@ -361,7 +364,7 @@ pub(super) fn refresh(
     Arc::make_mut(&mut view.resources).stale_numbers = numbering.stale;
     let resources_ms = resources_started.elapsed().as_secs_f64() * 1000.0;
     let project_ms = projecting.elapsed().as_secs_f64() * 1000.0;
-    let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, &current, root, root_dir);
+    let changed = saved != current.patch && !unchanged_legacy_patch(&map, &saved, current, root, root_dir);
     if superseded(&sources) {
         return Ok(None);
     }

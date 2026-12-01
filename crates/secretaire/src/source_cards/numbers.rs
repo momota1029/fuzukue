@@ -82,23 +82,26 @@ impl Aux {
         let mut chosen = None;
         let mut incomplete = false;
         for path in build_bbl.map(|path| path.with_extension("aux")).into_iter().chain(paths) {
-            let found = candidate(repository, &path, &mut watch);
-            if let Some(found) = found.filter(|_| chosen.is_none()) {
-                // TeX can rewrite the auxiliary file before a new PDF is available.
-                let newer_than_pdf = newest_source.is_some_and(|source| {
-                    candidate(repository, &path.with_extension("pdf"), &mut watch)
-                        .and_then(|pdf| modified(&pdf)).is_some_and(|pdf| {
-                            pdf < source && modified(&found).is_some_and(|aux| pdf < aux)
-                        })
-                });
-                if newer_than_pdf {
-                    incomplete = true;
-                } else {
-                    chosen = Some(found);
-                }
+            let Some(found) = candidate(repository, &path, &mut watch) else { continue };
+            let aux_time = modified(&found);
+            let pdf_time = candidate(repository, &path.with_extension("pdf"), &mut watch)
+                .and_then(|pdf| modified(&pdf));
+            // TeX can rewrite the auxiliary file before a new PDF is available.
+            let partial = newest_source.is_some_and(|source| {
+                pdf_time.is_some_and(|pdf| pdf < source && aux_time.is_some_and(|aux| pdf < aux))
+            });
+            if partial {
+                incomplete = true;
+                continue;
+            }
+            let stale = newest_source.is_some_and(|source| aux_time.is_none_or(|aux| aux < source));
+            // A completed build for the current sources takes precedence over a
+            // stale build in a preferred output directory.
+            if chosen.as_ref().is_none_or(|(_, was_stale)| *was_stale && !stale) {
+                chosen = Some((found, stale));
             }
         }
-        let Some(main) = chosen else {
+        let Some((main, _)) = chosen else {
             return incomplete.then(|| Self { labels: HashMap::new(), stale: true, incomplete: true });
         };
         let directory = main.parent()?.to_owned();
@@ -952,6 +955,18 @@ mod tests {
         write(&build.join("main.pdf"), "", old_pdf);
         let load = |source| Aux::load(&root, None, repo.path(), Some(source), |_| {}).unwrap();
 
+        write(&build.join("main.aux"), r"\newlabel{sec:first}{{99}{1}}", old_aux);
+        write(&root.with_extension("aux"), main_aux, partial_aux);
+        write(&repo.path().join("second.aux"), second_aux, partial_aux);
+        write(&root.with_extension("pdf"), "", partial_aux);
+        let aux = load(new_source);
+        assert!(!aux.stale);
+        assert_eq!(numbers(&aux), ["1", "2", "2.1", "2.1", "2.2"]);
+
+        write(&root.with_extension("aux"), main_aux, old_aux);
+        write(&repo.path().join("second.aux"), second_aux, old_aux);
+        write(&root.with_extension("pdf"), "", old_pdf);
+        write(&build.join("main.aux"), main_aux, partial_aux);
         let aux = load(new_source);
         assert!(aux.stale);
         assert_eq!(numbers(&aux), ["1", "2", "2.1", "2.1", "2.2"]);
