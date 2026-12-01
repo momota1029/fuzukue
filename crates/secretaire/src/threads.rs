@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{durable, state, workspace};
 
+mod append_log;
 mod entries;
+mod history_index;
 mod join;
 pub(crate) mod payloads;
 pub(crate) mod payload_migration;
@@ -53,6 +55,9 @@ pub fn prompt() -> &'static str {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Front {
+    // Identifies an append log already incorporated into this Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    append_checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     preview_payloads: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1003,44 +1008,20 @@ impl Transcript {
     ) -> (Vec<ServerEvent>, usize) {
         // Entry ordinals are stable as new entries append. The loaded
         // transcript gives direct access to the requested range.
-        let mut size = ReplaySize(0);
-        let mut page = Vec::new();
-        let mut first = before;
-        let mut entries = 0;
-        for index in (0..before).rev() {
-            let entry = &self.items[index];
-            let events = self.page_events(id, entry, compact, restore_tool);
-            if !compact || !events.is_empty() {
-                for event in &events {
-                    serde_json::to_writer(&mut size, event).expect("serializable history event");
-                }
-                if entries >= INITIAL_HISTORY_ENTRIES || (!page.is_empty() && size.0 > INITIAL_HISTORY_BYTES) {
-                    break;
-                }
-                entries += 1;
-            }
-            first = index;
-            page.extend(events.into_iter().rev());
-        }
+        let (mut page, first) = reverse_history(before, compact, |index| {
+            Ok(self.page_events(id, &self.items[index], compact, restore_tool))
+        }).expect("in-memory history");
         if compact && before == self.items.len() {
             // Jobs can occupy every slot in even a compact tail. Include the
             // latest user/assistant exchange as sparse rows before that tail.
-            let present = |event: &ServerEvent| matches!(event,
-                ServerEvent::UserPrompt { to_worker: false, .. }
-                | ServerEvent::TextDelta { actor: Actor::User | Actor::Claude, .. }
-                | ServerEvent::TextDelta { actor: Actor::Codex { parent_tool_use: None, .. }, .. }
-            );
-            let mut needs_user = !page.iter().any(|event| matches!(event,
-                ServerEvent::UserPrompt { to_worker: false, .. } | ServerEvent::TextDelta { actor: Actor::User, .. }));
-            let mut needs_partner = !page.iter().any(|event| matches!(event,
-                ServerEvent::TextDelta { actor: Actor::Claude | Actor::Codex { parent_tool_use: None, .. }, .. }));
+            let (mut needs_user, mut needs_partner) = missing_conversation(&page);
             for entry in self.items[..first].iter().rev().filter(|entry| entry.meta.tool.is_none()) {
                 if !needs_user && !needs_partner { break; }
                 if !(entry.meta.actor == Actor::User && needs_user || crate::routing::is_partner(&entry.meta.actor) && needs_partner) {
                     continue;
                 }
                 let events = self.page_events(id, entry, true, restore_tool);
-                if events.iter().any(present) {
+                if events.iter().any(conversation_event) {
                     needs_user &= entry.meta.actor != Actor::User;
                     needs_partner &= !crate::routing::is_partner(&entry.meta.actor);
                     page.extend(events.into_iter().rev());
@@ -1052,29 +1033,9 @@ impl Transcript {
     }
 
     fn replay_from(&self, id: &str, start: usize, compact: bool) -> (Vec<ServerEvent>, Option<u64>) {
-        let mut size = ReplaySize(0);
-        let mut page = Vec::new();
-        let mut end = start;
-        let mut entries = 0;
-        for entry in &self.items[start..] {
-            let events = self.page_events(id, entry, compact, &bound_history_tool);
-            if !compact || !events.is_empty() {
-                if entries >= INITIAL_HISTORY_ENTRIES { break; }
-                entries += 1;
-            }
-            for event in &events {
-                serde_json::to_writer(&mut size, event).expect("serializable history event");
-            }
-            if size.0 > INITIAL_HISTORY_BYTES && !page.is_empty() {
-                break;
-            }
-            end += 1;
-            page.extend(events);
-            if size.0 >= INITIAL_HISTORY_BYTES {
-                break;
-            }
-        }
-        (page, (end < self.items.len()).then_some(end as u64))
+        forward_history(start, self.items.len(), compact, |index| {
+            Ok(self.page_events(id, &self.items[index], compact, &bound_history_tool))
+        }).expect("in-memory history")
     }
 
     fn page_events(
@@ -1206,6 +1167,72 @@ impl Transcript {
     }
 }
 
+fn conversation_event(event: &ServerEvent) -> bool {
+    matches!(event, ServerEvent::UserPrompt { to_worker: false, .. }
+        | ServerEvent::TextDelta { actor: Actor::User | Actor::Claude, .. }
+        | ServerEvent::TextDelta { actor: Actor::Codex { parent_tool_use: None, .. }, .. })
+}
+
+fn missing_conversation(page: &[ServerEvent]) -> (bool, bool) {
+    let user = page.iter().any(|event| matches!(event,
+        ServerEvent::UserPrompt { to_worker: false, .. } | ServerEvent::TextDelta { actor: Actor::User, .. }));
+    let partner = page.iter().any(|event| matches!(event,
+        ServerEvent::TextDelta { actor: Actor::Claude | Actor::Codex { parent_tool_use: None, .. }, .. }));
+    (!user, !partner)
+}
+
+fn reverse_history(
+    before: usize, compact: bool, mut read: impl FnMut(usize) -> Result<Vec<ServerEvent>>,
+) -> Result<(Vec<ServerEvent>, usize)> {
+    let mut size = ReplaySize(0);
+    let mut page = Vec::new();
+    let mut first = before;
+    let mut entries = 0;
+    for index in (0..before).rev() {
+        let events = read(index)?;
+        if !compact || !events.is_empty() {
+            for event in &events {
+                serde_json::to_writer(&mut size, event).expect("serializable history event");
+            }
+            if entries >= INITIAL_HISTORY_ENTRIES || (!page.is_empty() && size.0 > INITIAL_HISTORY_BYTES) {
+                break;
+            }
+            entries += 1;
+        }
+        first = index;
+        page.extend(events.into_iter().rev());
+    }
+    Ok((page, first))
+}
+
+fn forward_history(
+    start: usize, count: usize, compact: bool, mut read: impl FnMut(usize) -> Result<Vec<ServerEvent>>,
+) -> Result<(Vec<ServerEvent>, Option<u64>)> {
+    let mut size = ReplaySize(0);
+    let mut page = Vec::new();
+    let mut end = start;
+    let mut entries = 0;
+    for index in start..count {
+        let events = read(index)?;
+        if !compact || !events.is_empty() {
+            if entries >= INITIAL_HISTORY_ENTRIES { break; }
+            entries += 1;
+        }
+        for event in &events {
+            serde_json::to_writer(&mut size, event).expect("serializable history event");
+        }
+        if size.0 > INITIAL_HISTORY_BYTES && !page.is_empty() {
+            break;
+        }
+        end += 1;
+        page.extend(events);
+        if size.0 >= INITIAL_HISTORY_BYTES {
+            break;
+        }
+    }
+    Ok((page, (end < count).then_some(end as u64)))
+}
+
 struct ReplaySize(usize);
 
 impl Write for ReplaySize {
@@ -1275,6 +1302,8 @@ struct TranscriptSource {
     legacy: Option<String>,
     after: u64,
     timeline: state::Timeline,
+    append: Option<append_log::Head>,
+    track_appends: bool,
     /// Why this thread must stay unreadable, such as a second file with its ID.
     conflict: Option<String>,
 }
@@ -1318,10 +1347,14 @@ impl TranscriptSlot {
     }
 
     fn get(&self) -> &LoadedTranscript {
+        self.get_with(|source| source.read("access"))
+    }
+
+    fn get_with(&self, read: impl FnOnce(&TranscriptSource) -> Result<Transcript>) -> &LoadedTranscript {
         self.accessed.set(Instant::now());
         self.loaded.get_or_init(|| {
             let source = self.source.as_ref().expect("unloaded transcript has a source");
-            match source.read("access") {
+            match read(source) {
                 Ok(value) => LoadedTranscript { value, weight: Cell::new(None), error: None },
                 Err(error) => {
                     tracing::warn!(path=?source.path, %error, "could not open transcript");
@@ -1422,6 +1455,17 @@ impl TranscriptSource {
             ensure!(front.id == self.session, "thread ID differs from the opened thread");
             bytes += layout.segments.iter().map(|segment| segment.bytes).sum::<u64>();
             transcript = segments::compose(&self.path, &self.session, &layout, transcript.items.into_vec())?;
+        }
+        if latest == self.path {
+            if let Some(head) = &self.append {
+                ensure!(!transcript.items.is_sealed(), "segmented thread has an append log");
+                transcript = append_log::apply(&self.path, head, transcript)?;
+            } else {
+                append_log::verify(&self.path, None, front.append_checkpoint.as_deref())?;
+            }
+            if self.track_appends && !transcript.items.is_sealed() {
+                transcript.items.mark_append_checkpoint();
+            }
         }
         measure.markdown_read(bytes);
         Ok(self.replay(transcript, measure))
@@ -1599,19 +1643,21 @@ impl Thread {
         })
     }
 
-    fn read_lazy(path: PathBuf, timeline: &state::Timeline) -> Result<Self> {
+    fn read_lazy(path: PathBuf, timeline: &state::Timeline, track_appends: bool) -> Result<Self> {
         let mut input = BufReader::new(File::open(&path)?);
         let file_version = FileVersion::read(input.get_ref().metadata()?)?;
-        let (front, layout, offset) = read_front(&mut input)?;
+        let (mut front, layout, offset) = read_front(&mut input)?;
         if file_version.length > offset {
             let mut last = [0; 2];
             input.seek(SeekFrom::End(-2))?;
             input.read_exact(&mut last)?;
             ensure!(&last == b"\n\n", "missing final transcript separator");
         }
+        let append = append_log::inspect(&path, input.get_ref(), &mut front)?;
+        ensure!(append.is_none() || layout.is_none(), "segmented thread has an append log");
         let transcript = TranscriptSlot::lazy(TranscriptSource {
             path: path.clone(), session: front.id.clone(), legacy: front.migrated_from.clone(),
-            after: 0, timeline: timeline.clone(), conflict: None,
+            after: 0, timeline: timeline.clone(), append, track_appends, conflict: None,
         });
         Ok(Self {
             path, file_version: RefCell::new(Some(file_version)), front, transcript,
@@ -1619,6 +1665,25 @@ impl Thread {
             page_revision: 0, library_revision: 0, library_updated: 0, active: false,
             suggestions: Vec::new(), segmented: layout.is_some(),
         })
+    }
+
+    fn try_save_append(&mut self) -> Result<bool> {
+        let Some(source) = self.transcript.source.as_ref() else { return Ok(false) };
+        let Some(version) = self.file_version.borrow().clone() else { return Ok(false) };
+        if !source.track_appends || source.legacy.is_some() || self.segmented
+            || version.length < append_log::MIN_BASE || self.transcript.volatile_payloads
+        {
+            return Ok(false);
+        }
+        self.transcript.check()?;
+        let _lock = SaveFiles::open(self.path.parent().context("missing thread directory")?)?;
+        let Some(head) = append_log::append(&self.path, &self.front, &self.transcript.items, &version, source.append.as_ref())?
+        else { return Ok(false) };
+        let loaded = self.transcript.loaded.get_mut().unwrap();
+        loaded.value.items.mark_append_checkpoint();
+        self.transcript.source.as_mut().unwrap().append = Some(head);
+        self.transcript.dirty.set(false);
+        Ok(true)
     }
 
     /// `trigger` is a fixed label for the measurement log.
@@ -1648,6 +1713,13 @@ impl Thread {
             "Thread file {} changed format on disk", self.path.display());
         let dir = self.path.parent().context("missing thread directory")?;
         let files = open(dir)?;
+        let head = self.transcript.source.as_ref().and_then(|source| source.append.as_ref());
+        append_log::verify(&self.path, head, self.front.append_checkpoint.as_deref())?;
+        let folded = head.map(|head| head.checkpoint().to_owned());
+        let mut saved_front = std::borrow::Cow::Borrowed(&self.front);
+        if let Some(mark) = &folded {
+            saved_front.to_mut().append_checkpoint = Some(mark.clone());
+        }
         if self.front.preview_payloads {
             let blobs = self.blobs();
             let loaded = self.transcript.loaded.get_mut().unwrap();
@@ -1701,7 +1773,7 @@ impl Thread {
                     output.write_all(segments::front_text(&self.front, &segments, &items.overrides())?.as_bytes())?;
                     self.transcript.write_latest(output)?;
                 } else {
-                    write!(output, "---\n{}---\n", serde_yaml::to_string(&self.front)?)?;
+                    write!(output, "---\n{}---\n", serde_yaml::to_string(saved_front.as_ref())?)?;
                     self.transcript.write_markdown(output)?;
                 }
                 measure.written();
@@ -1725,6 +1797,10 @@ impl Thread {
                 }
             },
         )?;
+        if let Some(mark) = folded {
+            self.front.append_checkpoint = Some(mark);
+            self.transcript.source.as_mut().unwrap().append = None;
+        }
         // Even when directory sync fails, the live path now names this file.
         // Keep the transcript dirty and let the next retry recognize our inode.
         let version = FileVersion::read(file.metadata()?)?;
@@ -1733,6 +1809,14 @@ impl Thread {
         files.sync_replacement(&self.path, volume)?;
         self.transcript.dirty.set(false);
         self.transcript.volatile_payloads = false;
+        if let Some(mark) = &self.front.append_checkpoint {
+            if let Err(error) = append_log::remove_folded(&self.path, mark) {
+                tracing::warn!(%error, session = self.front.id, "could not remove folded thread append log");
+            }
+        }
+        if !self.segmented && self.transcript.source.as_ref().is_some_and(|source| source.track_appends) {
+            self.transcript.loaded.get_mut().unwrap().value.items.mark_append_checkpoint();
+        }
         Ok(())
     }
 
@@ -2059,6 +2143,9 @@ impl Thread {
             return None;
         }
         let source = self.transcript.source.as_ref()?;
+        if source.append.is_some() || append_log::verify(&self.path, None, self.front.append_checkpoint.as_deref()).is_err() {
+            return None;
+        }
         let metadata = self.path.metadata().ok()?;
         Some(HistoryRevision {
             modified: metadata.modified().ok()?,
@@ -2157,6 +2244,7 @@ pub struct Store {
     restored_generations: HashMap<String, u64>,
     pages: RefCell<VecDeque<(PageKey, HistoryPage)>>,
     pending_metadata: BTreeSet<String>,
+    append_saves: bool,
     pub partner_default: ChatSettings,
     pub(crate) partner_default_configured: bool,
     permission_default: fuzukue_proto::PermissionMode,
@@ -2192,6 +2280,7 @@ impl Store {
             restored_generations: HashMap::new(),
             pages: RefCell::new(VecDeque::new()),
             pending_metadata: BTreeSet::new(),
+            append_saves: std::env::var_os("FUZUKUE_THREAD_APPEND").is_some_and(|value| value == "1"),
             migrations: std::fs::read(state_dir.join("removed-thread-migrations.json")).ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default(),
             partner_default: state::load_partner_default(state_dir),
@@ -2228,7 +2317,7 @@ impl Store {
         let mut unreadable = Vec::new();
         for entry in files {
             let name = entry.file_name().to_string_lossy().into_owned();
-            match Thread::read_lazy(entry.path(), &store.timeline) {
+            match Thread::read_lazy(entry.path(), &store.timeline, store.append_saves) {
                 Ok(thread) if is_thread(&thread.front.id) => {
                     let id = thread.front.id.clone();
                     if thread.segmented {
@@ -2414,7 +2503,8 @@ impl Store {
     ) -> Result<()> {
         let mut errors = Vec::new();
         for thread in self.threads.values_mut().filter(|thread| {
-            thread.transcript.dirty.get()
+            let pending_log = thread.transcript.source.as_ref().is_some_and(|source| source.append.is_some());
+            (thread.transcript.dirty.get() || pending_log)
                 && (!busy(&thread.front.id) || thread.transcript.volatile_payloads)
         }) {
             if let Err(error) = thread.save_with(trigger, SaveFiles::try_open) {
@@ -2448,7 +2538,7 @@ impl Store {
         let mut largest = None;
         // Conversion rewrites a whole single-file thread.
         let candidate = self.threads.values().filter(|thread| !thread.front.preview_payloads && !thread.segmented
-                && thread.transcript.source.as_ref().is_some_and(|source| source.conflict.is_none()))
+                && thread.transcript.source.as_ref().is_some_and(|source| source.conflict.is_none() && source.append.is_none()))
             .filter_map(|thread| {
                 let version = thread.file_version.borrow();
                 let length = version.as_ref().map_or(0, |version| version.length);
@@ -2721,6 +2811,17 @@ impl Store {
         Some(self.restored_generations.get(id).copied().unwrap_or(0))
     }
 
+    fn learn_history_index(&self, thread: &Thread) {
+        thread.transcript.get_with(|source| {
+            match history_index::learn(self, thread, source) {
+                Ok(Some(transcript)) => return Ok(transcript),
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, session = thread.front.id, "could not build history index"),
+            }
+            source.read("access")
+        });
+    }
+
     fn completed_page_key(&self, id: &str, thread: &Thread, position: PagePosition) -> PageKey {
         PageKey {
             session: id.into(), position,
@@ -2802,8 +2903,20 @@ impl Store {
                 return Some(result);
             }
         }
-        thread.transcript.check().ok()?;
-        let (events, sparse, next) = thread.transcript.tail(id, Some(workers), compact, &restore_tool);
+        let indexed = if compact && workers.is_empty() {
+            history_index::Index::read(self, thread, |index| index.before(id, index.count(), &restore_tool))
+        } else {
+            None
+        };
+        let (events, sparse, next) = if let Some((events, first)) = indexed {
+            (events, Vec::new(), (first != 0).then_some(first as u64))
+        } else {
+            if compact && workers.is_empty() {
+                self.learn_history_index(thread);
+            }
+            thread.transcript.check().ok()?;
+            thread.transcript.tail(id, Some(workers), compact, &restore_tool)
+        };
         if let Some(key) = key {
             let page = HistoryPage { events: events.clone(), workers: sparse.clone(), next };
             if let Err(error) = self.write_tail_checkpoint(&key, workers, &page) {
@@ -2842,9 +2955,24 @@ impl Store {
         if let Some(page) = key.as_ref().and_then(|key| self.cached_page(key)) {
             return Some((page.events, page.next));
         }
-        thread.transcript.check().ok()?;
         let before = usize::try_from(before).ok()?;
-        if before == 0 || before > thread.transcript.items.len() {
+        if before == 0 {
+            return None;
+        }
+        if compact {
+            if let Some(page) = history_index::Index::read(self, thread, |index| {
+                if before > index.count() {
+                    return Ok(None);
+                }
+                let (events, first) = index.before(id, before, &bound_history_tool)?;
+                Ok(Some((events, (first != 0).then_some(first as u64))))
+            }) {
+                return page;
+            }
+            self.learn_history_index(thread);
+        }
+        thread.transcript.check().ok()?;
+        if before > thread.transcript.items.len() {
             return None;
         }
         let (events, first) = thread.transcript.replay_before(id, before, compact, &bound_history_tool);
@@ -2868,8 +2996,17 @@ impl Store {
         if let Some(page) = self.cached_page(&key) {
             return Ok((page.events, page.next));
         }
-        thread.transcript.check().map_err(|_| Unavailable)?;
         let start = usize::try_from(start).map_err(|_| Stale)?;
+        if let Some(page) = history_index::Index::read(self, thread, |index| {
+            if start > index.count() {
+                return Ok(None);
+            }
+            Ok(Some(index.from(id, start)?))
+        }) {
+            return page.ok_or(Stale);
+        }
+        self.learn_history_index(thread);
+        thread.transcript.check().map_err(|_| Unavailable)?;
         if start > thread.transcript.items.len() {
             return Err(Stale);
         }
@@ -2925,6 +3062,11 @@ impl Store {
                 }
             }
         }
+        // This index excludes delegated job roots and worker entries.
+        if history_index::Index::read(self, thread, |_| Ok(())).is_some() {
+            return Vec::new();
+        }
+        self.learn_history_index(thread);
         if thread.transcript.check().is_err() {
             return Vec::new();
         }
@@ -3466,6 +3608,7 @@ impl Store {
             path,
             file_version: RefCell::new(None),
             front: Front {
+                append_checkpoint: None,
                 preview_payloads: true,
                 handoff: None,
                 github: ThreadGitHub::default(),
@@ -3523,7 +3666,7 @@ impl Store {
         thread.transcript.source = Some(TranscriptSource {
             path: thread.path.clone(), session: thread.front.id.clone(),
             legacy: migrated_from.map(str::to_owned), after: 0, timeline: self.timeline.clone(),
-            conflict: None,
+            append: None, track_appends: self.append_saves, conflict: None,
         });
         thread.front.session_id = session_id;
         thread.front.migrated_from = migrated_from.map(str::to_owned);
@@ -3923,6 +4066,8 @@ impl Store {
 
     pub(crate) fn trash_prepared(&mut self, app: &crate::Workspace, trash: &crate::trash::Store, id: &str) -> Result<()> {
         let thread = self.threads.get(id).context("Thread not found")?;
+        let files = SaveFiles::open(thread.path.parent().context("missing thread directory")?)?;
+        append_log::verify(&thread.path, None, thread.front.append_checkpoint.as_deref())?;
         if let Some(legacy) = &thread.front.migrated_from {
             // Prevent a retired legacy session from being migrated again on restart.
             let path = self.state_dir.join("removed-thread-migrations.json");
@@ -3931,7 +4076,6 @@ impl Store {
             removed.insert(legacy.clone(), id.into());
             durable::json(&path, &removed)?;
         }
-        let files = SaveFiles::open(thread.path.parent().context("missing thread directory")?)?;
         trash.file_unrecorded(app, fuzukue_proto::TrashKind::Thread, id.into(), thread.front.title.clone(), &thread.path)?;
         if let Err(error) = files.remove_previous(&thread.path) {
             tracing::warn!(path=?thread.path, %error, "could not remove previous version of trashed thread");
@@ -3954,7 +4098,8 @@ impl Store {
         thread.transcript.hide_saved_blank_replies();
         thread.transcript.source = Some(TranscriptSource {
             path: thread.path.clone(), session: id.clone(), legacy: None,
-            after: generation, timeline: self.timeline.clone(), conflict: None,
+            after: generation, timeline: self.timeline.clone(),
+            append: None, track_appends: self.append_saves, conflict: None,
         });
         thread.transcript.dirty.set(false);
         let events = thread.transcript.events(&id, &thread.transcript.items).collect();
@@ -4289,7 +4434,9 @@ impl Store {
                 }
             }
             ServerEvent::UserPrompt { to_worker: true, .. } => {
-                thread.save("worker_prompt")?;
+                if !thread.try_save_append()? {
+                    thread.save("worker_prompt")?;
+                }
                 return Ok(false);
             }
             ServerEvent::TurnEnded { actor, .. } => {
@@ -4328,7 +4475,9 @@ impl Store {
         }
         thread.touch();
         let turn_end = matches!(event, ServerEvent::TurnEnded { .. });
-        thread.save(if turn_end { "turn_end" } else { "user_prompt" })?;
+        if !thread.try_save_append()? {
+            thread.save(if turn_end { "turn_end" } else { "user_prompt" })?;
+        }
         Ok(true)
     }
 }

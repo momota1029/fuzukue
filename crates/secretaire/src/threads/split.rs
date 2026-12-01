@@ -528,6 +528,8 @@ impl Store {
         ensure!(thread.front.preview_payloads, "wait for payload conversion before splitting this thread");
         ensure!(!thread.transcript.volatile_payloads, "thread has payloads held only in memory");
         ensure!(!thread.transcript.dirty.get(), "thread has unsaved changes");
+        ensure!(thread.transcript.source.as_ref().is_none_or(|source| source.append.is_none()),
+            "thread has an append log waiting for its Markdown checkpoint");
         let version = LiveVersion::read(fs::symlink_metadata(&thread.path)?)?;
         ensure!(thread.file_version.borrow().as_ref() == Some(&version.file), "saved thread changed on disk");
         Ok(SplitCandidate {
@@ -549,6 +551,7 @@ impl Store {
         let threads = c.path.parent().context("missing thread directory")?;
         let _lock = save_files::try_private_dir(&threads.join(fuzukue_proto::THREAD_SAVE_DIR))
             .context("could not lock the thread save directory for split publication")?;
+        super::append_log::verify(&thread.path, None, thread.front.append_checkpoint.as_deref())?;
         for segment in &staged.segments {
             segment.verify_unchanged()?;
         }

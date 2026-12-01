@@ -1118,7 +1118,7 @@ fn segmented_load_time() -> Result<()> {
     drop((markdown, transcript));
     let source = TranscriptSource {
         path: path.clone(), session: ID.into(), legacy: None, after: 0,
-        timeline: state::Timeline::open(&fixture.state), conflict: None,
+        timeline: state::Timeline::open(&fixture.state), append: None, track_appends: false, conflict: None,
     };
     let measure = || -> Result<Duration> {
         let mut times = (0..5).map(|_| {

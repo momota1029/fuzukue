@@ -19,6 +19,12 @@ const PARALLEL_COMPARISONS: usize = 1024;
 pub(super) struct Entries {
     items: Vec<Entry>,
     sealed: Option<Box<Sealed>>,
+    append: Option<AppendChanges>,
+}
+
+struct AppendChanges {
+    count: usize,
+    modified: BTreeSet<usize>,
 }
 
 struct Sealed {
@@ -39,10 +45,12 @@ impl Deref for Entries {
 
 impl Entries {
     pub(super) fn push(&mut self, entry: Entry) {
+        self.track_append(self.items.len());
         self.items.push(entry);
     }
 
     pub(super) fn entry_mut(&mut self, position: usize) -> &mut Entry {
+        self.track_append(position);
         if let Some(sealed) = &mut self.sealed {
             if position < sealed.originals.len() {
                 sealed.touched.insert(position);
@@ -54,7 +62,41 @@ impl Entries {
     /// Withdraws the newest entry. Sealed entries can never be withdrawn.
     pub(super) fn pop_latest(&mut self) -> Option<Entry> {
         assert!(self.items.len() > self.sealed_len(), "cannot remove a sealed transcript entry");
+        if let Some(append) = &mut self.append {
+            append.modified.remove(&(self.items.len() - 1));
+        }
         self.items.pop()
+    }
+
+    fn track_append(&mut self, position: usize) {
+        if let Some(append) = &mut self.append {
+            if position < append.count {
+                append.modified.insert(position);
+            }
+        }
+    }
+
+    pub(super) fn mark_append_checkpoint(&mut self) {
+        self.append = Some(AppendChanges { count: self.items.len(), modified: BTreeSet::new() });
+    }
+
+    pub(super) fn append_positions(&self) -> Option<impl Iterator<Item = usize> + '_> {
+        let append = self.append.as_ref()?;
+        Some(append.modified.iter().copied().chain(append.count..self.items.len()))
+    }
+
+    pub(super) fn truncate_append(&mut self, count: usize) {
+        self.items.truncate(count);
+    }
+
+    pub(super) fn put_append(&mut self, position: usize, entry: Entry) -> Result<()> {
+        anyhow::ensure!(position <= self.items.len(), "gap in thread append entries");
+        if position == self.items.len() {
+            self.items.push(entry);
+        } else {
+            self.items[position] = entry;
+        }
+        Ok(())
     }
 
     pub(super) fn into_vec(self) -> Vec<Entry> {

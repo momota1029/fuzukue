@@ -30,6 +30,7 @@ pub(crate) struct Staged {
     pub(crate) candidate: Candidate,
     live: File,
     verified: LiveVersion,
+    append_checkpoint: Option<String>,
     replacement: NamedTempFile,
     scratch: File,
     pub(super) refs: BTreeMap<String, Refs>,
@@ -154,7 +155,8 @@ impl Candidate {
             && LiveVersion::read(live.metadata()?)? == verified
             && LiveVersion::read(fs::symlink_metadata(&self.path)?)? == verified,
             "thread changed before replacing it");
-        Ok(Staged { candidate: self, live, verified, replacement, scratch: lock, refs })
+        Ok(Staged { candidate: self, live, verified, append_checkpoint: parsed.append_checkpoint,
+            replacement, scratch: lock, refs })
     }
 }
 
@@ -168,6 +170,7 @@ impl Staged {
         let threads = path.parent().context("missing thread directory")?;
         let private = threads.join(fuzukue_proto::THREAD_SAVE_DIR);
         let _lock = lock(&private)?;
+        super::append_log::verify(path, None, self.append_checkpoint.as_deref())?;
         let version = FileVersion::read(self.replacement.as_file().metadata()?)?;
         ensure!(LiveVersion::read(self.live.metadata()?)? == self.verified
             && LiveVersion::read(fs::symlink_metadata(path)?)? == self.verified,
