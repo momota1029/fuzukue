@@ -4894,7 +4894,15 @@ impl Workbench {
         }
         let command = text.strip_prefix('/').and_then(|body| body.split(char::is_whitespace).next());
         let explicit_escalation = command == Some("escalate") && self.protocol >= fuzukue_proto::LIVE_MODELS_PROTOCOL;
+        let paused = self.prompt_input_paused();
+        let backlog = self.prompt_outbox_backlog();
+        let live_prompt_refused = self.live_prompt_refused();
         if self.protocol >= fuzukue_proto::SLASH_COMMAND_PROTOCOL && fuzukue_proto::slash::is_command(&text) && !explicit_escalation {
+            if paused && self.out.prompt_outbox().is_some() {
+                self.prompt_outbox.notice = Some(tr!("prompt-outbox-live-required").into());
+                cx.notify();
+                return;
+            }
             if self.out.send(ClientMsg::Prompt { session: self.active.clone(), text }).is_ok() {
                 if let Some(chat) = self.chats.get_mut(&self.active) {
                     chat.reply_draft = ComponentDraft::default();
@@ -4936,11 +4944,77 @@ impl Workbench {
         } else {
             return;
         };
-        if self.out.send(msg).is_ok() {
+        use crate::prompt_outbox_view::{route, Route};
+        let has_outbox = self.out.prompt_outbox().is_some();
+        let mut live_outbox_full = false;
+        let sent = match route(&msg, paused && has_outbox, backlog, has_outbox, explicit_escalation) {
+            Route::Live => {
+                let healthy_epoch = self.prompt_outbox.server_epoch
+                    .filter(|_| has_outbox && !self.prompt_outbox.sync_error && !self.prompt_outbox.corrupt
+                        && !explicit_escalation && self.protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL
+                        && !live_prompt_refused);
+                match (&msg, healthy_epoch) {
+                    (ClientMsg::Prompt { session, text }, Some(epoch))
+                        if !session.is_empty() && text.len() <= fuzukue_proto::DURABLE_PROMPT_TEXT_LIMIT =>
+                    {
+                        match self.out.send_durable_live(&self.http, session.clone(), text.clone(), epoch) {
+                            Ok(()) => true,
+                            Err(error) if error.is::<crate::prompt_outbox::Full>() => {
+                                live_outbox_full = true;
+                                self.out.send(msg).is_ok()
+                            }
+                            Err(error) => {
+                                eprintln!("Could not protect live prompt: {error:#}");
+                                self.prompt_outbox.notice = Some(tr!("prompt-outbox-save-failed").into());
+                                self.load_prompt_outbox();
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
+                    _ => self.out.send(msg).is_ok(),
+                }
+            }
+            Route::Wait => {
+                self.prompt_outbox.notice = Some(if backlog {
+                    tr!("prompt-outbox-earlier")
+                } else {
+                    tr!("prompt-outbox-live-required")
+                }.into());
+                cx.notify();
+                false
+            }
+            Route::Save => {
+                let ClientMsg::Prompt { session, text } = msg else { unreachable!() };
+                if text.len() > fuzukue_proto::DURABLE_PROMPT_TEXT_LIMIT {
+                    self.prompt_outbox.notice = Some(tr!("prompt-outbox-too-large").into());
+                    cx.notify();
+                    return;
+                }
+                match self.out.save_prompt(&self.http, session, text) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        self.prompt_outbox.notice = Some(if error.is::<crate::prompt_outbox::Full>() {
+                            tr!("prompt-outbox-full")
+                        } else {
+                            eprintln!("Could not save prompt to the outbox: {error:#}");
+                            tr!("prompt-outbox-save-failed")
+                        }.into());
+                        cx.notify();
+                        false
+                    }
+                }
+            }
+        };
+        if sent {
             chat.attachments.clear();
             chat.reply_draft = ComponentDraft::default();
             self.discard_composer_draft(cx);
             self.input.update(cx, |input, cx| input.clean(window, cx));
+            self.prompt_outbox.notice = live_outbox_full.then(|| tr!("prompt-outbox-full-live").into());
+            if has_outbox {
+                self.load_prompt_outbox();
+            }
             cx.notify();
         }
     }
@@ -5175,7 +5249,18 @@ impl Workbench {
         };
         let extra_stop = (matches!(action_state, ComposerAction::Send { .. })
             && (turn_running || thread_waiting || stoppable_job.is_some())).then(&stop);
+        let prompt_outbox = self.render_prompt_outbox(cx);
         if self.document_view_selected() {
+            if let Some(status) = prompt_outbox {
+                return v_flex().id("tex-chat-bar").w_full().px_3().py_1()
+                    .border_t_1().border_color(theme.sidebar_border)
+                    .child(status)
+                    .child(h_flex().w_full().gap_2()
+                        .child(input)
+                        .children(extra_stop.map(|button| button.compact().small()))
+                        .child(action.ghost().compact().small()))
+                    .into_any_element();
+            }
             return h_flex().id("tex-chat-bar").w_full().px_3().py_1().gap_2()
                 .border_t_1().border_color(theme.sidebar_border)
                 .child(input)
@@ -5204,6 +5289,7 @@ impl Workbench {
             .flex_none()
             .gap_1()
             .children(self.render_command_palette(&text, window, cx).map(gpui_kit::deferred))
+            .children(prompt_outbox)
             .children((!chat.attachments.is_empty()).then_some(chips))
             .children((worker_target.is_some() || show_role_target).then(|| {
                 h_flex().gap_1().flex_wrap().self_start().max_w_full()

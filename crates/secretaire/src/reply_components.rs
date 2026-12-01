@@ -7,8 +7,10 @@ use fuzukue_view::xml_components::{
 };
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Support {
+    #[default]
     Markdown,
     Blocks,
     Interactions,

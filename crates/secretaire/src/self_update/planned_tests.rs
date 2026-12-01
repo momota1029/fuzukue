@@ -684,3 +684,213 @@ async fn finishing_requester_only_defers_real_card_reviews() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn durable_prompt_reconnects_through_planned_drain_and_trial() -> Result<()> {
+    use axum::{extract::ConnectInfo, Extension};
+    use futures_util::{SinkExt, StreamExt};
+    use fuzukue_proto::{durable_prompt_now, ClientMsg, DurablePromptAction, DurablePromptState, Envelope, DURABLE_PROMPT_PROTOCOL};
+    use tokio::io::DuplexStream;
+    use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+
+    type Socket = WebSocketStream<DuplexStream>;
+
+    async fn send(socket: &mut Socket, message: &ClientMsg) -> Result<()> {
+        socket.send(Message::Text(serde_json::to_string(message)?.into())).await?;
+        Ok(())
+    }
+
+    async fn receipt(socket: &mut Socket, id: &str, workspace: &str) -> Result<DurablePromptState> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(frame) = socket.next().await {
+                if let Message::Text(frame) = frame? {
+                    let env: Envelope = serde_json::from_str(&frame)?;
+                    if let ServerEvent::DurablePromptReceipt { id: actual, result, .. } = env.event {
+                        if actual == id {
+                            assert_eq!(env.workspace.as_deref(), Some(workspace));
+                            return result.map(|(_, state)| state).map_err(anyhow::Error::msg);
+                        }
+                    }
+                }
+            }
+            anyhow::bail!("No durable receipt")
+        }).await?
+    }
+
+    async fn connect(
+        incoming: &tokio::sync::mpsc::Sender<DuplexStream>, workspace: &str,
+    ) -> Result<Socket> {
+        let (client, server) = tokio::io::duplex(128 * 1024);
+        incoming.send(server).await?;
+        let (mut socket, _) = client_async("ws://localhost/ws", client).await?;
+        let hello = serde_json::json!({
+            "type": "hello", "protocol": DURABLE_PROMPT_PROTOCOL,
+            "workspace": workspace, "platform": "linux-x86_64"
+        });
+        socket.send(Message::Text(hello.to_string().into())).await?;
+        Ok(socket)
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let session = desk.hub.edit_threads(|threads| threads.create(None))?;
+    let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+    let access = Arc::new(crate::remote::Access::new(&desk.state_dir, Default::default())?);
+    let router = crate::router(app.clone(), access).layer(Extension(ConnectInfo(peer)));
+    let (incoming, streams) = tokio::sync::mpsc::channel(4);
+    let server = tokio::spawn(async move {
+        axum::serve(crate::integration_tests::MemoryListener(streams), router).await
+    });
+    let make = |id: &str, text: &str, action| ClientMsg::InWorkspace {
+        id: desk.id.clone(),
+        request: Box::new(ClientMsg::DurablePrompt {
+            id: id.into(), session: session.clone(), text: text.into(), epoch: 0, revision: 0, action,
+        }),
+    };
+    let now = durable_prompt_now();
+    let first = &format!("{now:012x}71118111111111111111");
+    let second = &format!("{now:012x}72228222222222222222");
+    let discarded = &format!("{now:012x}73338333333333333333");
+    let reason = DrainReason::Update;
+    let id = update.begin_planned_wait(&app, reason, None)?;
+    let wait = WaitGuard { control: &update.wait_control, id, reason };
+    assert!(update.admit("Ordinary input").is_err());
+    let mut socket = connect(&incoming, &desk.id).await?;
+    // The UI can still see a live connection when the server starts its drain.
+    send(&mut socket, &make(first, "first durable fixture", DurablePromptAction::Live)).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !desk.durable_prompts.blocks_legacy(&desk.state_dir, &session) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await?;
+    drop(socket); // The server saved the input, but the desktop never read the receipt.
+
+    let mut reconnected = connect(&incoming, &desk.id).await?;
+    send(&mut reconnected, &make(first, "first durable fixture", DurablePromptAction::Submit)).await?;
+    assert_eq!(receipt(&mut reconnected, first, &desk.id).await?, DurablePromptState::Queued);
+    send(&mut reconnected, &make(second, "second durable fixture", DurablePromptAction::Submit)).await?;
+    assert_eq!(receipt(&mut reconnected, second, &desk.id).await?, DurablePromptState::Queued);
+    send(&mut reconnected, &make(discarded, "discarded fixture", DurablePromptAction::Submit)).await?;
+    assert_eq!(receipt(&mut reconnected, discarded, &desk.id).await?, DurablePromptState::Queued);
+    send(&mut reconnected, &make(discarded, "discarded fixture", DurablePromptAction::Discard)).await?;
+    assert_eq!(receipt(&mut reconnected, discarded, &desk.id).await?, DurablePromptState::Discarded);
+    crate::replay_prompts(&desk).await;
+    let output = desk.project_dir.join("prompts");
+    assert!(!output.exists());
+
+    *update.wait_control.lock().unwrap() = WaitControl::Ready(id, reason);
+    assert!(update.hold_durable_prompt(|| Ok(())).is_err());
+    drop(wait);
+    update.trial_pending.store(true, std::sync::atomic::Ordering::Release);
+    crate::replay_prompts(&desk).await;
+    assert!(!output.exists());
+    update.trial_pending.store(false, std::sync::atomic::Ordering::Release);
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            crate::replay_prompts(&desk).await;
+            if fs::read_to_string(&output).is_ok_and(|text| text.contains("second durable fixture")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await?;
+    let prompts = fs::read_to_string(output)?;
+    assert_eq!(prompts.matches("first durable fixture").count(), 1);
+    assert_eq!(prompts.matches("second durable fixture").count(), 1);
+    assert!(prompts.find("first durable fixture") < prompts.find("second durable fixture"));
+    assert!(!prompts.contains("discarded fixture"));
+    send(&mut reconnected, &make(first, "", DurablePromptAction::Check)).await?;
+    assert_eq!(receipt(&mut reconnected, first, &desk.id).await?, DurablePromptState::Delivered);
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn synthetic_handoff_measures_input_admission_and_reply_gaps() {
+    use fuzukue_proto::update_timing::Phase::*;
+
+    // The fixture clock advances only when its fake backend, supervisor or
+    // listener completes a scheduled action. All durations are milliseconds.
+    struct Fixture {
+        now: u64,
+        phases: Vec<(fuzukue_proto::update_timing::Phase, u64)>,
+        accepting: bool,
+        replying: bool,
+        clients: Vec<Option<u64>>,
+    }
+
+    impl Fixture {
+        fn mark(&mut self, phase: fuzukue_proto::update_timing::Phase) {
+            self.phases.push((phase, self.now));
+        }
+
+        fn reconnect(&mut self, client: usize, at: u64) {
+            self.now = at;
+            assert!(self.accepting);
+            self.clients[client] = Some(at);
+            self.mark(ClientReconnect);
+        }
+    }
+
+    // backend drain, listener exit, candidate boot, trial release, client polls.
+    // A boot error includes the failing attempt and the rollback boot.
+    let scenarios = [
+        ("idle", 0, 50, Ok(70), 30, &[200][..]),
+        ("normal", 200, 50, Ok(80), 30, &[400][..]),
+        ("long turn", 30_000, 50, Ok(100), 100, &[30_500][..]),
+        ("failed spawn and rollback", 300, 50, Err(170), 100, &[750][..]),
+        ("failed health and rollback", 500, 50, Err(30_120), 100, &[31_000][..]),
+        ("two clients", 800, 50, Ok(100), 100, &[1_100, 1_300][..]),
+    ];
+    let mut acceptance_gaps = Vec::new();
+    let mut reply_gaps = Vec::new();
+    let mut reconnect_gaps = Vec::new();
+
+    for (name, backend, exit, boot, release, polls) in scenarios {
+        let mut f = Fixture {
+            now: 0, phases: Vec::new(), accepting: true, replying: true,
+            clients: vec![None; polls.len()],
+        };
+        f.mark(DrainStart);
+        f.mark(AdmissionStop);
+        assert!(f.accepting && f.replying);
+        f.now += backend;
+        f.replying = false;
+        f.accepting = false;
+        f.mark(DurableAdmissionStop);
+        f.now += exit;
+        f.mark(OldExit);
+        match boot {
+            Ok(ms) => { f.now += ms; f.mark(CandidateReady); }
+            Err(ms) => { f.now += ms; f.mark(RollbackReady); }
+        }
+        assert!(!f.accepting && !f.replying);
+        f.now += release;
+        f.accepting = true;
+        f.replying = true;
+        f.mark(AdmissionResume);
+        let resumed = f.now;
+        for (client, &poll) in polls.iter().enumerate() {
+            assert!(poll >= resumed);
+            f.reconnect(client, poll);
+        }
+
+        let at = |phase| f.phases.iter().find(|&&(event, _)| event == phase).unwrap().1;
+        let input_gap = at(AdmissionResume) - at(DurableAdmissionStop);
+        let reply_gap = at(AdmissionResume) - backend;
+        acceptance_gaps.push(input_gap);
+        reply_gaps.push(reply_gap);
+        reconnect_gaps.extend(f.clients.iter().map(|at| at.unwrap() - resumed));
+        assert_eq!(at(AdmissionStop), at(DrainStart));
+        assert!(at(OldExit) <= resumed);
+        eprintln!("{name}: {:?}; input gap={input_gap}ms; reply gap={reply_gap}ms", f.phases);
+    }
+
+    acceptance_gaps.sort_unstable();
+    reply_gaps.sort_unstable();
+    reconnect_gaps.sort_unstable();
+    assert_eq!(acceptance_gaps, [150, 160, 250, 250, 320, 30_270]);
+    assert_eq!(reply_gaps, acceptance_gaps);
+    assert_eq!(reconnect_gaps, [40, 50, 50, 130, 230, 250, 250]);
+}

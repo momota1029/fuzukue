@@ -75,6 +75,7 @@ struct ActiveTurn {
     compaction: Option<Compaction>,
     escalation: Option<ChatSettings>,
     records: Vec<String>,
+    durable_id: Option<String>,
     /// TODO changes in an input whose resumed session has yet to accept it.
     todo_notices: crate::todo::Notices,
     preference_candidate: Option<String>,
@@ -112,6 +113,8 @@ pub(crate) struct PendingPrompt {
     pub not_before: Option<i64>,
     #[serde(skip)]
     pub records: Vec<String>,
+    #[serde(skip)]
+    durable_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     github_auth: Option<crate::github_auth::mcp::Tool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -607,11 +610,17 @@ impl ClaudeSession {
             if turns.paused_until.take().is_some() {
                 me.hub.publish(ServerEvent::Resumed { session: me.id.clone() });
             }
-            turns.queued.clear();
+            let queued = std::mem::take(&mut turns.queued);
             let mut active = turns.active.take();
             me.hub.set_github_auth_request(&me.id, None);
             if let Some(app) = me.app.upgrade() {
+                for id in queued.iter().filter_map(|prompt| prompt.durable_id.as_deref()) {
+                    crate::durable_prompts::finish(&app, id, false);
+                }
                 if let Some(turn) = &active {
+                    if let Some(id) = turn.durable_id.as_deref() {
+                        crate::durable_prompts::finish(&app, id, false);
+                    }
                     for id in &turn.records {
                         app.drain.finish(&app.state_dir, &me.id, id, Some("Claude exited during this turn. Review the saved transcript.".into()));
                     }
@@ -679,7 +688,8 @@ impl ClaudeSession {
         };
         // Durable inputs need an explicit resume rejection. EOF alone leaves their outcome uncertain.
         if turns.active.as_ref().is_some_and(|turn| {
-            turn.resume_prompt.is_none() || (!missing_resume && !turn.records.is_empty())
+            turn.resume_prompt.is_none()
+                || (!missing_resume && (!turn.records.is_empty() || turn.durable_id.is_some()))
         })
             || (!missing_resume && self.recovery.lock().unwrap().is_none())
         {
@@ -697,6 +707,9 @@ impl ClaudeSession {
         turns.closed = true;
         if let Some(prompt) = prompt {
             if let Err(error) = self.start_turn(turns, &prompt).await {
+                if let Some(id) = prompt.durable_id.as_deref() {
+                    crate::durable_prompts::finish(&app, id, false);
+                }
                 for id in &prompt.records {
                     app.drain.finish(&app.state_dir, &self.id, id, Some(format!("{error:#}")));
                 }
@@ -842,6 +855,7 @@ impl ClaudeSession {
             exec: Default::default(),
             history, before, resume_prompt, kind, acted_or_asked: false, last_text: String::new(),
             interrupted: false, compaction: None, escalation: prompt.escalation.clone(), records: prompt.records.clone(),
+            durable_id: prompt.durable_id.clone(),
             todo_notices,
             preference_candidate: preferences.filter(|text| !text.is_empty()),
         });
@@ -914,6 +928,9 @@ impl ClaudeSession {
         let prompt = turns.queued.pop_front().unwrap();
         let result = self.start_turn(turns, &prompt).await;
         if let (Some(app), Err(error)) = (&app, &result) {
+            if let Some(id) = prompt.durable_id.as_deref() {
+                crate::durable_prompts::finish(app, id, false);
+            }
             let mut retrying = !prompt.records.is_empty();
             for id in &prompt.records {
                 retrying &= app.drain.delivery_failed(&app.state_dir, &self.id, id, format!("{error:#}"));
@@ -951,10 +968,20 @@ impl ClaudeSession {
         self.prompt_with_auth(text, Vec::new(), TurnKind::Conversation, None, None, Vec::new(), Default::default()).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn prompt_with_auth(
         self: &Arc<Self>, text: &str, images: Vec<Value>, kind: TurnKind,
         github_auth: Option<crate::github_auth::mcp::Tool>, escalation: Option<ChatSettings>,
         escalation_images: Vec<PathBuf>, preference_inheritance: crate::preferences::Inheritance,
+    ) -> Result<()> {
+        self.queue_user_prompt(text, images, kind, github_auth, escalation, escalation_images, preference_inheritance, None).await
+    }
+
+    pub(crate) async fn queue_user_prompt(
+        self: &Arc<Self>, text: &str, images: Vec<Value>, kind: TurnKind,
+        github_auth: Option<crate::github_auth::mcp::Tool>, escalation: Option<ChatSettings>,
+        escalation_images: Vec<PathBuf>, preference_inheritance: crate::preferences::Inheritance,
+        durable_id: Option<String>,
     ) -> Result<()> {
         let mut turns = self.state.lock().await;
         // Threads recover through Workspace so a missing CLI session can use the project transcript.
@@ -967,9 +994,9 @@ impl ClaudeSession {
                 "Wait for Claude's current turn and queued messages to finish");
         }
         let mut prompt = PendingPrompt { text: text.into(), images, force: false, kind, not_before: None,
-            records: Vec::new(), github_auth, escalation, escalation_images, automatic_resume: false,
+            records: Vec::new(), durable_id, github_auth, escalation, escalation_images, automatic_resume: false,
             preference_inheritance };
-        if let Some(app) = self.app.upgrade() {
+        if let Some(app) = self.app.upgrade().filter(|_| prompt.durable_id.is_none()) {
             let id = crate::mail::session_key();
             app.drain.enqueue(&app.state_dir, &self.id, id.clone(), crate::self_update::drain::Work::Claude(prompt.clone()))?;
             prompt.records.push(id);
@@ -999,7 +1026,7 @@ impl ClaudeSession {
             }
         }
         let prompt = PendingPrompt { text, images: Vec::new(), force: false, kind,
-            not_before: None, records: report.into_iter().collect(), github_auth: None, escalation: None,
+            not_before: None, records: report.into_iter().collect(), durable_id: None, github_auth: None, escalation: None,
             escalation_images: Vec::new(), automatic_resume: false, preference_inheritance };
         self.start_turn(&mut turns, &prompt).await?;
         Ok(true)
@@ -1075,7 +1102,7 @@ impl ClaudeSession {
             history: None, before: None, resume_prompt: None,
             kind: TurnKind::Conversation, acted_or_asked: false, last_text: String::new(),
             interrupted: false, compaction: Some(Compaction { complete, boundary: None }), escalation: None,
-            records: Vec::new(), todo_notices: Default::default(), preference_candidate: None,
+            records: Vec::new(), durable_id: None, todo_notices: Default::default(), preference_candidate: None,
         });
         // SDK slash commands use a bare string instead of the normal prompt preamble.
         self.process.lock().await.preference_sent = None;
@@ -1101,6 +1128,11 @@ impl ClaudeSession {
 
     pub(crate) async fn stop_thread(&self) -> Result<()> {
         let mut turns = self.state.lock().await;
+        if let Some(app) = self.app.upgrade() {
+            for id in turns.queued.iter().filter_map(|prompt| prompt.durable_id.as_deref()) {
+                crate::durable_prompts::finish(&app, id, false);
+            }
+        }
         turns.queued.clear();
         turns.generation += 1;
         turns.interrupted = None;
@@ -1133,7 +1165,7 @@ impl ClaudeSession {
             let prompt = PendingPrompt {
                 text: "The usage window has reset. Continue from the last saved stopping point.".into(),
                 images: Vec::new(), force, kind: turn.kind,
-                not_before: turns.paused_until.map(|until| until + RESUME_SLACK_SECS), records: Vec::new(), github_auth: None, escalation: None,
+                not_before: turns.paused_until.map(|until| until + RESUME_SLACK_SECS), records: Vec::new(), durable_id: None, github_auth: None, escalation: None,
                 escalation_images: Vec::new(),
                 automatic_resume: true,
                 preference_inheritance: crate::preferences::Inheritance::Captured(crate::preferences::current(app, &self.id)),
@@ -1251,6 +1283,7 @@ impl ClaudeSession {
         self.hub.publish(ServerEvent::Resumed { session: self.id.clone() });
         if interrupted.is_some_and(TurnKind::best_effort)
             || turns.queued.iter().any(|prompt| prompt.kind.best_effort()
+                || prompt.durable_id.is_some()
                 || matches!(prompt.preference_inheritance, crate::preferences::Inheritance::Captured(_)))
         {
             // External and explicitly scoped inputs keep their own turn context.
@@ -1260,7 +1293,7 @@ impl ClaudeSession {
             if let Some(kind) = interrupted {
                 turns.queued.push_front(PendingPrompt {
                     text: continuation.into(), images: Vec::new(), force, kind, not_before: None,
-                    records, github_auth: None, escalation: None, escalation_images: Vec::new(),
+                    records, durable_id: None, github_auth: None, escalation: None, escalation_images: Vec::new(),
                     automatic_resume: true,
                     preference_inheritance: Default::default(),
                 });
@@ -1299,7 +1332,7 @@ impl ClaudeSession {
         }
         if !text.is_empty() {
             turns.queued.push_back(PendingPrompt { text, images, force, kind, not_before: None,
-                records, github_auth, escalation: None, escalation_images, automatic_resume: !has_user_input,
+                records, durable_id: None, github_auth, escalation: None, escalation_images, automatic_resume: !has_user_input,
                 preference_inheritance: Default::default() });
         }
         self.start_pending(&mut turns).await
@@ -1395,6 +1428,9 @@ impl ClaudeSession {
                 } else {
                     None
                 };
+                if let Some(id) = turn.durable_id.as_deref() {
+                    crate::durable_prompts::finish(&app, id, !interrupted && result["is_error"] != true);
+                }
                 for id in &turn.records {
                     app.drain.finish(&app.state_dir, &self.id, id, review.map(str::to_owned));
                 }
@@ -1486,7 +1522,7 @@ impl ClaudeSession {
                 if let Ok(_work) = app.admit_work("Claude front-desk nudge") {
                     let nudge = PendingPrompt {
                         text: front_desk::nudge_prompt().into(), images: Vec::new(), force: false, kind: TurnKind::Nudge,
-                        not_before: None, records: Vec::new(), github_auth: None, escalation: None,
+                        not_before: None, records: Vec::new(), durable_id: None, github_auth: None, escalation: None,
                         escalation_images: Vec::new(), automatic_resume: false,
                         preference_inheritance: Default::default(),
                     };
@@ -3100,7 +3136,7 @@ finally:
         let mut turns = TurnState::default();
         assert!(turns.can_start_worker_digest());
         turns.queued.push_back(PendingPrompt {
-            text: "A user request".into(), images: Vec::new(), force: false, kind: TurnKind::Conversation, not_before: None, records: Vec::new(), github_auth: None, escalation: None,
+            text: "A user request".into(), images: Vec::new(), force: false, kind: TurnKind::Conversation, not_before: None, records: Vec::new(), durable_id: None, github_auth: None, escalation: None,
             escalation_images: Vec::new(),
             automatic_resume: false,
             preference_inheritance: Default::default(),

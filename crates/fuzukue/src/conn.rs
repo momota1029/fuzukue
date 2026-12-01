@@ -29,6 +29,9 @@ pub enum ConnEvent {
     Disconnected(String),
     OwnedServerStopped,
     Status(String),
+    OutboxChanged,
+    DurableServer(Option<u64>),
+    DurableSyncError(bool),
     Reset(HttpTarget),
     Event(Envelope),
 }
@@ -237,6 +240,17 @@ impl HttpTarget {
 
     pub(super) fn server_endpoint(&self) -> &str {
         &self.base
+    }
+
+    pub(super) fn outbox_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(self.base.as_bytes());
+        hash.update([0]);
+        if let Some(authorization) = &self.authorization {
+            hash.update(authorization.as_bytes());
+        }
+        format!("{:x}", hash.finalize())
     }
 
     pub(super) fn same_distribution_server(&self, other: &Self) -> bool {
@@ -663,13 +677,14 @@ impl Drop for Connection {
 pub(super) struct Sender {
     out: mpsc::Sender<ClientMsg>,
     workspace: Arc<Mutex<Option<String>>>,
+    prompt_outbox: Option<crate::prompt_outbox::Outbox>,
     transcript_resume: Arc<Mutex<Option<TranscriptCursor>>>,
     send_latency: Option<Arc<SendLatency>>,
 }
 
 impl From<mpsc::Sender<ClientMsg>> for Sender {
     fn from(out: mpsc::Sender<ClientMsg>) -> Self {
-        Self { out, workspace: Default::default(), transcript_resume: Default::default(), send_latency: None }
+        Self { out, workspace: Default::default(), prompt_outbox: None, transcript_resume: Default::default(), send_latency: None }
     }
 }
 
@@ -722,6 +737,39 @@ impl Sender {
         }
     }
 
+    pub(super) fn prompt_outbox(&self) -> Option<&crate::prompt_outbox::Outbox> {
+        self.prompt_outbox.as_ref()
+    }
+
+    pub(super) fn save_prompt(&self, target: &HttpTarget, session: String, text: String) -> anyhow::Result<()> {
+        let workspace = self.workspace.lock().unwrap().clone()
+            .ok_or_else(|| anyhow::anyhow!("No workspace is selected"))?;
+        let outbox = self.prompt_outbox.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Local outbox is unavailable"))?;
+        outbox.save(target.outbox_key(), workspace, session, text)
+    }
+
+    pub(super) fn send_durable_live(&self, target: &HttpTarget, session: String, text: String, epoch: u64) -> anyhow::Result<()> {
+        let workspace = self.workspace.lock().unwrap().clone()
+            .ok_or_else(|| anyhow::anyhow!("No workspace is selected"))?;
+        let outbox = self.prompt_outbox.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Local outbox is unavailable"))?;
+        if let Some(request) = outbox.insert(target.outbox_key(), workspace, session, text, Some(epoch))? {
+            // The outbox can recover this ID if the connection stops taking requests.
+            let _ = self.out.send(request);
+        }
+        Ok(())
+    }
+
+    pub(super) fn current_prompt_workspace(&self, target: &HttpTarget, entry: &crate::prompt_outbox::Entry) -> bool {
+        entry.server == target.outbox_key()
+            && self.workspace.lock().unwrap().as_deref() == Some(entry.workspace.as_str())
+    }
+
+    pub(super) fn prompt_server_matches(&self, target: &HttpTarget, entry: &crate::prompt_outbox::Entry) -> bool {
+        entry.server == target.outbox_key()
+    }
+
     pub(super) fn send(&self, request: ClientMsg) -> Result<(), mpsc::SendError<ClientMsg>> {
         let id = self.workspace.lock().unwrap().clone();
         let request = match id {
@@ -751,6 +799,7 @@ struct Cursor {
     workspace: Option<String>,
     seq: Option<u64>,
     pending_workspace_save: bool,
+    update_reconnect: bool,
 }
 
 impl Cursor {
@@ -779,6 +828,16 @@ pub fn spawn(
     let owner = Arc::new(Mutex::new(ServerOwner::default()));
     let mut sender = Sender::from(out_tx);
     sender.send_latency = SendLatency::from_env().map(Arc::new);
+    sender.prompt_outbox = settings_path.as_deref().map(crate::prompt_outbox::Outbox::new);
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    let settings_path = if shot_managed {
+        if target.as_ref().is_ok_and(|target| target.shot_read_only == Some(true)) {
+            sender.prompt_outbox = None;
+        }
+        None
+    } else {
+        settings_path
+    };
     let worker = Worker {
         events,
         commands,
@@ -786,6 +845,7 @@ pub fn spawn(
         packaged_requests,
         transcript_resume: sender.transcript_resume.clone(),
         send_latency: sender.send_latency.clone(),
+        prompt_outbox: sender.prompt_outbox.clone(),
         owner: owner.clone(),
         settings_path,
     };
@@ -838,6 +898,7 @@ struct Worker {
     packaged_requests: mpsc::Receiver<(u64, ClientMsg)>,
     transcript_resume: Arc<Mutex<Option<TranscriptCursor>>>,
     send_latency: Option<Arc<SendLatency>>,
+    prompt_outbox: Option<crate::prompt_outbox::Outbox>,
     owner: Arc<Mutex<ServerOwner>>,
     settings_path: Option<PathBuf>,
 }
@@ -1097,6 +1158,15 @@ impl Worker {
             .flatten()
     }
 
+    fn prompt_error(&self, last: &mut Option<String>, error: String) {
+        if last.as_ref() != Some(&error) {
+            eprintln!("Could not sync durable prompts: {error}");
+            self.emit(ConnEvent::DurableSyncError(true));
+            self.emit(ConnEvent::OutboxChanged);
+            *last = Some(error);
+        }
+    }
+
     fn stop_failed_server(&self, mut message: String) -> String {
         let stopped = self.owner.lock().unwrap().stop();
         if let Err(err) = stopped {
@@ -1150,6 +1220,12 @@ impl Worker {
         }
 
         let mut welcomed = false;
+        let server = target.http.outbox_key();
+        let mut prompt_protocol = false;
+        let mut prompt_epoch = None;
+        let mut prompt_ready = false;
+        let mut prompt_poll = Instant::now();
+        let mut last_prompt_error = None;
         let mut approval_queue = false;
         let mut approvals_armed = false;
         let mut approval_snapshot = None;
@@ -1167,6 +1243,25 @@ impl Worker {
                 while let Ok((requested_peer, request)) = self.packaged_requests.try_recv() {
                     if peer == Some(requested_peer) {
                         send(ws, &request)?;
+                    }
+                }
+            }
+            if prompt_protocol && approval_workspace_seen && Instant::now() >= prompt_poll {
+                prompt_poll = Instant::now() + Duration::from_secs(1);
+                if let (Some(outbox), Some(workspace)) = (&self.prompt_outbox, &cursor.workspace) {
+                    if let Some(epoch) = prompt_epoch.filter(|_| prompt_ready) {
+                        match outbox.pending(&server, workspace, epoch) {
+                            Ok(requests) => {
+                                for request in requests {
+                                    send(ws, &request)?;
+                                }
+                            }
+                            Err(error) => self.prompt_error(&mut last_prompt_error, format!("{error:#}")),
+                        }
+                    } else {
+                        send(ws, &ClientMsg::InWorkspace {
+                            id: workspace.clone(), request: Box::new(ClientMsg::ListDurablePrompts),
+                        })?;
                     }
                 }
             }
@@ -1192,6 +1287,19 @@ impl Worker {
                             }
                             ClientMsg::ListPendingApprovals { .. } => continue,
                             ClientMsg::DecideApproval { .. } if !approvals_armed || !selected_workspace => continue,
+                            ClientMsg::ListDurablePrompts if !prompt_protocol || !selected_workspace => continue,
+                            ClientMsg::DurablePrompt { action: fuzukue_proto::DurablePromptAction::Live, id, .. } => {
+                                let Some((outbox, workspace)) = self.prompt_outbox.as_ref().zip(cursor.workspace.as_deref())
+                                    .filter(|_| prompt_protocol && prompt_ready && selected_workspace) else { continue };
+                                match outbox.permits_live(&server, workspace, id) {
+                                    Ok(true) => {}
+                                    Ok(false) => continue,
+                                    Err(error) => {
+                                        self.prompt_error(&mut last_prompt_error, format!("{error:#}"));
+                                        continue;
+                                    }
+                                }
+                            }
                             ClientMsg::WorkspaceRequestSurface { .. }
                                 if !request_feed_received || !selected_workspace => continue,
                             _ => {}
@@ -1262,7 +1370,8 @@ impl Worker {
                         latency.record(&env, at);
                     }
                     match &env.event {
-                        ServerEvent::Welcome { selection_scoped_transcripts, .. } => {
+                        ServerEvent::Welcome { protocol, selection_scoped_transcripts, .. } => {
+                            prompt_protocol = *protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL;
                             if resuming_transcripts && !selection_scoped_transcripts {
                                 // A legacy server could interpret the scoped cursor as full-history progress.
                                 self.transcript_resume.lock().unwrap().take();
@@ -1282,6 +1391,67 @@ impl Worker {
                                 }
                             }
                         }
+                        ServerEvent::DurablePromptHealth { epoch } if prompt_protocol
+                            && self.prompt_outbox.is_some() && env.workspace == cursor.workspace =>
+                        {
+                            if prompt_epoch != *epoch || !prompt_ready {
+                                prompt_epoch = *epoch;
+                                prompt_ready = false;
+                                self.emit(ConnEvent::DurableServer(*epoch));
+                            }
+                            continue;
+                        }
+                        ServerEvent::DurablePromptChanged if prompt_protocol
+                            && self.prompt_outbox.is_some() && env.workspace == cursor.workspace =>
+                        {
+                            if let Some(id) = &cursor.workspace {
+                                send(ws, &ClientMsg::InWorkspace {
+                                    id: id.clone(), request: Box::new(ClientMsg::ListDurablePrompts),
+                                })?;
+                            }
+                            continue;
+                        }
+                        ServerEvent::DurablePromptSnapshot { epoch, entries } if prompt_protocol
+                            && env.workspace == cursor.workspace =>
+                        {
+                            if let Some((outbox, workspace)) = self.prompt_outbox.as_ref().zip(env.workspace.as_deref()) {
+                                prompt_epoch = Some(*epoch);
+                                prompt_ready = true;
+                                prompt_poll = Instant::now();
+                                self.emit(ConnEvent::DurableServer(Some(*epoch)));
+                                match outbox.merge(&server, workspace, *epoch, entries.clone()) {
+                                    Ok(_) => {
+                                        last_prompt_error = None;
+                                        self.emit(ConnEvent::DurableSyncError(false));
+                                        self.emit(ConnEvent::OutboxChanged);
+                                    }
+                                    Err(error) => self.prompt_error(&mut last_prompt_error, format!("{error:#}")),
+                                }
+                            }
+                            continue;
+                        }
+                        ServerEvent::DurablePromptReceipt { id, action, requested_revision, result, .. } if prompt_protocol => {
+                            if let Some((outbox, workspace)) = self.prompt_outbox.as_ref().zip(env.workspace.as_deref()) {
+                                match result {
+                                    Ok((revision, receipt)) => match outbox.receipt(
+                                        &server, workspace, id, *action, *requested_revision, *revision, *receipt,
+                                    ) {
+                                        Ok(changed) => {
+                                            if last_prompt_error.take().is_some() {
+                                                self.emit(ConnEvent::DurableSyncError(false));
+                                            }
+                                            if changed {
+                                                prompt_poll = Instant::now();
+                                                self.emit(ConnEvent::OutboxChanged);
+                                            }
+                                        }
+                                        Err(error) => self.prompt_error(&mut last_prompt_error, format!("{error:#}")),
+                                    },
+                                    Err(error) => self.prompt_error(&mut last_prompt_error, error.clone()),
+                                }
+                            }
+                            continue;
+                        }
                         ServerEvent::ApprovalQueue { request, result: Ok(_) } if approval_snapshot == Some(*request) => {
                             approvals_armed = true;
                         }
@@ -1290,6 +1460,7 @@ impl Worker {
                             request_feed_received = env.workspace.as_ref() == cursor.workspace.as_ref();
                         }
                         ServerEvent::ServerSwapNotice => {
+                            cursor.update_reconnect = true;
                             crate::updater::server_restarting();
                             if welcomed {
                                 self.owner.lock().unwrap().reap_after_exit();
@@ -1300,16 +1471,26 @@ impl Worker {
                             fuzukue_proto::DrainProgress::Draining
                                 | fuzukue_proto::DrainProgress::Forcing
                                 | fuzukue_proto::DrainProgress::Ready
-                        ) => crate::updater::server_restarting(),
+                        ) => {
+                            cursor.update_reconnect |= status.reason == fuzukue_proto::DrainReason::Update;
+                            crate::updater::server_restarting();
+                        }
                         _ => {}
                     }
+                    let prompt_selection = matches!(&env.event, ServerEvent::WorkspaceSelected { id, .. }
+                        if !approval_workspace_seen || cursor.workspace.as_ref() != Some(id));
                     if let ServerEvent::WorkspaceSelected { id, replay } = &env.event {
                         if !approval_workspace_seen || cursor.workspace.as_ref() != Some(id) {
                             approvals_armed = false;
                             approval_snapshot = None;
                             request_feed_received = false;
                         }
+                        if !approval_workspace_seen && cursor.update_reconnect {
+                            fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::ClientReconnect, None);
+                            cursor.update_reconnect = false;
+                        }
                         approval_workspace_seen = true;
+                        prompt_poll = Instant::now();
                         if *replay || cursor.workspace.as_deref() != Some(id) {
                             synced = false;
                         }
@@ -1336,6 +1517,14 @@ impl Worker {
                     }
                     if !self.emit(ConnEvent::Event(env)) {
                         return Ok(Transfer::Control(Control::Stop));
+                    }
+                    if prompt_selection && self.prompt_outbox.is_some() {
+                        prompt_epoch = None;
+                        prompt_ready = false;
+                        last_prompt_error = None;
+                        self.emit(ConnEvent::DurableServer(None));
+                        self.emit(ConnEvent::DurableSyncError(false));
+                        self.emit(ConnEvent::OutboxChanged);
                     }
                 }
                 Ok(Message::Close(_)) => anyhow::bail!(tr!("connection-server-closed")),

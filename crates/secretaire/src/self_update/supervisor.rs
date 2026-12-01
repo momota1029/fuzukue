@@ -135,6 +135,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     while getppid() == Some(parent) {
         std::thread::sleep(Duration::from_millis(50));
     }
+    fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::OldExit, None);
     swap(
         &root,
         &current,
@@ -161,6 +162,7 @@ fn swap(
     let mut accepted = status.clone();
     accepted.active = false;
     match boot(root, candidate, argv, check, || {
+        fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::CandidateReady, None);
         record_versions(root, candidate, Some(current))?;
         let mut step = accepted
             .steps
@@ -191,6 +193,7 @@ fn swap(
             );
             fail(&mut status, format!("{error:#}"));
             boot(root, current, argv, check, || {
+                fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::RollbackReady, None);
                 if fs::canonicalize(root.join("current")).ok().as_deref() != Some(current) {
                     if let Err(error) = record_versions(root, current, None) {
                         eprintln!("secretaire self-swap: record restored build: {error:#}");

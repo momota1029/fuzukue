@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 pub mod compat;
+pub mod update_timing;
 pub mod slash;
 
 use serde::{Deserialize, Serialize};
@@ -94,7 +95,56 @@ pub const SOURCE_CARD_SPAN_COMMENTS_PROTOCOL: u32 = 88;
 pub const OPEN_DOCUMENT_PROTOCOL: u32 = 89;
 pub const SOURCE_CARDS_BOOKMARK_PROTOCOL: u32 = 90;
 pub const ISSUE_RESPOND_STATUS_PROTOCOL: u32 = 91;
-pub const PROTOCOL_VERSION: u32 = ISSUE_RESPOND_STATUS_PROTOCOL;
+pub const DURABLE_PROMPT_PROTOCOL: u32 = 92;
+pub const DURABLE_PROMPT_TEXT_LIMIT: usize = 256 * 1024;
+pub const PROTOCOL_VERSION: u32 = DURABLE_PROMPT_PROTOCOL;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DurablePromptState {
+    Queued,
+    Running,
+    Delivered,
+    Discarded,
+    NeedsReview,
+    Missing,
+    Rejected,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DurablePromptAction {
+    Live,
+    Submit,
+    Check,
+    Retry,
+    Discard,
+}
+
+// Expired IDs may be resolved while present, but cannot be automatically
+// accepted again after the server has retired their terminal receipts.
+pub const DURABLE_PROMPT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const DURABLE_PROMPT_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
+
+pub fn durable_prompt_issued_at(id: &str) -> Option<u64> {
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        .then(|| u64::from_str_radix(&id[..12], 16).ok()).flatten()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurablePromptRecord {
+    pub id: String,
+    pub session: String,
+    pub text: String,
+    pub revision: u32,
+    pub state: DurablePromptState,
+}
+
+pub fn durable_prompt_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
 
 mod source_cards;
 pub use source_cards::*;
@@ -1287,6 +1337,8 @@ pub enum ClientMsg {
     InWorkspace { id: String, request: Box<ClientMsg> },
     /// ユーザーの入力をセッションへ送る。
     Prompt { session: String, text: String },
+    DurablePrompt { id: String, session: String, text: String, epoch: u64, revision: u32, action: DurablePromptAction },
+    ListDurablePrompts,
     SetDelegateSettings { settings: DelegateSettings },
     SetWorkerApprovalPolicy { policy: WorkerApprovalPolicy },
     /// A missing session sets the workspace default. A missing mode clears a thread override.
@@ -2961,6 +3013,13 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server_tailnet_url: Option<String>,
     },
+    DurablePromptReceipt {
+        id: String, session: String, action: DurablePromptAction, requested_revision: u32,
+        result: Result<(u32, DurablePromptState), String>,
+    },
+    DurablePromptHealth { epoch: Option<u64> },
+    DurablePromptSnapshot { epoch: u64, entries: Vec<DurablePromptRecord> },
+    DurablePromptChanged,
     ClientUpdateAvailable,
     ApprovalQueue { request: u64, result: Result<Vec<ApprovalSummary>, String> },
     ApprovalQueueChanged { approval: ApprovalSummary },

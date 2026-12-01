@@ -213,6 +213,8 @@ fn check_with(runner: &impl SystemctlRunner, pending: &Path, check: HealthCheck)
     let _cleanup = Pending(pending.to_owned());
     let mut status = read_status(root);
     let trial = restart(runner, pending).and_then(|()| {
+        // systemctl restart has finished stopping the old service at this point.
+        fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::OldExit, None);
         wait_healthy(
             runner,
             pending,
@@ -225,6 +227,7 @@ fn check_with(runner: &impl SystemctlRunner, pending: &Path, check: HealthCheck)
     });
     match trial {
         Ok(()) => {
+            fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::CandidateReady, None);
             accept(root, &swap, &mut status);
             registration::accept(&swap.candidate, &mut status);
             write_status(root, &status)
@@ -254,6 +257,7 @@ fn check_with(runner: &impl SystemctlRunner, pending: &Path, check: HealthCheck)
                 write_status(root, &status)?;
                 return Err(error);
             }
+            fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::RollbackReady, None);
             status.recovered = true;
             write_status(root, &status)
         }

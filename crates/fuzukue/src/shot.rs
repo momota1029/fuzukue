@@ -161,6 +161,7 @@ enum Step {
         #[serde(default)]
         current_thread: bool,
     },
+    SeedPromptOutbox,
     AssertThreadSwitch {
         session: String,
         restore: bool,
@@ -1147,6 +1148,18 @@ impl Runner {
                         view.on_event(ServerEvent::TurnEnded { session, actor }, cx);
                     }
                 })?;
+            }
+            Step::SeedPromptOutbox => {
+                ensure!(!self.read_only, "seed_prompt_outbox needs an isolated fixture");
+                self.update(cx, |view, _, cx| {
+                    let workspace = "outbox-shot".to_owned();
+                    view.out.select_workspace(Some(workspace.clone()));
+                    view.out.prompt_outbox().context("missing fixture outbox")?
+                        .seed_shot(&view.http.outbox_key(), &workspace, &view.active)?;
+                    view.load_prompt_outbox();
+                    cx.notify();
+                    Ok::<_, anyhow::Error>(())
+                })??;
             }
             Step::AssertThreadSwitch { session, restore } => self.assert_thread_switch(cx, &session, restore)?,
             Step::AssertActiveThread { title } => {

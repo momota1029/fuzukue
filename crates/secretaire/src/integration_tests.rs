@@ -5637,6 +5637,61 @@ async fn stub_codex_with_catalog(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn live_durable_prompt_steers_the_same_turn_as_a_legacy_prompt() -> Result<()> {
+    use crate::durable_prompts::{receive, Request};
+    use fuzukue_proto::{DurablePromptAction as Action, DurablePromptState as Receipt};
+
+    for tracked in [false, true] {
+        let project = TempProject::new()?;
+        let app = planner_fixture(&project)?;
+        let session = app.hub.edit_threads(|threads| threads.create(None))?;
+        let log = project.path().join("live-prompt-rpc.jsonl");
+        stub_codex(&app, &log, None).await?;
+        app.hub.edit_threads(|threads| threads.set_roles(&session, Some(fuzukue_proto::ChatSettings {
+            model: Some("gpt-6.2-sol".into()), ..Default::default()
+        }), None))?;
+        let mut index = 0;
+        let (_, mut events) = app.hub.subscribe(u64::MAX);
+        for text in ["codex-question fixture", "Steer the current fixture turn."] {
+            let prompt = ClientMsg::Prompt { session: session.clone(), text: text.into() };
+            let id = format!("{:012x}{index:020x}", fuzukue_proto::durable_prompt_now());
+            if tracked {
+                let request = |action| Request { id: &id, session: &session, text, epoch: 0, revision: 0, action };
+                let support = crate::reply_components::Support::Markdown;
+                let (_, claim) = receive(&app, request(Action::Live), support).await?;
+                let claim = claim.context("live prompt was not admitted")?;
+                crate::handle_prompt_admitted(&app, prompt, None, true).await?;
+                claim.delivered();
+                let ((_, _, state), duplicate) = receive(&app, request(Action::Live), support).await?;
+                assert_eq!(state, Receipt::Delivered);
+                assert!(duplicate.is_none());
+            } else {
+                handle(&app, prompt).await?;
+            }
+            if index == 0 {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        if matches!(events.recv().await?.event, ServerEvent::QuestionAsked { .. }) {
+                            break Ok::<_, anyhow::Error>(());
+                        }
+                    }
+                }).await??;
+            }
+            index += 1;
+        }
+        let requests: Vec<Value> = fs::read_to_string(log)?.lines()
+            .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
+        assert_eq!(requests.iter().filter(|request| request["method"] == "turn/start").count(), 1);
+        let steers: Vec<_> = requests.iter().filter(|request| request["method"] == "turn/steer").collect();
+        assert_eq!(steers.len(), 1);
+        assert!(steers[0]["params"]["input"][0]["text"].as_str().unwrap()
+            .contains("Steer the current fixture turn."));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn codex_question_answers_original_rpc_and_handles_backend_cancellation() -> Result<()> {
     use fuzukue_proto::{QuestionOutcome, SECRET_ANSWER_MASK};
 

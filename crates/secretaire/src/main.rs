@@ -91,6 +91,7 @@ mod service;
 mod server_memory;
 mod state;
 mod send_latency;
+mod durable_prompts;
 mod synctex;
 mod threads;
 mod diary;
@@ -175,6 +176,7 @@ pub struct Workspace {
     #[cfg(test)]
     codex_only_fixture: std::sync::atomic::AtomicBool,
     prompt_start: Mutex<()>,
+    durable_prompts: durable_prompts::Queue,
     folder_copy_slots: Arc<tokio::sync::Semaphore>,
     front_desk_nudge: bool,
     hold_planner_during_update: bool,
@@ -289,6 +291,7 @@ impl Workspace {
             #[cfg(test)]
             codex_only_fixture: Default::default(),
             prompt_start: Mutex::new(()),
+            durable_prompts: Default::default(),
             folder_copy_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             front_desk_nudge: !canary() && front_desk::nudge_enabled(),
             hold_planner_during_update: true,
@@ -1166,7 +1169,8 @@ async fn client_loop(
                 protocol, resume_from, workspace, locale, platform, build_id, thread_history,
                 selection_scoped_transcripts, epoch, cached_sessions, markdown_components, ..
             }) => {
-                let agreed = protocol.min(PROTOCOL_VERSION);
+                let version = if canary() { fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL } else { PROTOCOL_VERSION };
+                let agreed = protocol.min(version);
                 let thread_history = thread_history && agreed >= fuzukue_proto::THREAD_HISTORY_PROTOCOL;
                 let transcripts = (thread_history && selection_scoped_transcripts)
                     .then_some(hub::TranscriptResume { epoch, cached_sessions });
@@ -1192,7 +1196,18 @@ async fn client_loop(
         let _ = tx.send(Message::Close(None)).await;
         return;
     }
-    if protocol >= fuzukue_proto::DRAIN_PROTOCOL {
+    let diary_client = supports_diary(protocol, github_report_client, platform.as_deref());
+    let requested = requested.filter(|id| protocol >= 11 && (id != fuzukue_proto::DIARY_WORKSPACE || diary_client));
+    // A durable-prompt client can reconnect to an already loaded workspace
+    // during planned update drain without reopening ordinary mutation admission.
+    let loaded = registry.self_update.get()
+        .filter(|update| protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL && update.reconnect_durable_prompt())
+        .and_then(|_| registry.try_loaded_workspaces())
+        .and_then(|workspaces| {
+            let id = requested.as_deref().unwrap_or_else(|| registry.default_workspace());
+            workspaces.into_iter().find(|workspace| workspace.id == id)
+        });
+    if protocol >= fuzukue_proto::DRAIN_PROTOCOL && loaded.is_none() {
         let draining = registry.self_update.get().and_then(|update| {
             let status = update.subscribe_drain().borrow().clone()?;
             matches!(status.progress, fuzukue_proto::DrainProgress::Draining
@@ -1209,10 +1224,12 @@ async fn client_loop(
             return;
         }
     }
-    let diary_client = supports_diary(protocol, github_report_client, platform.as_deref());
-    let requested = requested.filter(|id| protocol >= 11 && (id != fuzukue_proto::DIARY_WORKSPACE || diary_client));
     let mut resume = resume_from;
-    let mut app = match select_workspace(&registry, requested.clone()).await {
+    let selected = match loaded {
+        Some(app) => Ok(app),
+        None => select_workspace(&registry, requested.clone()).await,
+    };
+    let mut app = match selected {
         Ok(app) => app,
         Err(err) if requested.is_some() => {
             if tx.send(wire_event(&snapshot(ServerEvent::WorkspaceError { message: format!("{err:#}") }), protocol, None, locale)).await.is_err() {
@@ -1635,6 +1652,13 @@ async fn deck_event(project: &Path, protocol: u32, event: ServerEvent) -> Server
     event
 }
 
+fn durable_prompt_access<T>(app: &Workspace, read: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    match app.update() {
+        Some(update) => update.hold_durable_prompt(read),
+        None => read(),
+    }
+}
+
 async fn serve_workspace(
     tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     rx: &mut futures_util::stream::SplitStream<WebSocket>,
@@ -1728,6 +1752,7 @@ async fn serve_workspace(
     let mut drain_status = update.filter(|_| protocol >= fuzukue_proto::DRAIN_PROTOCOL)
         .map(|update| update.subscribe_drain());
     let mut swapping = update.map(|update| update.swapping.subscribe());
+    let mut durable_changes = (protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL).then(|| app.durable_prompts.subscribe());
     let safe_close = protocol >= fuzukue_proto::SAFE_CLOSE_PROTOCOL;
     let mut shutdown_work = safe_close.then(|| registry.shutdown_work());
     let mut research_issues = (protocol >= 13 && !canary()).then(|| app.research_issues.subscribe(registry, &app));
@@ -1790,6 +1815,16 @@ async fn serve_workspace(
     }
     workspace_switch::phase("workspace_selected_sent", opened);
     let send = |env: &Envelope| wire_event(env, protocol, Some(&app.id), locale_for_wire());
+    if protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL {
+        let epoch = match durable_prompt_access(&app, || app.durable_prompts.epoch(&app.state_dir)) {
+            Ok(epoch) => Some(epoch),
+            Err(error) => {
+                tracing::warn!(%error, "could not open durable prompt ledger");
+                None
+            }
+        };
+        tx.send(send(&snapshot(ServerEvent::DurablePromptHealth { epoch }))).await.ok()?;
+    }
     use reply_components::Support;
     let mut fallback = (reply_blocks != Support::Interactions)
         .then(|| app.hub.reply_fallback_at(resume_from, reply_blocks == Support::Blocks));
@@ -2141,6 +2176,10 @@ async fn serve_workspace(
                     break;
                 }
                 _ = &mut stop => break,
+                Ok(()) = async { durable_changes.as_mut().unwrap().changed().await }, if durable_changes.is_some() => {
+                    if tx.send(send(&snapshot(ServerEvent::DurablePromptChanged))).await.is_err() { break; }
+                    continue;
+                }
                 Ok(()) = async { request_changes.as_mut().unwrap().changed().await }, if request_changes.is_some() => {
                     if request_recovery {
                         for event in registry.workspace_requests.draft_events(registry, &app.id) {
@@ -2276,7 +2315,11 @@ async fn serve_workspace(
                     }
                     continue;
                 }
-                Some(event) = replies.recv() => Ok(Envelope { workspace: None, seq: 0, event }),
+                Some(event) = replies.recv() => {
+                    let workspace = matches!(event, ServerEvent::DurablePromptReceipt { .. } | ServerEvent::DurablePromptHealth { .. } | ServerEvent::DurablePromptSnapshot { .. })
+                        .then(|| app.id.clone());
+                    Ok(Envelope { workspace, seq: 0, event })
+                },
             };
             match next {
                 Ok(mut env) if env.seq == 0 || env.seq > last => {
@@ -2400,6 +2443,58 @@ async fn serve_workspace(
             };
             let _dispatch = msg.as_ref().ok().map(workspace_switch::Dispatch::start);
             match msg {
+                Ok(ClientMsg::DurablePrompt { id, session, text, epoch, revision, action }) if workspace_request
+                    && protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL =>
+                {
+                    let request = durable_prompts::Request { id: &id, session: &session, text: &text, epoch, revision, action };
+                    use fuzukue_proto::DurablePromptState as State;
+                    let result = match durable_prompts::receive(&app, request, reply_blocks).await {
+                        Ok(((current_epoch, revision, state), claim)) => {
+                            if current_epoch != epoch {
+                                let _ = reply.send(ServerEvent::DurablePromptHealth { epoch: Some(current_epoch) });
+                            }
+                            if let Some(claim) = claim {
+                                let prompt = ClientMsg::Prompt { session: session.clone(), text: text.clone() };
+                                let handle = handle_prompt_admitted(&app, prompt, Some((&screenshot_client, reply_blocks)), true);
+                                match send_latency::Received::scope(received, handle).await {
+                                    Ok(()) => {
+                                        claim.delivered();
+                                        Ok((revision, State::Running))
+                                    }
+                                    Err(error) => {
+                                        drop(claim);
+                                        let notice = backend_switch_notice(&session, &error)
+                                            .unwrap_or_else(|| ServerEvent::Error { message: format!("{error:#}") });
+                                        let _ = reply.send(notice);
+                                        Ok((revision, State::NeedsReview))
+                                    }
+                                }
+                            } else {
+                                if action != fuzukue_proto::DurablePromptAction::Check && state == State::Queued
+                                    && !app.hub.thread_active(&session) && !app.delegates.is_running(&session)
+                                {
+                                    screenshot_client.bind(&session);
+                                }
+                                Ok((revision, state))
+                            }
+                        }
+                        Err(error) => Err(format!("{error:#}")),
+                    };
+                    let _ = reply.send(ServerEvent::DurablePromptReceipt { id, session, action, requested_revision: revision, result });
+                }
+                Ok(ClientMsg::ListDurablePrompts) if workspace_request && protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL => {
+                    let event = match durable_prompt_access(&app, || app.durable_prompts.snapshot(&app.state_dir)) {
+                        Ok((epoch, entries)) => ServerEvent::DurablePromptSnapshot { epoch, entries },
+                        Err(error) => {
+                            tracing::warn!(%error, "could not list durable prompts");
+                            ServerEvent::DurablePromptHealth { epoch: None }
+                        }
+                    };
+                    let _ = reply.send(event);
+                }
+                Ok(ClientMsg::DurablePrompt { .. } | ClientMsg::ListDurablePrompts) => {
+                    let _ = reply.send(ServerEvent::Error { message: "Durable input is unavailable on this connection".into() });
+                }
                 Ok(ClientMsg::WorkspaceRequestSurface { session, inbox_revision })
                     if request_recovery && workspace_request =>
                 {
@@ -3771,9 +3866,17 @@ fn github_auth_request(kind: TurnKind, prompt: &str, event: Option<&ServerEvent>
 
 #[allow(clippy::too_many_arguments)]
 async fn prompt_codex_with_images(
+    app: &Arc<Workspace>, session: String, settings: fuzukue_proto::ChatSettings,
+    prompt: String, event: Option<ServerEvent>, images: Vec<PathBuf>, kind: TurnKind,
+    desk_record: Option<delegate::DeskDelivery>, inheritance: preferences::Inheritance,
+) -> anyhow::Result<()> {
+    run_codex_with_images(app, session, settings, prompt, event, images, kind, desk_record, inheritance, None).await
+}
+
+async fn run_codex_with_images(
     app: &Arc<Workspace>, session: String, mut settings: fuzukue_proto::ChatSettings,
     prompt: String, event: Option<ServerEvent>, images: Vec<PathBuf>, kind: TurnKind, desk_record: Option<delegate::DeskDelivery>,
-    inheritance: preferences::Inheritance,
+    inheritance: preferences::Inheritance, durable_id: Option<String>,
 ) -> anyhow::Result<()> {
     let github_auth = github_auth_request(kind, &prompt, event.as_ref());
     let codex = app.codex().await?;
@@ -3875,6 +3978,9 @@ async fn prompt_codex_with_images(
                 app.finish_comment_application(&session, outcome).await;
             }
             let _start = app.prompt_start.lock().await;
+            if let Some(id) = durable_id.as_deref().filter(|_| !is_nudge) {
+                durable_prompts::finish(&app, id, result.is_ok());
+            }
             if let TurnKind::WatchWake(id) = kind {
                 if let Ok(text) = &result {
                     watch::complete_wake(&app, &session, id, text, fuzukue_proto::Actor::Codex {
@@ -3979,7 +4085,7 @@ async fn prompt_escalated_partner(
     };
     match selection.backend {
         AgentBackend::Codex => prompt_codex_with_images(app, session.into(), settings, prompt, user_event, images, TurnKind::Escalated, None, preferences::Inheritance::Desk).await,
-        AgentBackend::Claude => prompt_claude_turn(app, session, prompt, user_event, images, TurnKind::Escalated, None, Some(settings), false, preferences::Inheritance::Desk).await.map(|_| ()),
+        AgentBackend::Claude => prompt_claude_turn(app, session, prompt, user_event, images, TurnKind::Escalated, None, Some(settings), false, preferences::Inheritance::Desk, None).await.map(|_| ()),
     }
 }
 
@@ -3987,14 +4093,14 @@ async fn prompt_claude_with_images(
     app: &Arc<Workspace>, session: &str, prompt: String, user_event: Option<ServerEvent>, images: Vec<PathBuf>, kind: TurnKind,
     report: Option<String>,
 ) -> anyhow::Result<bool> {
-    prompt_claude_turn(app, session, prompt, user_event, images, kind, report, None, false, preferences::Inheritance::Desk).await
+    prompt_claude_turn(app, session, prompt, user_event, images, kind, report, None, false, preferences::Inheritance::Desk, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn prompt_claude_turn(
     app: &Arc<Workspace>, session: &str, prompt: String, user_event: Option<ServerEvent>, images: Vec<PathBuf>, kind: TurnKind,
     report: Option<String>, escalation: Option<fuzukue_proto::ChatSettings>, background: bool,
-    inheritance: preferences::Inheritance,
+    inheritance: preferences::Inheritance, durable_id: Option<String>,
 ) -> anyhow::Result<bool> {
     let is_report = report.is_some();
     let github_auth = github_auth_request(kind, &prompt, user_event.as_ref());
@@ -4029,7 +4135,7 @@ async fn prompt_claude_turn(
     let result = if is_report || background {
         s.try_background_prompt(prompt, kind, report, inheritance).await
     } else {
-        s.prompt_with_auth(&prompt, images, kind, github_auth, escalation, escalation_images, inheritance).await.map(|()| true)
+        s.queue_user_prompt(&prompt, images, kind, github_auth, escalation, escalation_images, inheritance, durable_id).await.map(|()| true)
     };
     match result {
         Ok(false) => return Ok(false),
@@ -4060,13 +4166,13 @@ async fn delegate_follow_up(
     let result = if codex {
         prompt_codex_with_images(app, session.into(), settings, prompt, None, Vec::new(), kind, delivery.clone(), inheritance.clone()).await
     } else if let Some(report) = report {
-        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, Some(report.id.clone()), None, false, inheritance.clone())
+        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, Some(report.id.clone()), None, false, inheritance.clone(), None)
             .await.and_then(|started| {
                 anyhow::ensure!(started, "Claude is busy");
                 Ok(())
             })
     } else {
-        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, None, None, false, inheritance).await.map(|_| ())
+        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, None, None, false, inheritance, None).await.map(|_| ())
     };
     if let Some(delivery) = delivery {
         match &result {
@@ -4097,7 +4203,7 @@ async fn delegate_background_turn(
         prompt_codex_with_images(app, session.into(), settings, prompt, None, Vec::new(), kind, None, inheritance).await?;
         Ok(true)
     } else {
-        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, None, None, true, inheritance).await
+        prompt_claude_turn(app, session, prompt, None, Vec::new(), kind, None, None, true, inheritance, None).await
     }
 }
 
@@ -4257,6 +4363,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
             _ => unreachable!(),
         }
     }
+    durable_prompts::replay(app, &seen).await;
 }
 
 async fn handle(app: &Arc<Workspace>, msg: ClientMsg) -> anyhow::Result<()> {
@@ -4404,12 +4511,20 @@ impl Workspace {
 async fn handle_from_client(
     app: &Arc<Workspace>, msg: ClientMsg, client: Option<(&screenshots::Connection<'_>, reply_components::Support)>,
 ) -> anyhow::Result<()> {
+    handle_prompt_admitted(app, msg, client, false).await
+}
+
+async fn handle_prompt_admitted(
+    app: &Arc<Workspace>, msg: ClientMsg, client: Option<(&screenshots::Connection<'_>, reply_components::Support)>,
+    pre_admitted: bool,
+) -> anyhow::Result<()> {
     use reply_components::Support;
     let support = client.map_or(Support::Markdown, |(_, support)| support);
     let reply_blocks = support != Support::Markdown;
     let reply_interactions = support == Support::Interactions;
     let client = client.map(|(connection, _)| connection);
     match msg {
+        ClientMsg::DurablePrompt { .. } | ClientMsg::ListDurablePrompts => anyhow::bail!("Durable input requires a workspace connection"),
         ClientMsg::ListPendingApprovals { .. } | ClientMsg::DecideApproval { .. } | ClientMsg::WorkspaceRequest { .. } | ClientMsg::WorkspaceRequestSurface { .. } => {}
         ClientMsg::SaveScreenshot { .. } | ClientMsg::ClientScreenshotResponse { .. }
         | ClientMsg::Trash { .. } | ClientMsg::RemoveWorkspace { .. } | ClientMsg::RewriteReply { .. }
@@ -4550,6 +4665,8 @@ async fn handle_from_client(
                 planner::goal_event(app, &session, false);
                 return Ok(());
             }
+            anyhow::ensure!(pre_admitted || !app.durable_prompts.blocks_legacy(&app.state_dir, &session),
+                "Earlier durable input is still pending in this thread");
             if direct_text && paths.is_empty() && memory::user_confirmation(app, &session, &text).await? {
                 return Ok(());
             }
@@ -4563,7 +4680,7 @@ async fn handle_from_client(
                 ServerEvent::UserPrompt { session: session.clone(), item: user_item(), text, paths, to_worker: false }
             });
             let settings = app.prepare_partner_turn_settings(&session).await;
-            let work = app.admit_work("User prompt");
+            let work = if pre_admitted { Ok(None) } else { app.admit_work("User prompt") };
             let intake_turn = app.issue_threads.intake_turn(&session);
             let handoff_pending = app.hub.partner_handoff_pending(&session);
             if escalating {

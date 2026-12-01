@@ -25,6 +25,8 @@ mod handoff;
 mod change_history;
 mod unified_diff;
 mod conn;
+mod prompt_outbox;
+mod prompt_outbox_view;
 mod composer_markdown;
 mod deck_overview;
 mod lazy_deck;
@@ -307,6 +309,7 @@ struct Workbench {
     pdf_goto: Option<(String, usize)>,
     /// 逆引きや保存の結果の一言
     notice: Option<SharedString>,
+    prompt_outbox: prompt_outbox_view::View,
     link_tx: futures::channel::mpsc::UnboundedSender<MarkdownLink>,
     pending_workspace_link: Option<markdown_links::PendingWorkspaceLink>,
     workspace_link_error: Option<&'static str>,
@@ -638,7 +641,7 @@ impl Workbench {
         let (out, connection) = conn::spawn(
             target.unwrap_or_else(|| appearance.server_target()),
             ev_tx,
-            if shot_managed { None } else { appearance.settings_path() },
+            appearance.settings_path(),
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]
             shot_managed,
         );
@@ -866,6 +869,7 @@ impl Workbench {
             safe_close: Default::default(),
             editing: None,
             notice: None,
+            prompt_outbox: Default::default(),
             link_tx,
             pending_workspace_link: None,
             workspace_link_error: None,
@@ -888,6 +892,7 @@ impl Workbench {
             });
         });
         me.chat("", cx);
+        me.load_prompt_outbox();
         me.distribution_timer(cx);
         me
     }
@@ -1691,6 +1696,9 @@ impl Workbench {
                 }
             }
             ConnEvent::Status(message) => self.status = ConnectionStatus::Detail(message),
+            ConnEvent::OutboxChanged => self.load_prompt_outbox(),
+            ConnEvent::DurableServer(epoch) => self.prompt_outbox.server_epoch = epoch,
+            ConnEvent::DurableSyncError(error) => self.prompt_outbox.sync_error = error,
             ConnEvent::Reset(http) => {
                 self.pending_workspace_link = None;
                 self.notifications.reset_connection();
@@ -1708,6 +1716,9 @@ impl Workbench {
                 }
                 self.connection_epoch += 1;
                 self.http = http;
+                self.prompt_outbox.server_epoch = None;
+                self.prompt_outbox.sync_error = false;
+                self.load_prompt_outbox();
                 self.distribution.reset_connection();
                 self.self_update = Default::default();
                 self.reset_safe_close(window, cx);
@@ -2057,6 +2068,7 @@ impl Workbench {
         self.from_pdf = false;
         self.pdf_goto = None;
         self.notice = None;
+        self.prompt_outbox.notice = None;
         self.translation_save_request = None;
         self.findings = Default::default();
         self.doc_title.clear();

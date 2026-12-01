@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {"action": "size", "width": 1080, "height": 820},
+    {"action": "locale", "locale": "en"},
+    {"action": "theme", "theme": "light"},
+    {"action": "seed_chat_reply", "text": "I have the example ready to review."},
+    {"action": "seed_prompt_outbox"},
+    {"action": "wait_element", "id": "prompt-outbox-toggle"},
+    {"action": "click", "id": "prompt-outbox-toggle"},
+    {"action": "wait_element", "id": "prompt-outbox-text-00000000000170008000000000000001"},
+    {"action": "click", "id": "prompt-outbox-text-00000000000170008000000000000001"},
+    {"action": "screenshot", "name": "durable-outbox-en"},
+    {"action": "locale", "locale": "ja"},
+    {"action": "screenshot", "name": "durable-outbox-ja"}
+  ]
+}

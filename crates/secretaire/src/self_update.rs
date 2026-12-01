@@ -365,6 +365,7 @@ impl Update {
     pub(crate) fn follow_handoff(self: &Arc<Self>, ready: Option<PathBuf>, app: Arc<crate::App>) {
         let update = self.clone();
         tokio::spawn(async move {
+            let handed_off = ready.is_some();
             if let Some(ready) = ready {
                 // On failure the supervisor terminates the trial before removing the marker.
                 while service_swap::waiting(&ready) {
@@ -375,6 +376,9 @@ impl Update {
             update
                 .trial_pending
                 .store(false, std::sync::atomic::Ordering::Release);
+            if handed_off {
+                fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::AdmissionResume, None);
+            }
             if let Err(error) = update.finish_registration(&app.distribution).await {
                 tracing::error!(%error, "complete client registration after server swap");
             }
@@ -503,6 +507,20 @@ impl Update {
         save()
     }
 
+    pub(crate) fn reconnect_durable_prompt(&self) -> bool {
+        matches!(*self.wait_control.lock().unwrap(), WaitControl::Planned(_, DrainReason::Update, None))
+    }
+
+    // Keep the cutoff locked through persistence. A candidate may only write
+    // after its startup trial, and the old process stops writing at readiness.
+    pub(crate) fn hold_durable_prompt<T>(&self, save: impl FnOnce() -> Result<T>) -> Result<T> {
+        let control = self.wait_control.lock().unwrap();
+        ensure!(!self.trial_pending() && !*self.swapping.borrow()
+            && matches!(*control, WaitControl::Closed | WaitControl::Planned(_, DrainReason::Update, None)),
+            "Server is switching or shutting down");
+        save()
+    }
+
     pub(crate) fn subscribe_drain(&self) -> watch::Receiver<Option<DrainStatus>> {
         self.drain_status.subscribe()
     }
@@ -561,7 +579,13 @@ impl Update {
                 "the server is already draining or switching builds");
         }
         let id = self.next_wait_id();
+        if reason == DrainReason::Update {
+            fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::DrainStart, Some(id));
+        }
         *control = if planned { WaitControl::Planned(id, reason, None) } else { WaitControl::Open(id, reason) };
+        if reason == DrainReason::Update {
+            fuzukue_proto::update_timing::record(fuzukue_proto::update_timing::Phase::AdmissionStop, Some(id));
+        }
         self.wait_changed.notify_waiters();
         self.drain_status.send_replace(Some(DrainStatus {
             started_at: id, reason, progress: DrainProgress::Draining, jobs_running: 0,

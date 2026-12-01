@@ -168,6 +168,11 @@ impl Update {
                         if (id, reason) == (wait.id, wait.reason) =>
                     {
                         *control = WaitControl::Ready(id, reason);
+                        if reason == DrainReason::Update {
+                            fuzukue_proto::update_timing::record(
+                                fuzukue_proto::update_timing::Phase::DurableAdmissionStop, Some(id),
+                            );
+                        }
                         return Ok(WaitOutcome::Ready(gate.expect("readiness requires the write gate")));
                     }
                     WaitControl::Planned(id, reason, Some(_))

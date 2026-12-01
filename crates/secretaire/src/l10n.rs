@@ -129,6 +129,7 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
                 "スレッドは実行中" | "Codex は実行中" => {
                     locale.text("server-thread-running").into()
                 }
+                "Earlier durable input is still pending in this thread" => locale.text("prompt-outbox-earlier").into(),
                 "メッセージを入力する" => locale.text("server-message-required").into(),
                 "添付が多すぎます" => locale.text("server-too-many-attachments").into(),
                 "送るコメントがない" => locale.text("server-no-comments").into(),

@@ -57,7 +57,7 @@ impl SafeClose {
     pub(super) fn update_draining(&self) -> Option<bool> {
         self.latest_drain.as_ref().map(|status| {
             status.reason == DrainReason::Update
-                && matches!(status.progress, DrainProgress::Draining | DrainProgress::Forcing)
+                && matches!(status.progress, DrainProgress::Draining | DrainProgress::Forcing | DrainProgress::Ready)
         })
     }
 }
