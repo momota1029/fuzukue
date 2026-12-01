@@ -93,6 +93,15 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: '0'
           TMPDIR: ${{ runner.temp }}
         run: cargo test --locked -p secretaire --test research_harness_parity --jobs 2
+      - name: Test TeX subprocess cleanup and output capture
+        if: ${{ !inputs.build-macos-desktop }}
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          cargo test --locked -p secretaire --bin secretaire --jobs 2 build::tests::tex_runner_captures_both_pipes_and_exit_status
+          cargo test --locked -p secretaire --bin secretaire --jobs 2 job_process::leader_exit_stops_descendants_before_reaping
       - name: Build the server and desktop from the clone
         if: ${{ inputs.build-macos-desktop }}
         env:

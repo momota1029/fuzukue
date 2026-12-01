@@ -742,10 +742,13 @@ fn write_generated(path: &Path, bytes: &[u8]) -> Result<()> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
-    let mut temp =
-        tempfile::NamedTempFile::new_in(path.parent().context("build path has no parent")?)?;
-    std::io::Write::write_all(&mut temp, bytes)?;
-    crate::durable::persist(temp, path)?;
+    let parent = path.parent().context("build path has no parent")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("Create temporary file for {}", path.display()))?;
+    std::io::Write::write_all(&mut temp, bytes)
+        .with_context(|| format!("Write temporary file {}", temp.path().display()))?;
+    crate::durable::persist(temp, path)
+        .with_context(|| format!("Publish generated file {}", path.display()))?;
     Ok(())
 }
 
@@ -810,7 +813,9 @@ pub(super) async fn build(
             }
         }
     }
-    std::fs::create_dir_all(out.join("cards"))?;
+    let cards_out = out.join("cards");
+    std::fs::create_dir_all(&cards_out)
+        .with_context(|| format!("Create TeX output directory {}", cards_out.display()))?;
     let mut ok = true;
     for (name, tex, parts) in rendered {
         cancel.check()?;

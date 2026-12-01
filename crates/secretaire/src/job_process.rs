@@ -193,12 +193,36 @@ fn signal_group(group: &mut ProcessGroup, signal: Signal) -> io::Result<()> {
     match child_exited(leader) {
         Ok(_) => match kill_process_group(leader, signal) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-            Err(error) => return Err(error.into()),
+            #[cfg(target_os = "macos")]
+            Err(rustix::io::Errno::PERM) if only_exited_leader_remains(leader) => {}
+            Err(error) => return Err(process_error(&format!("kill(-{leader}, {signal:?})"), error.into())),
         },
         Err(rustix::io::Errno::CHILD) => group.leader = None,
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(process_error(&format!("waitid({leader}, WNOWAIT)"), error.into())),
     }
     Ok(())
+}
+
+fn process_error(operation: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{operation}: {error}"))
+}
+
+#[cfg(target_os = "macos")]
+fn only_exited_leader_remains(leader: Pid) -> bool {
+    // Darwin excludes zombies from group signals. Recheck after EPERM because the
+    // leader can exit between waitid and kill. The caller still holds the PGID lock.
+    if child_exited(leader) != Ok(true) {
+        return false;
+    }
+    let pgid = leader.as_raw_nonzero().get();
+    // libproc includes zombies. Two slots distinguish a sole leader from any
+    // additional member, even when the list is truncated. A failed query returns 0.
+    let mut members = [0 as libc::pid_t; 2];
+    // SAFETY: The buffer is writable for the exact byte length passed to libproc.
+    let count = unsafe {
+        libc::proc_listpgrppids(pgid, members.as_mut_ptr().cast(), size_of_val(&members) as libc::c_int)
+    };
+    count == 1 && members[0] == pgid
 }
 
 fn child_exited(pid: Pid) -> rustix::io::Result<bool> {
@@ -257,16 +281,20 @@ impl JobChild {
         let cleanup = if let Some(leader) = leader {
             #[cfg(target_os = "linux")]
             if let Some(ready) = &self.exit_ready {
-                let _ = ready.readable().await?;
+                let _ = ready.readable().await.map_err(|error|
+                    process_error(&format!("poll exit notification for PID {leader}"), error))?;
             }
-            while !child_exited(leader)? {
+            while !child_exited(leader).map_err(|error|
+                process_error(&format!("waitid({leader}, WNOWAIT)"), error.into()))?
+            {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             self.disarm()
         } else {
             Ok(())
         };
-        let status = self.child.wait().await?;
+        let status = self.child.wait().await
+            .map_err(|error| process_error("reap child process", error))?;
         cleanup?;
         Ok(status)
     }
@@ -325,7 +353,7 @@ async fn stopping_attempt_kills_its_shell_child_and_disallows_new_processes() ->
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[tokio::test]
 async fn leader_exit_stops_descendants_before_reaping() -> anyhow::Result<()> {
     use std::process::Stdio;

@@ -32,7 +32,7 @@ TeX エディタでは、通常どおりビルド操作を行います。サー�
 
 既定では `latexmk` を使います。たとえば `% !TEX program = lualatex` は使用するエンジンを指定し、`% !TEX program = tectonic` は Tectonic を優先します。原稿またはデッキに `.latexmkrc` がある場合は latexmk が優先されます。これは実行される設定ファイルなので、信頼できるものを使用してください。latexmk が見つからないか、Perl 不足などで起動できない場合は、利用できる対応エンジンへ切り替えます。原稿のエラーが出た場合は、そのツールの結果を表示します。
 
-デッキの `deck.toml`（または `harness.toml`）で固定することもできます。
+ビルド方式を固定する場合は、対象デッキの直下にある設定ファイルの `[build]` に書きます。たとえば、ワークスペース内の `papers/example` をビルドするなら `papers/example/deck.toml` に設定します。既存のデッキでは `deck.toml`、`cards.toml`、`harness.toml` の順に探し、最初に見つかったファイルを使用します。ワークスペースの `fuzukue.toml` に書いた `[build]` はこの処理では読み込まれません。
 
 ```toml
 [build]
@@ -41,9 +41,13 @@ tool = "direct"
 engine = "lualatex"
 ```
 
+`tex_root` はデッキ直下からの相対パスです。既存の原稿指定やカードからの TeX 生成を使う場合は、上の例の `tex_root` を追加する必要はありません。
+
 - `tool = "auto"` は上記の自動選択です。`"latexmk"` と `"tectonic"` は指定したツールで実行します。
 - `tool = "direct"` は `pdflatex`、`lualatex`、`xelatex`、`uplatex-dvipdfmx`、`platex-dvipdfmx` に対応します。参照に必要な再実行と、BibTeX または Biber の呼び出しも行います。
 - `tool = "custom"` では `command = ["./build-book", "{tex}", "{outdir}", "{pdf}"]` のように実行ファイルと引数を並べます。指定された PDF パスに出力してください。相対コマンドは TeX の作業ディレクトリを基準に解決します。
 - `latexmk_extra` は latexmk 用です。
 
 切り替え先はビルド後に表示されます。失敗した場合は、エディタの詳細からツール、バージョン、実行コマンド、TeX の最初のエラー、全文ログを確認できます。
+
+macOS でファイルへのアクセスが拒否された場合は、ログで操作とパスを確認します。デスクトップや書類など macOS が保護する場所の場合は、「システム設定」→「プライバシーとセキュリティ」→「ファイルとフォルダ」で、サーバーを起動したアプリの対象フォルダへのアクセスを確認します。後処理で `kill` が失敗した場合は、TeX の実行ファイル名、作業ディレクトリ、対象のプロセスグループ ID を確認できます。 [Apple のファイルとフォルダのアクセス設定](https://support.apple.com/ja-jp/guide/mac-help/mchld5a35146/mac)

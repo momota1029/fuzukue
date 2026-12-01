@@ -785,9 +785,12 @@ impl BuildLog {
     fn save(&self, path: &Path) -> Result<()> {
         let out = path.parent().context("ビルドログの出力先がない")?;
         ensure!(!out.is_symlink(), "build/ には実ディレクトリが必要");
-        let mut file = tempfile::NamedTempFile::new_in(out)?;
-        std::io::Write::write_all(&mut file, self.full.as_bytes())?;
-        file.persist(path)?;
+        let mut file = tempfile::NamedTempFile::new_in(out)
+            .with_context(|| format!("Create temporary build log in {}", out.display()))?;
+        std::io::Write::write_all(&mut file, self.full.as_bytes())
+            .with_context(|| format!("Write temporary build log {}", file.path().display()))?;
+        file.persist(path)
+            .with_context(|| format!("Publish build log to {}", path.display()))?;
         Ok(())
     }
 }
@@ -868,7 +871,8 @@ async fn build_tex_source(
         out.push(component.as_os_str());
         ensure!(!out.is_symlink(), "Build directory is a symlink: {:?}", out);
     }
-    tokio::fs::create_dir_all(&out).await?;
+    tokio::fs::create_dir_all(&out).await
+        .with_context(|| format!("Create TeX output directory {}", out.display()))?;
     log.output_log = named_log;
     let name = source.file_name().context("Missing TeX root filename")?;
     let standalone_args = ["-norc".to_owned(), "-no-shell-escape".to_owned()];
@@ -1024,8 +1028,11 @@ async fn build_deck(
     let filename = format!("{name}.tex");
     let root = Path::new("build").join(&filename);
     log.start(&Path::new(deck_rel).join(&root), mode.engine());
-    tokio::fs::create_dir_all(&out).await?;
-    tokio::fs::write(out.join(&filename), tex).await?;
+    tokio::fs::create_dir_all(&out).await
+        .with_context(|| format!("Create TeX output directory {}", out.display()))?;
+    let source = out.join(&filename);
+    tokio::fs::write(&source, tex).await
+        .with_context(|| format!("Write generated TeX source {}", source.display()))?;
     let request = tools::Request {
         cwd: &out, source: Path::new(&filename), out: &out, base: deck, mode,
         settings, extra, standalone: false, retry_synctex: false, fallback_engine: None,
@@ -1084,7 +1091,11 @@ pub(crate) async fn run_latex(
         .unwrap_or_else(|| std::env::var_os("PATH"));
     command.env("PATH", std::env::join_paths(tex_build::search_paths(path.as_deref()))?);
     let program = command.as_std().get_program().to_string_lossy().into_owned();
-    let error = |key| crate::l10n::cli_format(key, &[("tool", program.clone())]);
+    let cwd = command.as_std().get_current_dir().map(Path::to_path_buf)
+        .map_or_else(std::env::current_dir, Ok)
+        .context("Determine TeX working directory")?;
+    let error = |key| format!("{} (cwd: {})",
+        crate::l10n::cli_format(key, &[("tool", program.clone())]), cwd.display());
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, job) = crate::job_process::Job::spawn(command, "latex", None)
         .map_err(tools::LaunchError)
@@ -1096,25 +1107,23 @@ pub(crate) async fn run_latex(
 
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let wait = async {
-            let status = child.wait().await?;
-            job.stop()?;
-            Ok(status)
-        };
-        let (status, _, _) = tokio::try_join!(
-            wait, stdout.read_to_end(&mut out), stderr.read_to_end(&mut err)
-        )?;
-        Ok::<_, std::io::Error>(std::process::Output { status, stdout: out, stderr: err })
+        let wait = async { child.wait().await.with_context(|| error("tex-build-wait-error")) };
+        let stdout = async { stdout.read_to_end(&mut out).await
+            .with_context(|| error("tex-build-stdout-error")) };
+        let stderr = async { stderr.read_to_end(&mut err).await
+            .with_context(|| error("tex-build-stderr-error")) };
+        let (status, _, _) = tokio::try_join!(wait, stdout, stderr)?;
+        Ok(std::process::Output { status, stdout: out, stderr: err })
     };
     tokio::pin!(output);
     tokio::select! {
         biased;
         _ = cancel.cancelled() => {
             job.stop().with_context(|| error("tex-build-stop-error"))?;
-            output.await.with_context(|| error("tex-build-output-error"))?;
+            output.await?;
             Err(crate::cancellation::Cancelled.into())
         }
-        result = &mut output => result.with_context(|| error("tex-build-output-error")),
+        result = &mut output => result,
     }
 }
 
@@ -1129,6 +1138,22 @@ mod tests {
         let original = std::env::join_paths(["/example/first", "/example/second"]).unwrap();
         let dirs = tex_build::search_paths(Some(&original));
         assert_eq!(&dirs[..2], &[PathBuf::from("/example/first"), PathBuf::from("/example/second")]);
+    }
+
+    #[tokio::test]
+    async fn tex_runner_captures_both_pipes_and_exit_status() -> Result<()> {
+        for code in [0, 7] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("printf stdout; printf stderr >&2; exit {code}")]);
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                run_latex(&mut command, &Cancellation::default()),
+            ).await??;
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stdout, b"stdout");
+            assert_eq!(output.stderr, b"stderr");
+        }
+        Ok(())
     }
 
     fn assert_command(command: &Command, cwd: &Path, args: &[&str]) {
