@@ -633,8 +633,10 @@ fn disk_preview(changed: bool) {
             view.appearance.isolate_shot_settings(scratch.path().join("settings.toml"));
             view.clear_materials(cx);
             let cache = view.manuscript_disk_cache(ROOT).unwrap();
+            let mut cached_summary = summary(all.len());
+            cached_summary.missing = 1;
             cache.save(&disk_cache::Preview {
-                summary: summary(all.len()), offset: 32, rows: all[32..40].to_vec(),
+                summary: cached_summary, offset: 32, rows: all[32..40].to_vec(),
                 bodies: vec![body("A cached observation.")], bookmark: position.clone(),
             }).unwrap();
             view.show_early_manuscript(ROOT, window, cx);
@@ -642,6 +644,8 @@ fn disk_preview(changed: bool) {
         draw(window, cx);
         assert_cards(view, window, cx, &position);
         assert!(!view.read(cx).source_cards.book.as_ref().unwrap().can_anchor());
+        assert!(window.shot_element_bounds("source-card-status").is_some());
+        assert!(window.shot_element_bounds("source-card-details").is_none());
         open_root(view, window, cx, ROOT, &messages);
         let request = messages.try_iter().map(unscoped).find_map(|message| match message {
             ClientMsg::OpenSourceCards { request, preview: Some(preview), .. } => {
@@ -663,6 +667,7 @@ fn disk_preview(changed: bool) {
         assert!(!messages.try_iter().map(unscoped).any(|message| matches!(message, ClientMsg::SourceCardDrafts { .. })));
 
         let mut current = summary(all.len());
+        current.missing = 1;
         let mut index = all.clone();
         let page = changed.then(|| {
             current.generation += 1;
@@ -704,6 +709,11 @@ fn disk_preview(changed: bool) {
             assert_eq!(book.bodies["fixture-33"].source.text, "A new observation.");
         }
         assert_cards(view, window, cx, &position);
+        click(window, cx, "source-card-details");
+        assert!(window.shot_element_bounds("source-card-details-panel").is_some());
+        assert!(messages.try_iter().map(unscoped).any(|message| matches!(
+            message, ClientMsg::ReadSourceCards { list: SourceCardsList::Missing, .. }
+        )));
     });
 }
 

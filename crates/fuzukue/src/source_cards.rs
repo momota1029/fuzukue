@@ -12,7 +12,7 @@ use fuzukue_proto::{
 use fuzukue_view::{MathMacros, TexMarkdown};
 use gpui_kit::{
     App, AnyElement, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
-    Pixels, Point, Window, div, list, prelude::*, px,
+    Pixels, Point, ScrollHandle, Window, div, list, prelude::*, px,
 };
 use gpui_kit::base::{Disableable as _, ElementExt as _, ScrollBounce, Selectable as _, TextSelection};
 use gpui_kit::base::text::TextViewState;
@@ -103,6 +103,7 @@ struct Details {
     list: SourceCardsList,
     items: Vec<String>,
     next: Option<usize>,
+    scroll: ScrollHandle,
 }
 
 struct Body {
@@ -1405,6 +1406,8 @@ impl Workbench {
             if book.rows.is_empty() { tr!("source-card-load-error") } else { tr!("source-card-stale") }
         } else if matches!(book.disk_preview, Some(DiskPreview::Changed | DiskPreview::Replacing)) {
             tr!("source-card-stale")
+        } else if book.disk_preview.is_some() {
+            tr!("source-card-checking-cache")
         } else if self.source.active_path().is_some_and(|path| self.source.material_dirty(path)) {
             tr!("source-card-unsaved")
         } else if diagnostic.is_some() {
@@ -1412,7 +1415,7 @@ impl Workbench {
         } else {
             return None;
         };
-        let has_details = issue.map_or(diagnostic.is_some(), |issue| {
+        let has_details = issue.map_or(book.disk_preview.is_none() && diagnostic.is_some(), |issue| {
             !issue.message.is_empty() || !issue.diagnostics.is_empty()
         });
         Some(h_flex().id("source-card-status").min_w_0().gap_1().text_xs()
@@ -1906,15 +1909,16 @@ impl Workbench {
         if book.disk_preview.is_some() {
             return;
         }
-        book.details = Some(Details { list, items: Vec::new(), next: None });
+        book.details = Some(Details { list, items: Vec::new(), next: None, scroll: ScrollHandle::new() });
         self.load_source_cards_page(list, 0);
     }
 
     fn render_source_card_details(&self, details: &Details, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut rows = v_flex().id("source-card-details-rows").max_h(px(210.)).min_h_0()
-            .overflow_y_scroll().gap_2().text_sm().children(details.items.iter().map(|line| {
-                div().border_b_1().border_color(theme.border).pb_2().child(line.clone())
+            .overflow_y_scroll().track_scroll(&details.scroll).vertical_scrollbar(&details.scroll)
+            .pr_2().gap_2().text_sm().children(details.items.iter().map(|line| {
+                div().flex_none().border_b_1().border_color(theme.border).pb_2().child(line.clone())
             }));
         if let Some(offset) = details.next {
             let list = details.list;
@@ -1928,7 +1932,7 @@ impl Workbench {
                     cx.notify();
                 })));
         }
-        let bar = h_flex().gap_1().flex_wrap()
+        let bar = h_flex().flex_none().gap_1().flex_wrap()
             .children([
                 ("source-card-details-missing", tr!("source-card-missing-items"), SourceCardsList::Missing),
                 ("source-card-details-blocked", tr!("source-card-blocked-items"), SourceCardsList::Blocked),
@@ -1947,8 +1951,8 @@ impl Workbench {
                     }
                     cx.notify();
                 })));
-        h_flex().absolute().left_3().right_3().top_2().justify_end()
-            .child(v_flex().id("source-card-details-panel").occlude().w_full().max_w(px(470.)).gap_2()
+        h_flex().absolute().left_3().right_3().top_2().bottom_2().items_start().justify_end()
+            .child(v_flex().id("source-card-details-panel").occlude().w_full().max_w(px(470.)).max_h_full().gap_2()
                 .bg(theme.background).border_1().border_color(theme.border).rounded_lg().shadow_lg().p_2()
                 .child(bar).child(rows))
             .into_any_element()

@@ -428,6 +428,59 @@ async fn current_view_exposes_deleted_and_unkeyed_items() {
 }
 
 #[test]
+fn japanese_included_headings_keep_their_ids_across_edits() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("main.tex");
+    let chapter = base.join("chapter.tex");
+    let nested = base.join("nested.tex");
+    let map_path = base.join(".fuzukue/tojihimo/main.map");
+    let patch_path = base.join(".fuzukue/tojihimo/main.patch");
+    manuscript(&root, r"\section{導入}\label{sec:first}
+
+後で原稿から削除する合成段落。
+
+\include{chapter}");
+    fs::write(&chapter, r"\section{第二節}\label{sec:second}
+\input{nested}").unwrap();
+    fs::write(&nested, r"\subsection{補助結果}\label{sec:aux}
+
+編集後も残る合成段落。
+").unwrap();
+    let refresh = |has_pair| {
+        tojihimo_state::refresh(&root, None, has_pair, false, |_| {}, |_| false, |_| {})
+            .unwrap_or_else(|failure| panic!("{:?}", failure.issue))
+            .unwrap().view
+    };
+    refresh(false);
+    let map = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let patch = serde_json::from_slice(&fs::read(&patch_path).unwrap()).unwrap();
+    let confirmed = v3::compose(&map, &patch).unwrap();
+    fs::write(&map_path, serde_json::to_vec(&confirmed).unwrap()).unwrap();
+    fs::write(&patch_path, serde_json::to_vec(&Patch::empty(&confirmed).unwrap()).unwrap()).unwrap();
+    let before = refresh(true);
+    let heading_id = |view: &super::snapshot::View, label: &str| {
+        view.units.iter().find(|unit| {
+            unit.index.kind == SourceCardKind::Heading && unit.body.text.contains(label)
+        }).unwrap().index.id.clone().unwrap()
+    };
+    let section = heading_id(&before, r"\label{sec:second}");
+    let subsection = heading_id(&before, r"\label{sec:aux}");
+
+    manuscript(&root, r"\section{導入}\label{sec:first}
+\include{chapter}");
+    fs::write(&nested, r"\subsection{修正した補助結果}\label{sec:aux}
+
+編集後も残る合成段落。
+").unwrap();
+    let after = refresh(true);
+    assert_eq!(heading_id(&after, r"\label{sec:second}"), section);
+    assert_eq!(heading_id(&after, r"\label{sec:aux}"), subsection);
+    assert!(after.missing.iter().any(|item| item.text.contains("削除する合成段落")));
+    assert!(after.blocked.is_empty());
+}
+
+#[test]
 fn superseded_scan_does_not_publish_its_patch() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();

@@ -39,7 +39,8 @@ impl Numbering {
             fragments.push(start..tex.len());
             previous = Some((path, span.range.end));
         }
-        Self { fragments, values: analyze(&tex, aux), stale: aux.is_some_and(|aux| aux.stale) }
+        let values = analyze(&tex, aux.filter(|aux| !aux.incomplete));
+        Self { fragments, values, stale: aux.is_some_and(|aux| aux.stale) }
     }
 
     pub(super) fn for_card(&self, spans: &[usize]) -> Vec<(usize, String)> {
@@ -63,6 +64,7 @@ impl Numbering {
 pub(super) struct Aux {
     labels: Labels,
     stale: bool,
+    incomplete: bool,
 }
 
 impl Aux {
@@ -78,18 +80,32 @@ impl Aux {
             adjacent.clone(),
         ];
         let mut chosen = None;
+        let mut incomplete = false;
         for path in build_bbl.map(|path| path.with_extension("aux")).into_iter().chain(paths) {
             let found = candidate(repository, &path, &mut watch);
-            if chosen.is_none() {
-                chosen = found;
+            if let Some(found) = found.filter(|_| chosen.is_none()) {
+                // TeX can rewrite the auxiliary file before a new PDF is available.
+                let newer_than_pdf = newest_source.is_some_and(|source| {
+                    candidate(repository, &path.with_extension("pdf"), &mut watch)
+                        .and_then(|pdf| modified(&pdf)).is_some_and(|pdf| {
+                            pdf < source && modified(&found).is_some_and(|aux| pdf < aux)
+                        })
+                });
+                if newer_than_pdf {
+                    incomplete = true;
+                } else {
+                    chosen = Some(found);
+                }
             }
         }
-        let main = chosen?;
+        let Some(main) = chosen else {
+            return incomplete.then(|| Self { labels: HashMap::new(), stale: true, incomplete: true });
+        };
         let directory = main.parent()?.to_owned();
         let mut stack = vec![main];
         let mut seen = HashSet::new();
         let mut bytes = 0;
-        let mut result = Self { labels: HashMap::new(), stale: false };
+        let mut result = Self { labels: HashMap::new(), stale: false, incomplete: false };
         while let Some(path) = stack.pop() {
             if !seen.insert(path.clone()) {
                 continue;
@@ -99,7 +115,7 @@ impl Aux {
                 break;
             }
             result.stale |= newest_source.is_some_and(|source| {
-                path.metadata().and_then(|meta| meta.modified()).map_or(true, |modified| source > modified)
+                modified(&path).is_none_or(|aux| source > aux)
             });
             let Some(tex) = read(&path) else {
                 result.stale = true;
@@ -133,6 +149,10 @@ impl Aux {
         }
         Some(result)
     }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|metadata| metadata.modified()).ok()
 }
 
 fn group(tex: &str, offset: usize) -> Option<(&str, usize)> {
@@ -171,6 +191,7 @@ struct Counter {
     resets: Vec<String>,
     prefix: Option<String>,
     omit_zero_prefix: bool,
+    alphabetic_prefix: bool,
     format: CounterFormat,
 }
 
@@ -180,6 +201,7 @@ enum CounterFormat {
     Arabic,
     Roman,
     Alphabetic,
+    JapaneseAppendix,
     Unknown,
 }
 
@@ -187,9 +209,15 @@ impl CounterFormat {
     fn number(self, mut value: i64) -> Option<String> {
         match self {
             Self::Arabic => Some(value.to_string()),
-            Self::Alphabetic => {
+            Self::Alphabetic | Self::JapaneseAppendix => {
                 let index = u8::try_from(value.checked_sub(1)?).ok().filter(|n| *n < 26)?;
-                Some(char::from(b'A' + index).to_string())
+                let letter = char::from(b'A' + index);
+                // jsarticle's default appendix name is part of the TeX counter value.
+                Some(if matches!(self, Self::JapaneseAppendix) {
+                    format!("\u{4ed8}\u{9332}{letter}")
+                } else {
+                    letter.to_string()
+                })
             }
             Self::Roman if (1..=3999).contains(&value) => {
                 let mut text = String::new();
@@ -215,7 +243,7 @@ struct Counters {
     theorems: HashMap<String, Option<String>>,
     chapter_class: bool,
     class_known: bool,
-    jsarticle: bool,
+    js_appendix: Option<CounterFormat>,
     amsmath: bool,
     unnumbered_chapters: bool,
     reliable: bool,
@@ -225,10 +253,16 @@ struct Counters {
 const HEADINGS: [&str; 7] = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"];
 
 impl Counters {
-    fn document_class(&mut self, class: &str) {
+    fn document_class(&mut self, class: &str, options: &str) {
         self.chapter_class = matches!(class, "book" | "report");
         self.class_known = self.chapter_class || matches!(class, "article" | "amsart" | "jsarticle");
-        self.jsarticle = class == "jsarticle";
+        self.js_appendix = (class == "jsarticle").then(|| {
+            if options.split(',').any(|option| option.trim() == "english") {
+                CounterFormat::Alphabetic
+            } else {
+                CounterFormat::JapaneseAppendix
+            }
+        });
         self.amsmath = class == "amsart";
         self.reliable = self.class_known;
         self.depth = if self.chapter_class { 2 } else { 3 };
@@ -250,6 +284,7 @@ impl Counters {
             resets: reset.into_iter().map(str::to_owned).collect(),
             prefix: prefix.map(str::to_owned),
             omit_zero_prefix: false,
+            alphabetic_prefix: false,
             format: CounterFormat::Arabic,
         });
     }
@@ -266,6 +301,7 @@ impl Counters {
             if let Some(format) = format {
                 counter.prefix = Some(parent.to_owned());
                 counter.omit_zero_prefix = false;
+                counter.alphabetic_prefix = false;
                 counter.format = format;
             }
         }
@@ -297,7 +333,12 @@ impl Counters {
         let number = counter.format.number(counter.value?)?;
         match counter.prefix.as_deref() {
             Some(parent) if !counter.omit_zero_prefix || self.values.get(parent)?.value? > 0 => {
-                Some(format!("{}.{number}", self.format(parent, depth - 1)?))
+                let prefix = if counter.alphabetic_prefix {
+                    CounterFormat::Alphabetic.number(self.values.get(parent)?.value?)?
+                } else {
+                    self.format(parent, depth - 1)?
+                };
+                Some(format!("{prefix}.{number}"))
             }
             _ => Some(number),
         }
@@ -307,7 +348,13 @@ impl Counters {
         let (top, child) = if self.chapter_class { ("chapter", "section") } else { ("section", "subsection") };
         if let Some(counter) = self.values.get_mut(top) {
             counter.prefix = None;
-            counter.format = if self.jsarticle { CounterFormat::Unknown } else { CounterFormat::Alphabetic };
+            counter.format = self.js_appendix.unwrap_or(CounterFormat::Alphabetic);
+        }
+        if let Some(counter) = self.values.get_mut(child).filter(|_| self.js_appendix.is_some()) {
+            // jsarticle uses the bare letter for subsection numbers.
+            counter.prefix = Some(top.to_owned());
+            counter.alphabetic_prefix = true;
+            counter.format = CounterFormat::Arabic;
         }
         for name in [top, child] {
             if let Some(counter) = self.values.get_mut(name) {
@@ -338,6 +385,14 @@ struct Target<'a> {
     tag: bool,
 }
 
+fn alphabetic_counter_prefix<'a>(body: &'a str, counter: &str) -> Option<&'a str> {
+    let body = body.trim().strip_prefix(r"\Alph")?;
+    let (prefix, end) = group(body, 0)?;
+    let body = body[end..].strip_prefix(r".\arabic")?;
+    let (suffix, end) = group(body, 0)?;
+    (end == body.len() && suffix == counter && prefix != counter).then_some(prefix)
+}
+
 fn structural_command(command: &str) -> bool {
     matches!(command, r"\stepcounter" | r"\refstepcounter" | r"\setcounter" | r"\addtocounter" |
         r"\numberwithin" | r"\begin" | r"\end" | r"\label" | r"\appendix")
@@ -362,9 +417,10 @@ fn analyze(tex: &str, aux: Option<&Aux>) -> Numbers {
         let end = token.end;
         match command {
             r"\documentclass" if !in_document => {
-                if let Some((class, next)) = group(tex, optional(tex, end)) {
+                let (options, after_options) = argument(tex, end, '[', ']').unwrap_or(("", end));
+                if let Some((class, next)) = group(tex, after_options) {
                     skip = next;
-                    counters.document_class(class.trim());
+                    counters.document_class(class.trim(), options);
                 }
             }
             r"\usepackage" | r"\RequirePackage" if !in_document => {
@@ -458,8 +514,21 @@ fn analyze(tex: &str, aux: Option<&Aux>) -> Numbers {
                 if let Some((name, next)) = name {
                     if let Some((body, next)) = group(tex, optional(tex, optional(tex, next))) {
                         skip = next;
-                        if let Some(counter) = name.trim().strip_prefix(r"\the").and_then(|key| counters.values.get_mut(key)) {
-                            counter.format = CounterFormat::Unknown;
+                        if let Some(key) = name.trim().strip_prefix(r"\the") {
+                            let prefix = alphabetic_counter_prefix(body, key)
+                                .filter(|prefix| counters.values.contains_key(*prefix));
+                            if let Some(counter) = counters.values.get_mut(key) {
+                                counter.format = CounterFormat::Unknown;
+                                if let Some(prefix) = prefix {
+                                    counter.prefix = Some(prefix.to_owned());
+                                    counter.omit_zero_prefix = false;
+                                    counter.alphabetic_prefix = true;
+                                    counter.format = CounterFormat::Arabic;
+                                }
+                            }
+                        }
+                        if name.trim() == r"\appendixname" && counters.js_appendix.is_some() {
+                            counters.js_appendix = Some(CounterFormat::Unknown);
                         }
                         if structural_command(name.trim()) || tokens(body).any(|token| structural_command(&body[token])) {
                             counters.reliable = false;
@@ -573,13 +642,25 @@ fn analyze(tex: &str, aux: Option<&Aux>) -> Numbers {
         }
     }
 
+    let mut label_owners = HashMap::new();
+    for target in &targets {
+        for &key in &target.labels {
+            let owner = label_owners.entry(key).or_insert(Some(target.offset));
+            if *owner != Some(target.offset) {
+                *owner = None;
+            }
+        }
+    }
+    let is_ambiguous = |key: &str| label_owners.get(key) == Some(&None);
     let mut source_labels = Labels::new();
     for target in targets {
         let number = if let Some(aux) = aux {
             if target.labels.is_empty() {
                 target.number.filter(|_| !aux.stale && !target.tag)
             } else {
-                let resolved: Vec<_> = target.labels.iter().map(|key| aux.labels.get(*key).and_then(Option::as_ref)).collect();
+                let resolved: Vec<_> = target.labels.iter().map(|key| {
+                    if is_ambiguous(key) { None } else { aux.labels.get(*key).and_then(Option::as_ref) }
+                }).collect();
                 resolved.first().copied().flatten()
                     .filter(|first| resolved.iter().all(|number| *number == Some(*first))).cloned()
             }
@@ -597,7 +678,7 @@ fn analyze(tex: &str, aux: Option<&Aux>) -> Numbers {
     for (offset, command, keys) in refs {
         let mut known = false;
         let rendered: Vec<_> = keys.split(',').map(str::trim).map(|key| {
-            match labels.get(key).and_then(Option::as_ref) {
+            match labels.get(key).filter(|_| !is_ambiguous(key)).and_then(Option::as_ref) {
                 Some(number) => {
                     known = true;
                     if command == r"\eqref" { format!("({number})") } else { number.clone() }
@@ -813,6 +894,155 @@ mod tests {
         let aux = Aux::load(&root, None, repo.path(), Some(latest), |_| {}).unwrap();
         assert!(aux.stale);
         assert_eq!(analyze(TEX, Some(&aux)), numbers);
+    }
+
+    #[test]
+    fn japanese_multifile_numbers_use_a_completed_build_after_a_partial_rebuild() {
+        use std::{fs, time::Duration};
+
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().join("main.tex");
+        let tex = r"\documentclass{jsarticle}
+\newtheorem{theorem}{定理}[section]
+\newtheorem{proposition}[theorem]{命題}
+\begin{document}
+\input{first}
+\include{second}
+\end{document}
+";
+        let second = r"\section{第二節}\label{sec:second}
+\subsection{補助結果}\label{sec:aux}
+\begin{theorem}\label{thm:second} 合成の定理。 \end{theorem}
+\begin{proposition}\label{prop:second} 合成の命題。 \end{proposition}
+";
+        fs::write(&root, tex).unwrap();
+        fs::write(repo.path().join("first.tex"), r"\section{導入}\label{sec:first}").unwrap();
+        fs::write(repo.path().join("second.tex"), second).unwrap();
+        let scan_options = tojihimo::tex::ScanOptions { base: Some(repo.path().to_owned()) };
+        let scan = tojihimo::tex::scan_tex_with_options(&root, "numbering", &scan_options);
+        assert!(scan.clean, "{:?}", scan.diagnostics);
+        let numbers = |aux: &Aux| {
+            let numbering = Numbering::collect(&scan.snapshot, Some(aux));
+            scan.snapshot.units.iter().flat_map(|unit| numbering.for_card(&unit.spans))
+                .map(|(_, number)| number).collect::<Vec<_>>()
+        };
+
+        let old_aux = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let old_pdf = old_aux + Duration::from_secs(1);
+        let new_source = old_pdf + Duration::from_secs(1);
+        let partial_aux = new_source + Duration::from_secs(1);
+        let write = |path: &Path, text: &str, time| {
+            fs::write(path, text).unwrap();
+            fs::File::open(path).unwrap().set_modified(time).unwrap();
+        };
+        let main_aux = "\\newlabel{sec:first}{{1}{1}}\n\\@input{second.aux}\n";
+        let second_aux = r"\newlabel{sec:second}{{2}{2}}
+\newlabel{sec:aux}{{2.1}{2}}
+\newlabel{thm:second}{{2.1}{2}}
+\newlabel{prop:second}{{2.2}{2}}
+";
+        write(&root.with_extension("aux"), main_aux, old_aux);
+        write(&repo.path().join("second.aux"), second_aux, old_aux);
+        write(&root.with_extension("pdf"), "", old_pdf);
+
+        let build = repo.path().join("build");
+        fs::create_dir(&build).unwrap();
+        write(&build.join("main.aux"), main_aux, partial_aux);
+        write(&build.join("second.aux"), r"\relax", partial_aux);
+        write(&build.join("main.pdf"), "", old_pdf);
+        let load = |source| Aux::load(&root, None, repo.path(), Some(source), |_| {}).unwrap();
+
+        let aux = load(new_source);
+        assert!(aux.stale);
+        assert_eq!(numbers(&aux), ["1", "2", "2.1", "2.1", "2.2"]);
+
+        fs::remove_file(root.with_extension("aux")).unwrap();
+        let aux = load(new_source);
+        assert!(aux.stale && aux.incomplete);
+        assert_eq!(numbers(&aux), ["1", "2", "2.1", "2.1", "2.2"]);
+
+        write(&build.join("second.aux"), second_aux, partial_aux);
+        write(&build.join("main.pdf"), "", partial_aux + Duration::from_secs(1));
+        let aux = load(new_source);
+        assert!(!aux.stale);
+        assert_eq!(numbers(&aux), ["1", "2", "2.1", "2.1", "2.2"]);
+    }
+
+    #[test]
+    fn jsarticle_appendix_uses_the_class_numbering_without_a_build() {
+        let body = r"
+\newtheorem{theorem}{定理}[section]
+\begin{document}
+\section{本文}
+\appendix
+\section{付録の見出し}\label{sec:appendix}
+\subsection{補助結果}\label{sec:aux}
+\begin{theorem}\label{thm:appendix} 合成の定理。 \end{theorem}
+\ref{sec:appendix} \ref{sec:aux}
+\end{document}
+";
+        for (options, section, theorem) in [
+            ("uplatex", "付録A", "付録A.1"),
+            ("uplatex, english", "A", "A.1"),
+        ] {
+            let tex = format!(r"\documentclass[{options}]{{jsarticle}}{body}");
+            let numbers = analyze(&tex, None);
+            assert_eq!(at(&numbers, &tex, r"\section{付録の見出し}"), Some(section));
+            assert_eq!(at(&numbers, &tex, r"\subsection"), Some("A.1"));
+            assert_eq!(at(&numbers, &tex, r"\begin{theorem}"), Some(theorem));
+            assert_eq!(at(&numbers, &tex, r"\ref{sec:appendix}"), Some(section));
+            assert_eq!(at(&numbers, &tex, r"\ref{sec:aux}"), Some("A.1"));
+        }
+        let tex = format!(r"\documentclass{{jsarticle}}\renewcommand{{\appendixname}}{{Annex }}{body}");
+        let numbers = analyze(&tex, None);
+        assert_eq!(at(&numbers, &tex, r"\section{付録の見出し}"), None);
+    }
+
+    #[test]
+    fn literal_appendix_counter_override_uses_a_bare_prefix() {
+        let tex = r"\documentclass{jsarticle}
+\newtheorem{result}{結果}[section]
+\begin{document}
+\section{本文}
+\begin{result} 本文の結果。 \end{result}
+\appendix
+\renewcommand{\theresult}{\Alph{section}.\arabic{result}}
+\section{付録の見出し}
+\begin{result}\label{result:example} 付録の結果。 \end{result}
+\ref{result:example}
+\end{document}
+";
+        let numbers = analyze(tex, None);
+        assert_eq!(at(&numbers, tex, r"\begin{result} 本文"), Some("1.1"));
+        assert_eq!(at(&numbers, tex, r"\section{付録の見出し}"), Some("付録A"));
+        assert_eq!(at(&numbers, tex, r"\begin{result}\label"), Some("A.1"));
+        assert_eq!(at(&numbers, tex, r"\ref{result:example}"), Some("A.1"));
+    }
+
+    #[test]
+    fn duplicate_source_labels_do_not_reuse_a_compiled_number() {
+        let tex = r"\documentclass{article}
+\begin{document}
+\section{導入}\label{sec:first}\label{sec:first}
+\section{第二節}\label{sec:duplicate}
+\subsection{補助結果}\label{sec:duplicate}
+\ref{sec:first} \ref{sec:duplicate}
+\end{document}
+";
+        let aux = Aux {
+            labels: [
+                ("sec:first".into(), Some("1".into())),
+                ("sec:duplicate".into(), Some("2".into())),
+            ].into(),
+            stale: true,
+            incomplete: false,
+        };
+        let numbers = analyze(tex, Some(&aux));
+        assert_eq!(at(&numbers, tex, r"\section{導入}"), Some("1"));
+        assert_eq!(at(&numbers, tex, r"\ref{sec:first}"), Some("1"));
+        assert_eq!(at(&numbers, tex, r"\section{第二節}"), None);
+        assert_eq!(at(&numbers, tex, r"\subsection"), None);
+        assert_eq!(at(&numbers, tex, r"\ref{sec:duplicate}"), None);
     }
 
     #[test]
