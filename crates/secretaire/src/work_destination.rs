@@ -12,6 +12,7 @@ pub(crate) struct FolderContext {
     id: String,
     pub(crate) root: PathBuf,
     pub(crate) git_lock: Mutex<()>,
+    pub(crate) lsp: crate::lsp::Manager,
 }
 
 struct InProcessTransport {
@@ -29,6 +30,7 @@ impl FrontContext {
                     id: format!("{:x}", id.finalize()),
                     root: root.to_owned(),
                     git_lock: Mutex::new(()),
+                    lsp: crate::lsp::Manager::new(root),
                 },
             },
         }

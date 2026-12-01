@@ -400,7 +400,7 @@ impl Tool {
 
     fn uses_work_folder(self) -> bool {
         matches!(self, Self::WorkspaceRead(tool) if !matches!(tool, workspace_read::Tool::PlanStatus))
-            || matches!(self, Self::WorkspaceWrite(_)
+            || matches!(self, Self::WorkspaceWrite(_) | Self::Lsp(_)
             | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::GitRead
             | Self::GitCommit | Self::GitCommitScoped | Self::GitIntegratePatch
             | Self::GitBranch | Self::GitPush | Self::GitPull
@@ -2474,7 +2474,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         Tool::Research(_) | Tool::GitHub(_) | Tool::GitHubAuth(_) | Tool::GitHubRead(_) | Tool::Handoff(_)
         | Tool::WorkspaceRequest(_) => unreachable!("handled above"),
         Tool::Graph(tool) => crate::graph::WorkspaceGraph::call(app.clone(), tool, args.clone()).await?,
-        Tool::Lsp(tool) => json!({ "result": tool.call(&app.lsp, args).await? }),
+        Tool::Lsp(tool) => json!({ "result": tool.call(&folder.lsp, args).await? }),
         Tool::GitStatus => {
             let _: NoArgs = parse_args(args)?;
             serde_json::to_value(Box::pin(app.git_status(folder)).await?)?

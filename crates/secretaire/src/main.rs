@@ -210,7 +210,6 @@ pub struct Workspace {
     builds: build_jobs::Builds,
     source_cards: Arc<source_cards::Jobs>,
     tests: project_tests::Tests,
-    lsp: lsp::Manager,
     reviews: reviewers::RunningReviews,
     review_settings: std::sync::Mutex<fuzukue_proto::ReviewSettings>,
     file_save: Arc<Mutex<()>>,
@@ -284,7 +283,6 @@ impl Workspace {
             registry: Default::default(),
             deck: Default::default(),
             deck_view: Default::default(),
-            lsp: lsp::Manager::new(&project_dir),
             memo_home: project_dir.clone(),
             project_dir,
             _layout_lease: None,
@@ -2455,7 +2453,7 @@ async fn serve_workspace(
         let mut upload_cleanup = tokio::time::interval(inbox::UPLOAD_IDLE / 2);
         upload_cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut folder_upload = folder_attachment::FolderUpload::default();
-        let mut lsp = app.lsp.connection(reply.clone());
+        let mut lsp = app.front.default_folder().lsp.connection(reply.clone());
         let mut scoped_paper = false;
         let mut approval_updates: Option<tokio::sync::broadcast::Receiver<fuzukue_proto::ApprovalSummary>> = None;
         loop {
