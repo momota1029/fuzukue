@@ -239,12 +239,16 @@ A line.
         self.assertEqual(*caches)
         return pages[0]
 
-    @unittest.skipUnless(sys.platform == "linux", "macOS searches Homebrew even with an empty PATH")
-    def test_html_without_pandoc_preserves_math_and_links(self):
+    @unittest.skipUnless(os.name == "posix", "the Pandoc fixture uses a POSIX shell script")
+    def test_html_preserves_math_and_links_when_pandoc_fails(self):
         self.preview_fixture()
         self.run_pair("html", "--route", "missing", status=1)
-        self.run_pair("html", "--route", "free", "--name", "example",
-                      stderr=("Pandoc", "Pandoc"))
+        with tempfile.TemporaryDirectory() as path:
+            # Both harnesses find this executable before any system Pandoc.
+            pandoc = Path(path) / "pandoc"
+            w(pandoc, "#!/bin/sh\nexit 1\n")
+            pandoc.chmod(0o755)
+            self.run_pair("html", "--route", "free", "--name", "example", path=path)
         page = self.compare_preview("out/example.html")
         self.assertIn("$x+1$", page)
         self.assertIn('id="c-st-toy-L2"', page)
