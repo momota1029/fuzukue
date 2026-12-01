@@ -28,6 +28,7 @@ async fn editor_route_and_open_file_agree_on_workspace_previews() -> Result<()> 
     let png = png.into_inner();
     fs::write(root.join(IMAGE), &png)?;
     fs::write(root.join("source.txt"), "one\ntwo\n")?;
+    fs::write(root.join("paper.tex"), "\\section{Synthetic example}\n")?;
     fs::write(root.join("binary.dat"), [0xff, 0x00])?;
     fs::write(root.join("corrupt.png"), &png[..16])?;
     fs::File::create(root.join("oversized.png"))?.set_len(source_file::MAX_BYTES + 1)?;
@@ -138,8 +139,44 @@ async fn editor_route_and_open_file_agree_on_workspace_previews() -> Result<()> 
             &json!({"path": path, "lines": lines})
         );
         assert!(matches!(live.try_recv()?.event,
-            ServerEvent::OpenFile { session: id, path: file, lines: range }
+            ServerEvent::OpenFile { session: id, path: file, lines: range, view: None }
             if id == session && file == path && range == lines));
+    }
+
+    let result = open(json!({"path": "paper.tex", "view": "source", "line": 1})).await;
+    assert_eq!(mcp_data(&result), &json!({"path": "paper.tex", "lines": [1, 1], "view": "source"}));
+    assert!(matches!(live.try_recv()?.event,
+        ServerEvent::OpenFile { session: id, path, lines: Some((1, 1)), view: Some(fuzukue_proto::OpenFileView::Source) }
+        if id == session && path == "paper.tex"));
+    for args in [
+        json!({"path": "source.txt", "view": "source"}),
+        json!({"path": "missing.tex", "view": "source"}),
+        json!({"path": "paper.tex", "view": "pdf"}),
+    ] {
+        assert_eq!(open(args).await["isError"], true);
+        assert!(live.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn chat_attachment_references_a_workspace_file_without_copying() -> Result<()> {
+    let project = TempProject::new()?;
+    let app = mcp_app(&project);
+    let root = project.path();
+    fs::write(root.join("chapter.tex"), "A synthetic chapter")?;
+    let prefix = fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX;
+    let (prompt, images) = crate::with_attachments(root, &app.state_dir, "Read this", &[format!("{prefix}chapter.tex")])?;
+    assert!(prompt.contains(r#""path":"chapter.tex""#));
+    assert!(prompt.contains(root.join("chapter.tex").to_str().unwrap()));
+    assert!(images.is_empty());
+
+    let outside = TempProject::new()?;
+    fs::write(outside.path().join("chapter.tex"), "outside")?;
+    symlink(outside.path().join("chapter.tex"), root.join("alias.tex"))?;
+    fs::write(root.join(".env"), "protected")?;
+    for path in ["alias.tex", ".env", "missing.tex", "../chapter.tex", ".", "/chapter.tex"] {
+        assert!(crate::with_attachments(root, &app.state_dir, "", &[format!("{prefix}{path}")]).is_err(), "{path}");
     }
     Ok(())
 }

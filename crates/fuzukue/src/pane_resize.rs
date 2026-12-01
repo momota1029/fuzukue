@@ -308,11 +308,9 @@ impl Workbench {
             self.cancel_hidden_pane_drag(None);
             return row.child(self.render_workspace_folder_screen(cx));
         }
-        if !self.file_peek() {
-            if let Some(image) = self.render_workspace_image(cx) {
-                self.cancel_hidden_pane_drag(None);
-                return row.child(image);
-            }
+        if self.right == RightPane::Source && !self.file_peek() && self.source.has_active_image() {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(self.render_source_pane(cx));
         }
         if self.workspace_pdf_selected() {
             self.cancel_hidden_pane_drag(None);

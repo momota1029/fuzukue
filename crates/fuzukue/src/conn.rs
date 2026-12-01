@@ -1630,7 +1630,7 @@ mod tests {
                         view.on_conn(ConnEvent::Event(Envelope { seq, workspace: None, event }), window, cx);
                     };
                     let open_file = ServerEvent::OpenFile {
-                        session: session.clone(), path: path.into(), lines: None,
+                        session: session.clone(), path: path.into(), lines: None, view: None,
                     };
                     let edit = ServerEvent::ToolCall {
                         session: session.clone(), item: "edit".into(), actor: Actor::Claude,

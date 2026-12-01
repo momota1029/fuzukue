@@ -440,6 +440,7 @@ fn sidebar_files_and_conversation_peeks_keep_their_layout_at_both_widths() {
                             assert!(runner.update(cx, |view, _, _| view.workspace_pdf_selected())?);
                         } else if path.ends_with(".png") {
                             assert!(bounds(cx, "source-image-viewer")?.is_some());
+                            assert!(bounds(cx, "file-header-menu")?.is_some());
                         } else {
                             let editor = bounds(cx, "workspace-editor-column")?.unwrap();
                             let composer = bounds(cx, "workspace-editor-composer")?.unwrap();

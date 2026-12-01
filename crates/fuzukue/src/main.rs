@@ -1956,10 +1956,13 @@ impl Workbench {
                                 }
                             }
                         }
-                        ServerEvent::OpenFile { session, path, lines }
+                        ServerEvent::OpenFile { session, path, lines, view }
                             if !self.receiving_backlog && session == self.active =>
                         {
-                            if materials::is_pdf(&path) {
+                            if view == Some(fuzukue_proto::OpenFileView::Source) {
+                                let lines = lines.map(|(start, end)| start as usize..=end as usize);
+                                self.open_thread_tex_source(path, lines, window, cx);
+                            } else if materials::is_pdf(&path) {
                                 if self.active_material_closed(&materials::Material::pdf(&path)) {
                                     self.open_conversation_file(path, None, window, cx);
                                 } else {
@@ -3337,6 +3340,13 @@ impl Workbench {
             None
         };
         let pane = pane.children(tex_status);
+        let file_header = self.pdf_path.as_deref().filter(|_| !peek && !empty).map(|path| {
+            let name = materials::Material::pdf(path).name().to_owned();
+            h_flex().min_w_0().gap_1()
+                .child(self.file_header_name(path, "pdf-document-name", name))
+                .child(self.file_header_menu(path, cx))
+                .into_any_element()
+        });
         let notice = self.notice.clone().map(|text| {
             div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(text)
         });
@@ -3353,21 +3363,17 @@ impl Workbench {
                         .child(self.render_material_pdf_actions(cx)), cx,
                 ).px(PANE_INSET).py_1()))
                 .children(notice)
-                .child(div().flex_1().min_h_0().child(match width {
-                    Some(width) => PdfView::in_pane(view.clone(), width, prefix).into_any_element(),
-                    None => view.clone().into_any_element(),
-                }))
+                .child(div().flex_1().min_h_0().child(PdfView::with_file_header(
+                    view.clone(), width, prefix, file_header,
+                )))
                 .children(overlay),
             (_, status) => {
                 let status_in_body = prefix.is_some();
-                pane.children(prefix.map(|prefix| {
+                pane.children((prefix.is_some() || file_header.is_some()).then(|| {
                     gpui_pdf::pane_header(self.appearance.pdf_style.get())
                         .id("pdf-pane-header")
-                        .child(prefix)
-                        .children(self.tex_pdf_path().map(|path| {
-                            div().id("pdf-document-name").min_w_0().truncate()
-                                .child(materials::Material::pdf(path).name().to_owned())
-                        }))
+                        .children(prefix)
+                        .children(file_header)
                 }))
                 .when_some(status.as_ref().filter(|_| !empty), |pane, status| {
                     pane.child(self.pdf_open_status_panel(status, self.pdf_path.as_deref(), window, cx))

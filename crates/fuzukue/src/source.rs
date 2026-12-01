@@ -82,6 +82,7 @@ enum SourceOpen {
     Manuscript,
     SyncedTex(SourceCenter),
     Preview,
+    IncomingTexSource,
     Background,
 }
 
@@ -242,6 +243,10 @@ impl SourcePane {
 
     pub(super) fn active_path(&self) -> Option<&str> {
         self.active_tab().map(|tab| tab.path.as_str())
+    }
+
+    pub(super) fn has_active_image(&self) -> bool {
+        self.active_tab().is_some_and(|tab| tab.image.is_some())
     }
 
     pub(super) fn has_open_path(&self, path: &str) -> bool {
@@ -422,6 +427,21 @@ impl Workbench {
         self.load_source_file(path, lines, mode, window, cx);
     }
 
+    pub(super) fn open_thread_tex_source(
+        &mut self,
+        path: String,
+        lines: Option<RangeInclusive<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = crate::materials::relative_path(&path).filter(|path| crate::materials::is_tex(path)) else {
+            return;
+        };
+        let item = crate::materials::Material::tex(&path);
+        self.load_source_file(path, lines, SourceOpen::IncomingTexSource, window, cx);
+        self.assign_material_to_thread(&item, cx);
+    }
+
     fn load_source_file(
         &mut self,
         path: String,
@@ -470,7 +490,8 @@ impl Workbench {
             path
         };
         if reveal {
-            self.source.tex.line_open = center.is_some() || matches!(mode, SourceOpen::Focus { at_line: true });
+            self.source.tex.line_open = center.is_some()
+                || matches!(mode, SourceOpen::Focus { at_line: true } | SourceOpen::IncomingTexSource);
             self.release_source_peek(Some(&path), window);
             self.settings_open = false;
             self.source.view = match mode {
@@ -507,7 +528,7 @@ impl Workbench {
             }
             match mode {
                 SourceOpen::Focus { .. } | SourceOpen::Manuscript | SourceOpen::Editor | SourceOpen::SyncedTex(_) => self.select_source(id, window, cx),
-                SourceOpen::Preview | SourceOpen::Peek => self.source.active = Some(id),
+                SourceOpen::Preview | SourceOpen::Peek | SourceOpen::IncomingTexSource => self.source.active = Some(id),
                 SourceOpen::Background => return,
             }
             if lines.is_some() || center.is_some() {
@@ -1401,7 +1422,8 @@ impl Workbench {
     pub(super) fn file_peek_header(&self, path: &str, cx: &Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
         h_flex().id("file-peek-header").h_8().min_w_0().flex_none().px_3().gap_2()
             .border_b_1().border_color(cx.theme().sidebar_border)
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(file_name(path)))
+            .child(self.file_header_name(path, "file-peek-name", file_name(path)).flex_1().text_sm())
+            .child(self.file_header_menu(path, cx))
             .child(Button::new("file-peek-open-editor").ghost().xsmall().compact().flex_none()
                 .label(tr!("editor-open-in-editor"))
                 .on_click(cx.listener(|this, _, window, cx| this.promote_file_peek(window, cx))))
@@ -1429,8 +1451,9 @@ impl Workbench {
                     let id = tab.id;
                     h_flex().id("source-pane-header").h_8().min_w_0().flex_none().px_3().gap_1()
                         .border_b_1().border_color(theme.sidebar_border)
-                        .child(div().flex_1().min_w_0().truncate().text_sm().child(file_name(&tab.path)))
+                        .child(self.file_header_name(&tab.path, "source-editor-name", file_name(&tab.path)).flex_1().text_sm())
                         .children(tab.document.as_ref().filter(|doc| doc.dirty).map(|_| editing::dirty_dot(cx)))
+                        .child(self.file_header_menu(&tab.path, cx))
                         .child(crate::sidebar::row_button("close-source", Symbol::X, tr!("editor-close-tab"))
                             .on_click(cx.listener(move |this, _, window, cx| this.close_source(id, false, window, cx))))
                 } else {
@@ -1492,6 +1515,9 @@ impl Workbench {
         let Some(tab) = self.source.active_tab() else {
             return pane;
         };
+        if let Some(image) = self.render_workspace_image(cx) {
+            return pane.child(div().flex_1().min_h_0().child(image));
+        }
         let id = tab.id;
         let doc = tab.document.as_ref();
         let saving = doc.is_some_and(|d| d.pending.is_some());
@@ -1572,11 +1598,6 @@ impl Workbench {
         );
         if !self.tex_screen() && !full_area && !peek {
             pane = pane.child(header);
-        }
-        if peek {
-            if let Some(image) = self.render_workspace_image(cx) {
-                return pane.child(div().flex_1().min_h_0().child(image));
-            }
         }
         let Some(doc) = doc else {
             let message = tab.error.map_or_else(

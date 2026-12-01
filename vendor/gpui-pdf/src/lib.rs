@@ -2381,7 +2381,8 @@ impl EventEmitter<PdfEvent> for PdfView {}
 struct PdfInPane {
     view: gpui::Entity<PdfView>,
     prefix: Option<gpui::AnyElement>,
-    width: Pixels,
+    file_header: Option<gpui::AnyElement>,
+    width: Option<Pixels>,
 }
 
 impl gpui::View for PdfInPane {
@@ -2390,13 +2391,15 @@ impl gpui::View for PdfInPane {
     }
 
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.view.update(cx, |view, cx| view.render_document(window, cx, self.prefix, Some(self.width)))
+        self.view.update(cx, |view, cx| {
+            view.render_document(window, cx, self.prefix, self.file_header, self.width)
+        })
     }
 }
 
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_document(window, cx, None, None)
+        self.render_document(window, cx, None, None, None)
     }
 }
 
@@ -2405,12 +2408,20 @@ impl PdfView {
     pub fn in_pane(
         view: gpui::Entity<Self>, width: Pixels, prefix: Option<gpui::AnyElement>,
     ) -> impl IntoElement {
-        gpui::ViewElement::new(PdfInPane { view, prefix, width })
+        Self::with_file_header(view, Some(width), prefix, None)
+    }
+
+    /// Render the viewer with host-provided content in the filename slot.
+    pub fn with_file_header(
+        view: gpui::Entity<Self>, width: Option<Pixels>, prefix: Option<gpui::AnyElement>,
+        file_header: Option<gpui::AnyElement>,
+    ) -> impl IntoElement {
+        gpui::ViewElement::new(PdfInPane { view, prefix, file_header, width })
     }
 
     fn render_document(
         &mut self, window: &mut Window, cx: &mut Context<Self>,
-        prefix: Option<gpui::AnyElement>, width: Option<Pixels>,
+        prefix: Option<gpui::AnyElement>, file_header: Option<gpui::AnyElement>, width: Option<Pixels>,
     ) -> gpui::AnyElement {
         // A sticky fit mode re-fits when the viewport size changes (window or
         // sidebar resize) — and computes the first real fit once layout exists.
@@ -2443,7 +2454,9 @@ impl PdfView {
             .unwrap_or_default();
         let has_prefix = prefix.is_some();
         let compact = width.is_some_and(|width| width < if has_prefix { px(580.) } else { px(500.) });
-        let name = div().id("pdf-document-name").min_w_0().truncate().child(name);
+        let name = file_header.unwrap_or_else(|| {
+            div().id("pdf-document-name").min_w_0().truncate().child(name).into_any_element()
+        });
         let header = pane_header(style).id("pdf-pane-header")
             .when(compact, |header| header.px(px(8.)).gap(px(2.)).overflow_x_scroll())
             .children(prefix);

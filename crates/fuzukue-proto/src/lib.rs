@@ -286,6 +286,14 @@ pub const MAX_FOLDER_ATTACHMENT_DEPTH: usize = 64;
 pub const MAX_FOLDER_ATTACHMENT_PATH_BYTES: usize = 4096;
 pub const MAX_FOLDER_ATTACHMENT_BATCH: usize = 64;
 
+/// Workspace files are referenced in attachment lists without copying them to the inbox.
+pub const WORKSPACE_FILE_REFERENCE_PREFIX: &str = "workspace-file:";
+
+/// Return the workspace-relative path carried by a file reference.
+pub fn workspace_file_reference(path: &str) -> Option<&str> {
+    path.strip_prefix(WORKSPACE_FILE_REFERENCE_PREFIX)
+}
+
 /// The two folder attachment kinds use opaque inbox paths in conversation history.
 pub fn is_folder_attachment(path: &str) -> bool {
     path.starts_with("inbox/folders/")
@@ -2900,6 +2908,12 @@ pub enum ClientCommand {
     SetGroupState { group: ThreadGroup, open: bool },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenFileView {
+    Source,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
@@ -3103,7 +3117,13 @@ pub enum ServerEvent {
     OpenPaper { session: String, deck: String, card: Option<String> },
     OpenDocument { session: String, deck: String, title: String },
     /// The partner asked to show a project file in the user's editor; `lines` is 1-based and inclusive.
-    OpenFile { session: String, path: String, lines: Option<(u32, u32)> },
+    OpenFile {
+        session: String,
+        path: String,
+        lines: Option<(u32, u32)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<OpenFileView>,
+    },
     CardSaveResult { request: u64, outcome: CardSaveOutcome },
     ThreadCreated { id: String },
     CommentApplication { session: String, application: CommentApplication },

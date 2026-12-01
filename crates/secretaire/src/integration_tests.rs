@@ -2151,7 +2151,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
         ("rename_thread", &[("title", "string")], &["title"]),
         ("open_paper", &[("deck", "string"), ("card", "string")], &["deck"]),
         ("open_document", &[("name", "string")], &["name"]),
-        ("open_file", &[("path", "string"), ("line", "integer"), ("end_line", "integer")], &["path"]),
+        ("open_file", &[("path", "string"), ("line", "integer"), ("end_line", "integer"), ("view", "string")], &["path"]),
         ("detach_thread", &[("deck", "string")], &["deck"]),
         ("list_tests", &[("dir", "string")], &[]),
         ("run_tests", &[("suite", "string"), ("filter", "string"), ("dir", "string"), ("target_dir", "string"), ("tmp_dir", "string")], &[]),

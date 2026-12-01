@@ -626,6 +626,7 @@ impl Tool {
                     "path": { "type": "string", "description": harness_text!("Project-relative file path.", "プロジェクト相対のファイルのパス") },
                     "line": { "type": "integer", "minimum": 1, "description": harness_text!("First line to show, starting at 1.", "表示する最初の行（1 から数える）") },
                     "end_line": { "type": "integer", "minimum": 1, "description": harness_text!("Last line to show.", "表示する最後の行") },
+                    "view": { "type": "string", "enum": ["source"], "description": crate::l10n::cli_text("editor-mcp-source-view") },
                 }),
                 &["path"],
             ),
@@ -1923,6 +1924,7 @@ struct OpenFileArgs {
     path: String,
     line: Option<u32>,
     end_line: Option<u32>,
+    view: Option<fuzukue_proto::OpenFileView>,
 }
 
 #[derive(Deserialize)]
@@ -2800,7 +2802,9 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             json!({ "passed": passed, "failed": failed, "runs": runs })
         }
         Tool::OpenFile => {
-            let OpenFileArgs { path, line, end_line } = parse_args(args)?;
+            let OpenFileArgs { path, line, end_line, view } = parse_args(args)?;
+            ensure!(view.is_none() || crate::tex_editor::is_tex(Path::new(&path)),
+                crate::l10n::cli_text("editor-mcp-source-tex-required"));
             let lines = match (line, end_line) {
                 (Some(start), end) => {
                     let end = end.unwrap_or(start);
@@ -2817,9 +2821,13 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             })
             .await??;
             app.hub.publish_snapshot(ServerEvent::OpenFile {
-                session: session.to_owned(), path: path.clone(), lines,
+                session: session.to_owned(), path: path.clone(), lines, view,
             });
-            json!({ "path": path, "lines": lines })
+            if let Some(view) = view {
+                json!({ "path": path, "lines": lines, "view": view })
+            } else {
+                json!({ "path": path, "lines": lines })
+            }
         }
         Tool::DetachThread => {
             let DetachThreadArgs { deck } = parse_args(args)?;

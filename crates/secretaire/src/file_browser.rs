@@ -495,6 +495,10 @@ pub(crate) fn find(
 }
 
 pub(crate) fn resolve_file(app: &Workspace, path: &str, lookup_deck: bool) -> Result<ResolvedFile> {
+    if fuzukue_proto::is_inbox_upload_path(Path::new(path)) {
+        let path = crate::inbox::attachment(&app.project_dir, &app.state_dir, path)?;
+        return Ok(ResolvedFile { absolute: path.to_str().map(str::to_owned), deck: None });
+    }
     let root = Root::new(&app.project_dir)?;
     let (relative, _) = root.open_file(path)?;
     let absolute = root.path.join(relative);

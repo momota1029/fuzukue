@@ -1421,7 +1421,8 @@ impl Workbench {
             .occlude()
             .when(self.tex_document().is_some() && self.source_cards.book.as_ref().is_none_or(|book| book.disk_preview.is_none()),
                 |header| header.child(self.manuscript_view_button(true, cx)))
-            .child(div().id("manuscript-edit-name").flex_1().min_w_0().truncate().child(manuscript.name().to_owned()))
+            .child(self.file_header_name(root, "manuscript-edit-name", manuscript.name().to_owned()).flex_1())
+            .child(self.file_header_menu(root, cx))
             .when(self.source_cards.book.as_ref().is_some_and(|book| book.resources.stale_numbers), |header| {
                 header.child(div().id("source-card-stale-numbers").flex_none().text_xs()
                     .text_color(cx.theme().muted_foreground).child(tr!("source-card-stale-numbers")))

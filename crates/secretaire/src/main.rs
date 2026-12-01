@@ -4286,8 +4286,18 @@ fn attachment_read_path(project: &Path, state: &Path, path: &str) -> anyhow::Res
     if fuzukue_proto::is_folder_attachment(path) {
         folder_attachment::resolve(state, path)
     } else {
-        let file = inbox::attachment(project, state, path)?.canonicalize()?;
-        let size = std::fs::metadata(&file)?.len();
+        let (file, size) = if let Some(relative) = fuzukue_proto::workspace_file_reference(path) {
+            let relative = Path::new(relative);
+            anyhow::ensure!(relative.is_relative(), "expected a workspace-relative attachment path");
+            let file = mcp::workspace_read::ReadScope::new(project, state, None)?.resolve(relative)?;
+            let metadata = file_browser::open_resolved_path(project, &file)?.metadata()?;
+            anyhow::ensure!(metadata.is_file(), "expected a regular attachment file");
+            (file, metadata.len())
+        } else {
+            let file = inbox::attachment(project, state, path)?.canonicalize()?;
+            let size = std::fs::metadata(&file)?.len();
+            (file, size)
+        };
         anyhow::ensure!(size <= fuzukue_proto::MAX_ATTACHMENT_MODEL_BYTES, "{}",
             crate::l10n::format(crate::l10n::harness_locale(), "upload-model-too-large", &[("path", path.to_string())])
         );
@@ -4306,6 +4316,8 @@ fn with_attachments(project: &Path, state: &Path, text: &str, paths: &[String]) 
         let read_path = attachment_read_path(project, state, path)?;
         if fuzukue_proto::is_folder_attachment(path) {
             entries.push(serde_json::json!({"read_path": read_path, "kind": "read-only folder"}));
+        } else if let Some(relative) = fuzukue_proto::workspace_file_reference(path) {
+            entries.push(serde_json::json!({"path": relative, "read_path": read_path, "kind": "workspace file"}));
         } else {
             entries.push(serde_json::json!({"path": path, "read_path": read_path}));
             files.push(read_path);

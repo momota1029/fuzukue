@@ -2358,7 +2358,7 @@ mod tests {
         hub.load_threads(project.path(), &state);
         let session = hub.edit_threads(|store| store.create(None))?;
         let commands = [
-            ServerEvent::OpenFile { session: session.clone(), path: "card.md".into(), lines: Some((2, 4)) },
+            ServerEvent::OpenFile { session: session.clone(), path: "card.md".into(), lines: Some((2, 4)), view: None },
             ServerEvent::OpenPaper { session: session.clone(), deck: "paper".into(), card: None },
             ServerEvent::ClientCommand { command: ClientCommand::SetGroupState { group: ThreadGroup::Current, open: false } },
         ];

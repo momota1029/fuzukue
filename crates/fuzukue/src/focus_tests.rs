@@ -224,7 +224,7 @@ fn approval_updates_keep_composer_focus_and_recover_removed_controls() {
 fn incoming_file_open_keeps_composer_focus_for_loading_and_loaded_tabs() {
     with_workbench(|view, window, cx| {
         let focus = composer(view, cx);
-        let open = || ServerEvent::OpenFile { session: THREAD.into(), path: "fixture.rs".into(), lines: None };
+        let open = || ServerEvent::OpenFile { session: THREAD.into(), path: "fixture.rs".into(), lines: None, view: None };
         event(view, window, cx, open());
         let id = view.read(cx).source.active_id().unwrap();
         view.update(cx, |view, cx| view.complete_source_load_for_shot(id, "fn fixture() {}", window, cx));
@@ -239,10 +239,57 @@ fn incoming_file_open_keeps_composer_focus_for_loading_and_loaded_tabs() {
         editor.focus(window, cx);
         draw(window, cx);
         event(view, window, cx, ServerEvent::OpenFile {
-            session: THREAD.into(), path: "other.rs".into(), lines: None,
+            session: THREAD.into(), path: "other.rs".into(), lines: None, view: None,
         });
         assert_eq!(view.read(cx).source.active_id(), Some(id));
         assert!(editor.is_focused(window), "the incoming preview replaced the focused editor");
+    });
+}
+
+#[test]
+fn dragging_an_open_file_reuses_the_composer_attachment_path() {
+    with_workbench(|view, window, cx| {
+        const PATH: &str = "examples/synthetic sample.rs";
+        let (out, requests) = std::sync::mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.out = out.into();
+            view.status = ConnectionStatus::Connected;
+            view.open_workspace_source(PATH.into(), None, window, cx);
+        });
+        event(view, window, cx, ServerEvent::ChatCapabilities {
+            effort_levels: vec![], mail_restricted: false, mcp_tools: vec![], folder_attachments: true,
+        });
+
+        for _ in 0..2 {
+            let from = point_at(window, "source-editor-name");
+            let to = point_at(window, "composer-input-frame");
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                position: from, ..Default::default()
+            }), cx);
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                position: from, click_count: 1, ..Default::default()
+            }), cx);
+            for step in 1..=4 {
+                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: from + (to - from) * (step as f32 / 4.),
+                    pressed_button: Some(gpui_kit::MouseButton::Left), ..Default::default()
+                }), cx);
+                draw(window, cx);
+            }
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                position: to, click_count: 1, ..Default::default()
+            }), cx);
+            draw(window, cx);
+        }
+
+        let chat = &view.read(cx).chats[THREAD];
+        assert!(chat.has_uploaded_attachment("synthetic sample.rs"));
+        assert!(chat.inbox_files().next().is_none());
+        view.update(cx, |view, cx| view.send_prompt(window, cx));
+        assert!(requests.try_iter().any(|message| matches!(message,
+            ClientMsg::PromptWithAttachments { session, paths, .. }
+            if session == THREAD && paths == [format!("workspace-file:{PATH}")]
+        )));
     });
 }
 
@@ -302,7 +349,7 @@ fn tex_paths_open_as_source_and_explicit_cards_open_as_cards() {
         let focus = composer(view, cx);
         focus.focus(window, cx);
         event(view, window, cx, ServerEvent::OpenFile {
-            session: THREAD.into(), path: TEX_CHAPTER.into(), lines: Some((2, 2)),
+            session: THREAD.into(), path: TEX_CHAPTER.into(), lines: Some((2, 2)), view: None,
         });
         assert!(view.read(cx).tex_screen(), "incoming open_file");
         assert_eq!(view.read(cx).source.active_path(), Some(TEX_CHAPTER));
@@ -448,6 +495,19 @@ fn failed_source_cards_offer_diagnostics_and_keep_the_selected_view() {
         assert!(!messages.try_iter().any(|message| matches!(message,
             ClientMsg::OpenSourceCards { .. } | ClientMsg::ResolveTex { .. }
         )));
+
+        view.update(cx, |view, cx| view.mark_workspace_material(&materials::Material::tex(root), cx));
+        assert!(!view.read(cx).has_sidebar_materials(None, Some(THREAD)));
+        let focus = composer(view, cx);
+        focus.focus(window, cx);
+        event(view, window, cx, ServerEvent::OpenFile {
+            session: THREAD.into(), path: root.into(), lines: None,
+            view: Some(fuzukue_proto::OpenFileView::Source),
+        });
+        assert!(view.read(cx).has_sidebar_materials(None, Some(THREAD)));
+        assert!(!view.read(cx).source_cards_visible());
+        assert!(window.shot_element_bounds("source-editor").is_some());
+        assert!(focus.is_focused(window));
     });
 }
 

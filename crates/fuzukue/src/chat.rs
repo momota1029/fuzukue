@@ -4363,6 +4363,18 @@ impl Workbench {
     fn message_attachments(&self, chat: &Chat, id: String, paths: &[String], entity: &Entity<Self>) -> impl IntoElement {
         h_flex().flex_wrap().gap_1().max_w_full()
             .children(paths.iter().enumerate().map(|(index, path)| {
+                if let Some(relative) = fuzukue_proto::workspace_file_reference(path) {
+                    let name = relative.rsplit('/').next().unwrap_or(relative).to_owned();
+                    let relative = relative.to_owned();
+                    let entity = entity.downgrade();
+                    return Button::new(format!("chat-message-file-{id}-{index}")).ghost().xsmall()
+                        .icon(Symbol::FileText.icon()).label(name)
+                        .on_click(move |_, window, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                this.open_conversation_file(relative.clone(), None, window, cx);
+                            });
+                        }).into_any_element();
+                }
                 let name = path.rsplit('/').next().unwrap_or(path).to_owned();
                 if crate::materials::is_pdf(path) {
                     let path = path.clone();
@@ -4687,6 +4699,34 @@ impl Workbench {
         for path in paths {
             self.queue_dropped_path(&session, path, cx);
         }
+        cx.notify();
+    }
+
+    fn add_workspace_file_reference(&mut self, file: &crate::materials::WorkspaceFileDrag, cx: &mut Context<Self>) {
+        if self.workspace_composer_held() || self.chat_capabilities.is_none() || file.connection_epoch != self.connection_epoch {
+            return;
+        }
+        let session = self.active.clone();
+        let path = if fuzukue_proto::is_inbox_upload_path(Path::new(&file.path)) {
+            file.path.clone()
+        } else {
+            format!("{}{}", fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX, file.path)
+        };
+        if self.chat(&session, cx).attachments.iter().any(|item| {
+            matches!(&item.state, AttachmentState::Saved(existing) if existing == &path)
+        }) || !self.has_attachment_room(&session, 1, cx) {
+            return;
+        }
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+        self.chat(&session, cx).attachments.push(DraftAttachment {
+            id: NEXT_ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed),
+            name,
+            session: session.clone(),
+            size: None,
+            state: AttachmentState::Saved(path),
+            preview: None,
+        });
+        self.record_composer_attachments(&session, cx);
         cx.notify();
     }
 
@@ -5259,7 +5299,8 @@ impl Workbench {
                     name: draft.name.clone(),
                     label,
                     decoded: draft.preview.clone().filter(|_| !matches!(draft.state, AttachmentState::Failed(_))),
-                    saved: saved_path.filter(|path| !fuzukue_proto::is_folder_attachment(path))
+                    saved: saved_path.filter(|path| !fuzukue_proto::is_folder_attachment(path)
+                        && fuzukue_proto::workspace_file_reference(path).is_none())
                         .map(|path| (self.connection_epoch, self.http.clone(), ImageSource::Attachment(path.clone()))),
                 };
                 h_flex().max_w_full().gap_1().items_start()
@@ -5451,6 +5492,9 @@ impl Workbench {
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_attachments(this.active.clone(), paths.paths().to_vec(), cx);
+            }))
+            .on_drop(cx.listener(|this, file: &crate::materials::WorkspaceFileDrag, _, cx| {
+                this.add_workspace_file_reference(file, cx);
             }))
             .into_any_element()
     }

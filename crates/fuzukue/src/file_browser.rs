@@ -33,6 +33,7 @@ pub(super) struct Files {
     recent: VecDeque<String>,
     browser: Option<Browser>,
     artifact: Option<(u64, u64, String)>,
+    clipboard_path: Option<u64>,
     tree: workspace_tree::WorkspaceTree,
     sidebar_opening: Option<(u64, u64, FileEntry)>,
     sidebar_error: Option<String>,
@@ -525,6 +526,13 @@ impl Workbench {
         true
     }
 
+    pub(super) fn copy_resolved_file_path(&mut self, path: String) {
+        let request = self.files.request();
+        if self.out.send(ClientMsg::ResolveFile { request, path, lookup_deck: false }).is_ok() {
+            self.files.clipboard_path = Some(request);
+        }
+    }
+
     pub(super) fn on_file_resolved(
         &mut self,
         request: u64,
@@ -532,6 +540,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.files.clipboard_path == Some(request) {
+            self.files.clipboard_path = None;
+            if let Ok(ResolvedFile { absolute: Some(path), .. }) = result {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path));
+            }
+            return;
+        }
         if self.files.sidebar_opening.as_ref().is_some_and(|(pending, _, _)| *pending == request) {
             let (_, generation, entry) = self.files.sidebar_opening.take().unwrap();
             if generation == self.material_generation() {
@@ -688,6 +703,7 @@ impl Workbench {
         self.files.pending.clear();
         self.close_workspace_file_flyout(cx);
         self.files.sidebar_opening = None;
+        self.files.clipboard_path = None;
         if let Some(form) = &mut self.files.document {
             form.request = None;
             form.error = Some(tr!("file-browser-disconnected").into());
@@ -712,11 +728,11 @@ impl Workbench {
     ) -> AnyElement {
         let theme = cx.theme();
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        let label = div().id(id).flex_1().min_w_0().truncate().text_sm()
+        let label = self.file_header_name(path, id, name).flex_1().text_sm()
             .tooltip({
                 let path = path.to_owned();
                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
-            }).child(name);
+            });
         let relative = self.file_browser_supported()
             && !path.starts_with('/') && !path.split('/').any(|part| part == "..");
         h_flex().min_w_0().gap_1().child(label)
@@ -728,6 +744,7 @@ impl Workbench {
                     .text_color(theme.muted_foreground)
                     .on_click(cx.listener(move |this, _, window, cx| this.open_file_browser_at(dir.clone(), window, cx)))
             }))
+            .child(self.file_header_menu(path, cx))
             .into_any_element()
     }
 

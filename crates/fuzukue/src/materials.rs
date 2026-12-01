@@ -4,9 +4,10 @@ use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
     tooltip::Tooltip,
 };
-use gpui_kit::{Context, Div, EntityInputHandler as _, Focusable as _, Pixels, Task, Window, div, prelude::*, px};
+use gpui_kit::{ClipboardItem, Context, Div, EntityInputHandler as _, Focusable as _, Pixels, Task, Window, div, prelude::*, px};
 use fuzukue_proto::PaperTexEntry;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,21 @@ impl Material {
         }
     }
 
+}
+
+#[derive(Clone)]
+pub(super) struct WorkspaceFileDrag {
+    pub(super) path: String,
+    pub(super) connection_epoch: u64,
+}
+
+impl Render for WorkspaceFileDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = Path::new(&self.path).file_name().and_then(|name| name.to_str()).unwrap_or(&self.path);
+        div().max_w(px(220.)).truncate().px_2().py_1().rounded_md().text_sm()
+            .border_1().border_color(cx.theme().border).bg(cx.theme().background)
+            .text_color(cx.theme().foreground).child(name.to_owned())
+    }
 }
 
 pub(super) use fuzukue_view::{document_title, plain_document_title};
@@ -118,6 +134,8 @@ struct Tab {
     workspace: bool,
     #[serde(default)]
     preview_only: bool,
+    #[serde(default)]
+    pinned: bool,
     #[serde(default)]
     proof: bool,
     #[serde(default)]
@@ -262,7 +280,7 @@ impl Materials {
             .map(|index| self.tabs.closed.remove(index))
             .unwrap_or_else(|| Tab {
                 item, thread: thread.into(), title, latest, workspace: false, preview_only: false,
-                proof: false, card_position: None,
+                pinned: false, proof: false, card_position: None,
                 pdf_position: None, tex_line: None, from_pdf: None,
             });
         if !thread.is_empty() {
@@ -768,15 +786,105 @@ impl Workbench {
         }
     }
 
+    fn file_material(&self, path: &str) -> Material {
+        if is_pdf(path) {
+            Material::pdf(path)
+        } else if is_tex(path) || (self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL
+            && crate::tex_editor::is_tex_input(path))
+        {
+            Material::tex(path)
+        } else {
+            Material::File { path: path.into() }
+        }
+    }
+
+    fn file_paths(&self, path: &str) -> (Option<String>, Option<String>) {
+        let root = self.workspaces.current().map(|entry| entry.path.trim_end_matches('/'));
+        if path.starts_with('/') {
+            let relative = root.and_then(|root| path.strip_prefix(root)?.strip_prefix('/'))
+                .and_then(relative_path);
+            return (Some(path.to_owned()), relative);
+        }
+        let relative = relative_path(path);
+        let absolute = root.zip(relative.as_deref()).map(|(root, path)| format!("{root}/{path}"));
+        (absolute, relative)
+    }
+
+    fn file_drag(&self, path: &str) -> Option<WorkspaceFileDrag> {
+        Some(WorkspaceFileDrag { path: self.file_paths(path).1?, connection_epoch: self.connection_epoch })
+    }
+
+    pub(super) fn file_header_name(
+        &self, path: &str, id: &'static str, name: String,
+    ) -> gpui_kit::Stateful<Div> {
+        div().id(id).min_w_0().truncate().child(name)
+            .when_some(self.file_drag(path), |label, drag| {
+                label.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            })
+    }
+
+    pub(super) fn file_header_menu(&self, path: &str, cx: &Context<Self>) -> impl IntoElement {
+        let (absolute, relative) = self.file_paths(path);
+        let inbox = relative.as_ref().filter(|path| fuzukue_proto::is_inbox_upload_path(Path::new(path)))
+            .cloned();
+        let resolve = inbox.clone().filter(|_| self.file_browser_supported());
+        let absolute = absolute.filter(|_| inbox.is_none());
+        let item = relative.as_deref().map(|path| self.file_material(path));
+        let pinned = item.as_ref().and_then(|item| self.materials.tab(item)).is_some_and(|tab| tab.pinned);
+        let view = cx.weak_entity();
+        crate::sidebar::row_button("file-header-menu", Symbol::Ellipsis, tr!("editor-file-actions"))
+            .dropdown_menu(move |menu, _, _| {
+                let absolute = absolute.clone();
+                let relative = relative.clone();
+                let item = item.clone();
+                let can_pin = item.is_some();
+                let view = view.clone();
+                let copy_view = view.clone();
+                let resolve = resolve.clone();
+                menu.item(PopupMenuItem::new(tr!("editor-copy-path")).disabled(absolute.is_none() && resolve.is_none())
+                    .on_click(move |_, _, cx| {
+                        if let Some(path) = &resolve {
+                            let _ = copy_view.update(cx, |this, _| this.copy_resolved_file_path(path.clone()));
+                        } else if let Some(path) = &absolute {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        }
+                    }))
+                    .item(PopupMenuItem::new(tr!("editor-copy-relative-path")).disabled(relative.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(path) = &relative {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                            }
+                        }))
+                    .separator()
+                    .item(PopupMenuItem::new(if pinned { tr!("threads-unpin") } else { tr!("editor-pin-tab") })
+                        .icon(Symbol::Pin.icon()).disabled(!can_pin)
+                        .on_click(move |_, window, cx| {
+                            if let Some(item) = &item {
+                                let _ = view.update(cx, |this, cx| this.toggle_file_pin(item.clone(), window, cx));
+                            }
+                        }))
+            })
+    }
+
+    fn toggle_file_pin(&mut self, item: Material, window: &mut Window, cx: &mut Context<Self>) {
+        if self.materials.tab(&item).is_none() {
+            self.open_material_file(item.location().to_owned(), None, window, cx);
+        }
+        let Some(tab) = self.materials.tab_mut(&item) else { return };
+        tab.pinned = !tab.pinned;
+        if tab.pinned {
+            tab.preview_only = false;
+            self.reopen_material_row(&item);
+        }
+        self.schedule_material_save(cx);
+        cx.notify();
+    }
+
     pub(super) fn open_material_file(
         &mut self, path: String, lines: Option<std::ops::RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let item = relative_path(&path).map(|path| {
-            if is_pdf(&path) { Material::Pdf { path } }
-            else if is_tex(&path) { Material::Tex { path } }
-            else { Material::File { path } }
-        });
+        let item = relative_path(&path).map(|path| self.file_material(&path));
         if is_pdf(&path) {
             self.open_pdf(path, Some(window), cx);
         } else {
@@ -1058,10 +1166,12 @@ impl Workbench {
         } else {
             None
         };
+        let visible = materials.tabs.open.iter().enumerate()
+            .filter(|(_, tab)| !tab.preview_only && !self.shared_material_closed(workspace, &tab.item, decks)
+                && Self::material_owner(tab, threads, active) == thread);
         guide.children(!thread.is_empty(), cx)
-            .children(materials.tabs.open.iter().enumerate()
-                .filter(|(_, tab)| !tab.preview_only && !self.shared_material_closed(workspace, &tab.item, decks)
-                    && Self::material_owner(tab, threads, active) == thread)
+            .children(visible.clone().filter(|(_, tab)| tab.pinned)
+                .chain(visible.filter(|(_, tab)| !tab.pinned))
                 .filter_map(|(index, tab)| {
                     let key = document_material(&tab.item, decks).unwrap_or_else(|| tab.item.clone());
                     if !shown.insert(key.clone()) { return None; }
@@ -1075,6 +1185,11 @@ impl Workbench {
                     let close_owner = thread.to_owned();
                     let session = thread.to_owned();
                     let item = key;
+                    let drag = match &item {
+                        Material::File { path } | Material::Tex { path } | Material::Pdf { path }
+                            if workspace.is_none() => self.file_drag(path),
+                        _ => None,
+                    };
                     let close = item.clone();
                     let label = match &item {
                         Material::Deck { deck } => document_title(decks, deck)
@@ -1116,6 +1231,7 @@ impl Workbench {
                             .child(self.sidebar_title(format!("material-name-{index}"), label.into(), name_width,
                                 if actions { crate::sidebar::TREE_ROW_HEIGHT } else { px(0.) }, true, window))
                             .when(dirty, |row| row.child(crate::sidebar::tree_first_line().child(crate::source::editing::dirty_dot(cx))))
+                            .when_some(drag, |row, drag| row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone())))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_workspace_sidebar_material(open_workspace.clone(), session.clone(), item.clone(), window, cx);
                             }))))
@@ -1330,9 +1446,11 @@ impl Workbench {
             .when(compact, |header| header.flex_1().occlude())
             .when(!compact, |header| header.h_8().flex_none().px_3()
                 .border_b_1().border_color(cx.theme().sidebar_border))
-            .child(div().id("tex-document-name").flex_1().min_w_0().truncate()
-                .when(!compact, |name| name.text_sm().font_semibold())
-                .child(name))
+            .child(if matches!(&item, Material::Tex { .. }) {
+                self.file_header_name(item.location(), "tex-document-name", name)
+            } else {
+                div().id("tex-document-name").min_w_0().truncate().child(name)
+            }.flex_1().when(!compact, |name| name.text_sm().font_semibold()))
             .when(self.source.material_dirty(item.location()), |header| header.child(crate::source::editing::dirty_dot(cx)))
             .children((!cards && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL).then(|| {
                 Button::new("tex-save").ghost().xsmall().label(tr!("editor-save"))
@@ -1366,6 +1484,9 @@ impl Workbench {
                         }
                     }))
             }))
+            .when(matches!(&item, Material::Tex { .. }), |header| {
+                header.child(self.file_header_menu(item.location(), cx))
+            })
             .child(crate::sidebar::row_button("tex-document-close", Symbol::X, tr!("editor-close-tab"))
                 .when(compact, |button| button.size(px(26.)))
                 .on_click(cx.listener(move |this, _, window, cx| this.close_material(item.clone(), window, cx))))
