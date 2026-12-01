@@ -205,6 +205,7 @@ pub(super) struct PaperJobResult {
     deck: String,
     failed: bool,
     text: String,
+    build_error: Option<String>,
     fade_at: Option<Instant>,
     _timer: Option<gpui_kit::Task<()>>,
 }
@@ -1300,7 +1301,7 @@ impl Workbench {
         pane.children(info).children(self.render_card_tex_build(cx)).child(if reviews {
                 self.render_reviews(cx).into_any_element()
             } else if pdf {
-                self.render_paper_pdf(cx).into_any_element()
+                self.render_paper_pdf(window, cx).into_any_element()
             } else {
                 div()
                     .relative()
@@ -1462,10 +1463,15 @@ impl Workbench {
                 deck: key.0.clone(),
                 failed: state == "failed",
                 text: format!("{name} · {deck} · {}", truncate(&message, 200)),
+                build_error: (key.1.is_none() && state == "failed").then_some(message),
                 fade_at,
                 _timer: timer,
             });
         }
+    }
+
+    pub(super) fn paper_pdf_build_error(&self) -> Option<&str> {
+        self.paper_job_result.as_ref().filter(|result| result.deck == self.deck)?.build_error.as_deref()
     }
 
     pub(super) fn update_review_job(

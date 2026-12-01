@@ -25,3 +25,25 @@ fuzukue を起動し、「ファイル」→「ワークスペースを開く…
 - 本を GitHub のリポジトリにすると、章ごとの Issue を作業場として回せる（docs/workshop.md）。
 
 リリースのワークフローでは、Apple Silicon と Intel の両方で配布版をビルドし、インストーラーと更新手順をテストする。Finder からの初回起動や macOS の警告については、[最初に開くとき](install-mac.md#最初に開くとき)を参照。
+
+## TeX のビルド
+
+TeX エディタでは、通常どおりビルド操作を行います。サーバーは PATH に加え、MacTeX の `/Library/TeX/texbin`、Homebrew、`/usr/local/texlive` の実行ファイルを探します。Linux でも標準の TeX Live の場所を探します。
+
+既定では `latexmk` を使います。たとえば `% !TEX program = lualatex` は使用するエンジンを指定し、`% !TEX program = tectonic` は Tectonic を優先します。原稿またはデッキに `.latexmkrc` がある場合は latexmk が優先されます。これは実行される設定ファイルなので、信頼できるものを使用してください。latexmk が見つからないか、Perl 不足などで起動できない場合は、利用できる対応エンジンへ切り替えます。原稿のエラーが出た場合は、そのツールの結果を表示します。
+
+デッキの `deck.toml`（または `harness.toml`）で固定することもできます。
+
+```toml
+[build]
+tex_root = "manuscript/main.tex"
+tool = "direct"
+engine = "lualatex"
+```
+
+- `tool = "auto"` は上記の自動選択です。`"latexmk"` と `"tectonic"` は指定したツールで実行します。
+- `tool = "direct"` は `pdflatex`、`lualatex`、`xelatex`、`uplatex-dvipdfmx`、`platex-dvipdfmx` に対応します。参照に必要な再実行と、BibTeX または Biber の呼び出しも行います。
+- `tool = "custom"` では `command = ["./build-book", "{tex}", "{outdir}", "{pdf}"]` のように実行ファイルと引数を並べます。指定された PDF パスに出力してください。相対コマンドは TeX の作業ディレクトリを基準に解決します。
+- `latexmk_extra` は latexmk 用です。
+
+切り替え先はビルド後に表示されます。失敗した場合は、エディタの詳細からツール、バージョン、実行コマンド、TeX の最初のエラー、全文ログを確認できます。

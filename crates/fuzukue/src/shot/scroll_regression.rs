@@ -241,7 +241,7 @@ impl Runner {
             view.out = out.into();
             view.on_conn(ConnEvent::Connected, window, cx);
             replay_event(view, window, cx, None, ServerEvent::Welcome {
-                protocol: fuzukue_proto::PROTOCOL_VERSION, server: "fixture".into(),
+                protocol: fuzukue_proto::PROTOCOL_VERSION, server: "fixture".into(), server_build: None,
                 client_manifest: None, server_tailnet_url: None, selection_scoped_transcripts: true,
             });
             replay_event(view, window, cx, None, ServerEvent::WorkspaceSelected { id: WORKSPACE.into(), replay: true });

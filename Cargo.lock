@@ -1080,6 +1080,7 @@ dependencies = [
  "chrono",
  "fancy-regex",
  "fuzukue-cards",
+ "fuzukue-i18n",
  "html5gum",
  "image",
  "pulldown-cmark",

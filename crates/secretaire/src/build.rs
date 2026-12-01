@@ -6,13 +6,16 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_cards::latex_book::Engine;
-use fuzukue_cards::{AspectRatio, Card, DeckConfig, DeckMeta, Graph};
+use fuzukue_cards::tex_build::{self, Tool};
+use fuzukue_cards::{AspectRatio, Card, DeckConfig, DeckMeta, Graph, HarnessBuild};
 use serde::Deserialize;
 use serde_yaml::Value;
 use tokio::process::Command;
 
 use crate::cancellation::{Cancellation, Cancelled};
 
+#[path = "build_tools.rs"]
+mod tools;
 #[path = "harness_build.rs"]
 pub(crate) mod harness;
 #[path = "paper_batch.rs"]
@@ -411,6 +414,7 @@ pub struct Built {
     pub log_path: Option<String>,
     pub tex_root: Option<String>,
     pub engine: Option<&'static str>,
+    pub tool: Option<&'static str>,
     pub additional_pdfs: Vec<String>,
     pub pdf_audit: Vec<fuzukue_proto::PdfAudit>,
     pub tex_diagnostics: Vec<fuzukue_proto::TexDiagnostic>,
@@ -503,6 +507,20 @@ fn latexmk_command(cwd: &Path, source: &Path, mode: &LatexMode<'_>, extra: &[Str
     command
 }
 
+#[cfg(target_os = "macos")]
+fn latexmk_environment(command: &Command) -> String {
+    let command = command.as_std();
+    let path = command.get_envs().find_map(|(key, value)| (key == "PATH").then_some(value).flatten());
+    let cwd = command.get_current_dir().unwrap_or_else(|| Path::new("."));
+    let executable = path.and_then(|path| std::env::split_paths(path)
+        .map(|dir| cwd.join(dir).join(command.get_program()))
+        .find(|candidate| candidate.is_file()
+            && rustix::fs::access(candidate, rustix::fs::Access::EXEC_OK).is_ok()));
+    format!("executable: {}\nPATH: {}\ncwd: {}\nargs: {:?}",
+        executable.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "not found".into()),
+        path.unwrap_or_default().to_string_lossy(), cwd.display(), command.get_args())
+}
+
 pub(crate) fn latexmk_accepts_root_name(name: &str) -> bool {
     // latexmk rejects some characters, strips quotes, and substitutes
     // the filename inside double quotes in its commands to the shell.
@@ -569,6 +587,7 @@ fn resolve_tex_root(deck: &Path, root: &Path) -> Result<PathBuf> {
 struct BuildLog {
     tex_root: Option<String>,
     engine: Option<&'static str>,
+    tool: Option<&'static str>,
     full: String,
     tail: String,
     diagnostics: Option<batch::Diagnostics>,
@@ -604,26 +623,22 @@ impl BuildLog {
         ));
     }
 
-    fn record(&mut self, run: &std::process::Output) {
-        let stdout = String::from_utf8_lossy(&run.stdout);
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        let log = stdout.into_owned() + &stderr;
-        writeln!(self.full, "{log}").unwrap();
-        // Keep the TeX source line even when latexmk's summary pushes it out of the tail.
-        let diagnostic = (!run.status.success()).then(|| {
-            log.lines().find(|line| {
-                line.split_once(".tex:").is_some_and(|(_, rest)| {
-                    rest.split_once(':').is_some_and(|(number, _)| number.parse::<usize>().is_ok())
-                })
-            })
-        }).flatten();
-        // The two header lines count toward the 15-line log excerpt.
-        let mut lines: Vec<_> = log.lines().rev().take(13).collect();
-        if let Some(line) = diagnostic.filter(|line| !lines.contains(line)) {
-            lines.pop();
-            lines.push(line);
+    fn record(&mut self, run: &std::process::Output, engine_log: Option<&str>, log_path: &Path) {
+        let output = tex_build::output_text(run);
+        writeln!(self.full, "{output}").unwrap();
+        if let Some(log) = engine_log {
+            writeln!(self.full, "\n{log}").unwrap();
         }
-        for line in lines.into_iter().rev() {
+        if !run.status.success() {
+            let root = self.tex_root.as_deref().map(Path::new).unwrap_or(log_path);
+            if let Some(detail) = tex_build::first_error(&output, root)
+                .or_else(|| engine_log.and_then(|log| tex_build::first_error(log, root)))
+            {
+                self.line(format_args!("{}", crate::l10n::cli_format("tex-build-first-error", &[("detail", detail)])));
+            }
+        }
+        let remaining = 15usize.saturating_sub(self.tail.lines().count()).max(3);
+        for line in output.lines().rev().take(remaining).collect::<Vec<_>>().into_iter().rev() {
             writeln!(self.tail, "{line}").unwrap();
         }
     }
@@ -633,21 +648,27 @@ impl BuildLog {
         command: &mut Command,
         log_path: &Path,
         cancel: &Cancellation,
+        latexmk: bool,
+        track: bool,
     ) -> Result<std::process::Output> {
         if let Some(runs) = &mut self.recorded {
             let cwd = command.as_std().get_current_dir().context("TeX working directory")?;
             if !runs.iter().any(|run| run.log == log_path) {
                 runs.push(RecordedRun { cwd: cwd.to_owned(), log: log_path.to_owned() });
                 // Discard old intermediate files in the private build copy.
-                command.arg("-gg");
+                if latexmk {
+                    command.arg("-gg");
+                }
             }
-            command.arg("-recorder");
-        } else if self.diagnostics.is_some() {
+            if latexmk {
+                command.arg("-recorder");
+            }
+        } else if track && self.diagnostics.is_some() {
             // Start each target afresh, even when the snapshot includes an old build.
-            command
-                .arg("-g")
-                .env("MISSFONT_LOG", "missfont.log")
-                .env_remove("TEXMFOUTPUT");
+            if latexmk {
+                command.arg("-g");
+            }
+            command.env("MISSFONT_LOG", "missfont.log").env_remove("TEXMFOUTPUT");
             match tokio::fs::remove_file(log_path).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -657,11 +678,57 @@ impl BuildLog {
                 }
             }
         }
-        let run = run_latex(command, cancel).await?;
+        let cmd = command.as_std();
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        let argv = std::iter::once(cmd.get_program()).chain(cmd.get_args())
+            .map(|word| format!("{word:?}")).collect::<Vec<_>>().join(" ");
+        self.line(format_args!("{}", crate::l10n::cli_format("tex-build-tool", &[("tool", program.clone())])));
+        self.line(format_args!("{}", crate::l10n::cli_format("tex-build-command", &[("command", argv)])));
+        let before = std::fs::metadata(log_path).and_then(|meta| meta.modified()).ok();
+        let run = run_latex(command, cancel).await;
+        #[cfg(target_os = "macos")]
+        if run.as_ref().map_or(true, |run| !run.status.success()) {
+            self.line(format_args!("{}", latexmk_environment(command)));
+        }
+        let run = run?;
+        let output = tex_build::output_text(&run);
+        let engine_log = (!run.status.success()
+            && std::fs::metadata(log_path).and_then(|meta| meta.modified()).ok() != before)
+            .then(|| std::fs::read_to_string(log_path).ok()).flatten();
+        let version = tex_build::version_banner(&program, &output)
+            .or_else(|| engine_log.as_deref().and_then(|log| tex_build::version_banner(&program, log)));
+        let version = match version {
+            Some(version) => Some(version),
+            None if program == "tectonic" || (latexmk && output.contains("Latexmk")) => {
+                let mut probe = Command::new(&program);
+                probe.arg(if latexmk { "-v" } else { "--version" });
+                if let Some(cwd) = command.as_std().get_current_dir() {
+                    probe.current_dir(cwd);
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(2), run_latex(&mut probe, cancel)).await
+                    .ok().and_then(Result::ok)
+                    .and_then(|version| tex_build::version_banner(&program, &tex_build::output_text(&version)))
+            }
+            None => None,
+        };
+        cancel.check()?;
+        let version = version.unwrap_or_else(|| crate::l10n::cli_text("tex-build-version-unknown").into());
+        self.line(format_args!("{}", crate::l10n::cli_format("tex-build-version", &[("version", version)])));
         if self.diagnostics.is_none() || self.recorded.is_some() {
-            self.record(&run);
+            self.record(&run, engine_log.as_deref(), log_path);
         }
         Ok(run)
+    }
+
+    fn produced_pdf(&mut self, status: std::process::ExitStatus, pdf: &Path) -> bool {
+        if !status.success() {
+            return false;
+        }
+        if !pdf.is_file() {
+            self.line(format_args!("{}: {}", crate::l10n::cli_text("tex-build-no-pdf"), pdf.display()));
+            return false;
+        }
+        true
     }
 
     fn diagnose(&mut self, run: &std::process::Output, log_path: &Path) {
@@ -708,6 +775,7 @@ impl BuildLog {
             log_path,
             tex_root: self.tex_root,
             engine: self.engine,
+            tool: self.tool,
             additional_pdfs,
             pdf_audit: Vec::new(),
             tex_diagnostics: self.tex_diagnostics,
@@ -770,9 +838,16 @@ pub(crate) async fn build_tex_document(
     let mut log = BuildLog::default();
     log.start(root, engine);
     log.output_log = Some(pdf.with_extension("latexmk-output.txt"));
-    let extra = ["-norc".to_owned(), "-no-shell-escape".to_owned()];
-    let result = build_tex_source(&project, &project, &source, pdf.to_owned(), engine, &extra, cancel, &mut log).await;
+    let options = SourceOptions { engine, fallback_engine: None, settings: None, standalone: true };
+    let result = build_tex_source(&project, &project, &source, pdf.to_owned(), options, cancel, &mut log).await;
     log.finish(&project, Path::new(""), result)
+}
+
+struct SourceOptions<'a> {
+    engine: Engine,
+    fallback_engine: Option<Engine>,
+    settings: Option<&'a HarnessBuild>,
+    standalone: bool,
 }
 
 async fn build_tex_source(
@@ -780,11 +855,11 @@ async fn build_tex_source(
     base: &Path,
     source: &Path,
     pdf: PathBuf,
-    engine: Engine,
-    extra: &[String],
+    options: SourceOptions<'_>,
     cancel: &Cancellation,
     log: &mut BuildLog,
 ) -> Result<BuildOutputs> {
+    let SourceOptions { engine, fallback_engine, settings, standalone } = options;
     let named_log = log.output_log.take();
     ensure!(pdf.file_stem() == source.file_stem(), "TeX root resolves to a different filename: {:?}", source);
     let mut out = base.to_path_buf();
@@ -796,7 +871,14 @@ async fn build_tex_source(
     tokio::fs::create_dir_all(&out).await?;
     log.output_log = named_log;
     let name = source.file_name().context("Missing TeX root filename")?;
-    let mut command = source_command(source, &out, engine, extra)?;
+    let standalone_args = ["-norc".to_owned(), "-no-shell-escape".to_owned()];
+    let extra = if standalone { &standalone_args } else { latexmk_extra(settings) };
+    let cwd = source.parent().context("missing TeX directory")?;
+    let source_argument = Path::new(".").join(name);
+    let request = tools::Request {
+        cwd, source: &source_argument, out: &out, base, mode: LatexMode::Source(engine, &out),
+        settings, extra, standalone, retry_synctex: false, fallback_engine,
+    };
     let log_path = out.join(name).with_extension("log");
     let pdf_path = out.join(name).with_extension("pdf");
     let artifacts = [pdf_path.clone(), out.join(name).with_extension("synctex.gz")];
@@ -813,8 +895,8 @@ async fn build_tex_source(
             Err(error) => return Err(error.into()),
         }
     }
-    let run = log.run(&mut command, &log_path, cancel).await;
-    let ok = run.as_ref().is_ok_and(|run| run.status.success()) && pdf_path.is_file();
+    let run = request.run(log, cancel).await;
+    let ok = run.as_ref().is_ok_and(|run| log.produced_pdf(run.status, &pdf_path));
     if !ok {
         for (index, artifact) in artifacts.iter().enumerate() {
             let backup = previous.path().join(index.to_string());
@@ -827,20 +909,9 @@ async fn build_tex_source(
             }
         }
     }
-    let run = run.map_err(|error| {
-        if error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound))
-        {
-            error.context(crate::l10n::cli_text("tex-editor-latexmk-missing"))
-        } else {
-            error
-        }
-    })?;
+    let run = run?;
     log.diagnose(&run, &log_path);
     if !ok {
-        if run.status.success() {
-            log.line(format_args!("latexmk did not produce a PDF"));
-        }
         let cwd = source.parent().unwrap();
         log.tex_diagnostics = tex_diagnostics(project, cwd, &log.full);
     }
@@ -850,9 +921,7 @@ async fn build_tex_source(
 fn tex_diagnostics(project: &Path, cwd: &Path, log: &str) -> Vec<fuzukue_proto::TexDiagnostic> {
     let mut diagnostics = Vec::new();
     for output in log.lines() {
-        let Some((filename, tail)) = output.trim().split_once(':') else { continue };
-        let Some((line, message)) = tail.split_once(':') else { continue };
-        let Ok(line) = line.parse::<usize>() else { continue };
+        let Some((filename, line, message)) = tex_build::file_error(output) else { continue };
         let Ok(file) = cwd.join(filename).canonicalize() else { continue };
         let Ok(path) = file.strip_prefix(project) else { continue };
         if line == 0 || !crate::tex_editor::is_source(path) || path.starts_with("threads") {
@@ -871,6 +940,10 @@ fn tex_diagnostics(project: &Path, cwd: &Path, log: &str) -> Vec<fuzukue_proto::
     diagnostics
 }
 
+fn latexmk_extra(settings: Option<&HarnessBuild>) -> &[String] {
+    settings.map(|build| build.latexmk_extra.as_slice()).unwrap_or_default()
+}
+
 async fn build_deck(
     project: &Path,
     deck_rel: &str,
@@ -882,10 +955,10 @@ async fn build_deck(
     let cfg = DeckConfig::read_in_workspace(deck, project)?;
     let settings = cfg.meta.build.as_ref();
     log.engine = settings.and_then(|build| build.engine).map(Engine::name);
-    let extra = settings
-        .map(|build| build.latexmk_extra.as_slice())
-        .unwrap_or_default();
-    validate_extra_args(extra)?;
+    let extra = latexmk_extra(settings);
+    if settings.is_none_or(|build| matches!(build.tool, Tool::Auto | Tool::Latexmk)) {
+        validate_extra_args(extra)?;
+    }
     let entries = settings.map(|build| build.entries.as_slice()).unwrap_or_default();
     let legacy = settings.and_then(|build| build.tex_root.as_deref());
     let selected = match entry {
@@ -897,12 +970,15 @@ async fn build_deck(
     let root = selected.map(|entry| entry.tex_root.as_path())
         .or(legacy);
     if let Some(root) = root {
-        let engine = selected.and_then(|entry| entry.engine)
-            .or_else(|| settings.and_then(|build| build.engine))
-            .unwrap_or(Engine::UpLaTeX);
-        log.engine = Some(engine.name());
         let deck = deck.canonicalize()?;
         let source = resolve_tex_root(&deck, root)?;
+        let tex = tokio::fs::read_to_string(&source).await.unwrap_or_default();
+        let explicit_engine = selected.and_then(|entry| entry.engine)
+            .or_else(|| settings.and_then(|build| build.engine))
+            .or_else(|| tex_build::program_hint(&tex).as_deref().and_then(tex_build::engine_hint));
+        let engine = explicit_engine.unwrap_or(Engine::UpLaTeX);
+        let fallback_engine = explicit_engine.is_none()
+            .then(|| Engine::detect(&tex, cfg.meta.language.as_deref()).ok()).flatten();
         let root = source.strip_prefix(&deck)?;
         log.start(&Path::new(deck_rel).join(root), engine);
         let name = source.file_name().context("Missing TeX root filename")?;
@@ -911,19 +987,25 @@ async fn build_deck(
         if selected.is_some() {
             log.output_log = Some(pdf.with_extension("latexmk-output.txt"));
         }
-        return build_tex_source(&project.canonicalize()?, &deck, &source, pdf, engine, extra, cancel, log).await;
+        let options = SourceOptions { engine, fallback_engine, settings, standalone: false };
+        return build_tex_source(&project.canonicalize()?, &deck, &source, pdf, options, cancel, log).await;
     }
     if cfg.meta.imported_latex {
         let engine = fuzukue_cards::latex_book::prepare_build(deck, &cfg)?;
         let source = Path::new("build/paper.tex");
-        let mut command = latexmk_command(deck, source, &LatexMode::Imported(engine), extra);
+        let out = deck.join("build");
+        let request = tools::Request {
+            cwd: deck, source, out: &out, base: deck, mode: LatexMode::Imported(engine),
+            settings, extra, standalone: false, retry_synctex: false, fallback_engine: None,
+        };
         log.start(&Path::new(deck_rel).join(source), engine);
         let log_path = deck.join(source).with_extension("log");
-        let run = log.run(&mut command, &log_path, cancel).await?;
+        let run = request.run(log, cancel).await?;
         log.diagnose(&run, &log_path);
+        let pdf = source.with_extension("pdf");
         return Ok(BuildOutputs {
-            ok: run.status.success(),
-            pdf: source.with_extension("pdf"),
+            ok: log.produced_pdf(run.status, &deck.join(&pdf)),
+            pdf,
             additional_pdfs: Vec::new(),
         });
     }
@@ -933,9 +1015,10 @@ async fn build_deck(
             return harness::build(project, deck, deck_rel, &cfg, &graph, cancel, log).await;
         }
     }
-    let mode = LatexMode::Generated(settings.and_then(|build| build.engine));
-    log.engine = Some(mode.engine().name());
     let (name, tex) = deck_tex(project, deck_rel)?;
+    let engine = settings.and_then(|build| build.engine)
+        .or_else(|| tex_build::program_hint(&tex).as_deref().and_then(tex_build::engine_hint));
+    let mode = LatexMode::Generated(engine);
     let out = deck.join("build");
     ensure!(!out.is_symlink(), "build/ には実ディレクトリが必要");
     let filename = format!("{name}.tex");
@@ -943,7 +1026,10 @@ async fn build_deck(
     log.start(&Path::new(deck_rel).join(&root), mode.engine());
     tokio::fs::create_dir_all(&out).await?;
     tokio::fs::write(out.join(&filename), tex).await?;
-    let mut command = latexmk_command(&out, Path::new(&filename), &mode, extra);
+    let request = tools::Request {
+        cwd: &out, source: Path::new(&filename), out: &out, base: deck, mode,
+        settings, extra, standalone: false, retry_synctex: false, fallback_engine: None,
+    };
     let log_path = out.join(&filename).with_extension("log");
     let previous = tempfile::tempdir_in(&out)?;
     let artifacts = [format!("{name}.pdf"), format!("{name}.synctex.gz")];
@@ -959,8 +1045,9 @@ async fn build_deck(
             Err(error) => return Err(error.into()),
         }
     }
-    let run = log.run(&mut command, &log_path, cancel).await;
-    if !run.as_ref().is_ok_and(|run| run.status.success()) {
+    let run = request.run(log, cancel).await;
+    let ok = run.as_ref().is_ok_and(|run| log.produced_pdf(run.status, &out.join(&artifacts[0])));
+    if !ok {
         for artifact in &artifacts {
             let path = out.join(artifact);
             let backup = previous.path().join(format!("{artifact}.previous"));
@@ -976,7 +1063,7 @@ async fn build_deck(
     let run = run?;
     log.diagnose(&run, &log_path);
     Ok(BuildOutputs {
-        ok: run.status.success(),
+        ok,
         pdf: root.with_extension("pdf"),
         additional_pdfs: Vec::new(),
     })
@@ -991,9 +1078,17 @@ pub(crate) async fn run_latex(
     use std::process::Stdio;
 
     cancel.check()?;
+    let path = command.as_std().get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .map(|(_, value)| value.map(|v| v.to_owned()))
+        .unwrap_or_else(|| std::env::var_os("PATH"));
+    command.env("PATH", std::env::join_paths(tex_build::search_paths(path.as_deref()))?);
+    let program = command.as_std().get_program().to_string_lossy().into_owned();
+    let error = |key| crate::l10n::cli_format(key, &[("tool", program.clone())]);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, job) = crate::job_process::Job::spawn(command, "latex", None)
-        .context("latexmk を起動できない")?;
+        .map_err(tools::LaunchError)
+        .with_context(|| error("tex-build-start-error"))?;
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let output = async {
@@ -1015,11 +1110,11 @@ pub(crate) async fn run_latex(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => {
-            job.stop().context("latexmk を停止できない")?;
-            output.await.context("latexmk の終了を待てない")?;
+            job.stop().with_context(|| error("tex-build-stop-error"))?;
+            output.await.with_context(|| error("tex-build-output-error"))?;
             Err(crate::cancellation::Cancelled.into())
         }
-        result = &mut output => result.context("latexmk の結果を読めない"),
+        result = &mut output => result.with_context(|| error("tex-build-output-error")),
     }
 }
 
@@ -1027,6 +1122,14 @@ pub(crate) async fn run_latex(
 mod tests {
     use super::*;
     use crate::test_support::TestDir;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn tex_search_path_preserves_existing_order() {
+        let original = std::env::join_paths(["/example/first", "/example/second"]).unwrap();
+        let dirs = tex_build::search_paths(Some(&original));
+        assert_eq!(&dirs[..2], &[PathBuf::from("/example/first"), PathBuf::from("/example/second")]);
+    }
 
     fn assert_command(command: &Command, cwd: &Path, args: &[&str]) {
         let command = command.as_std();

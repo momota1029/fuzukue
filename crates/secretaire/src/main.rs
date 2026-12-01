@@ -1136,7 +1136,7 @@ async fn file_handler(
     State(app): State<Arc<App>>,
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
-    let not_found = |e: anyhow::Error| (axum::http::StatusCode::NOT_FOUND, e.to_string());
+    let not_found = |e: anyhow::Error| (axum::http::StatusCode::NOT_FOUND, format!("{e:#}"));
     let app = app.route(query.workspace).await.map_err(not_found)?;
     let file = tokio::task::spawn_blocking(move || {
         if memos::home::is_virtual(&path) {
@@ -1146,10 +1146,10 @@ async fn file_handler(
         if fuzukue_proto::is_inbox_upload_path(Path::new(&path)) {
             return inbox::open_attachment(&app.project_dir, &app.state_dir, &path);
         }
-        let full = safe_join(&app.project_dir, &path)?;
+        let full = safe_join(&app.project_dir, &path).context("Path: resolve workspace file")?;
         anyhow::ensure!(!fuzukue_proto::is_thread_save_artifact(Path::new(&path))
             && !fuzukue_proto::is_thread_save_artifact(&full), "private thread save path");
-        mcp::workspace_read::open_regular_source(&full)
+        mcp::workspace_read::open_regular_source(&full).context("Path: open workspace file")
     }).await.map_err(|error| not_found(error.into()))?.map_err(not_found)?;
     file_browser::stream_file(file).map_err(|status| (status, status.to_string()))
 }
@@ -1713,6 +1713,7 @@ async fn serve_workspace(
             .flatten();
         let event = ServerEvent::Welcome {
             protocol, server: "secretaire".into(), client_manifest, server_tailnet_url,
+            server_build: Some(format!("{} ({})", env!("CARGO_PKG_VERSION"), self_update::BUILD_ID)),
             selection_scoped_transcripts: scoped,
         };
         let welcome = if approval_queue {

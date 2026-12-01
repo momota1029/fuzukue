@@ -111,7 +111,7 @@ impl Workbench {
     }
 
     pub(super) fn on_tex_build(&mut self, root: String, status: TexBuildStatus, replaying: bool, cx: &mut Context<Self>) {
-        if let TexBuildStatus::Built { pdf } = &status {
+        if let TexBuildStatus::Built { pdf, .. } = &status {
             self.source.tex.stale_pdfs.remove(&root);
             let pdf = crate::materials::relative_path(pdf).unwrap_or_else(|| pdf.clone());
             if self.tex_screen() {
@@ -133,8 +133,8 @@ impl Workbench {
                     }
                 }
             }
-            if !replaying && self.tex_screen() && self.pdf_path.as_deref() == Some(&pdf) && self.pdf.is_some() {
-                self.reload_pdf(pdf, cx);
+            if !replaying && self.tex_screen() && self.pdf_path.as_deref() == Some(&pdf) {
+                self.refresh_open_pdf(pdf, cx);
             }
         }
         self.source.tex.builds.insert(root, status);
@@ -192,11 +192,14 @@ impl Workbench {
 
     pub(super) fn render_tex_build_indicator(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = self.tex_document()?;
-        let (label, details) = match self.tex_build_status() {
-            Some(TexBuildStatus::Building) => (tr!("tex-editor-building"), false),
-            Some(TexBuildStatus::Failed { .. }) => (tr!("tex-editor-failed"), true),
+        let (label, details): (SharedString, _) = match self.tex_build_status() {
+            Some(TexBuildStatus::Building) => (tr!("tex-editor-building").into(), false),
+            Some(TexBuildStatus::Failed { .. }) => (tr!("tex-editor-failed").into(), true),
             _ if doc.existing_pdf.is_some() && self.source.tex.stale_pdfs.contains(&doc.root) => {
-                (tr!("tex-editor-pdf-stale"), false)
+                (tr!("tex-editor-pdf-stale").into(), false)
+            }
+            Some(TexBuildStatus::Built { tool: Some(tool), .. }) => {
+                (tr!("tex-build-success-tool", tool = tool.as_str()).into(), false)
             }
             _ => return None,
         };
@@ -246,9 +249,7 @@ impl Workbench {
             .filter(|_| self.source.tex.build_details) else {
                 return Some(panel.into_any_element());
             };
-        if diagnostics.is_empty() {
-            panel = panel.child(div().max_h_16().overflow_hidden().child(crate::truncate(message, 600).to_owned()));
-        }
+        panel = panel.child(div().child(crate::truncate(message, 1200).to_owned()));
         for (index, diagnostic) in diagnostics.iter().enumerate() {
             let (target, line) = (diagnostic.path.clone(), diagnostic.line);
             let label = format!("{}:{} · {}", target, line, diagnostic.message);

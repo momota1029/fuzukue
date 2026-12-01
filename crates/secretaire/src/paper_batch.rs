@@ -55,7 +55,7 @@ impl Diagnostics {
                         .find(|line| line.starts_with("Latexmk: Failure"))
                 })
                 .or_else(|| stderr.lines().find(|line| !line.trim().is_empty()))
-                .unwrap_or("latexmk failed without an error message");
+                .unwrap_or("The TeX build failed without an error message");
             self.error(error.trim().to_owned());
         }
     }

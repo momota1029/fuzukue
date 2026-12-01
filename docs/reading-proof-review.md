@@ -64,7 +64,7 @@ MCP の `check_step_ledger` に `{"deck":"books/my-book"}` を渡す。現在の
 
 - `check_companion --workspace .` は、HTML が Git の作業ツリー内にあり、Git で除外されていることを要求する。Chrome/Chromium がなければ `--no-dom` を付ける。
 - `companion.json` の `overview` の各項目には `id`、`name`、`role`、`input`、`output` が要る。`run_role` の `role` は `remake`、`code`、`demo` のいずれかで、役割ごとの必須項目（`panels`/`compare`/`panel_figure`、`shows`、`shows`/`truth`）も要る。
-- `proof_book check` は TeX のログを読むため、先に `proof_book build` を実行する。組版には LuaLaTeX、luatex-ja、`latexmk` が要る。ビルド前は `main.log` が見つからず失敗する。
+- `proof_book check` は TeX のログを読むため、先に `proof_book build` を実行します。組版には LuaLaTeX と luatex-ja が必要です。既定では `latexmk` を使い、起動できない場合は LuaLaTeX で直接実行します。`--builder` または設定の `builder` で `latexmk`、`direct`、`tectonic`、エンジン名、独自のコマンドを指定できます。
 - `archive_pair` は `writing/.corpus` がリモートなしの独立した Git リポジトリでないと拒否する。
 - `KATEX_DIR` がなければ数式は TeX の文字列で表示される。
 

@@ -3,10 +3,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::LazyLock;
-
 use anyhow::{bail, ensure, Context, Result};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
@@ -38,17 +35,12 @@ impl Engine {
     }
 
     pub fn detect(tex: &str, language: Option<&str>) -> Result<Self> {
-        static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?im)^[ \t]*%\s*!\s*TeX\s+(?:TS-)?program\s*=\s*([A-Za-z]+)").unwrap()
-        });
-        let explicit = PROGRAM.captures(tex).map(|m| m[1].to_ascii_lowercase());
-        Ok(match explicit.as_deref() {
-            Some("uplatex") => Self::UpLaTeX,
-            Some("platex") => Self::PLaTeX,
-            Some("pdflatex") => Self::PdfLaTeX,
-            Some("lualatex") => Self::LuaLaTeX,
-            Some("xelatex") => Self::XeLaTeX,
-            Some(engine) => bail!("TeX program に対応していない ({engine})"),
+        let hint = crate::tex_build::program_hint(tex);
+        if let Some(engine) = hint.as_deref().and_then(crate::tex_build::engine_hint) {
+            return Ok(engine);
+        }
+        Ok(match hint.as_deref().filter(|name| !matches!(*name, "latexmk" | "tectonic")) {
+            Some(engine) => bail!("Unsupported TeX program: {engine}"),
             None if tex.contains("uplatex") => Self::UpLaTeX,
             None if tex.contains("ltjs") || tex.contains("luatexja") => Self::LuaLaTeX,
             None if language == Some("ja") => Self::UpLaTeX,

@@ -325,7 +325,17 @@ impl Workspace {
             let _work = app.admit_work("Deck entry build")?;
             let cancel = Arc::new(Cancellation::default());
             app.start_build(&deck, cancel.clone());
-            app.finish_build_entry(deck, entry.as_deref().map(Path::new), &cancel, false).await
+            let root = entry.as_ref().map(|entry| Path::new(&deck).join(entry).to_string_lossy().into_owned());
+            if let Some(root) = &root {
+                app.hub.publish(ServerEvent::TexBuild {
+                    root: root.clone(), status: fuzukue_proto::TexBuildStatus::Building,
+                });
+            }
+            let result = app.finish_build_entry(deck, entry.as_deref().map(Path::new), &cancel, false).await;
+            if let Some(root) = root {
+                app.hub.publish(ServerEvent::TexBuild { root, status: crate::tex_editor::build_status(&result) });
+            }
+            result
         })
     }
 
@@ -478,7 +488,11 @@ impl Workspace {
             self.build_status(&deck, "done", "PDF を作った".into(), Some(pdf.clone()));
         } else {
             *failure = automatic.then(|| deck.clone());
-            self.build_status(&deck, "failed", log.clone(), None);
+            let message = match result.as_ref().ok().and_then(|built| built.log_path.as_deref()) {
+                Some(path) => format!("{log}\nLog: {path}"),
+                None => log.clone(),
+            };
+            self.build_status(&deck, "failed", message, None);
         }
         *active = None;
         if !automatic {

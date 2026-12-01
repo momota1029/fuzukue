@@ -253,6 +253,7 @@ struct Workbench {
     paper_pdf: paper_pdf::PaperPdf,
     paper_pdf_choices: paper_pdf::PaperPdfChoices,
     protocol: u32,
+    server_build: Option<String>,
     read_list: gpui_kit::ListState,
     paper_focus: gpui_kit::FocusHandle,
     chat_focus: gpui_kit::FocusHandle,
@@ -861,6 +862,7 @@ impl Workbench {
             paper_pdf: Default::default(),
             paper_pdf_choices,
             protocol: 0,
+            server_build: None,
             safe_close: Default::default(),
             editing: None,
             notice: None,
@@ -2338,7 +2340,8 @@ impl Workbench {
                 }
             }
             ServerEvent::ClientUpdateAvailable => self.check_client_update(cx),
-            ServerEvent::Welcome { protocol, client_manifest, server_tailnet_url, selection_scoped_transcripts, .. } => {
+            ServerEvent::Welcome { protocol, server_build, client_manifest, server_tailnet_url, selection_scoped_transcripts, .. } => {
+                self.server_build = server_build;
                 self.transcripts.scoped = selection_scoped_transcripts;
                 updater::connected();
                 self.status = ConnectionStatus::Connected;
@@ -2414,8 +2417,8 @@ impl Workbench {
                 self.pdf_audit = pdf_audit;
                 if ok {
                     self.notice = Some(tr!("workbench-built", pdf = pdf.to_string()).into());
-                    if self.pdf_path.as_deref() == Some(&pdf) && self.pdf.is_some() {
-                        self.reload_pdf(pdf, cx);
+                    if self.pdf_path.as_deref() == Some(&pdf) {
+                        self.refresh_open_pdf(pdf, cx);
                     } else if self.right == RightPane::None && !self.has_material_tabs() {
                         self.open_artifact_pdf(pdf, None, cx);
                     }
@@ -2569,8 +2572,8 @@ impl Workbench {
                     self.invalidate_material_pdf_map(&path);
                     if self.protocol >= 10 && self.paper_pdf_visible() {
                         self.request_current_pdf_map(&path, cx);
-                    } else if self.pdf.is_some() {
-                        self.reload_pdf(path, cx);
+                    } else {
+                        self.refresh_open_pdf(path, cx);
                     }
                 }
             }
@@ -2998,7 +3001,7 @@ impl Workbench {
         window: &mut Window, cx: &mut Context<Self>,
     ) {
         if materials::is_pdf(&path) {
-            let Some(path) = materials::relative_path(&path) else { return };
+            let relative = materials::relative_path(&path);
             self.release_source_peek(None, window);
             self.leave_tex_screen();
             self.material_navigation_changed();
@@ -3008,16 +3011,60 @@ impl Workbench {
             self.settings_open = false;
             self.right = RightPane::Pdf;
             self.source.view = source::SourceView::Peek;
-            self.load_pdf(path, Some(window), cx);
+            if let Some(path) = relative {
+                self.load_pdf(path, Some(window), cx);
+            } else {
+                self.show_pdf_path_error(path, "expected a workspace-relative PDF path", cx);
+            }
         } else {
             self.open_source_peek(path, lines, window, cx);
         }
     }
 
     fn open_pdf(&mut self, path: String, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let Some(path) = materials::relative_path(&path) else { return };
+        let Some(relative) = materials::relative_path(&path) else {
+            self.show_pdf_path_error(path, "expected a workspace-relative PDF path", cx);
+            return;
+        };
+        let path = relative;
         self.remember_pdf_material(&path, cx);
         self.load_pdf(path, window, cx);
+    }
+
+    fn show_pdf_path_error(&mut self, path: String, error: &str, cx: &mut Context<Self>) {
+        self.leave_tex_screen();
+        self.right = RightPane::Pdf;
+        self.source.view = source::SourceView::Peek;
+        self.park_pdf();
+        self.pdf_request += 1;
+        self.pdf_path = Some(path);
+        self.pdf_status = Some(format!("Path: {error}").into());
+        cx.notify();
+    }
+
+    fn pdf_diagnostic_context(&self) -> String {
+        format!("Desktop {} ({}) · {} {}\nServer {} · protocol {}",
+            env!("CARGO_PKG_VERSION"), updater::BUILD_ID, std::env::consts::OS, std::env::consts::ARCH,
+            self.server_build.as_deref().unwrap_or("build unknown"), self.protocol)
+    }
+
+    fn pdf_diagnostic_panel(&self, stage: &str, path: Option<&str>, window: &Window, cx: &Context<Self>) -> gpui_kit::Div {
+        use gpui_kit::component::{button::{Button, ButtonVariants as _}, Sizable as _};
+
+        let retry = path.filter(|_| stage.starts_with("Fetch: ")).and_then(materials::relative_path);
+        let text = format!("{stage}\nPath: {}\n{}\nScale: {:.2}",
+            path.unwrap_or("(unresolved)"), self.pdf_diagnostic_context(), window.scale_factor());
+        v_flex().min_w_0().gap_1().p_2().border_b_1().border_color(cx.theme().border)
+            .text_xs().text_color(cx.theme().muted_foreground)
+            .child(h_flex().gap_2()
+                .child(Button::new("copy-pdf-open-diagnostics").ghost().xsmall().label("Copy PDF diagnostics")
+                    .on_click({
+                        let text = text.clone();
+                        move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()))
+                    }))
+                .children(retry.map(|path| Button::new("retry-pdf-download").ghost().xsmall().label("Retry")
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_pdf(path.clone(), None, cx))))))
+            .child(div().id("pdf-open-diagnostic-lines").max_h(px(105.)).overflow_y_scroll().child(text))
     }
 
     fn park_pdf(&mut self) {
@@ -3066,7 +3113,8 @@ impl Workbench {
             return;
         }
         let fit_width = self.paper_pdf_visible() || self.material_pdf_loaded(&path);
-        self.pdf_status = Some(tr!("workbench-fetching", path = path.to_string()).into());
+        let pending = tr!("workbench-fetching", path = path.to_string());
+        self.pdf_status = Some(format!("Fetch · {pending}").into());
         cx.notify();
         let epoch = self.connection_epoch;
         let http = self.http.clone();
@@ -3086,7 +3134,9 @@ impl Workbench {
                         let style = this.appearance.pdf_style.clone();
                         let name = std::path::PathBuf::from(&path);
                         let view = cx.new(|cx| PdfView::from_bytes(name, bytes, Rc::new(move || style.get()), Rc::new(|| 1.0), cx));
+                        let diagnostic_context = format!("Fetch: HTTP download complete\n{}", this.pdf_diagnostic_context());
                         view.update(cx, |v, cx| {
+                            v.set_diagnostic_context(diagnostic_context, cx);
                             v.set_page_count_label(|count| tr!("material-pdf-page-count", count = count), cx);
                             v.fit_page(cx);
                             if fit_width {
@@ -3115,12 +3165,20 @@ impl Workbench {
                         this.pdf = Some((path, view));
                         this.pdf_status = None;
                     }
-                    Err(e) => this.pdf_status = Some(tr!("workbench-cannot-open", path = path.to_string(), e = e.to_string()).into()),
+                    Err(e) => this.pdf_status = Some(format!("Fetch: {e}").into()),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn refresh_open_pdf(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.pdf.is_some() {
+            self.reload_pdf(path, cx);
+        } else {
+            self.load_pdf(path, None, cx);
+        }
     }
 
     /// 開いている PDF が書き換わった。スクロール位置と拡大率を保ったまま中身だけ替える。
@@ -3133,27 +3191,29 @@ impl Workbench {
         self.pdf_refreshes.insert(id, request);
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
-            let got = cx.background_executor().spawn(async move { http.fetch(&path) }).await;
+            let got = cx.background_executor().spawn(async move { http.fetch_pdf(&path) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.pdf_refreshes.get(&id) != Some(&request) {
                     return;
                 }
                 this.pdf_refreshes.remove(&id);
-                if let (Ok(bytes), Some(view)) = (got, view.upgrade()) {
-                    if view.read(cx).loaded_bytes() != Some(bytes.as_slice()) {
-                        view.update(cx, |pdf, cx| pdf.replace_bytes(bytes, cx));
-                    }
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |pdf, cx| match got {
+                        Ok(bytes) if pdf.loaded_bytes() != Some(bytes.as_slice()) => pdf.replace_bytes(bytes, cx),
+                        Ok(_) => pdf.report_reload_error(None, cx),
+                        Err(error) => pdf.report_reload_error(Some(format!("Fetch (reload): {error}")), cx),
+                    });
                 }
             });
         }).detach();
     }
 
-    fn render_pdf_pane(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        self.render_pdf_pane_with_header(None, None, cx)
+    fn render_pdf_pane(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.render_pdf_pane_with_header(None, None, window, cx)
     }
 
     fn render_pdf_pane_with_header(
-        &self, width: Option<Pixels>, prefix: Option<AnyElement>, cx: &mut Context<Self>,
+        &self, width: Option<Pixels>, prefix: Option<AnyElement>, window: &Window, cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let empty = self.document_view_selected() && self.tex_pdf_path().is_none();
         let tex_editor = self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL;
@@ -3163,6 +3223,24 @@ impl Workbench {
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted)
             .when(manuscript, |pane| pane.relative())
             .children(self.pdf_path.as_deref().filter(|_| peek).map(|path| self.file_peek_header(path, cx)));
+        let tex_status = if tex_editor {
+            let path = self.tex_document().map(|doc| doc.pdf.as_str());
+            let message = match self.tex_build_status() {
+                Some(fuzukue_proto::TexBuildStatus::Failed { message, log, .. }) => {
+                    let log = log.as_deref().unwrap_or("(unavailable)");
+                    Some(format!("Build: failed\nLog: {log}\n{message}"))
+                }
+                Some(fuzukue_proto::TexBuildStatus::Building) if empty => {
+                    Some(format!("Build · {}", tr!("tex-editor-building")))
+                }
+                _ if empty && path.is_some() => Some(format!("Build · {}", tr!("material-no-pdf"))),
+                _ => None,
+            };
+            message.map(|message| self.pdf_diagnostic_panel(&message, path, window, cx))
+        } else {
+            None
+        };
+        let pane = pane.children(tex_status);
         let notice = self.notice.clone().map(|text| {
             div().px(PANE_INSET).py_1().text_xs().bg(theme.secondary).text_color(theme.muted_foreground).child(text)
         });
@@ -3184,7 +3262,6 @@ impl Workbench {
                     None => view.clone().into_any_element(),
                 }))
                 .children(overlay),
-            (_, status) if peek => pane.children(status.clone().map(|status| div().px(PANE_INSET).py_1().text_sm().child(status))),
             (_, status) => {
                 let status_in_body = prefix.is_some();
                 pane.children(prefix.map(|prefix| {
@@ -3196,16 +3273,17 @@ impl Workbench {
                                 .child(materials::Material::pdf(path).name().to_owned())
                         }))
                 }))
-                .when(!(tex_editor && empty), |pane| {
-                    let status = div().text_sm().text_color(theme.muted_foreground)
-                        .child(status.clone().filter(|_| !empty).unwrap_or_else(|| {
-                            if empty { tr!("material-no-pdf").into() }
-                            else { tr!("workbench-choose-a-pdf-under-output-to-show-it-here").into() }
-                        }));
+                .when_some(status.as_deref().filter(|_| !empty), |pane, status| {
+                    pane.child(self.pdf_diagnostic_panel(status, self.pdf_path.as_deref(), window, cx))
+                })
+                .when(status.is_none() && !peek && !(tex_editor && empty), |pane| {
+                    let label = if empty { tr!("material-no-pdf") }
+                        else { tr!("workbench-choose-a-pdf-under-output-to-show-it-here") };
+                    let message = div().text_sm().text_color(theme.muted_foreground).child(label);
                     if status_in_body {
-                        pane.child(status.p_4())
+                        pane.child(message.p_4())
                     } else {
-                        pane.child(self.pane_heading(status, cx).px(PANE_INSET).py_1())
+                        pane.child(self.pane_heading(message, cx).px(PANE_INSET).py_1())
                     }
                 })
             }
@@ -3821,8 +3899,29 @@ fn check_pdf_renderer(bytes: Vec<u8>) -> Result<(), String> {
 }
 
 #[cfg(test)]
+#[path = "../examples/fixtures/mod.rs"]
+mod pdf_test_fixture;
+
+#[cfg(test)]
 mod pdf_renderer_tests {
     use super::*;
+
+    #[test]
+    fn pdf_raster_at_retina_scale_preserves_channels_and_bounds_large_pages() {
+        let fixture = |w, h| gpui_pdf::parse(std::sync::Arc::new(pdf_test_fixture::colored_pdf(w, h))).unwrap();
+        let normal = gpui_pdf::render_page(&fixture(200, 100), 0, 2.0).unwrap();
+        assert_eq!((normal.size(0).width.0, normal.size(0).height.0), (400, 200));
+        let bytes = normal.as_bytes(0).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 400 + x) * 4;
+            &bytes[offset..offset + 4]
+        };
+        assert!(pixel(80, 80)[2] > 180 && pixel(80, 80)[1] < 70);
+        assert!(pixel(280, 80)[0] > 180 && pixel(280, 80)[2] < 70);
+
+        let wide = gpui_pdf::render_page(&fixture(12_000, 600), 0, 2.0).unwrap();
+        assert_eq!((wide.size(0).width.0, wide.size(0).height.0), (4096, 205));
+    }
 
     #[test]
     fn pdf_renderer_smoke() {

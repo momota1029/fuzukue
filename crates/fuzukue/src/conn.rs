@@ -192,6 +192,35 @@ pub(super) enum LocalFiles {
     Wsl(String),
 }
 
+#[cfg(test)]
+#[test]
+fn pdf_fetch_preserves_server_path_errors() {
+    use std::io::{BufRead as _, Write as _};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = HttpTarget::for_distribution_test(listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /file/build/cafe%CC%81.PDF "));
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let detail = "Path: open workspace file: Operation not permitted (os error 1)";
+        write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{detail}", detail.len()).unwrap();
+    });
+    let error = client.fetch_pdf("build/cafe\u{301}.PDF").unwrap_err();
+    server.join().unwrap();
+    assert!(error.contains("HTTP 404: Path: open workspace file: Operation not permitted"));
+}
+
 #[derive(Clone, Default, Hash)]
 pub struct HttpTarget {
     base: String,
@@ -274,13 +303,33 @@ impl HttpTarget {
 
     pub(super) fn fetch_pdf(&self, path: &str) -> Result<Vec<u8>, String> {
         use std::io::Read as _;
-        match self.file_response("file", path) {
+        let path = fuzukue_view::encode_file_path(path);
+        let url = format!("{}/file/{path}", self.base);
+        match self.get_request(&url, &[]).timeout(Duration::from_secs(30)).call() {
             Err(ureq::Error::Status(status, response)) => {
                 let mut detail = String::new();
                 let _ = response.into_reader().take(4096).read_to_string(&mut detail);
                 Err(if detail.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}: {detail}") })
             }
-            response => Self::read_file_response(response),
+            Err(error) => Err(error.to_string()),
+            Ok(response) if !(200..300).contains(&response.status()) => Err(format!("HTTP {}", response.status())),
+            Ok(response) => {
+                let cap = fuzukue_proto::MAX_OPEN_FILE_BYTES;
+                let reported_size = response.header("Content-Length").and_then(|size| size.parse::<u64>().ok());
+                if reported_size.is_some_and(|size| size > cap) {
+                    return Err(format!("PDF exceeds the {cap}-byte download limit"));
+                }
+                let mut bytes = Vec::new();
+                response.into_reader().take(cap + 1).read_to_end(&mut bytes)
+                    .map_err(|error| format!("read HTTP response: {error}"))?;
+                if bytes.len() as u64 > cap {
+                    return Err(format!("PDF exceeds the {cap}-byte download limit"));
+                }
+                if let Some(expected) = reported_size.filter(|size| *size != bytes.len() as u64) {
+                    return Err(format!("incomplete HTTP response: {} of {expected} bytes", bytes.len()));
+                }
+                Ok(bytes)
+            }
         }
     }
 

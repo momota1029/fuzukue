@@ -318,41 +318,112 @@ pub(super) fn render(book: &Book, url: &str, split: &BTreeSet<String>) -> String
 }
 
 pub(super) fn compile(dir: &Path, builder: &str) -> Result<()> {
+    use fuzukue_cards::latex_book::Engine;
+    use fuzukue_cards::tex_build::{self, DirectBuild};
+
     let cache = dir.join(".texcache");
+    let out = dir.join(".temp");
     fs::create_dir_all(&cache)?;
-    let mut argv = if builder == "latexmk" {
-        [
-            "latexmk",
-            "-norc",
-            "-g",
-            "-lualatex",
-            "-no-shell-escape",
-            "-interaction=nonstopmode",
-            "-halt-on-error",
-            "-outdir=.temp",
-            "main.tex",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-    } else {
-        shlex::split(builder).context("invalid LaTeX builder command")?
+    fs::create_dir_all(&out)?;
+    let source = Path::new("main.tex");
+    let transcript = out.join("fuzukue-build-output.txt");
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
+        .filter_map(|key| std::env::var(key).ok()).find(|value| !value.is_empty())
+        .and_then(|value| fuzukue_i18n::Locale::supported(value.split(['_', '-', '.']).next()?))
+        .unwrap_or_else(|| fuzukue_i18n::Locale::supported("en").unwrap());
+    let message = |key: &str, name: &str, value: &str| {
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set(name, value);
+        locale.format(key, &args)
     };
-    for argument in &mut argv {
-        if argument.contains("{tex}") {
-            *argument = argument.replace("{tex}", &dir.join("main.tex").to_string_lossy());
+    let log_path = message("tex-build-transcript", "path", &transcript.to_string_lossy());
+    let mut log = fs::File::create(&transcript)?;
+    let path = std::env::join_paths(tex_build::search_paths(std::env::var_os("PATH").as_deref()))?;
+    let mut run = |command: &mut std::process::Command| -> Result<std::process::Output> {
+        use std::io::Write as _;
+        command.env("TEXMFCACHE", &cache).env("PATH", &path);
+        let program = command.get_program().to_string_lossy().into_owned();
+        writeln!(log, "{}", message("tex-build-command", "command", &format!("{command:?}")))?;
+        let output = command.output().map_err(|error| {
+            let _ = writeln!(log, "{error}");
+            error
+        }).with_context(|| format!("{}\n{log_path}", message("tex-build-start-error", "tool", &program)))?;
+        let text = tex_build::output_text(&output);
+        let version = tex_build::version_banner(&program, &text)
+            .or_else(|| (program == "tectonic").then(|| {
+                std::process::Command::new(&program).env("PATH", &path).arg("--version")
+                    .output().ok().and_then(|output| {
+                        tex_build::version_banner(&program, &tex_build::output_text(&output))
+                    })
+            }).flatten());
+        let version = version.as_deref().unwrap_or_else(|| locale.text("tex-build-version-unknown"));
+        writeln!(log, "{}\n{text}", message("tex-build-version", "version", version))?;
+        Ok(output)
+    };
+    let checked = |output: std::process::Output| -> Result<()> {
+        if output.status.success() {
+            return Ok(());
         }
+        let text = tex_build::output_text(&output);
+        let detail = tex_build::first_error(&text, source)
+            .or_else(|| fs::read_to_string(out.join("main.log")).ok()
+                .and_then(|text| tex_build::first_error(&text, source)))
+            .unwrap_or_else(|| text.trim().chars().take(500).collect());
+        bail!("{}\n{log_path}", message("tex-build-failed-detail", "detail", &detail));
+    };
+
+    if matches!(builder, "auto" | "latexmk") {
+        let mut command = std::process::Command::new("latexmk");
+        command.current_dir(dir).args([
+            "-norc", "-g", "-lualatex", "-no-shell-escape",
+            "-interaction=nonstopmode", "-halt-on-error", "-outdir=.temp", "main.tex",
+        ]);
+        if let Some(rc) = [".latexmkrc", "latexmkrc"].into_iter().map(|name| dir.join(name))
+            .find(|path| path.is_file())
+        {
+            command.arg("-r").arg(rc);
+        }
+        match run(&mut command) {
+            Err(error) if builder == "auto" && error.downcast_ref::<std::io::Error>()
+                .is_some_and(tex_build::launch_unavailable) => {}
+            Ok(output) if builder == "auto" && tex_build::latexmk_interpreter_failed(&output) => {}
+            result => return checked(result?),
+        }
+        println!("{}", message("tex-build-start-error", "tool", "latexmk"));
+        println!("{}", message("tex-build-fallback", "tool", "lualatex"));
     }
+    if builder == "tectonic" {
+        return checked(run(&mut tex_build::tectonic_command(dir, source, &out))?);
+    }
+    let engine = match builder {
+        "auto" | "direct" => Some(Engine::LuaLaTeX),
+        name => tex_build::engine_hint(name),
+    };
+    if let Some(engine) = engine {
+        let mut build = DirectBuild::new(engine, dir, source, &out)?;
+        loop {
+            checked(run(&mut build.engine_command())?)?;
+            let text = read(&out.join("main.log"))?;
+            if let Some(mut command) = build.bibliography_command(&text)? {
+                checked(run(&mut command)?)?;
+            }
+            if !build.should_rerun(&text) {
+                break;
+            }
+        }
+        if let Some(mut converter) = build.converter_command() {
+            checked(run(&mut converter)?)?;
+        }
+        return Ok(());
+    }
+
+    let argv = shlex::split(builder).context("invalid LaTeX builder command")?;
     let (program, arguments) = argv.split_first().context("empty LaTeX builder command")?;
-    let times = if builder == "latexmk" { 1 } else { 2 };
-    for _ in 0..times {
-        command(
-            external_command(program, Some(dir))?
-                .args(arguments)
-                .current_dir(dir)
-                .env("TEXMFCACHE", &cache),
-        )
-        .context("LaTeX build failed")?;
+    let arguments = arguments.iter().map(|arg| arg.replace("{tex}", &dir.join(source).to_string_lossy()))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        let mut command = external_command(program, Some(dir))?;
+        checked(run(command.args(&arguments).current_dir(dir))?)?;
     }
     Ok(())
 }

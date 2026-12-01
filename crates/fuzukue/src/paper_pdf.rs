@@ -772,13 +772,16 @@ impl Workbench {
         outputs
     }
 
-    pub(super) fn render_paper_pdf(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    pub(super) fn render_paper_pdf(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         let path = self.paper_pdf_path();
         let pane = v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(cx.theme().muted);
+            .bg(cx.theme().muted)
+            .children(self.paper_pdf_build_error().map(|error| {
+                self.pdf_diagnostic_panel(&format!("Build: {error}"), path.as_deref(), window, cx)
+            }));
         let entry = path.as_ref().and_then(|pdf| {
             let target = self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
                 .find(|target| target.deck == self.deck && target.pdf == *pdf)?;
@@ -820,7 +823,8 @@ impl Workbench {
         let body = v_flex().flex_1().min_h_0().p_4().gap_2().text_sm()
             .text_color(cx.theme().muted_foreground);
         if path.is_some() {
-            return pane.child(toolbar).child(body.children(self.pdf_status.clone()));
+            return pane.child(toolbar).child(body.children(self.pdf_status.as_deref()
+                .map(|status| self.pdf_diagnostic_panel(status, path.as_deref(), window, cx))));
         }
         let browse = Button::new("choose-paper-pdf")
             .small()

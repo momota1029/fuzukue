@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 fuzukue-cards = { path = "../fuzukue-cards" }
+fuzukue-i18n = { path = "../fuzukue-i18n" }
 anyhow.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
 serde.workspace = true

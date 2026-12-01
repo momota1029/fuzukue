@@ -30,6 +30,7 @@
 //! # }
 //! ```
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,12 +38,13 @@ use std::sync::Arc;
 use gpui::{
     AnyView, App, AppContext, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, RenderImage,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, img, point,
-    px, relative, ObjectFit, StyledImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, hsla, point,
+    px, relative,
 };
+use gpui::Pixels;
 // Forms and page markup map normalized rectangles to window space.
 #[cfg(any(feature = "forms", feature = "markup"))]
-use gpui::{Bounds, Pixels};
+use gpui::Bounds;
 use gpui::prelude::FluentBuilder as _;
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarMode};
 mod pdf_fonts;
@@ -171,6 +173,8 @@ pub fn render_page(doc: &Document, idx: usize, scale: f32) -> Result<Arc<RenderI
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err("Invalid PDF page dimensions".into());
     }
+    // Bound the atlas allocation using one scale for both axes to preserve aspect ratio.
+    let scale = scale.min(4096.0 / width.max(height));
     let missing_font = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let settings = pdf_fonts::interpreter_settings(Some(missing_font.clone()));
     let pixmap = hayro::render(
@@ -377,6 +381,8 @@ struct Slot {
     /// Generation `image` was rendered at; if it differs from the view's generation,
     /// the bitmap is stale and the page is re-rendered (while still shown).
     image_gen: u64,
+    /// The result of submitting this bitmap to the window's image atlas.
+    paint: Rc<RefCell<Option<Result<(), String>>>>,
     /// A background rasterization is in flight (don't spawn another).
     loading: bool,
 }
@@ -679,6 +685,9 @@ pub struct PdfView {
     /// A terminal read/parse failure — the viewer renders this message
     /// instead of sitting on "Loading PDF…" forever.
     load_error: Option<SharedString>,
+    reload_error: Option<String>,
+    diagnostic_context: String,
+    show_diagnostics: bool,
     /// Handler behind the failure pane's "Open in system viewer" button.
     on_open_external: Option<OpenExternalFn>,
     /// `(width, height)` in points per page — drives page-slot sizing.
@@ -856,7 +865,7 @@ impl PdfView {
                 Err(e) => {
                     log::error!("read pdf: {e}");
                     let _ = this.update(cx, |this, cx| {
-                        this.fail_load(format!("Couldn’t read the file: {e}"), cx);
+                        this.fail_load(format!("Path: {e}"), cx);
                     });
                     return;
                 }
@@ -873,7 +882,7 @@ impl PdfView {
                     }
                     Err(LoadError::Other(e)) => {
                         log::error!("parse pdf: {e}");
-                        this.fail_load(format!("Couldn’t open {}: {e}", this.path.display()), cx);
+                        this.fail_load(format!("Parse: {e}"), cx);
                     }
                 }
             });
@@ -892,6 +901,9 @@ impl PdfView {
             locked: false,
             unlock_failed: false,
             load_error: None,
+            reload_error: None,
+            diagnostic_context: String::new(),
+            show_diagnostics: false,
             on_open_external: None,
             dims: Vec::new(),
             pages: Vec::new(),
@@ -1016,6 +1028,7 @@ impl PdfView {
         self.locked = false;
         self.unlock_failed = false;
         self.load_error = None;
+        self.reload_error = None;
         cx.emit(PdfEvent::LockChanged);
         cx.notify();
         // A note→PDF jump that arrived before the document loaded: apply it now.
@@ -1237,7 +1250,7 @@ impl PdfView {
                         this.bytes = Some(bytes);
                         this.install_document(p, cx);
                     }
-                    Err(e) => log::error!("replace pdf bytes: {e:?}"),
+                    Err(e) => this.report_reload_error(Some(format!("Parse (reload): {e:?}")), cx),
                 }
             });
         })
@@ -1301,6 +1314,53 @@ impl PdfView {
     /// The terminal read, parse, or rendering failure shown in place of the viewer, if any.
     pub fn load_error(&self) -> Option<&SharedString> {
         self.load_error.as_ref()
+    }
+
+    /// Add host-supplied source and version information to the PDF diagnostics.
+    pub fn set_diagnostic_context(&mut self, context: String, cx: &mut Context<Self>) {
+        self.diagnostic_context = context;
+        cx.notify();
+    }
+
+    /// Show a failed refresh while keeping the last successfully parsed PDF visible.
+    pub fn report_reload_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.reload_error = error;
+        cx.notify();
+    }
+
+    fn diagnostic_summary(&self, window: &Window) -> (String, bool) {
+        let viewport = self.scroll.bounds().size;
+        let page = self.current_page_index();
+        let slot = self.pages.get(page);
+        let (stage, failed) = if let Some(error) = &self.load_error {
+            (error.to_string(), true)
+        } else if let Some(error) = &self.reload_error {
+            (error.clone(), true)
+        } else if self.locked {
+            ("Parse: password required".into(), true)
+        } else if self.dims.is_empty() {
+            ("Parse: loading PDF".into(), false)
+        } else if viewport.width <= px(1.) || viewport.height <= px(1.) {
+            ("Display: waiting for a nonzero viewport".into(), true)
+        } else if let Some(slot) = slot.filter(|slot| slot.image.is_some()) {
+            match &*slot.paint.borrow() {
+                Some(Ok(())) => ("Display: image submitted to the window".into(), false),
+                Some(Err(error)) => (format!("Display: {error}"), true),
+                None => ("Display: bitmap ready, waiting for paint".into(), false),
+            }
+        } else {
+            ("Rasterize: waiting for page bitmap".into(), false)
+        };
+        let bitmap = slot.and_then(|slot| slot.image.as_ref()).map(|image| {
+            let size = image.size(0);
+            format!(" · bitmap {}×{} px", size.width.0, size.height.0)
+        }).unwrap_or_default();
+        let bytes = self.bytes.as_ref().map_or(0, |bytes| bytes.len());
+        (format!(
+            "{stage}\nPath: {}\n{}\nViewer {} · scale {:.2} · viewport {:.0}×{:.0} pt\n{} bytes · page {}/{}{bitmap}",
+            self.path.display(), self.diagnostic_context, env!("CARGO_PKG_VERSION"), window.scale_factor(),
+            f32::from(viewport.width), f32::from(viewport.height), bytes, page + 1, self.dims.len(),
+        ), failed)
     }
 
     /// Set the handler behind the failure pane's "Open in system viewer"
@@ -2230,7 +2290,7 @@ impl PdfView {
                         Ok(page) => Some(page),
                         Err(error) if gen_now == generation && in_window => {
                             this.fail_load(
-                                format!("Couldn’t render {} (page {}): {error}", this.path.display(), i + 1),
+                                format!("Rasterize (page {}, requested scale {scale:.2}): {error}", i + 1),
                                 cx,
                             );
                             return;
@@ -2246,6 +2306,7 @@ impl PdfView {
                         {
                             retired = slot.image.replace(img);
                             slot.image_gen = generation;
+                            slot.paint = Rc::default();
                         }
                     }
                     // The replaced bitmap was painted, so its atlas texture must be
@@ -2377,6 +2438,16 @@ impl PdfView {
         let header = pane_header(style).id("pdf-pane-header")
             .when(compact, |header| header.px(px(8.)).gap(px(2.)).overflow_x_scroll())
             .children(prefix);
+        let (details, diagnostic_failed) = self.diagnostic_summary(window);
+        let diagnostic = (self.show_diagnostics || diagnostic_failed)
+            .then(|| diagnostic_panel(style, details));
+        let diagnostic_button = self.control("pdf-diagnostics", "ⓘ")
+            .flex_shrink_0()
+            .tooltip(self.tip("PDF diagnostics"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_diagnostics = !this.show_diagnostics;
+                cx.notify();
+            }));
         let placeholder = if let Some(err) = &self.load_error {
             Some(load_failed(style, err.clone(), self.on_open_external.clone()).into_any_element())
         } else if self.locked {
@@ -2391,14 +2462,11 @@ impl PdfView {
             None
         };
         if let Some(placeholder) = placeholder {
-            return if has_prefix {
-                div().flex().flex_col().size_full()
-                    .child(header.child(name))
-                    .child(div().flex_1().min_h_0().child(placeholder))
-                    .into_any_element()
-            } else {
-                placeholder
-            };
+            return div().flex().flex_col().size_full()
+                .child(header.child(name).child(diagnostic_button))
+                .children(diagnostic)
+                .child(div().flex_1().min_h_0().child(placeholder))
+                .into_any_element();
         }
         let total = self.dims.len();
         let page_width = self.page_width();
@@ -2421,14 +2489,27 @@ impl PdfView {
                 .h(px(disp_h))
                 .rounded(px(2.0))
                 .overflow_hidden();
-            let slot = match self.pages.get(i).and_then(|s| s.image.as_ref()) {
-                Some(image) => slot.child(
-                    div()
+            let slot = match self.pages.get(i).and_then(|slot| Some((slot.image.clone()?, slot.paint.clone()))) {
+                Some((image, paint)) => {
+                    let view = cx.weak_entity();
+                    slot.child(div()
                         .id(SharedString::from(format!("pdf-page-image-{i}")))
-                        .absolute()
-                        .size_full()
-                        .child(img(image.clone()).absolute().size_full().object_fit(ObjectFit::Fill)),
-                ),
+                        .absolute().size_full()
+                        .child(canvas(|_, _, _| (), move |bounds, (), window, cx| {
+                            let visible = bounds.intersect(&window.content_mask().bounds);
+                            if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                                return;
+                            }
+                            let result = window.paint_image(visible, bounds, Default::default(), image, 0, false)
+                                .map_err(|error| format!("{error:#}"));
+                            if paint.borrow().as_ref() != Some(&result) {
+                                *paint.borrow_mut() = Some(result);
+                                window.defer(cx, move |_, cx| {
+                                    let _ = view.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        }).absolute().size_full()))
+                },
                 // No bitmap yet: a sized placeholder so layout is stable; it fills in
                 // once rasterized.
                 None => slot
@@ -2671,6 +2752,7 @@ impl PdfView {
         let header = header
             .children(toc_toggle)
             .child(name)
+            .child(diagnostic_button)
             .child(
                 div()
                     .flex_shrink_0()
@@ -3220,6 +3302,7 @@ impl PdfView {
         });
 
         root.child(header)
+            .children(diagnostic)
             .child(
                 // Content row: the optional TOC panel beside the scrollable page column.
                 div()
@@ -3277,8 +3360,18 @@ impl PdfView {
     }
 }
 
-/// The terminal-failure pane: the file name stays in the tab; the pane says
-/// why the viewer is empty (instead of an eternal "Loading PDF…").
+fn diagnostic_panel(style: PdfStyle, details: String) -> gpui::Stateful<gpui::Div> {
+    let clipboard = details.clone();
+    div().id("pdf-diagnostic-details").flex_shrink_0().flex().flex_col().gap(px(4.))
+        .bg(style.placeholder_bg).text_color(style.header_fg).text_size(px(11.)).p(px(6.))
+        .child(div().id("copy-pdf-diagnostics").cursor_pointer().child("Copy PDF diagnostics")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(clipboard.clone()));
+            }))
+        .child(div().id("pdf-diagnostic-lines").max_h(px(110.)).overflow_y_scroll().child(details))
+}
+
+/// The terminal-failure pane keeps the document open and explains the failure.
 fn load_failed(
     style: PdfStyle,
     err: SharedString,

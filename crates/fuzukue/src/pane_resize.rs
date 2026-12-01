@@ -243,7 +243,7 @@ impl Workbench {
                         .child(self.render_narrow_tex_toggle(cx))
                         .into_any_element()
                 });
-                self.render_pdf_pane_with_header(manuscript.then_some(px(available)), prefix, cx).into_any_element()
+                self.render_pdf_pane_with_header(manuscript.then_some(px(available)), prefix, window, cx).into_any_element()
             } else {
                 self.render_tex_source_document(true, cx)
             };
@@ -259,7 +259,7 @@ impl Workbench {
         let width = manuscript.then(|| px(self.split_width(layout)));
         let editor = self.render_tex_column(window, cx);
         let preview = div().size_full().min_w_0().relative()
-            .child(self.render_pdf_pane_with_header(width, None, cx))
+            .child(self.render_pdf_pane_with_header(width, None, window, cx))
             .children(self.render_tex_status_overlay(cx));
         self.split_columns(row, editor, preview, layout, cx)
     }
@@ -308,7 +308,7 @@ impl Workbench {
         }
         if self.workspace_pdf_selected() {
             self.cancel_hidden_pane_drag(None);
-            return row.child(self.render_pdf_pane(cx));
+            return row.child(self.render_pdf_pane(window, cx));
         }
         if self.source_editor_view() {
             let document = self.render_source_pane(cx).into_any_element();
@@ -338,7 +338,7 @@ impl Workbench {
                 div().pt_4().px_4().text_sm().text_color(theme.muted_foreground)
                     .child(tr!("material-open-tex")).into_any_element()
             };
-            let pdf = self.render_pdf_pane(cx);
+            let pdf = self.render_pdf_pane(window, cx);
             if crate::materials::split_hidden(window) {
                 self.cancel_hidden_pane_drag(None);
                 return row.child(div().size_full().min_w_0().when(self.materials.narrow_tex,
@@ -360,7 +360,7 @@ impl Workbench {
             let pane = match self.right {
                 RightPane::Read | RightPane::Card => self.render_document_card_pane(window, cx).into_any_element(),
                 RightPane::Source => self.render_source_pane(cx).into_any_element(),
-                _ => self.render_pdf_pane(cx).into_any_element(),
+                _ => self.render_pdf_pane(window, cx).into_any_element(),
             };
             return row.child(div().size_full().child(pane).text_selection_region(self.reader_selection_scope));
         }
@@ -407,7 +407,7 @@ impl Workbench {
             RightPane::Inbox => (self.render_inbox(cx).into_any_element(), 360.),
             RightPane::Card => (self.render_document_card_pane(window, cx).into_any_element(), pane_width(0.50).min(520.)),
             RightPane::Pdf => (
-                self.render_pdf_pane(cx).into_any_element(),
+                self.render_pdf_pane(window, cx).into_any_element(),
                 pane_width(0.45),
             ),
             RightPane::Issue(n) => (self.render_issue_detail(n, cx).into_any_element(), 520.),

@@ -371,7 +371,7 @@ fn load(project: &Path, with_usage: bool) -> Result<Book> {
         out: path("out", "out"),
         prefix,
         title: config["title"].as_str().unwrap_or("証明").to_owned(),
-        builder: config["builder"].as_str().unwrap_or("latexmk").to_owned(),
+        builder: config["builder"].as_str().unwrap_or("auto").to_owned(),
         context: optional("context", "context.json")?,
         review: optional("review", "review.json")?,
         root,

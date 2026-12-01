@@ -7534,7 +7534,7 @@ mod tests {
                     assert_eq!(runner.update(cx, |view, _, cx| view.source.caret_for_test(cx).unwrap().0)?, 1);
                     runner.update(cx, |view, _, cx| {
                         let pdf = view.pdf.as_ref().unwrap().1.clone();
-                        view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Built { pdf: output.into() } }, cx);
+                        view.on_event(ServerEvent::TexBuild { root: root.into(), status: TexBuildStatus::Built { pdf: output.into(), tool: None } }, cx);
                         assert_eq!(view.pdf.as_ref().unwrap().1, pdf);
                         pdf.update(cx, |pdf, cx| pdf.replace_bytes(updated, cx));
                         let card: fuzukue_proto::CardView = serde_json::from_value(serde_json::json!({

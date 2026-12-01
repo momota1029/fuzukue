@@ -138,6 +138,22 @@ jobs:
             xcodebuild -downloadComponent metalToolchain
             metal_works
           fi
+      - name: Verify PDF pixels in a native desktop window
+        if: matrix.runner == 'macos-15'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/pdf-window-target"
+          trap 'rm -rf -- "$CARGO_TARGET_DIR"' EXIT
+          cargo run --locked --manifest-path crates/fuzukue/Cargo.toml --jobs 2 --example pdf_window_check -- "$RUNNER_TEMP/pdf-window.png"
+      - name: Upload PDF window capture
+        if: ${{ always() && matrix.runner == 'macos-15' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-pdf-window
+          path: ${{ runner.temp }}/pdf-window.png
       - name: Build and package the server and desktop client
         env:
           TAG: ${{ needs.source.outputs.tag }}

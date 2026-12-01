@@ -1380,8 +1380,8 @@ mod tests {
                 view.out = out.into();
                 view.on_conn(ConnEvent::Connected, window, cx);
                 deliver(view, window, cx, 0, ServerEvent::Welcome {
-                    protocol: PROTOCOL_VERSION, server: "fixture".into(), client_manifest: None, server_tailnet_url: None,
-                    selection_scoped_transcripts: true,
+                    protocol: PROTOCOL_VERSION, server: "fixture".into(), server_build: None,
+                    client_manifest: None, server_tailnet_url: None, selection_scoped_transcripts: true,
                 });
                 deliver(view, window, cx, 0, ServerEvent::WorkspaceSelected { id: WORKSPACE.into(), replay: true });
                 deliver(view, window, cx, 0, ServerEvent::Threads {
@@ -1543,8 +1543,8 @@ mod tests {
                     }).collect()
                 };
                 let welcome = || ServerEvent::Welcome {
-                    protocol: PROTOCOL_VERSION, server: "fixture".into(), client_manifest: None, server_tailnet_url: None,
-                    selection_scoped_transcripts: true,
+                    protocol: PROTOCOL_VERSION, server: "fixture".into(), server_build: None,
+                    client_manifest: None, server_tailnet_url: None, selection_scoped_transcripts: true,
                 };
                 let select = |replay| ServerEvent::WorkspaceSelected { id: WORKSPACE.into(), replay };
                 let threads = || ServerEvent::Threads {

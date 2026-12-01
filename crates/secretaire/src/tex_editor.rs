@@ -397,21 +397,28 @@ impl Workspace {
                     }
                     Err(error) => Err(error),
                 };
-                let status = match result {
-                    Ok(built) if built.ok => TexBuildStatus::Built { pdf: built.pdf },
-                    Ok(built) => TexBuildStatus::Failed {
-                        message: built.log,
-                        diagnostics: built.tex_diagnostics,
-                        log: built.log_path,
-                    },
-                    Err(error) => TexBuildStatus::Failed { message: format!("{error:#}"), diagnostics: Vec::new(), log: None },
-                };
-                app.hub.publish(ServerEvent::TexBuild { root, status });
+                app.hub.publish(ServerEvent::TexBuild { root, status: build_status(&result) });
             }
         });
     }
 }
 
+
+pub(crate) fn build_status(result: &Result<build::Built>) -> TexBuildStatus {
+    match result {
+        Ok(built) if built.ok => TexBuildStatus::Built {
+            pdf: built.pdf.clone(), tool: built.tool.map(str::to_owned),
+        },
+        Ok(built) => TexBuildStatus::Failed {
+            message: built.log.clone(),
+            diagnostics: built.tex_diagnostics.clone(),
+            log: built.log_path.clone(),
+        },
+        Err(error) => TexBuildStatus::Failed {
+            message: format!("{error:#}"), diagnostics: Vec::new(), log: None,
+        },
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -362,7 +362,11 @@ pub struct TexDiagnostic {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TexBuildStatus {
     Building,
-    Built { pdf: String },
+    Built {
+        pdf: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+    },
     Failed {
         message: String,
         diagnostics: Vec<TexDiagnostic>,
@@ -2934,6 +2938,8 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         selection_scoped_transcripts: bool,
         server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_build: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_manifest: Option<ClientManifest>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

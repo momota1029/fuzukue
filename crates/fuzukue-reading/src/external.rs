@@ -13,18 +13,20 @@ pub fn executable(name: &str) -> Option<PathBuf> {
 
 fn tool_search_paths(cwd: Option<&Path>) -> Vec<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
-    let mut directories = env::split_paths(&path)
+    let directories = env::split_paths(&path)
         .map(|entry| cwd.map_or_else(|| entry.clone(), |cwd| cwd.join(&entry)))
         .collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
-    {
+    let directories = {
+        let mut directories = directories;
         if let Some(prefix) = env::var_os("HOMEBREW_PREFIX") {
             directories.push(PathBuf::from(prefix).join("bin"));
         }
         directories.extend(mac_tool_paths(std::env::consts::ARCH).map(PathBuf::from));
-    }
-    directories.dedup();
-    directories
+        directories
+    };
+    let original = env::join_paths(&directories).ok();
+    fuzukue_cards::tex_build::search_paths(original.as_deref())
 }
 
 #[cfg(any(target_os = "macos", test))]

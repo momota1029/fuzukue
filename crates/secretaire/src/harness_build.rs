@@ -679,22 +679,11 @@ fn preamble(
 }
 
 fn detect_engine(preamble: &str, language: &str) -> Result<Engine> {
-    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)^\s*%\s*!\s*TeX\s+(?:TS-)?program\s*=\s*([A-Za-z]+)").unwrap()
-    });
-    let engine = PROGRAM
-        .captures(preamble)
-        .map(|cap| cap[1].to_ascii_lowercase());
-    Ok(match engine.as_deref() {
-        Some("uplatex") => Engine::UpLaTeX,
-        Some("platex") => Engine::PLaTeX,
-        Some("pdflatex") => Engine::PdfLaTeX,
-        Some("lualatex") => Engine::LuaLaTeX,
-        Some("xelatex") => Engine::XeLaTeX,
-        Some(engine) => bail!("TeX program に対応していない: {engine}"),
-        None if language == "ja" => Engine::UpLaTeX,
-        None => Engine::PdfLaTeX,
-    })
+    let program = fuzukue_cards::tex_build::program_hint(preamble);
+    if let Some(engine) = program.as_deref().and_then(fuzukue_cards::tex_build::engine_hint) {
+        return Ok(engine);
+    }
+    Ok(if language == "ja" { Engine::UpLaTeX } else { Engine::PdfLaTeX })
 }
 
 fn bibliography(workspace: &Path, deck: &Path, cfg: &DeckConfig, relative: bool) -> Result<String> {
@@ -832,24 +821,16 @@ pub(super) async fn build(
         }
         write_generated(&out.join(name), tex.as_bytes())?;
         let source = Path::new(name);
-        let mut command = super::latexmk_command(&out, source, &LatexMode::Harness(engine), extra);
+        let request = super::tools::Request {
+            cwd: &out, source, out: &out, base: deck, mode: LatexMode::Harness(engine),
+            settings, extra, standalone: false, retry_synctex: true, fallback_engine: None,
+        };
         log.start(&Path::new(deck_rel).join("build").join(source), engine);
         let template = out.join(name);
         let log_path = template.with_extension("log");
-        let has_synctex = || {
-            ["synctex.gz", "synctex"].into_iter().any(|ext| {
-                template
-                    .with_extension(ext)
-                    .metadata()
-                    .is_ok_and(|meta| meta.len() > 0)
-            })
-        };
-        let mut run = log.run(&mut command, &log_path, cancel).await?;
-        if run.status.success() && !has_synctex() {
-            run = log.run(command.arg("-g"), &log_path, cancel).await?;
-        }
+        let run = request.run(log, cancel).await?;
         log.diagnose(&run, &log_path);
-        let synced = run.status.success() && has_synctex();
+        let synced = run.status.success() && super::tools::has_synctex(&log_path);
         ok &= synced;
         if synced {
             write_generated(&map_path(&template), &serde_json::to_vec(&map)?)?;

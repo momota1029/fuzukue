@@ -26,6 +26,7 @@ mod style_lint;
 mod term_lint;
 pub mod step_ledger;
 pub mod workspace_paths;
+pub mod tex_build;
 
 pub use style_lint::StyleConfig;
 pub use term_lint::prh;
@@ -409,6 +410,10 @@ pub struct HarnessBuild {
     pub entries: Vec<ManuscriptEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<latex_book::Engine>,
+    #[serde(default, skip_serializing_if = "tex_build::Tool::is_auto")]
+    pub tool: tex_build::Tool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub latexmk_extra: Vec<String>,
 }
