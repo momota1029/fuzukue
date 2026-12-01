@@ -1,7 +1,10 @@
 //! In-memory admission checks for operator-requested shutdowns and updates.
 
+use std::time::Duration;
+
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_proto::{DrainReason, SelfUpdateBlockerKind as Kind};
+use tokio::sync::RwLockWriteGuard;
 use tokio::time::Instant;
 
 use super::{
@@ -41,64 +44,109 @@ impl RequestingTurn {
     }
 }
 
+const ACTIVITY_RETRY_LIMIT: Duration = Duration::from_secs(2);
+const ACTIVITY_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug)]
+pub(super) struct ActivityUnknown(String);
+
+impl std::fmt::Display for ActivityUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Planned operation refused: activity unknown: {}", self.0)
+    }
+}
+
+impl std::error::Error for ActivityUnknown {}
+
+impl ActivityUnknown {
+    fn workspace_registry() -> Self {
+        Self("workspace registry".into())
+    }
+}
+
+async fn retry_unknown_until(error: anyhow::Error, deadline: Instant) -> Result<()> {
+    let now = Instant::now();
+    if !error.is::<ActivityUnknown>() || now >= deadline {
+        return Err(error);
+    }
+    tokio::time::sleep_until(deadline.min(now + ACTIVITY_RETRY_INTERVAL)).await;
+    Ok(())
+}
+
 impl Update {
-    pub(super) fn check_planned(
+    pub(super) async fn check_planned(
         &self,
         app: &App,
         requester: Option<&RequestingTurn>,
     ) -> Result<()> {
-        let gate = self.gate.try_write().ok();
-        self.check_planned_activity(app, requester, gate.is_none())
+        self.planned_preflight(app, requester).await.map(drop)
     }
 
-    fn check_planned_activity(
+    async fn planned_preflight(
         &self,
         app: &App,
         requester: Option<&RequestingTurn>,
-        gate_held: bool,
-    ) -> Result<()> {
-        planned_activity(app, requester, gate_held, self.admitted_operations(), false)?;
-        ensure!(
-            matches!(*self.wait_control.lock().unwrap(), WaitControl::Closed)
-                && !*self.swapping.borrow()
-                && !self.trial_pending(),
-            "The server is already draining or switching builds"
-        );
-        Ok(())
+    ) -> Result<Option<RwLockWriteGuard<'_, ()>>> {
+        let deadline = Instant::now() + ACTIVITY_RETRY_LIMIT;
+        loop {
+            let gate = self.gate.try_write().ok();
+            match planned_activity(app, requester, gate.is_none(), self.admitted_operations(), false) {
+                Ok(_) => {
+                    ensure!(self.admission_open(), "The server is already draining or switching builds");
+                    return Ok(gate);
+                }
+                Err(error) if error.is::<ActivityUnknown>() && self.admission_open() => {
+                    drop(gate);
+                    retry_unknown_until(error, deadline).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
-    pub(super) async fn shutdown_for_package(&self, app: &App) -> bool {
-        let Ok(_run) = self.run.try_lock() else { return false };
-        let Ok(_gate) = self.gate.try_write() else { return false };
+    pub(super) async fn shutdown_for_package(&self, app: &App) -> Result<()> {
+        let _run = self.run.try_lock().context("A server update is active")?;
+        let mut gate = self.gate.try_write().context("Work is admitted")?;
         let id = {
             let mut control = self.wait_control.lock().unwrap();
-            if !matches!(*control, WaitControl::Closed) || self.trial_pending() || *self.swapping.borrow() {
-                return false;
-            }
+            ensure!(
+                matches!(*control, WaitControl::Closed) && !self.trial_pending() && !*self.swapping.borrow(),
+                "The server is already draining or switching builds"
+            );
             let id = self.next_wait_id();
             *control = WaitControl::PackageShutdown(id);
             id
         };
         let _wait = WaitGuard { control: &self.wait_control, id, reason: DrainReason::Shutdown };
-        let idle = || matches!(planned_activity(app, None, false, self.admitted_operations(), true), Ok((_, false)));
-        if !idle() {
-            return false;
-        }
-        if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(10), app.flush_dirty_transcripts()).await,
-            Ok(Ok(()))
-        ) || !idle() {
-            return false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut unknown_deadline = None;
+        loop {
+            match self.planned_checkpoint(app, None, false, deadline).await {
+                Ok((_, waiting)) => {
+                    ensure!(!waiting, "Work is active");
+                    break;
+                }
+                Err(error) => {
+                    // The cutoff still denies admission during the retry.
+                    drop(gate);
+                    let retry_by = *unknown_deadline.get_or_insert_with(|| deadline.min(Instant::now() + ACTIVITY_RETRY_LIMIT));
+                    retry_unknown_until(error, retry_by).await?;
+                    gate = self.gate.try_write().context("Work is admitted")?;
+                }
+            }
         }
         // The gate and cutoff span the final scan. Only the normal clean exit
         // follows. Neither wait-control requests nor the installer can force it.
-        *self.wait_control.lock().unwrap() = WaitControl::Ready(id, DrainReason::Shutdown);
+        let mut control = self.wait_control.lock().unwrap();
+        ensure!(matches!(*control, WaitControl::PackageShutdown(current) if current == id),
+            "Package shutdown was superseded");
+        *control = WaitControl::Ready(id, DrainReason::Shutdown);
         self.shutdown_ready.send_replace(true);
-        true
+        Ok(())
     }
 
-    pub(super) fn begin_planned_wait(
+    pub(super) async fn begin_planned_wait(
         &self,
         app: &App,
         reason: DrainReason,
@@ -106,10 +154,30 @@ impl Update {
     ) -> Result<i64> {
         // Hold the write gate through cutoff when idle. Otherwise close admission
         // with the readers in place and require a fresh write gate before readiness.
-        let gate = self.gate.try_write().ok();
-        self.check_planned_activity(app, requester, gate.is_none())?;
+        let _gate = self.planned_preflight(app, requester).await?;
         self.begin_wait_inner(reason, false, true)?
             .context("planned drain did not start")
+    }
+
+    async fn planned_checkpoint(
+        &self,
+        app: &App,
+        requester: Option<&RequestingTurn>,
+        gate_held: bool,
+        deadline: Instant,
+    ) -> Result<(SelfUpdateWaitReason, bool)> {
+        let (reason, waiting) =
+            planned_activity(app, requester, gate_held, self.admitted_operations(), true)?;
+        if waiting {
+            return Ok((reason, waiting));
+        }
+
+        let workspaces = app.try_loaded_workspaces().ok_or_else(ActivityUnknown::workspace_registry)?;
+        tokio::time::timeout_at(deadline, App::flush_workspace_transcripts(workspaces))
+            .await
+            .context("Planned operation aborted: timed out saving dirty transcripts")??;
+        // The caller holds the write gate across the checkpoint and final scan.
+        planned_activity(app, requester, false, Vec::new(), true)
     }
 
     pub(super) async fn wait_for_planned<'a>(
@@ -122,6 +190,7 @@ impl Update {
         if wait.reason == DrainReason::Update {
             self.step(Step::Wait, State::Running);
         }
+        let mut unknown_deadline = None;
         loop {
             let changed = self.wait_changed.notified();
             tokio::pin!(changed);
@@ -152,15 +221,23 @@ impl Update {
                 }
                 None => {}
             }
-            let (mut reason, mut waiting) =
-                planned_activity(app, requester, gate.is_none(), self.admitted_operations(), true)?;
-            if !waiting {
-                tokio::time::timeout_at(deadline, app.flush_dirty_transcripts())
-                    .await
-                    .context("Planned operation aborted: timed out saving dirty transcripts")??;
-                // The write gate spans the last inventory check and readiness.
-                (reason, waiting) = planned_activity(app, requester, false, Vec::new(), true)?;
-            }
+            let (reason, waiting) = match self.planned_checkpoint(app, requester, gate.is_none(), deadline).await {
+                Ok(activity) => {
+                    unknown_deadline = None;
+                    activity
+                }
+                Err(error) if error.is::<ActivityUnknown>() => {
+                    drop(gate);
+                    let retry_by = *unknown_deadline.get_or_insert_with(|| deadline.min(Instant::now() + ACTIVITY_RETRY_LIMIT));
+                    tokio::select! {
+                        biased;
+                        result = retry_unknown_until(error, retry_by) => result?,
+                        _ = &mut changed => {}
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if !waiting {
                 let mut control = self.wait_control.lock().unwrap();
                 match *control {
@@ -246,11 +323,9 @@ fn planned_activity(
     requester: Option<&RequestingTurn>,
     gate_held: bool,
     admitted_operations: Vec<String>,
-    wait_for_requester_state: bool,
+    cutoff: bool,
 ) -> Result<(SelfUpdateWaitReason, bool)> {
-    let workspaces = app
-        .try_loaded_workspaces()
-        .context("Planned operation refused: workspace registry is busy, activity unknown")?;
+    let workspaces = app.try_loaded_workspaces().ok_or_else(ActivityUnknown::workspace_registry)?;
     // The gate excludes new turns. Resolve the exemption before collecting
     // activity so completion during the scan cannot turn it into a blocker.
     let active_requester = requester.filter(|requester| {
@@ -267,12 +342,19 @@ fn planned_activity(
     // During cutoff, let Claude release its state lock after turn cleanup.
     // Admission stays closed and readiness still requires an inspected state.
     let checking_requester = |thread: &fuzukue_proto::SelfUpdateBlockingThread| {
-        wait_for_requester_state && thread.checking
+        cutoff && thread.checking
             && requester.is_some_and(|turn| turn.workspace == thread.workspace && turn.session == thread.id)
     };
     use crate::workspaces::BlockerScan;
-    let scan = if wait_for_requester_state { BlockerScan::Cutoff } else { BlockerScan::Preflight };
+    let scan = if cutoff { BlockerScan::Cutoff } else { BlockerScan::Preflight };
     let mut reason = App::workspace_blockers(&workspaces, scan);
+    let mut unknown = Vec::new();
+    if reason.checking_sessions {
+        unknown.push("Claude sessions registry".into());
+    }
+    for thread in reason.threads.iter().filter(|thread| thread.checking && !checking_requester(thread)) {
+        unknown.push(format!("Claude session state ({} / {})", thread.workspace, thread.id));
+    }
     let errors = App::workspace_drain_errors(&workspaces, &mut reason);
     reason.gate_held = gate_held;
     reason.admitted_operations = admitted_operations;
@@ -314,12 +396,10 @@ fn planned_activity(
         .map(|workspace| workspace.running_test_count() + usize::from(workspace.active_build().is_some()))
         .sum();
     let mut commands = 0;
-    let mut unknown =
-        reason.checking_sessions || reason.threads.iter().any(|thread| thread.checking && !checking_requester(thread));
     for workspace in &workspaces {
         match crate::background_commands::current(workspace) {
-            Some(threads) => commands += threads.values().map(Vec::len).sum::<usize>(),
-            None => unknown = true,
+            Ok(threads) => commands += threads.values().map(Vec::len).sum::<usize>(),
+            Err(source) => unknown.push(format!("{source} ({})", workspace.id)),
         }
     }
     let recipes = crate::recipes::active_count();
@@ -344,16 +424,19 @@ fn planned_activity(
         + recipes
         + operations
         > 0
-        || unknown
         || !errors.is_empty()
     {
         bail!(
             "Planned operation refused: {turns} active turns, {workers} worker threads, {pending} queued work items or paused threads, \
              {approvals} approvals, {questions} questions, {mutations} mutations, {commands} background commands, \
-             {recipes} recipes, {operations} other operations; admitted operations: [{}]; activity unknown: {unknown}, save/read errors: {}",
+             {recipes} recipes, {operations} other operations; admitted operations: [{}]; activity unknown: [{}], save/read errors: {}",
             reason.admitted_operations.join(", "),
+            unknown.join(", "),
             errors.len(),
         );
+    }
+    if !unknown.is_empty() {
+        return Err(ActivityUnknown(unknown.join(", ")).into());
     }
     Ok((reason, waiting))
 }

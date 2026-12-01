@@ -47,8 +47,8 @@ echo 'fuzukue audit complete'
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await?;
-    update.check_planned(&app, None).expect("a Lean sweep must not count as active work");
-    update.begin_planned_wait(&app, DrainReason::Shutdown, None)?;
+    update.check_planned(&app, None).await.expect("a Lean sweep must not count as active work");
+    update.begin_planned_wait(&app, DrainReason::Shutdown, None).await?;
     let decls = tokio::time::timeout(Duration::from_secs(10), sweep).await???;
     assert!(decls.iter().any(|(name, _)| name == "(lean)"), "{decls:?}");
     let pid = fs::read_to_string(&child)?;
@@ -70,6 +70,137 @@ echo 'fuzukue audit complete'
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn planned_cutoff_retries_busy_sessions_with_admission_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let sessions = desk.sessions.lock().await;
+    let cutoff = update.begin_planned_wait(&app, DrainReason::Shutdown, None);
+    tokio::pin!(cutoff);
+    assert!(futures_util::poll!(&mut cutoff).is_pending());
+    drop(update.admit("Work during preflight")?);
+    assert!(update.subscribe_drain().borrow().is_none());
+
+    drop(sessions);
+    cutoff.await?;
+    assert!(!update.admission_open());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn planned_preflight_refuses_persistently_busy_sessions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let _sessions = desk.sessions.lock().await;
+    let error = update.check_planned(&app, None).await.unwrap_err();
+    assert!(error.to_string().contains("activity unknown: Claude sessions registry"), "{error:#}");
+    assert!(update.admission_open());
+    assert!(update.subscribe_drain().borrow().is_none());
+    assert!(!*update.swapping.borrow());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn planned_drain_retries_busy_codex_and_requires_an_idle_scan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let reason = DrainReason::Update;
+    let id = update.begin_planned_wait(&app, reason, None).await?;
+    let wait = WaitGuard { control: &update.wait_control, id, reason };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+
+    let codex = desk.codex.try_lock().unwrap();
+    let drained = update.wait_for_planned(&app, &wait, None, deadline);
+    tokio::pin!(drained);
+    assert!(futures_util::poll!(&mut drained).is_pending());
+    assert!(update.admit("Work during cutoff").is_err());
+    drop(codex);
+    assert!(matches!(drained.await?, WaitOutcome::Ready(_)));
+    Ok(())
+}
+
+#[test]
+fn planned_drain_rechecks_contention_during_the_final_scan() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build()?
+        .block_on(async {
+            let dir = tempfile::tempdir()?;
+            let (app, update, desk) = load(dir.path())?;
+            let reason = DrainReason::Update;
+            let id = update.begin_planned_wait(&app, reason, None).await?;
+            let wait = WaitGuard { control: &update.wait_control, id, reason };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+            // Queue the transcript flush behind a blocking job so the first scan
+            // completes before Codex becomes unavailable to the final scan.
+            let (release, blocked) = std::sync::mpsc::channel();
+            let job = tokio::task::spawn_blocking(move || blocked.recv());
+            let drained = update.wait_for_planned(&app, &wait, None, deadline);
+            tokio::pin!(drained);
+            assert!(futures_util::poll!(&mut drained).is_pending());
+            assert!(update.gate.try_write().is_err());
+            let codex = desk.codex.try_lock().unwrap();
+            release.send(())?;
+            job.await??;
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    assert!(futures_util::poll!(&mut drained).is_pending());
+                    if update.gate.try_write().is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }).await?;
+            drop(codex);
+            assert!(matches!(drained.await?, WaitOutcome::Ready(_)));
+            Ok(())
+        })
+}
+
+#[tokio::test(start_paused = true)]
+async fn planned_drain_refuses_persistently_busy_codex() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let reason = DrainReason::Update;
+    let id = update.begin_planned_wait(&app, reason, None).await?;
+    let wait = WaitGuard { control: &update.wait_control, id, reason };
+    let _codex = desk.codex.try_lock().unwrap();
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_secs(10);
+
+    let Err(error) = update.wait_for_planned(&app, &wait, None, deadline).await else {
+        panic!("a busy Codex registry must prevent readiness");
+    };
+    assert!(error.to_string().contains("activity unknown: Codex registry"), "{error:#}");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(2));
+    assert!(elapsed < Duration::from_secs(3));
+    assert!(!*update.swapping.borrow());
+    drop(wait);
+    assert!(update.admission_open());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn package_shutdown_retries_workspace_registry_contention() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, _) = load(dir.path())?;
+    let registry = app.lock_workspace_registry_for_test();
+    let error = update.shutdown_for_package(&app).await.unwrap_err();
+    assert!(error.to_string().contains("activity unknown: workspace registry"), "{error:#}");
+    assert!(update.admission_open());
+    assert!(!*update.shutdown_ready.borrow());
+
+    let shutdown = update.shutdown_for_package(&app);
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(!update.admission_open());
+    drop(registry);
+    shutdown.await?;
+    assert!(*update.shutdown_ready.borrow());
+    Ok(())
+}
+
 #[tokio::test]
 async fn preflight_exempts_only_the_authenticated_requesting_turn() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -84,16 +215,16 @@ async fn preflight_exempts_only_the_authenticated_requesting_turn() -> Result<()
     // Simulate a server turn registered before the backend acknowledges start.
     let requester = start_requester(&desk, &session);
     assert!(update
-        .check_planned(&app, None)
+        .check_planned(&app, None).await
         .unwrap_err()
         .to_string()
         .contains("1 active turns"));
-    assert!(update.check_planned(&app, Some(&requester)).is_ok());
+    assert!(update.check_planned(&app, Some(&requester)).await.is_ok());
 
     set_running(&desk, &other_session, true);
     set_running(&other, &other_workspace_session, true);
     let error = update
-        .start(app.clone(), false, None, Some(requester.clone()))
+        .start(app.clone(), false, None, Some(requester.clone())).await
         .unwrap_err();
     assert!(error.to_string().contains("2 active turns"), "{error:#}");
     assert!(!update.root.join("lock").exists());
@@ -102,9 +233,9 @@ async fn preflight_exempts_only_the_authenticated_requesting_turn() -> Result<()
     set_running(&desk, &other_session, false);
     set_running(&other, &other_workspace_session, false);
     let work = desk.admit_work("Idle plan review")?;
-    assert!(update.check_planned(&app, Some(&requester)).is_ok());
+    assert!(update.check_planned(&app, Some(&requester)).await.is_ok());
     set_running(&other, &other_workspace_session, true);
-    let error = update.check_planned(&app, Some(&requester)).unwrap_err();
+    let error = update.check_planned(&app, Some(&requester)).await.unwrap_err();
     assert!(error.to_string().contains("Idle plan review"), "{error:#}");
     set_running(&other, &other_workspace_session, false);
     drop(work);
@@ -113,7 +244,7 @@ async fn preflight_exempts_only_the_authenticated_requesting_turn() -> Result<()
     set_running(&desk, &session, false);
     set_running(&desk, &session, true);
     assert!(update
-        .check_planned(&app, Some(&requester))
+        .check_planned(&app, Some(&requester)).await
         .unwrap_err()
         .to_string()
         .contains("1 active turns"));
@@ -126,10 +257,10 @@ async fn planned_update_waits_for_the_requester_and_closes_admission() -> Result
     let (app, update, desk) = load(dir.path())?;
     let session = desk.hub.edit_threads(|store| store.create(None))?;
     let requester = start_requester(&desk, &session);
-    let wait = begin(&app, &update, &requester)?;
+    let wait = begin(&app, &update, &requester).await?;
     assert!(desk.admit_work("Test work").is_err());
     assert!(update
-        .begin_planned_wait(&app, DrainReason::Update, Some(&requester))
+        .begin_planned_wait(&app, DrainReason::Update, Some(&requester)).await
         .is_err());
 
     let mut status = update.subscribe_drain();
@@ -169,6 +300,55 @@ async fn planned_update_waits_for_the_requester_and_closes_admission() -> Result
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn planned_update_waits_past_the_unknown_retry_limit_for_requester_state() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (app, update, desk) = load(dir.path())?;
+    let session = desk.hub.edit_threads(|store| store.create(None))?;
+    let mut command = Command::new("sh");
+    command.args(["-c", "while IFS= read -r _; do :; done"]);
+    let claude = crate::ClaudeSession::spawn_command(
+        command,
+        session.clone(),
+        desk.project_dir.clone(),
+        &desk,
+        Box::new(|_| {}),
+    )?;
+    desk.sessions.lock().await.insert(session.clone(), claude.clone());
+    let requester = start_requester(&desk, &session);
+
+    // Preflight still requires a readable state even for the authenticated requester.
+    let state = claude.lock_turn_state_for_test().await;
+    let error = update.check_planned(&app, Some(&requester)).await.unwrap_err();
+    assert!(error.to_string().contains("activity unknown: Claude session state"), "{error:#}");
+    assert!(update.admission_open());
+    drop(state);
+
+    let wait = begin(&app, &update, &requester).await?;
+    let state = claude.lock_turn_state_for_test().await;
+    set_running(&desk, &session, false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let drained = update.wait_for_planned(&app, &wait, Some(&requester), deadline);
+    tokio::pin!(drained);
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+        result = &mut drained => {
+            result?;
+            panic!("the requester still held its state lock");
+        }
+    }
+    let status = update.subscribe_drain();
+    assert!(status.borrow().as_ref().unwrap().blocking.threads.iter().any(|thread| {
+        thread.id == session && thread.checking && !thread.running
+    }));
+    assert!(!update.admission_open());
+    drop(state);
+
+    assert!(matches!(drained.await?, WaitOutcome::Ready(_)));
+    assert!(tokio::time::Instant::now() < deadline);
+    Ok(())
+}
+
 #[tokio::test]
 async fn planned_update_waits_for_a_running_plan_review_and_can_cancel() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -201,7 +381,7 @@ printf '%s\n' '{"status":"active","done_condition":"Verify behavior","next":[{"t
     let requester = start_requester(&desk, &session);
     let mut status = update.subscribe_drain();
     for cancel in [true, false] {
-        let wait = begin(&app, &update, &requester)?;
+        let wait = begin(&app, &update, &requester).await?;
         assert!(desk.admit_idle_planner("Idle plan review").is_none());
         assert!(desk.admit_idle_planner("Idle plan dispatch").is_none());
         let observe = async {
@@ -235,7 +415,7 @@ async fn planned_update_aborts_at_the_deadline_without_interrupting_the_requeste
     let (app, update, desk) = load(dir.path())?;
     let session = desk.hub.edit_threads(|store| store.create(None))?;
     let requester = start_requester(&desk, &session);
-    let wait = begin(&app, &update, &requester)?;
+    let wait = begin(&app, &update, &requester).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     let Err(error) = update
         .wait_for_planned(&app, &wait, Some(&requester), deadline)
@@ -257,9 +437,9 @@ async fn planned_update_aborts_at_the_deadline_without_interrupting_the_requeste
     Ok(())
 }
 
-fn begin<'a>(app: &App, update: &'a Update, requester: &RequestingTurn) -> Result<WaitGuard<'a>> {
+async fn begin<'a>(app: &App, update: &'a Update, requester: &RequestingTurn) -> Result<WaitGuard<'a>> {
     let reason = DrainReason::Update;
-    let id = update.begin_planned_wait(app, reason, Some(requester))?;
+    let id = update.begin_planned_wait(app, reason, Some(requester)).await?;
     Ok(WaitGuard {
         control: &update.wait_control,
         id,
@@ -326,7 +506,7 @@ async fn active_queue_refuses_close_and_archived_github_and_held_input_do_not() 
         },
     )?;
     assert!(update
-        .request_shutdown(app.clone(), Duration::from_secs(5), false)
+        .request_shutdown(app.clone(), Duration::from_secs(5), false).await
         .unwrap_err()
         .to_string()
         .contains("1 queued work items or paused threads"));
@@ -338,7 +518,7 @@ async fn active_queue_refuses_close_and_archived_github_and_held_input_do_not() 
         .read_threads(|store| store.github_response(&session))
         .is_some());
     assert_eq!(desk.drain.records(&desk.state_dir)?.len(), 1);
-    update.request_shutdown(app, Duration::from_secs(5), false)?;
+    update.request_shutdown(app, Duration::from_secs(5), false).await?;
     let mut ready = update.shutdown_ready.subscribe();
     tokio::time::timeout(Duration::from_secs(5), ready.wait_for(|ready| *ready)).await??;
     Ok(())
@@ -350,14 +530,14 @@ async fn package_shutdown_refuses_work_and_closes_admission_before_exit() -> Res
     let (app, update, desk) = load(dir.path())?;
     let session = desk.hub.edit_threads(|store| store.create(None))?;
     let permit = update.admit("Fixture background work")?;
-    assert!(!update.shutdown_for_package(&app).await);
+    assert!(update.shutdown_for_package(&app).await.is_err());
     drop(permit);
     set_running(&desk, &session, true);
-    assert!(!update.shutdown_for_package(&app).await);
+    assert!(update.shutdown_for_package(&app).await.is_err());
     assert!(update.admission_open());
     assert!(!*update.shutdown_ready.borrow());
     set_running(&desk, &session, false);
-    assert!(update.shutdown_for_package(&app).await);
+    assert!(update.shutdown_for_package(&app).await.is_ok());
     assert!(*update.shutdown_ready.borrow());
     assert!(update.admit("Work after package cutoff").is_err());
     assert!(update.hold_input(|| Ok(())).is_err());
@@ -372,7 +552,7 @@ async fn archived_in_memory_desk_queue_refuses_planned_shutdown() -> Result<()> 
     crate::delegate::wake_for_update_result(&desk, &session, "fixture result".into());
     desk.hub.set_thread_archived(&session, true)?;
     assert!(desk.drain.records(&desk.state_dir)?.is_empty());
-    let error = update.request_shutdown(app, Duration::from_secs(5), false).unwrap_err();
+    let error = update.request_shutdown(app, Duration::from_secs(5), false).await.unwrap_err();
     assert!(error.to_string().contains("1 queued work items or paused threads"), "{error:#}");
     Ok(())
 }
@@ -390,7 +570,7 @@ async fn a_scheduled_deck_build_is_busy_without_a_thread() -> Result<()> {
         },
     )?;
     let error = update
-        .request_shutdown(app, Duration::from_secs(5), false)
+        .request_shutdown(app, Duration::from_secs(5), false).await
         .unwrap_err();
     assert!(
         error
@@ -431,7 +611,7 @@ async fn approval_holding_a_mutation_guard_blocks_even_the_requesting_turn() -> 
     })
     .await??;
     let error = update
-        .start(app.clone(), false, None, Some(requester.clone()))
+        .start(app.clone(), false, None, Some(requester.clone())).await
         .unwrap_err();
     assert!(error.to_string().contains("1 approvals"), "{error:#}");
     assert!(error.to_string().contains("1 mutations"));
@@ -440,7 +620,7 @@ async fn approval_holding_a_mutation_guard_blocks_even_the_requesting_turn() -> 
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
     assert!(desk.hub.has_seen_approval(&request_id));
-    assert!(update.check_planned(&app, Some(&requester)).is_ok());
+    assert!(update.check_planned(&app, Some(&requester)).await.is_ok());
     Ok(())
 }
 
@@ -488,7 +668,7 @@ while IFS= read -r _; do :; done
     }).await?;
     desk.hub.set_thread_archived(&session, true)?;
     let error = update
-        .request_shutdown(app, Duration::from_secs(5), false)
+        .request_shutdown(app, Duration::from_secs(5), false).await
         .unwrap_err();
     assert!(
         error
@@ -539,7 +719,7 @@ while IFS= read -r _; do :; done
     .await??;
     assert!(!desk.hub.thread_running(&session));
     assert_eq!(claude.background_commands().len(), 1);
-    let error = update.start(app.clone(), false, None, None).unwrap_err();
+    let error = update.start(app.clone(), false, None, None).await.unwrap_err();
     assert!(
         error.to_string().contains("1 background commands"),
         "{error:#}"
@@ -551,7 +731,7 @@ while IFS= read -r _; do :; done
         }
     })
     .await?;
-    assert!(update.check_planned(&app, None).is_ok());
+    assert!(update.check_planned(&app, None).await.is_ok());
     Ok(())
 }
 
@@ -663,7 +843,7 @@ async fn finishing_requester_only_defers_real_card_reviews() -> Result<()> {
         claude.prompt("start update").await?;
         let proof = fixture_proof(&desk, 1).await?;
         let requester = RequestingTurn::capture(&desk, &session, &proof).unwrap();
-        let wait = begin(&app, &update, &requester)?;
+        let wait = begin(&app, &update, &requester).await?;
         if changed {
             fs::write(&card, "---\nid: main\n---\nAfter.\n")?;
         }
@@ -752,7 +932,7 @@ async fn durable_prompt_reconnects_through_planned_drain_and_trial() -> Result<(
     let second = &format!("{now:012x}72228222222222222222");
     let discarded = &format!("{now:012x}73338333333333333333");
     let reason = DrainReason::Update;
-    let id = update.begin_planned_wait(&app, reason, None)?;
+    let id = update.begin_planned_wait(&app, reason, None).await?;
     let wait = WaitGuard { control: &update.wait_control, id, reason };
     assert!(update.admit("Ordinary input").is_err());
     let mut socket = connect(&incoming, &desk.id).await?;

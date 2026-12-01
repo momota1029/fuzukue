@@ -1072,7 +1072,7 @@ async fn handle_shutdown_signals(
         return;
     }
     mcp::exec::shutdown();
-    if let Err(error) = update.request_shutdown(app, limit, true) {
+    if let Err(error) = update.request_shutdown(app, limit, true).await {
         tracing::error!(%error, "could not start shutdown drain");
         update.shutdown_ready.send_replace(true);
     }
@@ -2585,7 +2585,7 @@ async fn serve_workspace(
                 Ok(ClientMsg::RequestDrain { reason: fuzukue_proto::DrainReason::Shutdown })
                     if protocol >= fuzukue_proto::DRAIN_PROTOCOL => {
                     if let Some(update) = update {
-                        if let Err(error) = update.request_shutdown(registry.clone(), registry.shutdown_limit(), false) {
+                        if let Err(error) = update.request_shutdown(registry.clone(), registry.shutdown_limit(), false).await {
                             let message = format!("{error:#}");
                             let _ = reply.send(if safe_close { ServerEvent::ShutdownError { message } } else { ServerEvent::Error { message } });
                         }
@@ -2635,7 +2635,7 @@ async fn serve_workspace(
                         if matches!(msg, ClientMsg::SelfUpdateStatus) {
                             let status = update.refresh().await;
                             let _ = reply.send(ServerEvent::SelfUpdateStatus { status });
-                        } else if let Err(error) = update.start(registry.clone(), matches!(msg, ClientMsg::RollbackServer), None, None) {
+                        } else if let Err(error) = update.start(registry.clone(), matches!(msg, ClientMsg::RollbackServer), None, None).await {
                             let _ = reply.send(ServerEvent::SelfUpdateError { message: format!("{error:#}") });
                         }
                     }

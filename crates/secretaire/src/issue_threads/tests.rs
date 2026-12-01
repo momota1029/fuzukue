@@ -378,7 +378,7 @@ exec "${0%/*}/gh-real" "$@"
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.with_context(|| format!("poll did not reach the blocked fetch: {}", fixture.log()))?;
-    update.request_shutdown(registry.clone(), Duration::from_secs(5), false)?;
+    update.request_shutdown(registry.clone(), Duration::from_secs(5), false).await?;
     let mut drain = update.subscribe_drain();
     tokio::time::timeout(Duration::from_secs(5), drain.wait_for(|state| state.as_ref()
         .is_some_and(|state| state.progress == fuzukue_proto::DrainProgress::Ready)))
@@ -431,7 +431,7 @@ async fn fetched_open_issue_survives_cutoff_then_closure_and_delivers_once() -> 
         }
     }).await.with_context(|| format!("open issue was not staged: {}", fixture.log()))?;
 
-    update.request_shutdown(registry.clone(), Duration::from_secs(5), false)?;
+    update.request_shutdown(registry.clone(), Duration::from_secs(5), false).await?;
     let mut drain = update.subscribe_drain();
     tokio::time::timeout(Duration::from_secs(5), drain.wait_for(|state| state.as_ref()
         .is_some_and(|state| state.progress == fuzukue_proto::DrainProgress::Ready)))

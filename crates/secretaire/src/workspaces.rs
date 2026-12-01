@@ -554,6 +554,11 @@ impl App {
         Some(self.entries.try_lock().ok()?.values().filter_map(|entry| entry.loaded.clone()).collect())
     }
 
+    #[cfg(test)]
+    pub(crate) fn lock_workspace_registry_for_test(&self) -> impl Sized + '_ {
+        self.entries.lock().unwrap()
+    }
+
     pub(crate) fn held_planner_count(&self) -> usize {
         self.loaded_workspaces().iter()
             .filter(|workspace| workspace.hold_planner_during_update)
@@ -743,6 +748,10 @@ impl App {
 
     pub(crate) async fn flush_dirty_transcripts(&self) -> Result<()> {
         let workspaces = self.try_loaded_workspaces().context("workspace registry is busy")?;
+        Self::flush_workspace_transcripts(workspaces).await
+    }
+
+    pub(crate) async fn flush_workspace_transcripts(workspaces: Vec<Arc<Workspace>>) -> Result<()> {
         tokio::task::spawn_blocking(move || {
             let errors: Vec<_> = workspaces.into_iter().filter_map(|workspace| {
                 workspace.hub.flush_dirty_transcripts(false).err()

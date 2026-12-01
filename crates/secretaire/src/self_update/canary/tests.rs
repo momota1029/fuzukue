@@ -332,7 +332,7 @@ async fn fake_candidate_runs_and_replacement_reaps_the_old_process() -> Result<(
         "untouched"
     );
     assert!(!fixture.update.project.join("publish-log").exists());
-    assert!(fixture.update.start(fixture.app.clone(), false, None, None).is_err());
+    assert!(fixture.update.start(fixture.app.clone(), false, None, None).await.is_err());
 
     let old = fixture.directories()?.pop().unwrap();
     let pid = fs::read_to_string(old.join("pid"))?;

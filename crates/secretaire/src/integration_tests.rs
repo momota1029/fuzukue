@@ -9903,7 +9903,7 @@ async fn distribution_auth_welcome_notice_and_rejected_websocket() -> Result<()>
 
         let update = crate::self_update::test_gate(project.path());
         assert!(registry.self_update.set(update.clone()).is_ok());
-        update.request_shutdown(registry.clone(), std::time::Duration::from_secs(10), false)?;
+        update.request_shutdown(registry.clone(), std::time::Duration::from_secs(10), false).await?;
         let (client, stream) = duplex(128 * 1024);
         incoming.send(stream).await?;
         let mut req = "ws://localhost/ws".into_client_request()?;

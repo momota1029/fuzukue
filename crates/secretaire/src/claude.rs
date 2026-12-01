@@ -1052,6 +1052,11 @@ impl ClaudeSession {
         Some((turns.active.is_some(), !turns.queued.is_empty(), turns.paused_until.is_some()))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn lock_turn_state_for_test(&self) -> impl Drop + '_ {
+        self.state.lock().await
+    }
+
     pub(crate) fn background_commands(&self) -> Vec<fuzukue_proto::BackgroundCommand> {
         self.stream.lock().unwrap().background_commands.running().cloned().collect()
     }

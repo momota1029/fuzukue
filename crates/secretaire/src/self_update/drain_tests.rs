@@ -376,11 +376,11 @@ async fn planner_work_held_during_build_and_test_replays_after_startup() -> Resu
 
     update.step(Step::Test, State::Passed);
     update.status.send_modify(|status| status.active = false);
-    let error = update.check_planned(&app, None).unwrap_err();
+    let error = update.check_planned(&app, None).await.unwrap_err();
     assert!(error.to_string().contains("2 queued work items"), "{error:#}");
     update.status.send_modify(|status| status.active = true);
     let reason = DrainReason::Update;
-    let id = update.begin_planned_wait(&app, reason, None)?;
+    let id = update.begin_planned_wait(&app, reason, None).await?;
     let wait = WaitGuard { control: &update.wait_control, id, reason };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let idle = update.wait_for_planned(&app, &wait, None, deadline).await?;
@@ -478,7 +478,7 @@ async fn update_failure_before_swap_wakes_only_its_requesting_thread() -> Result
     let other = workspace.hub.edit_threads(|threads| threads.create(None))?;
     let (_, mut events) = workspace.hub.subscribe(u64::MAX);
 
-    update.start(app, false, Some(Recipient::new(&workspace, &session)), None)?;
+    update.start(app, false, Some(Recipient::new(&workspace, &session)), None).await?;
     let (item, text) = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let event = events.recv().await?;
@@ -902,7 +902,7 @@ async fn shutdown_drain_checkpoints_a_memory_only_tool_result() -> Result<()> {
 
     let lock = std::fs::File::open(payloads.parent().unwrap())?;
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
-    update.request_shutdown(app.clone(), Duration::from_secs(5), true)?;
+    update.request_shutdown(app.clone(), Duration::from_secs(5), true).await?;
     until(|| update.drain_status.borrow().as_ref().is_some_and(|status| {
         status.message.as_deref().is_some_and(|message| message.contains("could not save dirty transcripts"))
     })).await?;
@@ -929,13 +929,13 @@ async fn safe_close_reports_active_threads_and_force_commits_only_the_matching_s
     assert_eq!(work.threads[0].id, session);
 
     let job = workspace.admit_work("Test work")?;
-    let error = update.request_shutdown(app.clone(), Duration::from_secs(60), false).unwrap_err();
+    let error = update.request_shutdown(app.clone(), Duration::from_secs(60), false).await.unwrap_err();
     assert!(error.to_string().contains("1 active turns"));
     assert!(!*update.shutdown_ready.borrow());
 
     drop(job);
     workspace.hub.publish(ServerEvent::TurnEnded { session, actor: Actor::Claude });
-    update.request_shutdown(app.clone(), Duration::from_secs(60), false)?;
+    update.request_shutdown(app.clone(), Duration::from_secs(60), false).await?;
     let id = update.drain_status.borrow().as_ref().unwrap().started_at;
     assert!(update.force_shutdown(&app, Some(id - 1)).await.is_err());
     assert!(!*update.shutdown_ready.borrow());
@@ -1010,7 +1010,7 @@ async fn shutdown_restart_waits_for_trial_and_usage_then_replays_input_and_goal_
             "utilization":0.99, "resetsAt":reset, "status":"rejected"
         }}}));
     let job = workspace.admit_work("Test work")?;
-    update.request_shutdown(app.clone(), Duration::from_millis(100), true)?;
+    update.request_shutdown(app.clone(), Duration::from_millis(100), true).await?;
     assert!(workspace.admit_work("Test work").is_err());
     crate::handle(
         &workspace,
@@ -1541,7 +1541,7 @@ async fn signal_takes_over_an_update_that_has_not_handed_off() -> Result<()> {
     let WaitOutcome::Ready(gate) = update.wait_for_idle(&app, &wait, None).await? else {
         anyhow::bail!("update did not become ready");
     };
-    update.request_shutdown(app.clone(), Duration::from_secs(5), true)?;
+    update.request_shutdown(app.clone(), Duration::from_secs(5), true).await?;
     let status = update.subscribe_drain().borrow().clone().unwrap();
     assert_eq!(status.reason, DrainReason::Shutdown);
     assert_ne!(status.started_at, wait.id);

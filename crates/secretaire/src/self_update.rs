@@ -594,7 +594,7 @@ impl Update {
         Ok(Some(id))
     }
 
-    pub(crate) fn request_shutdown(
+    pub(crate) async fn request_shutdown(
         self: &Arc<Self>, app: Arc<crate::App>, limit: Duration, signal: bool,
     ) -> Result<()> {
         let id = if signal {
@@ -602,7 +602,7 @@ impl Update {
             id
         } else {
             let _run = self.run.try_lock().context("Planned shutdown refused: 1 active server update")?;
-            self.begin_planned_wait(&app, DrainReason::Shutdown, None)?
+            self.begin_planned_wait(&app, DrainReason::Shutdown, None).await?
         };
         let update = self.clone();
         let stop_by = tokio::time::Instant::now() + limit;
@@ -677,7 +677,7 @@ impl Update {
         });
     }
 
-    pub(crate) fn start(
+    pub(crate) async fn start(
         self: &Arc<Self>, app: Arc<crate::App>, rollback: bool, recipient: Option<Recipient>, requester: Option<RequestingTurn>,
     ) -> Result<()> {
         self.canary.ensure_open()?;
@@ -701,7 +701,7 @@ impl Update {
             .clone()
             .try_lock_owned()
             .context("self-update already running")?;
-        self.check_planned(&app, requester.as_ref())?;
+        self.check_planned(&app, requester.as_ref()).await?;
         let lock = self.lock_builds()?;
         let supervisor_lock = lock.try_clone()?;
         self.report_result(&app)?;
@@ -776,7 +776,7 @@ impl Update {
     }
 
     async fn execute(&self, app: &crate::App, previous: Option<PathBuf>, lock: File, requester: Option<&RequestingTurn>) -> Result<()> {
-        self.check_planned(app, requester)?;
+        self.check_planned(app, requester).await?;
         let rollback = previous.is_some();
         let (candidate, registration) = match previous {
             Some(path) => (path, None),
@@ -821,7 +821,7 @@ impl Update {
     async fn swap(&self, app: &crate::App, candidate: &Path, lock: File, rollback: bool, pinned: Option<&str>, registration: Option<tempfile::TempDir>, requester: Option<&RequestingTurn>) -> Result<SwapOutcome> {
         // Refuse before draining work. The check repeats once the server is idle.
         self.ensure_candidate_reads_threads(app, candidate)?;
-        let id = self.begin_planned_wait(app, DrainReason::Update, requester)?;
+        let id = self.begin_planned_wait(app, DrainReason::Update, requester).await?;
         let wait = WaitGuard { control: &self.wait_control, id, reason: DrainReason::Update };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(self.config.wait_stall_seconds.max(1)));
         let idle = self.wait_for_planned(app, &wait, requester, deadline).await;

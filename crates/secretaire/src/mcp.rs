@@ -2741,7 +2741,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                     }
                     return Ok(data_result(front_desk_light::update_status(update.refresh().await, verbose)?, false));
                 }
-                Action::Start => update.start(registry.clone(), false, Some(recipient()), requester)?,
+                Action::Start => update.start(registry.clone(), false, Some(recipient()), requester).await?,
                 Action::Canary => update.start_canary(registry.clone(), requester).await?,
                 Action::Promote => update.promote_canary(&registry, Some(recipient()), requester).await?,
                 Action::Discard => update.discard_canary().await?,

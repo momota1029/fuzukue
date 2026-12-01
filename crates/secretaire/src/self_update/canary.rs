@@ -92,14 +92,14 @@ impl Update {
             fuzukue_i18n::Locale::JAPANESE.text("server-canary-isolation-linux-required")
         );
 
-        self.check_planned(&app, requester)?;
+        self.check_planned(&app, requester).await?;
         self.end_canary(false).await?;
         let run = self
             .run
             .clone()
             .try_lock_owned()
             .context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-update-in-progress"))?;
-        self.check_planned(&app, requester)?;
+        self.check_planned(&app, requester).await?;
         let lock = self.lock_builds()?;
         self.report_result(&app)?;
         self.status.send_modify(|status| {
@@ -136,7 +136,7 @@ impl Update {
             self.canary_phase() == Some(Phase::Running),
             fuzukue_i18n::Locale::JAPANESE.text("server-canary-running-not-found")
         );
-        self.check_planned(app, requester.as_ref())?;
+        self.check_planned(app, requester.as_ref()).await?;
         let job = self.canary.job().context(fuzukue_i18n::Locale::JAPANESE.text("server-canary-ended"))?;
         let (result_tx, result) = oneshot::channel();
         job.promote
@@ -308,7 +308,7 @@ impl Update {
                 ControlFlow::Break(end) => return Ok(end),
             };
             self.stop_candidate(&mut runtime).await?;
-            self.check_planned(app, requester.as_ref())?;
+            self.check_planned(app, requester.as_ref()).await?;
             self.step(Step::Publish, State::Running);
             let build_state = checkout.path().join(".windows-build");
             tokio::select! {
@@ -444,8 +444,12 @@ impl Update {
                         let _ = reply.send(Err(anyhow::anyhow!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-expired"))));
                         continue;
                     }
-                    if let Err(error) = self.check_planned(app, requester.as_ref()) {
+                    if let Err(error) = self.check_planned(app, requester.as_ref()).await {
                         let _ = reply.send(Err(error));
+                        continue;
+                    }
+                    if Instant::now() >= expires {
+                        let _ = reply.send(Err(anyhow::anyhow!(fuzukue_i18n::Locale::JAPANESE.text("server-canary-expired"))));
                         continue;
                     }
                     let mut status = self.status.borrow().clone();

@@ -9,10 +9,10 @@ use crate::Workspace;
 
 type Threads = BTreeMap<String, Vec<BackgroundCommand>>;
 
-pub(crate) fn current(app: &Workspace) -> Option<Threads> {
+pub(crate) fn current(app: &Workspace) -> Result<Threads, &'static str> {
     let mut threads = Threads::new();
     {
-        let sessions = app.sessions.try_lock().ok()?;
+        let sessions = app.sessions.try_lock().map_err(|_| "Claude sessions registry")?;
         for (session, claude) in sessions.iter() {
             let commands = claude.background_commands();
             if !commands.is_empty() {
@@ -20,10 +20,10 @@ pub(crate) fn current(app: &Workspace) -> Option<Threads> {
             }
         }
     }
-    if let Some(codex) = app.codex.try_lock().ok()?.as_ref() {
+    if let Some(codex) = app.codex.try_lock().map_err(|_| "Codex registry")?.as_ref() {
         codex.collect_background_commands(&mut threads);
     }
-    Some(threads)
+    Ok(threads)
 }
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ pub(crate) struct Feed(Option<Threads>);
 
 impl Feed {
     pub(crate) fn latest(&mut self, app: &Workspace) -> Option<ServerEvent> {
-        let mut threads = current(app)?;
+        let mut threads = current(app).ok()?;
         for commands in threads.values_mut() {
             commands.sort_unstable_by(|a, b| {
                 (a.started_at_ms, &a.id, &a.summary).cmp(&(b.started_at_ms, &b.id, &b.summary))
