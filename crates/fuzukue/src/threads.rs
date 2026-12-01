@@ -339,7 +339,7 @@ impl Workbench {
         let github = self.github_chips(thread, cx);
         let watch = self.github_watch_status(cx);
         (github.is_some() || watch.is_some()).then(|| {
-            h_flex().flex_none().min_w_0().px_3().gap_2().flex_wrap()
+            crate::chat::chat_column().flex().items_center().flex_none().min_w_0().gap_2().flex_wrap()
                 .children(github).children(watch).into_any_element()
         })
     }

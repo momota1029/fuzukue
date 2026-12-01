@@ -198,7 +198,7 @@ impl Workbench {
 
     pub(super) fn github_chips(&self, thread: &ThreadView, cx: &Context<Self>) -> Option<impl IntoElement> {
         let theme = cx.theme();
-        let mut row = h_flex().gap_2().flex_wrap();
+        let mut row = h_flex().max_w_full().min_w_0().flex_shrink_1().gap_2().flex_wrap();
         let linking = self.github.link.as_ref().filter(|(session, _)| session == &thread.id);
         let unread = self.github.unread.get(&thread.id).filter(|events| {
             self.protocol >= ISSUE_RESPOND_PROTOCOL && events.len() > 1
@@ -274,11 +274,14 @@ impl Workbench {
                 h_flex()
                     .bg(theme.secondary)
                     .rounded_md()
+                    .max_w_full()
                     .min_w_0()
                     .child(
                         Button::new(SharedString::from(format!("github-chip-{number}")))
                             .ghost()
                             .xsmall()
+                            .min_w_0()
+                            .flex_shrink_1()
                             .label(details.join(" · "))
                             .tooltip(link.repo.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {

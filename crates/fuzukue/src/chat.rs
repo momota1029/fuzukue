@@ -6209,6 +6209,104 @@ mod composer_draft_tests {
         });
     }
 
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    #[test]
+    fn linked_issue_chips_align_with_composer() {
+        use fuzukue_proto::{ChatWaiting, GitHubItem, GitHubLink, GoalTail, ThreadGitHub};
+        use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, size};
+
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            math::init(cx);
+            let repo = "example/repo";
+            let session = "chip-layout";
+            let chip_count = 16;
+            let thread = ThreadView {
+                id: session.into(), title: "Linked issues".into(), created: 0, updated: 0,
+                github: ThreadGitHub {
+                    links: (1..=chip_count).map(|number| GitHubLink { repo: repo.into(), number }).collect(),
+                    ..Default::default()
+                },
+                untitled: false, archived: false, private: false, pinned: false,
+                attached: vec![], auto_attached: vec![], suggestions: vec![], math_macros: vec![],
+                claude_session: None, artifacts: vec![], partner_settings: None,
+                worker_settings: None, agent_overrides: Default::default(),
+            };
+
+            let wide_chip = GitHubItem {
+                link: thread.github.links.last().unwrap().clone(),
+                url: format!("https://github.com/{repo}/issues/{chip_count}"),
+                title: "Issue with long labels".into(),
+                body: String::new(),
+                state: "OPEN".into(),
+                labels: vec!["layout-regression-with-long-label".into(); 5],
+                pull: false,
+                checks: vec![],
+            };
+
+            for (width, sidebar, right_pane) in [
+                (1920., true, crate::RightPane::None),
+                (1920., true, crate::RightPane::Issue(1)),
+                (1280., true, crate::RightPane::None),
+                (1280., true, crate::RightPane::Issue(1)),
+                (640., false, crate::RightPane::None),
+                (320., false, crate::RightPane::None),
+            ] {
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(900.)));
+                let (window, view) = gpui_kit::open_window(WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..gpui_kit::component::TitleBar::window_options()
+                }, cx, |window, cx| cx.new(|cx| Workbench::new_with_target(window, cx, Some(Err("Not connected"))))).unwrap();
+
+                view.update(cx, |view, cx| {
+                    view.protocol = fuzukue_proto::PROTOCOL_VERSION;
+                    view.repo = repo.into();
+                    view.github.items = vec![wide_chip.clone()];
+                    view.on_event(ServerEvent::Threads { threads: vec![thread.clone()] }, cx);
+                    view.switch_session(session.into(), cx);
+                    view.right = right_pane;
+                    view.on_event(ServerEvent::ChatWaiting { waiting: ChatWaiting {
+                        goal_status: [(session.into(), GoalTail::PendingVerification { reason: "Checking".into() })].into(),
+                        ..Default::default()
+                    } }, cx);
+                });
+
+                window.update(cx, |_, window, cx| {
+                    for font_size in [16., 22.] {
+                        view.update(cx, |_, cx| {
+                            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(font_size));
+                            cx.notify();
+                        });
+                        window.draw(cx).clear(cx);
+                        let layout = format!("{width}px window, {font_size}px font, {right_pane:?} pane");
+                        let chip = window.shot_element_bounds("github-chip-1").expect("first issue chip");
+                        let composer = window.shot_element_bounds("composer-input-frame").expect("composer");
+                        let status = window.shot_element_bounds("chat-tail-activity-label").expect("chat status");
+                        assert_eq!(chip.left(), composer.left(), "{layout}");
+                        assert_eq!(status.left(), composer.left(), "{layout}");
+                        assert_eq!(window.viewport_size().width, px(width), "{layout}");
+                        assert_eq!(window.rem_size(), px(font_size), "{layout}");
+                        assert_eq!(window.shot_element_bounds("workbench-sidebar").is_some(), sidebar, "{layout}");
+                        assert_eq!(window.shot_element_bounds("workbench-right-pane").is_some(),
+                            right_pane != crate::RightPane::None, "{layout}");
+
+                        let last = window.shot_element_bounds(format!("github-chip-{chip_count}").as_str())
+                            .expect("last issue chip");
+                        assert!(last.top() > chip.top(), "chips should wrap in {layout}");
+                        for number in 1..=chip_count {
+                            let unlink = window.shot_element_bounds(format!("github-unlink-{number}").as_str())
+                                .expect("unlink button");
+                            assert!(unlink.right() <= composer.right(), "issue {number} overflows in {layout}");
+                        }
+                    }
+                }).unwrap();
+            }
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+
     #[test]
     fn chat_columns_share_centered_edges_and_footer_uses_right_edge() {
         use gpui_kit::{JustifyContent, Length};
