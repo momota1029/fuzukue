@@ -1189,7 +1189,7 @@ impl Workbench {
         } else {
             px(47.)
         };
-        let overlay_height = (window_height - composer_height - px(128.)).max(px(0.)) * 0.4;
+        let overlay_height = (window_height - composer_height - px(24.)).max(px(0.)).min(px(400.));
         let tail = if overlay && !book.drafts_collapsed { overlay_height + px(16.) } else { px(48.) };
         let root = book.root.clone();
         let entity = cx.entity();

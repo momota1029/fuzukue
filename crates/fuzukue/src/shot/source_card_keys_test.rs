@@ -120,6 +120,36 @@ fn manuscript_card_editors_keep_text_keys_and_ime() {
                 runner.frame(cx)?;
                 press(cx, "space")?;
                 assert_ne!(list.logical_scroll_top(), position);
+
+                // Editing and batch submission must never occupy the same controls.
+                let original_size = runner.update(cx, |_, window, _| window.visual_viewport_bounds().size)?;
+                for (width, height) in [(1440., 900.), (900., 600.), (400., 320.)] {
+                    cx.update_window(runner.handle, |_, window, _| window.resize(size(px(width), px(height))))?;
+                    runner.frame(cx)?;
+                    runner.update(cx, |_, window, _| {
+                        let editor = window.shot_element_bounds("source-card-draft-editor").unwrap();
+                        let cancel = window.shot_element_bounds("source-card-cancel").unwrap();
+                        let save = window.shot_element_bounds("source-card-save-draft").unwrap();
+                        let panel = window.shot_element_bounds("source-card-drafts").unwrap();
+                        assert!(editor.bottom() <= cancel.top());
+                        assert!(cancel.right() <= save.left());
+                        assert!(cancel.bottom() <= panel.bottom());
+                        assert!(window.shot_element_bounds("source-card-send").is_none());
+                    })?;
+                }
+                cx.update_window(runner.handle, |_, window, _| window.resize(original_size))?;
+                runner.frame(cx)?;
+                runner.click(cx, ClickTarget::Element { id: "source-card-cancel".into() })?;
+                runner.frame(cx)?;
+                runner.update(cx, |view, window, cx| {
+                    assert!(window.shot_element_bounds("source-card-draft-editor").is_none());
+                    assert!(window.shot_element_bounds("source-card-send").is_some());
+                    assert_eq!(view.source_card_shot_drafts().unwrap().len(), 1);
+                    assert!(draft.read(cx).value().is_empty());
+                })?;
+                assert!(!messages.try_iter().any(|message| matches!(message, ClientMsg::SourceCardDrafts {
+                    op: SourceCardDraftOp::Send { .. }, ..
+                })));
                 Ok(())
             })();
             done.send(outcome).unwrap();
