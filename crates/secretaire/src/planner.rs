@@ -2294,7 +2294,7 @@ timeout = 10
             text: "Saved prompt".into(), paths: vec![], reply_blocks: false, reply_interactions: false,
         })?;
         app.hub.publish(ServerEvent::TurnActivity { session: running.clone(), running: true });
-        let mut jobs = app.run_tests(Some("fixture"), None).await?;
+        let mut jobs = app.run_tests(app.front.default_folder(), Some("fixture"), None).await?;
         let mut feed = crate::chat_waiting::Feed::default();
         let first = feed.latest(&app, None).unwrap();
         assert_eq!(first.workspace, Some(ChatWaitReason::BackgroundTest));

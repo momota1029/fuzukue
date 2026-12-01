@@ -382,6 +382,7 @@ impl Caller {
 
 pub(super) async fn call(
     app: &Arc<Workspace>,
+    folder: &crate::work_destination::FolderContext,
     session: &str,
     request: &Value,
     args: &Value,
@@ -402,7 +403,7 @@ pub(super) async fn call(
     );
     let _work = app.admit_work("Shell command")?;
     caller.cancel.check()?;
-    let project = app.project_dir.canonicalize()?;
+    let project = folder.root.canonicalize()?;
     let root = caller
         .worker
         .as_ref()
@@ -436,7 +437,7 @@ pub(super) async fn call(
     if let Some(reason) = app.hub.guarded_for_mode(NAME, &json!({"command": args.command, "cwd": absolute_cwd}), true) {
         let mut summary = format!("exec ({}): {}", reason.describe(), args.command);
         if reason.may_push() {
-            summary.push_str(&crate::privacy_findings::push_note(&app.project_dir, &app.state_dir).await);
+            summary.push_str(&crate::privacy_findings::push_note(&folder.root, &app.state_dir).await);
         }
         caller.cancel.check()?;
         ensure!(trusted_session(app, session), "{TRUST_REQUIRED}");
@@ -554,7 +555,7 @@ pub(crate) async fn execute_snapshot(
             Duration::from_millis(snapshot.timeout_ms), pending(), None, None).await
     }).await;
     match run {
-        Ok(output) => Ok(Execution::Completed(report(output, &app.project_dir, mutation.session(), start.elapsed()).await?)),
+        Ok(output) => Ok(Execution::Completed(report(output, &app.front.default_folder().root, mutation.session(), start.elapsed()).await?)),
         Err(error) if mutation.wrote() => Ok(Execution::NeedsReview(json!({"message": format!("{error:#}")}))),
         Err(error) => Err(error),
     }

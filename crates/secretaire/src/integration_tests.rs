@@ -9212,8 +9212,8 @@ timeout = 1
 "#);
     let app = Arc::new(Workspace::new(dir.path().into(), String::new(), dir.path().join(".fuzukue"), Arc::new(Hub::new())));
     let (_, mut events) = app.hub.subscribe(0);
-    let mut jobs = app.run_tests(Some("long"), None).await?;
-    assert!(app.run_tests(Some("long"), None).await.is_err());
+    let mut jobs = app.run_tests(app.front.default_folder(), Some("long"), None).await?;
+    assert!(app.run_tests(app.front.default_folder(), Some("long"), None).await.is_err());
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let ServerEvent::TestRun { run } = events.recv().await?.event {
@@ -9226,10 +9226,10 @@ timeout = 1
     }).await??;
     app.stop_tests("long");
     assert_eq!(jobs.pop().unwrap().await?.state, TestState::Cancelled);
-    let mut repeated = app.run_tests(Some("long"), None).await?;
+    let mut repeated = app.run_tests(app.front.default_folder(), Some("long"), None).await?;
     app.stop_tests("long");
     assert_eq!(repeated.pop().unwrap().await?.state, TestState::Cancelled);
-    let mut timed = app.run_tests(Some("timeout"), None).await?;
+    let mut timed = app.run_tests(app.front.default_folder(), Some("timeout"), None).await?;
     assert_eq!(timed.pop().unwrap().await?.state, TestState::TimedOut);
     Ok(())
 }

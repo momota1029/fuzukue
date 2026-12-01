@@ -2117,7 +2117,7 @@ mod tests {
         let workspace = app.select(None)?;
         let update = Arc::new(fixture(dir.path(), dir.path(), Config::default())?);
         assert!(app.self_update.set(update.clone()).is_ok());
-        let mut jobs = workspace.run_tests(None, None).await?;
+        let mut jobs = workspace.run_tests(workspace.front.default_folder(), None, None).await?;
         assert_eq!(jobs.len(), 1);
         let (_, reason) = update.swap_gate(&app);
         assert!(reason.gate_held);
@@ -2222,7 +2222,7 @@ mod tests {
             command = ["sleep", "60"]
             timeout = 60
         "#)?;
-        let job = workspace.run_tests(None, None).await?.remove(0);
+        let job = workspace.run_tests(workspace.front.default_folder(), None, None).await?.remove(0);
         let mut command = Command::new("sh");
         command.arg("-c").arg(r#"
 IFS= read -r prompt || exit 1
@@ -2301,7 +2301,7 @@ IFS= read -r prompt && touch queued-ran
                 .hub
                 .edit_threads(|store| store.create_titled(None, Some("Before restart".into())))?;
             workspace.record_session(&id, |record| record.last_partner_codex = true);
-            let mut jobs = workspace.run_tests(None, None).await?;
+            let mut jobs = workspace.run_tests(workspace.front.default_folder(), None, None).await?;
             assert_eq!(jobs.remove(0).await?.state, fuzukue_proto::TestState::Passed);
             workspace.hub.publish(ServerEvent::TurnActivity { session: id.clone(), running: true });
             let assignment = serde_json::from_value(serde_json::json!({

@@ -2769,7 +2769,7 @@ async fn serve_workspace(
                     let app = app.clone();
                     let reply = reply.clone();
                     tokio::spawn(async move {
-                        let (suites, error) = match app.test_suites().await {
+                        let (suites, error) = match project_tests::suites_in(&app.front.default_folder().root).await {
                             Ok(suites) => (suites, None),
                             Err(error) => (Vec::new(), Some(format!("{error:#}"))),
                         };
@@ -2777,7 +2777,7 @@ async fn serve_workspace(
                     });
                 }
                 Ok(ClientMsg::RunTests { suite, filter }) if protocol >= fuzukue_proto::TESTS_PROTOCOL => {
-                    if let Err(error) = app.run_tests(Some(&suite), filter).await {
+                    if let Err(error) = app.run_tests(app.front.default_folder(), Some(&suite), filter).await {
                         let _ = reply.send(ServerEvent::Error { message: format!("{error:#}") });
                     }
                 }

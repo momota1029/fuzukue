@@ -401,6 +401,8 @@ impl Tool {
     fn uses_work_folder(self) -> bool {
         matches!(self, Self::WorkspaceRead(tool) if !matches!(tool, workspace_read::Tool::PlanStatus))
             || matches!(self, Self::WorkspaceWrite(_) | Self::Lsp(_)
+            | Self::Exec | Self::ListTests | Self::RunTests | Self::Recipe(_)
+            | Self::ListScreenshotScenarios | Self::CaptureScreenshot
             | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::GitRead
             | Self::GitCommit | Self::GitCommitScoped | Self::GitIntegratePatch
             | Self::GitBranch | Self::GitPush | Self::GitPull
@@ -1386,9 +1388,9 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
                     desk_host && memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await.is_some()
                 };
                 let project = if allow_all {
-                    storage.as_ref().map_or(app.project_dir.as_path(), |worker| worker.cwd.as_path())
+                    storage.as_ref().map_or(folder.root.as_path(), |worker| worker.cwd.as_path())
                 } else {
-                    &app.project_dir
+                    &folder.root
                 };
                 if allow_all && matches!(tool, crate::recipes::Tool::Run) {
                     if let Some(pending) = crate::recipes::defer_if_protected(&app, &caller, project, &args).await? {
@@ -1398,7 +1400,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
                 Ok::<_, anyhow::Error>(data_result(crate::recipes::call(tool, caller, project, storage.clone(), args).await?, false))
             }.await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
             record_help_result(&app, owner, name, &mut result);
-            let result = result_spill::limit(&app.project_dir, spill_owner, result).await;
+            let result = result_spill::limit(&folder.root, spill_owner, result).await;
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
         }
     }
@@ -1416,7 +1418,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
                 codex.check_mcp(&q.session, key, false, false)?;
             }
             Ok(crate::capture::Call {
-                project: app.project_dir.clone(), storage, owner: owner.to_owned(),
+                project: folder.root.clone(), storage, owner: owner.to_owned(),
                 args: parse_args(&params["arguments"])?,
             })
         };
@@ -1490,7 +1492,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
                     exec::Caller { owner: crate::full_approval::desk_owner(&q.session), turn, cancel, worker: None }
                 };
                 Ok::<_, anyhow::Error>(data_result(
-                    exec::call(&app, &q.session, &id, &params["arguments"], caller, lease).await?, false))
+                    exec::call(&app, folder, &q.session, &id, &params["arguments"], caller, lease).await?, false))
             }).await;
             Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
         }
@@ -2765,7 +2767,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         }
         Tool::ListTests => {
             let _: NoArgs = parse_args(args)?;
-            json!({ "suites": app.test_suites().await? })
+            json!({ "suites": crate::project_tests::suites_in(project).await? })
         }
         Tool::Watch => Box::pin(crate::watch::call(app, session, args)).await?,
         Tool::SelfUpdate => {
@@ -2828,9 +2830,9 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                     let decision = crate::delegate::request_approval(app, session, "test-guard", actor, summary).await?;
                     ensure!(decision == "accept", "The user declined this test run");
                 }
-                app.run_planned_tests(planned, suite.is_none(), filter)?
+                app.run_planned_tests(folder, planned, suite.is_none(), filter)?
             } else {
-                app.run_tests(suite.as_deref(), filter).await?
+                app.run_tests(folder, suite.as_deref(), filter).await?
             };
             let mut runs = Vec::new();
             let (mut passed, mut failed) = (0, 0);

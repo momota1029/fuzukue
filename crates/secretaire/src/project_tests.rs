@@ -80,26 +80,14 @@ impl Tests {
 }
 
 impl Workspace {
-    pub(crate) async fn test_suites(&self) -> Result<Vec<TestSuite>> {
-        Ok(self
-            .discover_tests()
-            .await?
-            .into_iter()
-            .map(|suite| suite.info)
-            .collect())
-    }
-
-    async fn discover_tests(&self) -> Result<Vec<Suite>> {
-        let root = self.project_dir.clone();
-        tokio::task::spawn_blocking(move || discovery::discover(&root)).await?
-    }
-
     pub(crate) async fn run_tests(
         self: &Arc<Self>,
+        folder: &crate::work_destination::FolderContext,
         selected: Option<&str>,
         filter: Option<String>,
     ) -> Result<Vec<JoinHandle<TestRun>>> {
-        let suites: Vec<_> = self.discover_tests().await?.into_iter()
+        let root = folder.root.clone();
+        let suites: Vec<_> = tokio::task::spawn_blocking(move || discovery::discover(&root)).await??.into_iter()
             .filter(|suite| selected.is_none_or(|id| suite.info.id == id))
             .collect();
         ensure!(
@@ -107,11 +95,12 @@ impl Workspace {
             "テストが見つからない: {}",
             selected.unwrap_or_default()
         );
-        self.run_planned_tests(Planned(suites), selected.is_none(), filter)
+        self.run_planned_tests(folder, Planned(suites), selected.is_none(), filter)
     }
 
     pub(crate) fn run_planned_tests(
-        self: &Arc<Self>, planned: Planned, all: bool, filter: Option<String>,
+        self: &Arc<Self>, folder: &crate::work_destination::FolderContext,
+        planned: Planned, all: bool, filter: Option<String>,
     ) -> Result<Vec<JoinHandle<TestRun>>> {
         let work = Arc::new(self.admit_work("Project tests")?);
         let Planned(suites) = planned;
@@ -154,11 +143,12 @@ impl Workspace {
                 );
                 self.publish_test(&mut jobs, &mut run);
                 let workspace = self.clone();
+                let root = folder.root.clone();
                 let filter = filter.clone();
                 let work = work.clone();
                 tokio::spawn(async move {
                     let _work = work;
-                    let context = RunContext { root: &workspace.project_dir, publish: Some(&workspace) };
+                    let context = RunContext { root: &root, publish: Some(&workspace) };
                     execute(&context, &suite, filter.as_deref(), &cancel, &mut run).await;
                     workspace.report_test(&mut run);
                     run

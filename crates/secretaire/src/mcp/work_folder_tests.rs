@@ -59,6 +59,10 @@ async fn work_folder_is_optional_and_bound_to_the_routed_workspace() -> Result<(
         ("git_commit", json!({"message": "wrong destination"})),
         ("git_push", json!({})),
         ("lsp_symbols", json!({"path": "sample.txt"})),
+        ("list_tests", json!({})),
+        ("run_tests", json!({})),
+        ("list_recipes", json!({})),
+        ("exec", json!({"command": "true"})),
     ] {
         args["folder"] = json!(wrong);
         let result = request(&first, "tools/call", json!({"name": name, "arguments": args})).await?;
@@ -70,6 +74,11 @@ async fn work_folder_is_optional_and_bound_to_the_routed_workspace() -> Result<(
     let lsp = request(&first, "tools/call", json!({"name": "lsp_symbols", "arguments": args})).await?;
     assert_eq!(lsp, request(&first, "tools/call", json!({
         "name": "lsp_symbols", "arguments": {"folder": id, "path": "sample.txt"}
+    })).await?);
+    let suites = request(&first, "tools/call", json!({"name": "list_tests", "arguments": {}})).await?;
+    assert_eq!(suites["isError"], false, "{suites}");
+    assert_eq!(suites, request(&first, "tools/call", json!({
+        "name": "list_tests", "arguments": {"folder": id}
     })).await?);
     let invalid = request(&first, "tools/call", json!({
         "name": "fs_read", "arguments": {"folder": null, "path": "sample.txt"}
