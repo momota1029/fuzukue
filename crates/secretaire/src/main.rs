@@ -462,6 +462,10 @@ impl Workspace {
             automatic.push_str(full_approval::desk_notice());
             if self.chat_settings(session).permission_mode.host_access() {
                 automatic.push_str(full_approval::allow_all_notice());
+                automatic.push_str(harness_text!(
+                    "\nWith effective Allow All and no detected external input, automatic front-desk turns can use exec and continue delegated work without a new user message. Request protected commands through exec so the user can decide on the approval card.",
+                    "\n実効権限が「全て許可」で外部入力が検出されていない自動の受付ターンでは、利用者の新しい発言を待たずに exec や作業役への依頼・返信を続けられる。保護対象のコマンドは exec で依頼し、承認の札で利用者の判断を待つ。",
+                ));
             }
         }
         // Turns acting on external input see no TODOs, and screen changes stay pending.

@@ -45,7 +45,7 @@ struct ThreadInfo {
     /// The paths of patches in progress, by item. Approval requests omit them.
     file_changes: HashMap<String, Value>,
     current_turn: Option<String>,
-    exec: Option<(String, Arc<crate::cancellation::Cancellation>)>,
+    exec: Option<(TurnKind, String, Arc<crate::cancellation::Cancellation>)>,
     trusted_approval_turn: bool,
     desk_preference_hash: Option<[u8; 32]>,
     pending_preference_hash: Option<[u8; 32]>,
@@ -620,22 +620,16 @@ impl Codex {
         })
     }
 
-    pub(crate) fn exec_turn(&self, session: &str, key: &str) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
+    pub(crate) fn exec_turn(&self, session: &str, key: &str, allow_automatic: bool) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
         let threads = self.threads.lock().unwrap();
         let thread = threads.values().find(|thread| thread.session == session && thread.waiter.is_some()
             && thread.partner.as_ref().is_some_and(|p| p.mcp_key == key && p.mode() != PermissionMode::Plan))?;
-        let exec = thread.exec.as_ref()?;
-        exec.1.check().ok()?;
-        Some(exec.clone())
-    }
-
-    pub(crate) fn trusted_automatic_turn(&self, session: &str, key: &str) -> bool {
-        self.threads.lock().unwrap().values().any(|thread| {
-            // Only user conversation turns install an exec scope on the thread.
-            thread.session == session && thread.waiter.is_some() && thread.exec.is_none()
-                && thread.trusted_approval_turn && !thread.plan_only()
-                && thread.partner.as_ref().is_some_and(|partner| partner.mcp_key == key)
-        })
+        let (kind, id, cancel) = thread.exec.as_ref()?;
+        if !kind.permits_exec(allow_automatic) {
+            return None;
+        }
+        cancel.check().ok()?;
+        Some((id.clone(), cancel.clone()))
     }
 
     pub(crate) fn memory_turn(&self, session: &str, key: &str) -> Option<bool> {
@@ -652,7 +646,7 @@ impl Codex {
 
     fn thread_allows_memory(thread: &ThreadInfo) -> bool {
         thread.trusted_approval_turn
-            && thread.exec.as_ref().is_some_and(|(_, cancel)| cancel.check().is_ok())
+            && thread.exec.as_ref().is_some_and(|(kind, _, cancel)| kind.user_conversation() && cancel.check().is_ok())
     }
 
     pub(crate) fn memory_writable(&self, session: &str, key: &str) -> bool {
@@ -1197,7 +1191,8 @@ impl Codex {
                 crate::preferences::codex_turn_guidance(preferences, hash.is_some() && hash == previous)
             });
             t.waiter = Some(tx);
-            t.exec = kind.user_conversation().then(|| (exec.id.clone(), exec.cancel.clone()));
+            t.exec = kind.permits_exec(t.partner.is_some())
+                .then(|| (kind, exec.id.clone(), exec.cancel.clone()));
             t.trusted_approval_turn = !kind.has_external_input();
             t.last_answer.clear();
             t.acted_or_asked = false;
@@ -1249,6 +1244,7 @@ impl Codex {
             Err(error) => {
                 if let Some(t) = self.threads.lock().unwrap().get_mut(thread_id) {
                     t.waiter = None;
+                    t.exec = None;
                     t.pending_preference_hash = None;
                     t.trusted_approval_turn = false;
                     t.relay_reply = None;
@@ -1373,7 +1369,8 @@ impl Codex {
 
     pub(crate) fn interruptible_threads(&self) -> std::collections::HashSet<String> {
         self.threads.lock().unwrap().iter()
-            .filter(|(_, thread)| thread.current_turn.is_some() || thread.exec.is_some())
+            .filter(|(_, thread)| thread.current_turn.is_some()
+                || thread.exec.as_ref().is_some_and(|(kind, _, _)| kind.user_conversation()))
             .map(|(id, _)| id.clone()).collect()
     }
 
@@ -1381,7 +1378,7 @@ impl Codex {
         let turn = self.threads.lock().unwrap().get_mut(thread_id).and_then(|t| {
             t.trusted_approval_turn = false;
             t.pending_preference_hash = None;
-            if let Some((_, cancel)) = &t.exec {
+            if let Some((_, _, cancel)) = &t.exec {
                 cancel.cancel();
             }
             t.current_turn.clone()
@@ -2214,7 +2211,7 @@ impl Codex {
                         let preference_hash = t.pending_preference_hash.take();
                         t.desk_preference_hash = preference_hash.filter(|_| p["turn"]["status"] == "completed");
                         t.trusted_approval_turn = false;
-                        if let Some((_, cancel)) = t.exec.take() { cancel.cancel(); }
+                        if let Some((_, _, cancel)) = t.exec.take() { cancel.cancel(); }
                         if t.stats.is_some() && t.waiter.is_some() {
                             self.session_stats.update(&self.hub, &session, "codex", |stats| {
                                 stats.turns = stats.turns.saturating_add(1);

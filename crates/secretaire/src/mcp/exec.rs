@@ -24,7 +24,7 @@ const MAX_COMMAND_BYTES: usize = 16 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 const INLINE_STREAM_BYTES: usize = 1024;
 const FULL_REQUIRED: &str = "exec requires active workspace full approval. It is off or expired. Use github_issues_read for GitHub issues or github_issue_create from the front desk. For other commands, use the backend's native shell and ask the user to press Allow if an approval card appears.";
-pub(super) const TRUST_REQUIRED: &str = "exec requires a user-initiated turn or its trusted worker assignment. It is unavailable during automatic or external-input turns. Use github_issues_read or github_pr_read for GitHub, fs_read for local files, or ask the user to start a chat turn for the command.";
+pub(super) const TRUST_REQUIRED: &str = "exec requires an active trusted front-desk turn with effective full access, or a trusted worker assignment with exec authority. Automatic front-desk turns qualify with effective full access and no detected external input. Plan mode and external-input turns are excluded. Use github_issues_read or github_pr_read for GitHub and fs_read for local files.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,8 +38,8 @@ pub(super) fn definition() -> Value {
     json!({
         "name": NAME,
         "description": harness_text!(
-            "Run a Bash command with closed stdin in a user-initiated turn or its trusted worker assignment while the thread is fully automatic or workspace full approval is active. Pushes, external writes, history-destroying Git, administrator and credential commands wait for the user. Long stdout and stderr include a workspace-relative path and bounded head/tail. The command runs in the host environment with the server's OS permissions.",
-            "スレッドが「すべて自動」または完全承認モードの間、利用者が開始したターンまたはそのターンから依頼された作業役で Bash を実行する。プッシュ、外部への書き込み、履歴を失う Git 操作、管理者権限、認証情報を扱うコマンドは利用者の判断を待つ。標準入力は閉じる。長い標準出力と標準エラーには先頭・末尾と、ワークスペース相対の保存先を付ける。コマンドはサーバーと同じ OS ユーザーの権限で動く。"
+            "Run Bash with closed stdin in an active front-desk turn with effective full access and no detected external input, or in a trusted worker assignment with exec authority. Eligible automatic turns can call exec without a new chat message. Pushes, external writes, history-destroying Git, administrator and credential commands still wait for the user's approval. Long stdout and stderr include a workspace-relative path and bounded head/tail. The command runs in the host environment with the server's OS permissions.",
+            "実効権限が全て許可で外部入力が検出されていない受付ターン、または exec の権限を持つ作業役で Bash を実行する。条件を満たす自動ターンでも、新たな利用者メッセージなしで呼び出せる。プッシュ、外部への書き込み、履歴を失う Git 操作、管理者権限、認証情報を扱うコマンドは引き続き利用者の承認を待つ。標準入力は閉じる。長い標準出力と標準エラーには先頭・末尾と、ワークスペース相対の保存先を付ける。コマンドはサーバーと同じ OS ユーザーの権限で動く。"
         ),
         "inputSchema": {
             "type": "object",

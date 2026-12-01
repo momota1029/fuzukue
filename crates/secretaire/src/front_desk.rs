@@ -73,6 +73,10 @@ impl TurnKind {
     pub(crate) fn user_conversation(self) -> bool {
         matches!(self, Self::UserConversation | Self::Escalated)
     }
+
+    pub(crate) fn permits_exec(self, allow_automatic: bool) -> bool {
+        self.user_conversation() || allow_automatic && !self.has_external_input()
+    }
 }
 
 #[derive(serde::Deserialize)]

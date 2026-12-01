@@ -1287,7 +1287,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             let allow_exec = if let Some((job, _)) = &worker {
                 exec::worker_host_access(&app, &q.session, job).is_some()
             } else {
-                !restricted && desk_host && exec::lease(&app, &q.session, true).is_ok()
+                desk_host && exec::lease(&app, &q.session, true).is_ok()
+                    && trusted_exec_front_turn(&app, &q.session, claude.as_deref(), desk_codex).await.is_some()
             };
             let tools = help_tools(app.mail.is_some(), backend, permission_mode, restricted, allow_exec, allow);
             let capabilities = Capabilities { role, backend: backend.usage_key(), permission_mode, restricted, tools };
@@ -1423,7 +1424,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                     if let Some((codex, key)) = desk_codex {
                         ensure!(codex.memory_writable(&q.session, key), "memory changes require a writable turn");
                     }
-                    let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex).await
+                    let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex, false).await
                         .context("memory changes require a trusted writable user turn")?;
                     Some(cancel)
                 } else {
@@ -1440,8 +1441,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             let result = Box::pin(async {
                 let tool = workspace_write::Tool::named(params["name"].as_str().unwrap()).unwrap();
                 ensure!(desk_host && !planner, "Front-desk file writes require a trusted Allow All turn");
-                let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex).await
-                    .context(exec::TRUST_REQUIRED)?;
+                let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex, false).await
+                    .context("Front-desk file writes require a trusted, active user turn")?;
                 Ok::<_, anyhow::Error>(data_result(tool.call_desk(&app, &q.session, cancel, &params["arguments"]).await?, false))
             }).await;
             Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
@@ -1462,9 +1463,8 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                         worker: Some(worker),
                     }
                 } else {
-                    let (turn, cancel) = exec_front_turn(&q.session, claude.as_deref(),
-                        codex.as_ref().map(|(codex, key)| (codex.as_ref(), *key))).await
-                        .context(exec::TRUST_REQUIRED)?;
+                    let (turn, cancel) = trusted_exec_front_turn(&app, &q.session, claude.as_deref(), desk_codex)
+                        .await.context(exec::TRUST_REQUIRED)?;
                     exec::Caller { owner: crate::full_approval::desk_owner(&q.session), turn, cancel, worker: None }
                 };
                 Ok::<_, anyhow::Error>(data_result(
@@ -2193,30 +2193,23 @@ async fn memory_turn(
 
 async fn exec_front_turn(
     session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>,
+    allow_automatic: bool,
 ) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
     if let Some(claude) = claude {
-        return claude.exec_turn().await;
+        return claude.exec_turn(allow_automatic).await;
     }
     let (codex, key) = codex?;
-    codex.exec_turn(session, key)
+    codex.exec_turn(session, key, allow_automatic)
 }
 
-async fn worker_input_keeps_exec(
+async fn trusted_exec_front_turn(
     app: &Workspace, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>,
-) -> bool {
+) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
     if !exec::trusted_session(app, session) {
-        return false;
+        return None;
     }
-    if exec_front_turn(session, claude, codex).await.is_some() {
-        return true;
-    }
-    let automatic = if let Some(claude) = claude {
-        claude.trusted_automatic_turn().await
-    } else {
-        codex.is_some_and(|(codex, key)| codex.trusted_automatic_turn(session, key))
-    };
-    // Only effective full access can carry the original assignment's authority through an automatic turn.
-    automatic && app.worker_permission(session, false).host_access()
+    let allow_automatic = app.worker_permission(session, false).host_access();
+    exec_front_turn(session, claude, codex, allow_automatic).await
 }
 
 const PROTOCOL_PUBLISH_WRITE_TURN: &str = "work protocol publication requires an active front desk turn with write access";
@@ -2253,7 +2246,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
     }
     if matches!(tool, Tool::Watch) && args["action"] == "protocol_publish" {
         ensure!(trusted, "work protocol publication requires a trusted front desk turn");
-        let (_, cancel) = exec_front_turn(session, claude, codex).await
+        let (_, cancel) = exec_front_turn(session, claude, codex, false).await
             .context(PROTOCOL_PUBLISH_WRITE_TURN)?;
         let authorize = || {
             cancel.check()?;
@@ -2539,7 +2532,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                     app, session, args.prompt, args.title, args.label, args.agent.as_deref(), caller, number, routing, args.touches, args.folder_grants, selection, args.memory_items,
                 )).await?
             } else {
-                let exec_trusted = exec::trusted_session(app, session) && exec_front_turn(session, claude, codex).await.is_some();
+                let exec_trusted = trusted_exec_front_turn(app, session, claude, codex).await.is_some();
                 let personal_preferences = if !trusted {
                     None
                 } else if args.plan_step {
@@ -2597,21 +2590,21 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         Tool::Escalate => anyhow::bail!("Escalate is available to the active job only"),
         Tool::MessageWorker => {
             let args: WorkerMessage = parse_args(args)?;
-            let keep_exec = worker_input_keeps_exec(app, session, claude, codex).await;
+            let keep_exec = trusted_exec_front_turn(app, session, claude, codex).await.is_some();
             let job = crate::delegate::message_worker(app, session, &args.job, &args.text, keep_exec)?;
             json!({"job": job})
         }
         Tool::AnswerWorker => {
             ensure!(claude.is_some() || codex.is_some(), "受付のセッションが必要");
             let args: AnswerArgs = parse_args(args)?;
-            let keep_exec = worker_input_keeps_exec(app, session, claude, codex).await;
+            let keep_exec = trusted_exec_front_turn(app, session, claude, codex).await.is_some();
             crate::delegate::answer(app, session, &args.question_id, args.answer, keep_exec)?;
             json!({"question_id": args.question_id})
         }
         Tool::AskFrontDesk => unreachable!("handled by the worker MCP endpoint"),
         Tool::CodexRun => {
             let args: CodexArgs = parse_args(args)?;
-            let user_turn = exec::trusted_session(app, session) && exec_front_turn(session, claude, codex).await.is_some();
+            let user_turn = exec::trusted_session(app, session) && exec_front_turn(session, claude, codex, false).await.is_some();
             let answer = run_codex(app, session, &args.prompt, user_turn)
                 .await
                 .context("Codex の実行に失敗した")?;

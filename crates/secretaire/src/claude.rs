@@ -1599,23 +1599,16 @@ impl ClaudeSession {
         self.mcp_key.as_deref()
     }
 
-    pub(crate) async fn exec_turn(&self) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
+    pub(crate) async fn exec_turn(&self, allow_automatic: bool) -> Option<(String, Arc<crate::cancellation::Cancellation>)> {
         let turns = self.state.lock().await;
         let turn = turns.active.as_ref()?;
-        if turn.interrupted || !turn.kind.user_conversation()
+        if turn.interrupted || !turn.kind.permits_exec(allow_automatic)
             || self.process.lock().await.settings.permission_mode == PermissionMode::Plan
         {
             return None;
         }
+        turn.exec.cancel.check().ok()?;
         Some((turn.exec.id.clone(), turn.exec.cancel.clone()))
-    }
-
-    pub(crate) async fn trusted_automatic_turn(&self) -> bool {
-        let turns = self.state.lock().await;
-        let automatic = turns.active.as_ref().is_some_and(|turn| {
-            !turn.interrupted && !turn.kind.user_conversation() && !turn.kind.has_external_input()
-        });
-        automatic && self.process.lock().await.settings.permission_mode != PermissionMode::Plan
     }
 
     pub(crate) async fn plan_only(&self) -> bool {
