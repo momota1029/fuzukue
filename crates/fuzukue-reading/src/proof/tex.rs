@@ -369,7 +369,7 @@ pub(super) fn compile(dir: &Path, builder: &str) -> Result<()> {
             .or_else(|| fs::read_to_string(out.join("main.log")).ok()
                 .and_then(|text| tex_build::first_error(&text, source)))
             .unwrap_or_else(|| text.trim().chars().take(500).collect());
-        bail!("{}\n{log_path}", message("tex-build-failed-detail", "detail", &detail));
+        anyhow::bail!("{}\n{log_path}", message("tex-build-failed-detail", "detail", &detail));
     };
 
     if matches!(builder, "auto" | "latexmk") {

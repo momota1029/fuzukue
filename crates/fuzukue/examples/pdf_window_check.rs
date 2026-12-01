@@ -67,7 +67,7 @@ fn main() -> anyhow::Result<()> {
             cx.update(|cx| cx.quit());
         }).detach();
     });
-    result.into_inner().context("PDF window closed before verification")?
+    result.take().context("PDF window closed before verification")?
 }
 
 #[cfg(not(target_os = "macos"))]
