@@ -2201,6 +2201,24 @@ async fn exec_front_turn(
     codex.exec_turn(session, key)
 }
 
+async fn worker_input_keeps_exec(
+    app: &Workspace, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>,
+) -> bool {
+    if !exec::trusted_session(app, session) {
+        return false;
+    }
+    if exec_front_turn(session, claude, codex).await.is_some() {
+        return true;
+    }
+    let automatic = if let Some(claude) = claude {
+        claude.trusted_automatic_turn().await
+    } else {
+        codex.is_some_and(|(codex, key)| codex.trusted_automatic_turn(session, key))
+    };
+    // Only effective full access can carry the original assignment's authority through an automatic turn.
+    automatic && app.worker_permission(session, false).host_access()
+}
+
 const PROTOCOL_PUBLISH_WRITE_TURN: &str = "work protocol publication requires an active front desk turn with write access";
 
 async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>, requester: Option<crate::self_update::RequestingTurn>, params: &Value) -> Result<Value> {
@@ -2579,15 +2597,15 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         Tool::Escalate => anyhow::bail!("Escalate is available to the active job only"),
         Tool::MessageWorker => {
             let args: WorkerMessage = parse_args(args)?;
-            let exec_trusted = exec::trusted_session(app, session) && exec_front_turn(session, claude, codex).await.is_some();
-            let job = crate::delegate::message_worker(app, session, &args.job, &args.text, exec_trusted)?;
+            let keep_exec = worker_input_keeps_exec(app, session, claude, codex).await;
+            let job = crate::delegate::message_worker(app, session, &args.job, &args.text, keep_exec)?;
             json!({"job": job})
         }
         Tool::AnswerWorker => {
             ensure!(claude.is_some() || codex.is_some(), "受付のセッションが必要");
             let args: AnswerArgs = parse_args(args)?;
-            let exec_trusted = exec::trusted_session(app, session) && exec_front_turn(session, claude, codex).await.is_some();
-            crate::delegate::answer(app, session, &args.question_id, args.answer, exec_trusted)?;
+            let keep_exec = worker_input_keeps_exec(app, session, claude, codex).await;
+            crate::delegate::answer(app, session, &args.question_id, args.answer, keep_exec)?;
             json!({"question_id": args.question_id})
         }
         Tool::AskFrontDesk => unreachable!("handled by the worker MCP endpoint"),

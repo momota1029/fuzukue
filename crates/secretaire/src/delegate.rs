@@ -13,6 +13,8 @@ mod quarantine;
 #[cfg(test)]
 mod completion_tests;
 #[cfg(test)]
+mod desk_input_tests;
+#[cfg(test)]
 mod tool_guard_tests;
 #[cfg(test)]
 mod workspace_write_tests;
@@ -1759,10 +1761,10 @@ fn desk_message(app: &App, session: &str, job: &str, label: &str, text: &str) {
     });
 }
 
-pub fn message_worker(app: &App, caller_session: &str, job: &str, text: &str, exec_trusted: bool) -> Result<String> {
+pub fn message_worker(app: &App, caller_session: &str, job: &str, text: &str, keep_exec: bool) -> Result<String> {
     ensure!(!text.trim().is_empty(), "作業役に送る文を指定する");
     let (session, job) = app.delegates.jobs.target(job)?;
-    if !exec_trusted || session != caller_session {
+    if !keep_exec || session != caller_session {
         app.delegates.revoke_exec(&job);
     }
     if !crate::mcp::exec::trusted_session(app, caller_session) {
@@ -1810,13 +1812,13 @@ pub async fn ask(app: &Arc<App>, session: &str, job: &str, text: String) -> Resu
     }
 }
 
-pub fn answer(app: &App, session: &str, id: &str, text: String, exec_trusted: bool) -> Result<()> {
+pub fn answer(app: &App, session: &str, id: &str, text: String, keep_exec: bool) -> Result<()> {
     ensure!(!text.trim().is_empty(), "質問への回答を指定する");
     let mut questions = app.delegates.questions.lock().unwrap();
     ensure!(questions.get(id).is_some_and(|q| q.session == session), "受付への質問は終了したか、別のスレッドにある");
     let question = questions.remove(id).unwrap();
     drop(questions);
-    if !exec_trusted {
+    if !keep_exec {
         app.delegates.revoke_exec(&question.job);
     }
     if !crate::mcp::exec::trusted_session(app, session) {

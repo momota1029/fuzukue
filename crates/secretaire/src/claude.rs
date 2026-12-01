@@ -1581,6 +1581,14 @@ impl ClaudeSession {
         Some((turn.exec.id.clone(), turn.exec.cancel.clone()))
     }
 
+    pub(crate) async fn trusted_automatic_turn(&self) -> bool {
+        let turns = self.state.lock().await;
+        let automatic = turns.active.as_ref().is_some_and(|turn| {
+            !turn.interrupted && !turn.kind.user_conversation() && !turn.kind.has_external_input()
+        });
+        automatic && self.process.lock().await.settings.permission_mode != PermissionMode::Plan
+    }
+
     pub(crate) async fn plan_only(&self) -> bool {
         self.process.lock().await.settings.permission_mode == PermissionMode::Plan
     }

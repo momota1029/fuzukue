@@ -629,6 +629,15 @@ impl Codex {
         Some(exec.clone())
     }
 
+    pub(crate) fn trusted_automatic_turn(&self, session: &str, key: &str) -> bool {
+        self.threads.lock().unwrap().values().any(|thread| {
+            // Only user conversation turns install an exec scope on the thread.
+            thread.session == session && thread.waiter.is_some() && thread.exec.is_none()
+                && thread.trusted_approval_turn && !thread.plan_only()
+                && thread.partner.as_ref().is_some_and(|partner| partner.mcp_key == key)
+        })
+    }
+
     pub(crate) fn memory_turn(&self, session: &str, key: &str) -> Option<bool> {
         let threads = self.threads.lock().unwrap();
         let thread = threads.values().find(|thread| thread.session == session
