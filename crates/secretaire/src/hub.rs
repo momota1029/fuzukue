@@ -44,6 +44,7 @@ pub struct Hub {
 }
 
 struct Inner {
+    help_history: crate::app_help::History,
     next_seq: u64,
     log: ReplayLog,
     writer: Option<crate::state::TimelineWriter>,
@@ -262,6 +263,7 @@ impl Hub {
         let (worker_events, _) = broadcast::channel(1024);
         Self { inner: Mutex::new(Inner { next_seq: 1, log: ReplayLog::default(), writer: None, threads: None, folder_grants: None, partner_started: Default::default(), worker_tool_guards: HashMap::new(), next_partner_generation: 0, handoffs_ready: HashSet::new(), recent_handoffs: HashMap::new(), last_partner_progress: None, running: HashSet::new(), github_auth_requests: HashMap::new(), compactions: HashMap::new(), workers: BTreeMap::new(), background: BTreeMap::new(), chat_pauses: HashMap::new(), notifications: Default::default(), activity: None, approvals: HashMap::new(), resolved_approvals: HashSet::new(), questions: HashMap::new(), question_clients: 0, question_clients_offline_since: Instant::now(),
             payload_holds: HashMap::new(),
+            help_history: Default::default(),
         }), tx,
             worker_events,
             epoch: format!("{:032x}", rand::random::<u128>()),
@@ -687,6 +689,14 @@ impl Hub {
         WorkerToolGuard { hub: self, job, guard }
     }
 
+    pub(crate) fn record_help(&self, owner: crate::app_help::Owner<'_>, tool: &'static str, reason: crate::app_help::Reason) {
+        self.inner.lock().unwrap().help_history.record(owner, tool, reason);
+    }
+
+    pub(crate) fn help_history(&self, owner: crate::app_help::Owner<'_>) -> Vec<crate::app_help::Diagnostic> {
+        self.inner.lock().unwrap().help_history.recent(owner)
+    }
+
     pub(crate) fn record_tool_call(&self, session: &str, job: Option<&str>, name: &str, native_item: Option<&str>) -> Option<Refusal> {
         let mut inner = self.inner.lock().unwrap();
         let guard = match job {
@@ -700,6 +710,8 @@ impl Hub {
             None => &inner.partner_started.get(session)?.tool_guard,
         };
         let refusal = guard.record(name, native_item)?;
+        inner.help_history.record(crate::app_help::Owner { session, job },
+            crate::mcp::help_tool_name(name), crate::app_help::Reason::ToolLimit);
         if job.is_none() && refusal.first {
             self.publish_locked(&mut inner, crate::tool_guard::desk_notice(session),
                 None, ApprovalWaiter::Backend);
@@ -1863,8 +1875,24 @@ fn observe_approval(inner: &mut Inner, envelope: &Envelope, waiter: ApprovalWait
                 envelope: envelope.clone(), observed, waiter, full: None,
             });
         }
-        ServerEvent::ApprovalResolved { request_id, .. } => {
-            inner.approvals.remove(request_id);
+        ServerEvent::ApprovalResolved { request_id, decision, .. } => {
+            if let Some(pending) = inner.approvals.remove(request_id) {
+                if let ServerEvent::ApprovalRequested { session, actor, summary, .. } = &pending.envelope.event {
+                    let job = fuzukue_proto::delegate_job_id(request_id, actor);
+                    // Worker approvals with no explicit job link cannot be safely attributed.
+                    if job.is_some() || !worker_approval(request_id, actor) {
+                        use crate::app_help::Reason;
+                        let reason = match decision.as_str() {
+                            "accept" | "acceptForSession" => Reason::ApprovalAccepted,
+                            "decline" | "deny" | "reject" => Reason::ApprovalDenied,
+                            _ => Reason::ApprovalClosed,
+                        };
+                        let tool = summary.strip_prefix("MCP ").and_then(|summary| summary.split_once(':'))
+                            .map_or("approval", |(name, _)| crate::mcp::help_tool_name(name));
+                        inner.help_history.record(crate::app_help::Owner { session, job }, tool, reason);
+                    }
+                }
+            }
             inner.resolved_approvals.insert(request_id.clone());
         }
         _ => {}

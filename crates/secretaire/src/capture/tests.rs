@@ -428,7 +428,7 @@ fn worker_tools_include_captures_and_respect_explicit_allow_list() {
     assert!(default.iter().any(|tool| tool == LIST));
     assert!(default.iter().any(|tool| tool == CAPTURE));
     let filtered = crate::mcp::worker_tool_names(&[LIST.into()]);
-    assert_eq!(filtered, [LIST, "escalate"]);
+    assert_eq!(filtered, [crate::app_help::NAME, LIST, "escalate"]);
     assert!(worker_tool_timeout(&default) >= capture_timeout().as_secs());
     assert_eq!(worker_tool_timeout(&filtered), 200);
     for base in [worker_tool_timeout(&filtered), worker_tool_timeout(&default), mcp_tool_timeout()] {

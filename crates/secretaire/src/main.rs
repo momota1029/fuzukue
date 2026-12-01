@@ -64,6 +64,7 @@ mod folder_attachment;
 mod folder_drop_regression;
 mod routing;
 mod questions;
+mod app_help;
 mod mcp;
 mod paper_refs;
 mod pdf_audit;

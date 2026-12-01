@@ -1191,7 +1191,7 @@ async fn git_history_supports_worktree_head_and_checks_revision_paths() -> Resul
 async fn read_tools_follow_allowlists_and_review_credentials() -> Result<()> {
     let f = Fixture::new()?;
     let worker = mcp::worker_tool_names(&[]);
-    assert_eq!(mcp::worker_tool_names(&["jq".into()]), ["jq", "escalate"]);
+    assert_eq!(mcp::worker_tool_names(&["jq".into()]), [crate::app_help::NAME, "jq", "escalate"]);
     let codex = mcp::codex_tool_policy(Some(&worker));
     let front_desk = mcp::codex_tool_policy(None);
     let restrictive = mcp::worker_tool_names(&["fs_read".into()]);

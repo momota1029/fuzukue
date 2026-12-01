@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Context, Result};
 use fuzukue_proto::{
     Actor, AgentBackend, AgentCaller, AgentSelection, ChatSettings, DelegateJob, DelegateReport, DelegateSettings, ServerEvent,
-    TierRequest, TierDecision, DELEGATE_JOB,
+    PermissionMode, TierRequest, TierDecision, DELEGATE_JOB,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -127,6 +127,7 @@ struct RunningJob {
     summary: Mutex<Option<String>>,
     retry: Mutex<Option<crate::tiers::Retry>>,
     tools: Mutex<Vec<String>>,
+    help_context: Mutex<Option<(AgentBackend, PermissionMode)>>,
     input: Mutex<Option<mpsc::UnboundedSender<String>>>,
     cancel: Arc<Cancellation>,
     started: std::sync::atomic::AtomicBool,
@@ -484,6 +485,15 @@ impl Workers {
         let jobs = self.running.lock().unwrap();
         jobs.get(id).filter(|job| job.session == session && !key.is_empty() && job.key == key && job.cancel.check().is_ok())
             .map(|job| job.tools.lock().unwrap().clone())
+    }
+
+    pub(crate) fn help_context(&self, id: &str) -> Option<(AgentBackend, PermissionMode, bool)> {
+        let jobs = self.running.lock().unwrap();
+        let job = jobs.get(id)?;
+        job.cancel.check().ok()?;
+        let (backend, mode) = (*job.help_context.lock().unwrap())?;
+        let restricted = job.external_approval || job.external_message.load(std::sync::atomic::Ordering::Acquire);
+        Some((backend, mode, restricted))
     }
 
     fn revoke_exec(&self, id: &str) {
@@ -899,7 +909,7 @@ async fn launch_assignment(
         }));
     }
     if worktree.is_some() {
-        tools.retain(|tool| matches!(tool.as_str(), "escalate" | "list_tests" | "run_tests" | crate::capture::LIST | crate::capture::CAPTURE)
+        tools.retain(|tool| matches!(tool.as_str(), "escalate" | "list_tests" | "run_tests" | crate::app_help::NAME | crate::capture::LIST | crate::capture::CAPTURE)
             || tool == crate::mcp::workspace_read::git_read::NAME
             || tool == crate::mcp::git_write::NAME
             || crate::mcp::workspace_read::Tool::named(tool).is_some()
@@ -917,6 +927,7 @@ async fn launch_assignment(
     let (tx, rx) = mpsc::unbounded_channel();
     let control = Arc::new(RunningJob {
         session: session.into(), key: key.clone(), tools: Mutex::new(tools.clone()),
+        help_context: Default::default(),
         external_approval: !crate::mcp::exec::trusted_session(app, session),
         external_message: Default::default(),
         approach: prompt.chars().take(1600).collect(), summary: Mutex::default(), retry: Mutex::default(),
@@ -1238,6 +1249,9 @@ async fn launch_assignment(
             *input.job.workspace_write_scope.lock().unwrap() = write_scope.clone();
             let checkout = scope.cwd.clone();
             let mut launch = WorkerLaunch { execution, instructions, mcp_url, key, tools, scope: Some(scope) };
+            if launch.mcp_url.is_some() && launch.tools.iter().any(|name| name == crate::app_help::NAME) {
+                launch.instructions.push_str(crate::app_help::GUIDANCE);
+            }
             let base_instructions = launch.instructions.len();
             let relay_active = relay::enabled();
             let progress = if relay_active {
@@ -1280,6 +1294,7 @@ async fn launch_assignment(
                 let mut metadata = RunMetadata::default();
                 let started = Instant::now();
                 let settings = ChatSettings { permission_mode, ..model.selection.chat_settings() };
+                *input.job.help_context.lock().unwrap() = Some((model.selection.backend, permission_mode));
                 let attempt_cancel: Arc<Cancellation> = Arc::default();
                 input.attempt_cancel = attempt_cancel.clone();
                 let processes = Arc::new(crate::job_process::Attempt::default());
@@ -2281,7 +2296,11 @@ pub(crate) async fn run_summary(
     app: &App, session: &str, role: &str, input: &str, instruction: &str, selection: AgentSelection,
 ) -> Result<String> {
     let job = mail::session_key();
-    let title = if role == "thread_title" { "スレッド名" } else { "進捗要約" };
+    let title = match role {
+        "thread_title" => "スレッド名",
+        crate::app_help::NAME => "Application help",
+        _ => "進捗要約",
+    };
     let invocation = Invocation::new(app, session, None, role, &job, title, Some(selection.clone()));
     let launch = WorkerLaunch {
         execution: None,
@@ -2290,7 +2309,14 @@ pub(crate) async fn run_summary(
     let mut metadata = RunMetadata::default();
     let result = async {
         let _work = app.admit_work("Thread summary")?;
-        run_one_shot(app, session, input, &launch, selection, Duration::from_secs(25), &mut metadata).await
+        let timeout = Duration::from_secs(25);
+        if role == crate::app_help::NAME {
+            ensure!(selection.backend == AgentBackend::Claude, "Tool-free help is unavailable for this backend");
+            let cwd = tempfile::tempdir()?;
+            claude::worker_summary(app, cwd.path(), input, &launch, &selection, timeout, &mut metadata).await
+        } else {
+            run_one_shot(app, session, input, &launch, selection, timeout, &mut metadata).await
+        }
     }.await;
     invocation.finish(app, &result, metadata);
     result
@@ -2300,7 +2326,7 @@ pub(crate) async fn run_one_shot(
     app: &App, session: &str, input: &str, launch: &WorkerLaunch, selection: AgentSelection, timeout: Duration, metadata: &mut RunMetadata,
 ) -> Result<String> {
     match selection.backend {
-        AgentBackend::Claude => claude::worker_summary(app, input, launch, &selection, timeout, metadata).await,
+        AgentBackend::Claude => claude::worker_summary(app, &app.project_dir, input, launch, &selection, timeout, metadata).await,
         AgentBackend::Codex => {
             let codex = app.codex().await?;
             codex.worker_summary(session, input, launch, selection.chat_settings(), timeout, metadata).await
@@ -3497,6 +3523,7 @@ async fn mcp_review_findings_respect_authenticated_worker_access() -> Result<()>
     app.delegates.running.lock().unwrap().insert(
         job.into(),
         Arc::new(RunningJob {
+            help_context: Default::default(),
             session: session.into(),
             external_approval: false,
             external_message: Default::default(),
@@ -3626,6 +3653,7 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
     app.delegates.running.lock().unwrap().insert(
         job.into(),
         Arc::new(RunningJob {
+            help_context: Default::default(),
             session: session.into(),
             external_approval: false,
             external_message: Default::default(),

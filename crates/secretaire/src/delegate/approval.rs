@@ -73,6 +73,7 @@ mod tests {
         let hub = Arc::new(Hub::with_timeline(&state));
         let app = Workspace::new(root.clone(), String::new(), state, hub);
         app.delegates.running.lock().unwrap().insert(JOB.into(), Arc::new(RunningJob {
+            help_context: Default::default(),
             session: SESSION.into(), key: String::new(), approach: String::new(),
             external_approval: false,
             external_message: Default::default(),

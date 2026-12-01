@@ -543,6 +543,7 @@ impl Codex {
             if !crate::canary() {
                 policy.push_str(crate::mcp::workspace_read::GUIDANCE);
             }
+            policy.push_str(crate::app_help::GUIDANCE);
             policy.push_str(crate::review_reports::prompt());
             policy.push_str(crate::references::ledger::hint());
             Ok::<_, anyhow::Error>(policy)

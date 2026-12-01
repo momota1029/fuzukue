@@ -47,6 +47,7 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     let tools = crate::mcp::worker_tool_names(&[]);
     let policy = crate::mcp::codex_tool_policy(Some(&tools));
     let worker = Arc::new(RunningJob {
+        help_context: Default::default(),
         session: session.into(),
         external_approval: false,
         external_message: Default::default(),

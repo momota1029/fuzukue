@@ -102,6 +102,7 @@ pub(crate) enum Tool {
     ListReferences,
     SearchReferences,
     SearchLibrary,
+    AppHelp,
     AddMemo,
     ClientScreenshot,
     ListScreenshotScenarios,
@@ -160,7 +161,7 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 69] = [
+    const ALL: [Self; 70] = [
         Self::CodexRun,
         Self::BuildPaper,
         Self::BuildPapers,
@@ -181,6 +182,7 @@ impl Tool {
         Self::ListReferences,
         Self::SearchReferences,
         Self::SearchLibrary,
+        Self::AppHelp,
         Self::AddMemo,
         Self::ClientScreenshot,
         Self::ListScreenshotScenarios,
@@ -264,7 +266,7 @@ impl Tool {
         matches!(self, Self::ListWorkspaces | Self::AttachThread | Self::DetachThread
             | Self::RenameThread | Self::OpenPaper | Self::OpenDocument | Self::OpenFile | Self::ListDecks
             | Self::CardContext | Self::LocatePdf | Self::ListReferences | Self::SearchReferences
-            | Self::SearchLibrary | Self::ListLedger | Self::ReadLedgerAttempts | Self::ReadReference
+            | Self::SearchLibrary | Self::AppHelp | Self::ListLedger | Self::ReadLedgerAttempts | Self::ReadReference
             | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::ListBranches | Self::BranchDiff)
     }
 
@@ -321,6 +323,7 @@ impl Tool {
             Self::ListReferences => "list_references",
             Self::SearchReferences => "search_references",
             Self::SearchLibrary => "search_library",
+            Self::AppHelp => crate::app_help::NAME,
             Self::AddMemo => "add_memo",
             Self::ClientScreenshot => "client_screenshot",
             Self::ListScreenshotScenarios => crate::capture::LIST,
@@ -808,6 +811,13 @@ impl Tool {
                 harness_text!("Read the timestamped attempts for one ledger row.", "台帳の一行について、日時付きの取得記録を読む。"),
                 json!({"key":{"type":"string"}}), &["key"],
             ),
+            Self::AppHelp => (
+                harness_text!("Look up fuzukue behavior, setup, settings and recent errors or refusals. Give a short product question without credentials or private content.", "fuzukue の使い方、設定、最近のエラーや拒否の理由を調べる。認証情報や非公開の内容を含めず、短い質問を渡す。"),
+                json!({
+                    "question": {"type": "string", "minLength": 1, "maxLength": 600},
+                    "focus": {"type": "string", "maxLength": 80, "description": "For example recent_failure, settings, build, connection, update, or tools."},
+                }), &["question"],
+            ),
             Self::SearchLibrary => (
                 harness_text!("Search deck titles and summaries, reference parts, cards, memos, thread messages, comment drafts, and external review reports. Return locations, excerpts, scores and update times. Use an empty query to list recent memos.", "デッキの題と概要、資料の各部分、カード、メモ、スレッドの発言、コメントの下書き、外部査読報告を検索し、場所、抜粋、スコア、更新時刻を返す。query を空にすると最近のメモを返す。"),
                 json!({
@@ -1006,7 +1016,7 @@ impl Tool {
         } else {
             description.into()
         };
-        json!({
+        let mut definition = json!({
             "name": self.name(),
             "description": description,
             "inputSchema": {
@@ -1015,7 +1025,11 @@ impl Tool {
                 "required": required,
                 "additionalProperties": false,
             },
-        })
+        });
+        if matches!(self, Self::AppHelp) {
+            definition["annotations"] = json!({"readOnlyHint": true});
+        }
+        definition
     }
 }
 
@@ -1058,7 +1072,7 @@ fn worker_tools() -> impl Iterator<Item = Tool> {
         | Tool::ListReviewSubmissions | Tool::ReadReviewPoint | Tool::ListReviewFindings | Tool::ReadReference
         | Tool::ListLedger | Tool::ReadLedgerAttempts | Tool::GitStatus | Tool::GitDiff | Tool::GitLog
         | Tool::ListTests | Tool::Lsp(_) | Tool::LeanDocCheck | Tool::ClientScreenshot
-        | Tool::WorkspaceRead(_) | Tool::GitRead | Tool::GitHubRead(_) | Tool::HarnessCandidates(_) | Tool::BuildPaper
+        | Tool::WorkspaceRead(_) | Tool::GitRead | Tool::GitHubRead(_) | Tool::HarnessCandidates(_) | Tool::BuildPaper | Tool::AppHelp
         | Tool::ListScreenshotScenarios | Tool::CaptureScreenshot | Tool::Recipe(_) | Tool::Exec | Tool::RunTests
     )).chain([Tool::AskFrontDesk])
         .chain(workspace_write::Tool::ALL.map(Tool::WorkspaceWrite).into_iter().filter(|_| !crate::canary()))
@@ -1066,7 +1080,7 @@ fn worker_tools() -> impl Iterator<Item = Tool> {
 }
 
 pub(crate) fn worker_tool_names(allow: &[String]) -> Vec<String> {
-    worker_tools().filter(|tool| allow.is_empty() || allow.iter().any(|name| name == tool.name()))
+    worker_tools().filter(|tool| matches!(tool, Tool::AppHelp) || allow.is_empty() || allow.iter().any(|name| name == tool.name()))
         .chain(allow.iter().any(|name| name == Tool::AddMemo.name()).then_some(Tool::AddMemo))
         .chain([Tool::Escalate])
         .map(|tool| tool.name().to_owned()).collect()
@@ -1239,6 +1253,48 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
     let spill_owner = result_spill::Owner::thread(&q.session);
     let method = req["method"].as_str().unwrap_or("");
     let params = &req["params"];
+    let owner = crate::app_help::Owner { session: &q.session, job: q.job.as_deref() };
+    if method == "tools/call" && params["name"] == crate::app_help::NAME {
+        let result = Box::pin(async {
+            use crate::app_help::Capabilities;
+            ensure!(!planner, "app_help is available to the front desk and workers");
+            let (role, backend, permission_mode, restricted) = if let Some((job, allow)) = &worker {
+                ensure!(allow.iter().any(|name| name == crate::app_help::NAME), "app_help is unavailable to this worker");
+                let (backend, mode, restricted) = app.delegates.help_context(job).context("app_help requires an active worker attempt")?;
+                ("worker", backend, mode, restricted)
+            } else {
+                ensure!(authenticated_desk, "app_help requires an authenticated front desk");
+                let backend = if let Some((codex, key)) = desk_codex {
+                    codex.check_mcp(&q.session, key, false, false)?;
+                    AgentBackend::Codex
+                } else {
+                    claude.as_ref().context("app_help requires an active Claude turn")?.check_mcp(false, false).await?;
+                    AgentBackend::Claude
+                };
+                let restricted = memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await != Some(true)
+                    || automatic_github_turn(&app, &q.session);
+                let mut mode = app.chat_settings(&q.session).permission_mode;
+                if desk_codex.is_some_and(|(backend, key)| backend.plan_only(&q.session, key))
+                    || if let Some(claude) = &claude { claude.plan_only().await } else { false }
+                {
+                    mode = fuzukue_proto::PermissionMode::Plan;
+                }
+                ("front_desk", backend, mode, restricted)
+            };
+            let allow = worker.as_ref().map(|(_, tools)| tools.as_slice());
+            let allow_exec = if let Some((job, _)) = &worker {
+                exec::worker_host_access(&app, &q.session, job).is_some()
+            } else {
+                !restricted && desk_host && exec::lease(&app, &q.session, true).is_ok()
+            };
+            let tools = help_tools(app.mail.is_some(), backend, permission_mode, restricted, allow_exec, allow);
+            let capabilities = Capabilities { role, backend: backend.usage_key(), permission_mode, restricted, tools };
+            let args = parse_args(&params["arguments"])?;
+            Ok::<_, anyhow::Error>(data_result(crate::app_help::call(&app, owner, backend, capabilities, args).await?, false))
+        }).await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
+        // Keep help results inline so a read-only lookup never writes a spill file.
+        return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
+    }
     if method == "tools/call" && !planner {
         let plan = app.chat_settings(&q.session).permission_mode == fuzukue_proto::PermissionMode::Plan
             || !desk_host && (codex.as_ref().is_some_and(|(codex, key)| codex.plan_only(&q.session, key))
@@ -1254,6 +1310,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 && !reads_watch
             {
                 let reason = if publishes { PROTOCOL_PUBLISH_WRITE_TURN } else { "Plan mode permits read-only tools" };
+                app.hub.record_help(owner, help_tool_name(name), crate::app_help::Reason::PlanMode);
                 return Json(json!({"jsonrpc": "2.0", "id": id,
                     "result": text_result(reason.into(), true),
                 })).into_response();
@@ -1279,7 +1336,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
     if method == "tools/call" && !planner {
         let name = params["name"].as_str().unwrap_or_default();
         if let Some(tool) = crate::recipes::Tool::ALL.into_iter().find(|tool| tool.name() == name) {
-            let result = async {
+            let mut result = async {
                 ensure!(!crate::canary(), "recipe tools are unavailable in canary mode");
                 let storage = match &worker {
                     Some((job, allow)) => {
@@ -1315,6 +1372,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 }
                 Ok::<_, anyhow::Error>(data_result(crate::recipes::call(tool, caller, project, storage.clone(), args).await?, false))
             }.await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
+            record_help_result(&app, owner, name, &mut result);
             let result = result_spill::limit(&app.project_dir, spill_owner, result).await;
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
         }
@@ -1339,7 +1397,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         };
         return crate::capture::respond(id, &headers, &params["_meta"]["progressToken"], prepare()).await;
     }
-    let result = match method {
+    let mut result = match method {
         "tools/call" if params["name"] == crate::diary::PRIVACY_TOOL => {
             let result = async {
                 ensure!(app.is_diary() && authenticated_desk, "Diary privacy requires its authenticated front desk");
@@ -1354,7 +1412,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
         }
         "tools/call" if params["name"].as_str().and_then(crate::memory::Tool::named).is_some() => {
-            let result = Box::pin(async {
+            let mut result = Box::pin(async {
                 let tool = params["name"].as_str().and_then(crate::memory::Tool::named).unwrap();
                 ensure!(authenticated_desk, "private memory requires an authenticated front desk");
                 ensure!(memory_turn(&app, &q.session, claude.as_deref(), desk_codex).await == Some(true),
@@ -1372,6 +1430,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 let data = tool.call(&app, &q.session, params["arguments"].clone(), write).await?;
                 Ok::<_, anyhow::Error>(data_result(data, false))
             }).await.unwrap_or_else(|error| text_result(format!("{error:#}"), true));
+            record_help_result(&app, owner, "private_memory", &mut result);
             // A memory result must never spill into a workspace file.
             return Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
         }
@@ -1483,10 +1542,11 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
         }
         "tools/call" if worker.is_some() => {
-            let (job, allow) = worker.unwrap();
+            let (job, allow) = worker.clone().unwrap();
             let params = &req["params"];
             let name = params["name"].as_str().unwrap_or_default();
             let result = if name == Tool::FolderGrants.name() || !allow.iter().any(|tool| tool == name) {
+                app.hub.record_help(owner, help_tool_name(name), crate::app_help::Reason::WorkerPolicy);
                 if crate::issue_threads::Tool::ALL.iter().any(|tool| tool.name() == name)
                     || crate::github_auth::mcp::Tool::ALL.iter().any(|tool| tool.name() == name)
                 {
@@ -1548,6 +1608,14 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             .unwrap_or_else(|e| text_result(format!("{e:#}"), true))),
         _ => Err(json!({ "code": -32601, "message": format!("method not found: {method}") })),
     };
+    if method == "tools/call" && !planner {
+        if let Ok(result) = &mut result {
+            let name = params["name"].as_str().unwrap_or_default();
+            if !worker.as_ref().is_some_and(|(_, allow)| !allow.iter().any(|item| item == name)) {
+                record_help_result(&app, owner, name, result);
+            }
+        }
+    }
     let result = match result {
         // Workspace-request payloads stay in server state and in the owning thread's context.
         Ok(result) if method == "tools/call"
@@ -1568,6 +1636,88 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
     Json(body).into_response()
+}
+
+pub(crate) fn help_tool_name(name: &str) -> &'static str {
+    let name = name.strip_prefix("fuzukue.").unwrap_or(name);
+    Tool::available(true).chain(worker_tools()).chain(PLANNER_TOOLS)
+        .find(|tool| tool.name() == name).map_or("unregistered_tool", Tool::name)
+}
+
+fn record_help_result(app: &Workspace, owner: crate::app_help::Owner<'_>, name: &str, result: &mut Value) {
+    use crate::app_help::Reason;
+    let tool = Tool::available(true).find(|tool| tool.name() == name);
+    let data = &result["structuredContent"];
+    let positive = |value: &Value| value.as_u64().is_some_and(|count| count > 0);
+    let build = matches!(tool, Some(Tool::BuildPaper | Tool::BuildPapers | Tool::RunTests));
+    let build_failed = match tool {
+        Some(Tool::BuildPaper) => data["ok"] == false,
+        Some(Tool::BuildPapers) => positive(&data["summary"]["failed"]),
+        Some(Tool::RunTests) => positive(&data["failed"]),
+        _ => false,
+    };
+    if result["isError"] != true && !build_failed {
+        return;
+    }
+    if build_failed && result["isError"] != true {
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({"type": "text", "text": crate::app_help::ERROR_HINT}));
+        }
+    }
+    let reason = if build { Reason::BuildFailed }
+        else if matches!(tool, Some(Tool::GitHubRead(_) | Tool::GitHubAuth(_))) { Reason::ConnectionFailed }
+        else if help_tool_name(name) == "unregistered_tool" && !name.contains('.') && name != "private_memory" { Reason::ToolUnavailable }
+        else { Reason::ToolFailed };
+    app.hub.record_help(owner, help_tool_name(name), reason);
+}
+
+fn help_tools(
+    mail: bool, backend: AgentBackend, mode: fuzukue_proto::PermissionMode,
+    restricted: bool, allow_exec: bool, worker: Option<&[String]>,
+) -> std::collections::BTreeMap<&'static str, &'static str> {
+    use fuzukue_proto::PermissionMode;
+    let current = Tool::available(mail).map(Tool::name).collect::<std::collections::BTreeSet<_>>();
+    let codex_policy = (backend == AgentBackend::Codex && worker.is_none())
+        .then(|| codex_desk_tool_policy(!restricted && mode.host_access()));
+    let claude_auto = (backend == AgentBackend::Claude && worker.is_none())
+        .then(|| claude_tool_names(mail, matches!(mode, PermissionMode::Default | PermissionMode::Plan))
+            .collect::<std::collections::BTreeSet<_>>());
+    let status = |name: &'static str, writes: bool, registered: bool| {
+        if name == crate::app_help::NAME { return "read-only; automatically approved"; }
+        if worker.is_some_and(|allow| !allow.iter().any(|entry| entry == name)) { return "outside the worker tool list"; }
+        if !registered { return "disabled by server configuration"; }
+        if name == exec::NAME && !allow_exec { return "requires a trusted Allow All execution lease"; }
+        if mode == PermissionMode::Plan && !read_only_worker_tool(name)
+            && !matches!(name, "list_agents" | "agent_stats" | "tier_stats")
+        {
+            return if matches!(name, "watch" | "read_section_review") {
+                "only supported read actions are available in Plan mode"
+            } else { "blocked in Plan mode" };
+        }
+        if restricted && (desk::Tool::ALL.into_iter().any(|tool| tool.name() == name && tool.todo())
+            || crate::memory::Tool::named(name).is_some())
+        {
+            return "requires a trusted user turn";
+        }
+        if matches!(name, "git_push" | "git_pull") { return "available subject to Git remote authorization"; }
+        if writes && (restricted || mode == PermissionMode::Default) { return "available subject to approval and action scope"; }
+        if codex_policy.as_ref().is_some_and(|policy| policy.get(name).is_none())
+            || claude_auto.as_ref().is_some_and(|allow| !allow.contains(&format!("mcp__{SERVER_NAME}__{name}")))
+        {
+            return "server tool; backend permission checks apply";
+        }
+        "listed; action-specific checks apply"
+    };
+    let mut tools = std::collections::BTreeMap::new();
+    for tool in Tool::available(true).chain(Tool::MAIL).chain(worker_tools()).chain([Tool::Escalate, Tool::AddMemo]) {
+        let name = tool.name();
+        let registered = if worker.is_some() { true } else { current.contains(name) };
+        tools.insert(name, status(name, tool.writes(), registered));
+    }
+    for tool in crate::memory::Tool::ALL {
+        tools.insert(tool.name(), status(tool.name(), tool.requires_write_turn(), true));
+    }
+    tools
 }
 
 fn home_memo_result(params: &Value, result: &Value) -> bool {
@@ -1912,7 +2062,11 @@ fn plan_result(app: &Workspace, session: &str, plan: &fuzukue_proto::Plan, inclu
     json!({"plan": plan, "guidance": guidance})
 }
 
-fn text_result(text: String, is_error: bool) -> Value {
+fn text_result(mut text: String, is_error: bool) -> Value {
+    if is_error {
+        text.push_str("\n\n");
+        text.push_str(crate::app_help::ERROR_HINT);
+    }
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
@@ -2128,6 +2282,9 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         "監視の操作には受付のセッションが必要");
     ensure!(!matches!(tool, Tool::Desk(_) | Tool::Consult | Tool::EscalateRequest) || claude.is_some() || codex.is_some(),
         "A front desk session is required");
+    if matches!(tool, Tool::Desk(desk) if desk.todo()) && !trusted {
+        app.hub.record_help(crate::app_help::Owner { session, job: None }, tool.name(), crate::app_help::Reason::TrustedTurn);
+    }
     ensure!(!matches!(tool, Tool::Desk(desk) if desk.todo()) || trusted,
         "TODO tools require a trusted front desk turn. They are unavailable during automatic GitHub turns and turns that received external input");
     ensure!(!git_write || claude.is_some() || codex.is_some(), "Git の変更にはパートナーのセッションが必要");
@@ -2899,6 +3056,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let Proposal { input } = parse_args(args)?;
             json!({ "proposals": references::ledger::propose(app, input).await? })
         }
+        Tool::AppHelp => unreachable!("app_help is dispatched with an authenticated caller"),
         Tool::SearchLibrary => {
             let SearchLibraryArgs { query, kinds, deck, limit } = parse_args(args)?;
             let result = crate::library::search_scoped(app.clone(), crate::library::Search {
@@ -3092,6 +3250,17 @@ fn mcp_dispatch_fits_default_worker_stack() -> Result<()> {
         })?
         .join()
         .expect("MCP dispatch thread panicked")
+}
+
+#[cfg(test)]
+#[test]
+fn app_help_is_preapproved_on_both_backends() {
+    let name = crate::app_help::NAME;
+    let tools = worker_tool_names(&["list_tests".to_owned()]);
+    assert!(read_only_worker_tools(tools.clone()).iter().any(|tool| tool == name));
+    assert_eq!(codex_tool_policy(Some(&tools))[name]["approval_mode"], "approve");
+    assert_eq!(codex_desk_tool_policy(false)[name]["approval_mode"], "approve");
+    assert!(claude_tool_names(false, true).any(|tool| tool == format!("mcp__{SERVER_NAME}__{name}")));
 }
 
 #[cfg(test)]

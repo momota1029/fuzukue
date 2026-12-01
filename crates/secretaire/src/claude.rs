@@ -361,6 +361,7 @@ pub(crate) fn partner_system(
         fuzukue_proto::AgentCaller::FrontDesk,
     ));
     system.push_str("\n\n");
+    system.push_str(crate::app_help::GUIDANCE);
     system.push_str(crate::threads::prompt());
     system.push_str(crate::workspaces::prompt());
         system.push_str(crate::workspace_requests::prompt());
@@ -2402,12 +2403,12 @@ async fn write_worker_approval_response(stdin: &mut ChildStdin, backend_id: &str
 }
 
 pub(crate) async fn worker_summary(
-    app: &Workspace, evidence: &str, launch: &crate::delegate::WorkerLaunch, selection: &fuzukue_proto::AgentSelection, timeout: Duration, metadata: &mut RunMetadata,
+    _app: &Workspace, cwd: &Path, evidence: &str, launch: &crate::delegate::WorkerLaunch, selection: &fuzukue_proto::AgentSelection, timeout: Duration, metadata: &mut RunMetadata,
 ) -> Result<String> {
     #[cfg(not(test))]
     let program = "claude";
     #[cfg(test)]
-    let program = app.claude_program.as_ref().context("Claude summary fixture is missing")?;
+    let program = _app.claude_program.as_ref().context("Claude summary fixture is missing")?;
     let servers = launch.mcp_url.as_ref().map_or_else(|| json!({}), |url| json!({
         (crate::mcp::SERVER_NAME): {
             "type": "http", "url": url, "headers": {"Authorization": format!("Bearer {}", launch.key)},
@@ -2415,7 +2416,7 @@ pub(crate) async fn worker_summary(
     }));
     let config = json!({"mcpServers": servers}).to_string();
     let mut command = Command::new(program);
-    command.current_dir(&app.project_dir).kill_on_drop(true).stderr(Stdio::null()).args([
+    command.current_dir(cwd).kill_on_drop(true).stderr(Stdio::null()).args([
         "-p", "--tools", "", "--setting-sources", "",
         "--no-session-persistence", "--strict-mcp-config", "--mcp-config", &config,
         "--system-prompt", &launch.instructions, "--output-format", "json",

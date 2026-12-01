@@ -2098,6 +2098,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
             &[("query", "string"), ("kinds", "array"), ("deck", "string"), ("limit", "integer")],
             &["query"],
         ),
+        ("app_help", &[("question", "string"), ("focus", "string")], &["question"]),
         ("add_memo", &[("text", "string"), ("from", "string")], &["text"]),
         ("client_screenshot", &[], &[]),
         ("list_screenshot_scenarios", &[], &[]),

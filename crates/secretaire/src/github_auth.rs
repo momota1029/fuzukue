@@ -721,6 +721,22 @@ impl Auth {
         Ok(credential)
     }
 
+    pub(crate) async fn help_connection(&self, app: &Workspace) -> &'static str {
+        let operation = self.operation.lock().await;
+        let Ok(oauth) = self.oauth(app) else { return "unavailable" };
+        if !oauth.enabled() || workspace_disabled(app) {
+            return "not configured";
+        }
+        // Observe the current account without triggering legacy credential migration.
+        match self.token.read() {
+            Ok(Some(Some(stored))) if oauth.accepts(&stored) => "connected",
+            Ok(_) if operation.attempt.is_some() => "authorization incomplete or failed",
+            Ok(None) => "no current account record; legacy migration status unknown",
+            Ok(_) => "disconnected",
+            Err(_) => "unavailable",
+        }
+    }
+
     pub(crate) async fn snapshots(app: &Arc<Workspace>) -> Vec<ServerEvent> {
         let auth = &app.github_auth;
         let mut operation = auth.operation.lock().await;
