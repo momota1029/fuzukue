@@ -223,16 +223,20 @@ impl TimelineWriter {
             .expect("serializable timeline envelope");
         line.push(b'\n');
         let len = line.len() as u64;
+        use crate::threads::timing::{WriteKind, WriteVolume};
+        let volume = WriteVolume::new(WriteKind::Journal);
         let result = (|| -> std::io::Result<()> {
             if self.repair_tail {
                 Self::seal_line(&mut self.file)?;
             }
             self.file.write_all(&line)?;
-            self.file.sync_data()?;
+            volume.bytes(len);
+            volume.sync(|| self.file.sync_data())?;
             let end = self.file.stream_position()?;
             self.timeline.record_append(end - len, end, env);
             Ok(())
         })();
+        volume.finish(result.is_ok());
         self.repair_tail = result.is_err();
         if let Err(error) = result {
             self.append_failed = true;

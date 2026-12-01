@@ -4067,6 +4067,25 @@ impl Drop for ComposerDrafts {
     }
 }
 
+fn workspace_file_drop_path(protocol: u32, path: &str) -> Option<String> {
+    if fuzukue_proto::is_inbox_upload_path(Path::new(path)) {
+        return Some(path.to_owned());
+    }
+    (protocol >= fuzukue_proto::WORKSPACE_FILE_REFERENCE_PROTOCOL)
+        .then(|| format!("{}{path}", fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX))
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_file_drop_requires_a_server_that_supports_file_references() {
+    let introduced = fuzukue_proto::WORKSPACE_FILE_REFERENCE_PROTOCOL;
+    assert_eq!(workspace_file_drop_path(introduced - 1, "paper/chapter.tex"), None);
+    assert_eq!(workspace_file_drop_path(introduced, "paper/chapter.tex").as_deref(),
+        Some("workspace-file:paper/chapter.tex"));
+    let upload = "inbox/2026-01-01/photo.png";
+    assert_eq!(workspace_file_drop_path(introduced - 1, upload).as_deref(), Some(upload));
+}
+
 fn attachment_label(name: &str, path: &str) -> String {
     if path.starts_with("inbox/folders/ref-") {
         tr!("chat-folder-read-only", name = name.to_owned())
@@ -4707,11 +4726,7 @@ impl Workbench {
             return;
         }
         let session = self.active.clone();
-        let path = if fuzukue_proto::is_inbox_upload_path(Path::new(&file.path)) {
-            file.path.clone()
-        } else {
-            format!("{}{}", fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX, file.path)
-        };
+        let Some(path) = workspace_file_drop_path(self.protocol, &file.path) else { return };
         if self.chat(&session, cx).attachments.iter().any(|item| {
             matches!(&item.state, AttachmentState::Saved(existing) if existing == &path)
         }) || !self.has_attachment_room(&session, 1, cx) {

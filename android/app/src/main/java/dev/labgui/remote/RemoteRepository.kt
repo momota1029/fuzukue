@@ -349,13 +349,14 @@ internal class RemoteRepository(
         val session = current.selection ?: return
         if (!selectionScoped || replaying || !current.canSend || current.threads.none { it.id == session }) return
         val history = histories.getOrPut(session) { TranscriptHistory() }
+        if (history.generation == null && history.tail == null) {
+            val request = ++nextHistoryRequest
+            if (sendToWorkspace(ClientMessage.GetThreadTail(session, request))) {
+                history.tail = TranscriptHistory.Pending(request)
+            }
+        }
         if (serverProtocol >= JOB_SUMMARY_PROTOCOL && !history.jobsRequested) {
             history.jobsRequested = sendToWorkspace(ClientMessage.GetThreadJobs(session))
-        }
-        if (history.generation != null || history.tail != null) return
-        val request = ++nextHistoryRequest
-        if (sendToWorkspace(ClientMessage.GetThreadTail(session, request))) {
-            history.tail = TranscriptHistory.Pending(request)
         }
     }
 

@@ -15,6 +15,7 @@ mod search;
 mod tests;
 
 pub(crate) use paths::ReadScope;
+pub(super) use paths::Attachment;
 pub(super) use history::read_metadata as git_metadata;
 pub(super) use paths::{check_git_path, worktree_relative};
 pub(crate) use review::{ReviewLease, claude_config as review_claude_config, is_review_launch};

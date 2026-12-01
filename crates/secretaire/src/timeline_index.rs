@@ -284,7 +284,8 @@ impl Journal {
         let mut file = File::open(&self.path)?;
         let sample = Self::sample(&mut file, self.index.end)?;
         let modified = file.metadata()?.modified().ok();
-        crate::durable::write(&self.checkpoint_path(), |output| {
+        use crate::threads::timing::{self, WriteKind};
+        timing::write(WriteKind::TimelineIndex, &self.checkpoint_path(), |output| {
             serde_json::to_writer(output, &BorrowedCheckpoint {
                 version: INDEX_VERSION, sample, modified, index: &self.index,
             })?;

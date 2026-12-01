@@ -48,7 +48,7 @@ pub(super) fn definition() -> Value {
                 "command": {"type": "string", "maxLength": MAX_COMMAND_BYTES},
                 "description": {
                     "type": "string",
-                    "description": "Optional description for the approval card. In the user's language, use one or two plain-language sentences to say what the command does, whether it writes, and whether it sends data to an external destination."
+                    "description": "Optional description for the approval card, displayed up to 480 UTF-8 bytes and three lines. In the user's language, use one or two sentences to explain what the command does, whether it writes, and whether it sends data externally."
                 },
                 "cwd": {"type": "string", "description": harness_text!(
                     "Working directory. Accepts absolute paths and paths relative to the workspace or worker checkout, which is also the default.",
@@ -514,7 +514,7 @@ impl Snapshot {
         crate::full_approval::require_person(&mut registration);
         registration.reason = reason;
         registration.display_args = json!({"command": self.command});
-        if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+        if let Some(description) = description.as_deref().and_then(fuzukue_proto::approval_requester_description) {
             registration.display_args["requester_description"] = json!(description);
         }
         registration.expires_at = fuzukue_proto::APPROVAL_NO_EXPIRY;

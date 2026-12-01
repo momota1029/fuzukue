@@ -1,6 +1,26 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Keep untrusted requester text short enough to fit beside the approval target.
+pub fn approval_requester_description(text: &str) -> Option<String> {
+    const MAX_BYTES: usize = 480;
+    const MAX_LINES: usize = 3;
+
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let line_end = text.char_indices()
+        .filter(|(_, ch)| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+        .nth(MAX_LINES - 1)
+        .map_or(text.len(), |(i, _)| i);
+    if text.len() <= MAX_BYTES && line_end == text.len() {
+        return Some(text.to_owned());
+    }
+    let end = text.floor_char_boundary(line_end.min(MAX_BYTES - '…'.len_utf8()));
+    Some(format!("{}…", text[..end].trim_end()))
+}
+
 /// Optional fields advertised by the server in its response to Hello.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WelcomeCapabilities {
@@ -228,5 +248,21 @@ impl ApprovalReceipt {
         } else {
             self.anchor_item.as_deref().or_else(|| self.job())
         }
+    }
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::approval_requester_description;
+
+    #[test]
+    fn approval_description_has_byte_and_line_limits() {
+        assert_eq!(approval_requester_description(" \n "), None);
+        assert_eq!(approval_requester_description(" short "), Some("short".to_owned()));
+        assert_eq!(approval_requester_description("first\nsecond\nthird\nfourth").as_deref(),
+            Some("first\nsecond\nthird…"));
+        let long = approval_requester_description(&"界".repeat(200)).unwrap();
+        assert!(long.len() <= 480);
+        assert!(long.ends_with('…'));
     }
 }

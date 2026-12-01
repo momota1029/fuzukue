@@ -194,33 +194,50 @@ impl Blobs {
     }
 
     fn put_with(&self, bytes: &[u8], prepare: impl FnOnce(&Self) -> Result<()>) -> Result<String> {
-        let (digest, _) = self.put_file(bytes, prepare)?;
-        // An earlier writer may have reached rename just before a crash.
-        durable::sync_dir(&self.0)?;
-        Ok(digest)
+        let volume = super::timing::WriteVolume::new(super::timing::WriteKind::Sidecar);
+        let result = (|| {
+            let (digest, _) = self.put_file(bytes, prepare, &volume)?;
+            // An earlier writer may have reached rename just before a crash.
+            volume.sync(|| durable::sync_dir(&self.0))?;
+            Ok(digest)
+        })();
+        volume.finish(result.is_ok());
+        result
     }
 
     // The conversion prepared the directory and syncs it once before
     // publication. Reuse verified files from earlier, aborted attempts.
     pub(super) fn stage(&self, bytes: &[u8]) -> Result<String> {
-        let (digest, created) = self.put_file(bytes, |_| Ok(()))?;
-        if created {
-            self.verify(&digest, bytes)?;
-        }
-        Ok(digest)
+        let volume = super::timing::WriteVolume::new(super::timing::WriteKind::Sidecar);
+        let result = (|| {
+            let (digest, created) = self.put_file(bytes, |_| Ok(()), &volume)?;
+            if created {
+                self.verify(&digest, bytes)?;
+            }
+            Ok(digest)
+        })();
+        volume.finish(result.is_ok());
+        result
     }
 
-    fn put_file(&self, bytes: &[u8], prepare: impl FnOnce(&Self) -> Result<()>) -> Result<(String, bool)> {
+    fn put_file(
+        &self, bytes: &[u8], prepare: impl FnOnce(&Self) -> Result<()>, volume: &super::timing::WriteVolume,
+    ) -> Result<(String, bool)> {
         let digest = format!("{:x}", Sha256::digest(bytes));
         let path = self.0.join(&digest);
         if !path.exists() {
             prepare(self)?;
             let mut staged = tempfile::NamedTempFile::new_in(&self.0)?;
-            staged.write_all(bytes)?;
-            staged.as_file().sync_all()?;
+            let written = staged.write_all(bytes);
+            volume.staged(staged.as_file());
+            written?;
+            volume.sync(|| staged.as_file().sync_all())?;
             match staged.persist_noclobber(&path) {
                 Ok(_) => return Ok((digest, true)),
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => self.verify(&digest, bytes)?,
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    self.verify(&digest, bytes)?;
+                    volume.bytes(0);
+                }
                 Err(error) => return Err(error.error.into()),
             }
         } else {

@@ -23,12 +23,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use crate::auto_review::Snapshot;
+use crate::background_commands::{claude_notice_task, ClaudeTurnOrigin};
 use crate::front_desk::{self, RelayReply, TurnKind};
 use crate::hub::Hub;
 use crate::session_stats::{SessionStats, SessionStatsStore};
 use crate::usage::{now, Usage};
 use crate::agent_usage::RunMetadata;
 use crate::{Workspace, ToolQueue};
+use crate::session_stats::TurnUsage;
 
 /// 休憩が明けてから、念のため待つ秒数（リセット時刻ちょうどは不安定なことがある）。
 const RESUME_SLACK_SECS: i64 = 30;
@@ -43,7 +45,7 @@ const TURN_SETTLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 
 struct TurnState {
     idle_since: Option<std::time::Instant>,
     active: Option<ActiveTurn>,
-    task_notification_pending: bool,
+    task_notification_pending: Option<(String, Option<ClaudeTurnOrigin>)>,
     closed: bool,
     /// 休憩中なら、再開する時刻
     paused_until: Option<i64>,
@@ -151,6 +153,17 @@ pub struct ClaudeSession {
     mcp_key: Option<String>,
     approvals: Mutex<std::collections::HashMap<String, PendingApproval>>,
     refusals: Mutex<crate::full_approval::guard::Refusals>,
+}
+
+fn acknowledges_durable_input(frame: &Value) -> bool {
+    let assistant = frame["type"] == "assistant" && frame["is_virtual"] != true;
+    let message_start = frame["type"] == "stream_event" && frame["event"]["type"] == "message_start";
+    (assistant || message_start)
+        && frame["parent_tool_use_id"].is_null()
+        && frame["isReplay"] != true
+        && frame["is_error"] != true
+        && frame["error"].is_null()
+        && frame["message"]["error"].is_null()
 }
 
 fn observe_access(usage: &Usage, frame: &Value) {
@@ -343,9 +356,7 @@ pub(crate) fn command_description(tool: &str, input: &Value) -> Option<String> {
     if !matches!(tool, "Bash" | "Monitor") || !input["command"].is_string() {
         return None;
     }
-    input["description"].as_str()
-        .filter(|description| !description.trim().is_empty())
-        .map(str::to_owned)
+    input["description"].as_str().and_then(fuzukue_proto::approval_requester_description)
 }
 
 fn shell_can_be_reviewed(request: &Value) -> bool {
@@ -613,7 +624,7 @@ impl ClaudeSession {
                             if let Some(turns) = turns.as_mut() {
                                 me.observe_task_notification(turns, &v, task_notification, reply_started).await;
                             }
-                            if v["is_error"] != true && v["error"].is_null() && v["message"]["error"].is_null() {
+                            if acknowledges_durable_input(&v) {
                                 if let Some(turn) = turns.as_mut().and_then(|turns| turns.active.as_mut()) {
                                     me.confirm_durable_input(turn);
                                 }
@@ -622,7 +633,14 @@ impl ClaudeSession {
                             if me.process_generation.load(Ordering::Acquire) != generation {
                                 return;
                             }
-                            stream.background_commands.observe(&v);
+                            let origin = turns.as_ref().and_then(|turns| turns.active.as_ref())
+                                .filter(|turn| assistant && v["is_virtual"] != true && v["isReplay"] != true
+                                    && v["parent_tool_use_id"].is_null() && !turn.interrupted)
+                                .map(|turn| ClaudeTurnOrigin {
+                                    external: turn.kind.has_external_input()
+                                        || me.hub.external_approval_input(&me.id),
+                                });
+                            stream.background_commands.observe_with_origin(&v, origin);
                             stream.stats.update(&me.id, &v, &me.hub, &stats);
                             if v["type"] == "system" && v["subtype"] == "init" {
                                 stream.native_compact = v["slash_commands"].as_array()
@@ -809,7 +827,15 @@ impl ClaudeSession {
         process.stop().await;
         let (next, stdout) = ClaudeProcess::start(cmd, &self.project, settings)?;
         *process = next;
-        self.stream.lock().unwrap().stats.last_cost = 0.0;
+        {
+            let mut stream = self.stream.lock().unwrap();
+            stream.stats.last_cost = 0.0;
+            stream.stats.pending = TokenCounts::default();
+            stream.stats.call = TokenCounts::default();
+            stream.stats.turn_context = None;
+            stream.stats.compacted = false;
+            stream.stats.last_result = None;
+        }
         self.read_process(stdout, generation, start, app.session_stats.clone(), process.stop_reading.clone());
         Ok(())
     }
@@ -831,7 +857,7 @@ impl ClaudeSession {
 
     /// ターンの境界を直列化し、入力を渡す前に変更前の状態を記録する。
     async fn start_turn(self: &Arc<Self>, turns: &mut TurnState, prompt: &PendingPrompt) -> Result<()> {
-        turns.task_notification_pending = false;
+        turns.task_notification_pending = None;
         let kind = prompt.kind;
         let text = &prompt.text;
         let before = match self.app.upgrade() {
@@ -1168,7 +1194,7 @@ impl ClaudeSession {
         let content = if instructions.is_empty() { "/compact".into() } else { format!("/compact {instructions}") };
         let (complete, mut result) = tokio::sync::oneshot::channel();
         turns.idle_since = None;
-        turns.task_notification_pending = false;
+        turns.task_notification_pending = None;
         turns.active = Some(ActiveTurn {
             _payload_hold: self.hub.hold_payload_conversion(&self.id),
             exec: Default::default(),
@@ -1222,7 +1248,7 @@ impl ClaudeSession {
     }
 
     async fn interrupt_turn(&self, turns: &mut TurnState) -> Result<()> {
-        turns.task_notification_pending = false;
+        turns.task_notification_pending = None;
         if let Some(turn) = &mut turns.active {
             turn.before = None;
             turn.resume_prompt = None;
@@ -1421,10 +1447,10 @@ impl ClaudeSession {
             return Ok(());
         }
         self.recovery.lock().unwrap().take();
-        turns.task_notification_pending = false;
+        turns.task_notification_pending = None;
         self.finish_backend_tools();
         let mut active = turns.active.take();
-        if let Some(turn) = active.as_mut().filter(|turn| !matches!(turn.kind, TurnKind::TaskNotification)) {
+        if let Some(turn) = active.as_mut().filter(|turn| !matches!(turn.kind, TurnKind::TaskNotification { .. })) {
             let accepted = result["is_error"] != true
                 && result["subtype"].as_str().is_none_or(|subtype| subtype == "success")
                 && !turn.interrupted && turns.interrupted.is_none();
@@ -1436,6 +1462,11 @@ impl ClaudeSession {
         }
         if let Some(turn) = active.as_mut().filter(|_| result["is_error"] != true) {
             self.record_todo_delivery(turn);
+        }
+        if let Some(usage) = self.stream.lock().unwrap().stats.last_result.take() {
+            if active.is_some() && result["parent_tool_use_id"].is_null() {
+                usage.log(fuzukue_proto::AgentBackend::Claude);
+            }
         }
         self.hub.set_github_auth_request(&self.id, None);
         if active.as_ref().is_some_and(|turn| turn.interrupted)
@@ -1625,6 +1656,7 @@ impl ClaudeSession {
         let turns = self.state.lock().await;
         let turn = turns.active.as_ref()?;
         if turn.interrupted || !turn.kind.permits_exec(allow_automatic)
+            || self.hub.external_approval_input(&self.id)
             || self.process.lock().await.settings.permission_mode == PermissionMode::Plan
         {
             return None;
@@ -1658,7 +1690,8 @@ impl ClaudeSession {
         let turns = self.state.lock().await;
         let Some(turn) = turns.active.as_ref() else { return false };
         !turn.interrupted && !turn.kind.has_external_input()
-            && (!matches!(turn.kind, TurnKind::TaskNotification) || self.task_notification_allowed().await)
+            && !self.hub.external_approval_input(&self.id)
+            && (!matches!(turn.kind, TurnKind::TaskNotification { .. }) || self.task_notification_allowed().await)
     }
 
     async fn task_notification_allowed(&self) -> bool {
@@ -1672,40 +1705,60 @@ impl ClaudeSession {
         if !event["parent_tool_use_id"].is_null() || !event["request"]["agent_id"].is_null() {
             return;
         }
-        if let Some(turn) = &turns.active {
-            if matches!(turn.kind, TurnKind::TaskNotification) && event["type"] == "user"
-                && event["origin"]["subkind"] == "external-event"
-            {
-                self.hub.mark_external_approval_input(&self.id);
-            }
-            return;
-        }
         if turns.closed || turns.paused_until.is_some() {
             return;
         }
-        // A completion frame can arrive without a reply. Remember only a
-        // tracked local task, and wait for the CLI to start a top-level reply.
         if task_notification {
             if event["owned_by_subagent"] != true && event["ambient"] != true
                 && matches!(event["status"].as_str(), Some("completed" | "failed" | "stopped"))
-                && self.stream.lock().unwrap().background_commands.running()
-                    .any(|task| event["task_id"] == task.id)
             {
-                turns.task_notification_pending = true;
+                let commands = self.stream.lock().unwrap();
+                let commands = &commands.background_commands;
+                turns.task_notification_pending = event["task_id"].as_str()
+                    .filter(|id| commands.running().any(|task| task.id == *id))
+                    .map(|id| (id.to_owned(), commands.origin(id).cloned()));
             }
             return;
         }
-        let notification_input = event["type"] == "user" && event["origin"]["kind"] == "task-notification"
-            && event["origin"]["subkind"].is_null() && event["isReplay"] != true;
+        let user = event["type"] == "user" && event["isReplay"] != true;
+        let notification_input = user && event["origin"]["kind"] == "task-notification";
+        let session_input = notification_input && event["origin"]["subkind"].is_null();
         let producer = &event["origin"]["producer"];
-        let local_input = notification_input && producer == "session-task";
-        if event["type"] == "user" && !(local_input || notification_input && producer.is_null()) {
-            turns.task_notification_pending = false;
-        }
-        if !local_input && !(reply_started && turns.task_notification_pending) {
+        let local_input = session_input && producer == "session-task";
+        let legacy_input = session_input && producer.is_null();
+        let pending = turns.task_notification_pending.as_ref();
+        let task_id = (local_input || legacy_input).then(|| claude_notice_task(event)).flatten();
+        let completed = pending.filter(|(id, _)| task_id == Some(id.as_str()));
+        let origin = completed.and_then(|(_, origin)| origin.clone()).or_else(|| {
+            if !local_input {
+                return None;
+            }
+            let stream = self.stream.lock().unwrap();
+            stream.background_commands.origin(task_id?).cloned()
+        });
+        let restricted = origin.is_none_or(|origin| origin.external);
+        if turns.active.is_some() {
+            if user && (notification_input || event["origin"]["subkind"] == "external-event") {
+                if restricted {
+                    // A notification arriving during another turn keeps its own provenance.
+                    self.hub.mark_external_approval_input(&self.id);
+                }
+                turns.task_notification_pending = None;
+            }
             return;
         }
-        turns.task_notification_pending = false;
+        let external = if local_input || completed.is_some() {
+            restricted
+        } else if reply_started && pending.is_some() {
+            // A status frame alone cannot identify the input for this reply.
+            true
+        } else {
+            if user && !legacy_input {
+                turns.task_notification_pending = None;
+            }
+            return;
+        };
+        turns.task_notification_pending = None;
         if !self.task_notification_allowed().await {
             return;
         }
@@ -1714,11 +1767,11 @@ impl ClaudeSession {
             _payload_hold: self.hub.hold_payload_conversion(&self.id),
             exec: Default::default(),
             history: None, before: None, resume_prompt: None,
-            kind: TurnKind::TaskNotification, acted_or_asked: false, last_text: String::new(),
+            kind: TurnKind::TaskNotification { external }, acted_or_asked: false, last_text: String::new(),
             interrupted: false, compaction: None, escalation: None,
             records: Vec::new(), durable_id: None, todo_notices: Default::default(), preference_candidate: None,
         });
-        self.hub.publish_partner_turn_started_with_origin(&self.id, None, false, None, false);
+        self.hub.publish_partner_turn_started_with_origin(&self.id, None, false, None, external);
     }
 
     /// 許可の問い合わせに答える。自分の問い合わせでなければ false。
@@ -1905,7 +1958,7 @@ impl ClaudeSession {
                 let external = turns.active.as_ref().is_some_and(|turn| turn.kind.has_external_input())
                     || self.app.upgrade().is_some_and(|app| !crate::mcp::exec::trusted_session(&app, &self.id));
                 let trusted = !external && turns.active.as_ref().is_some_and(|turn| {
-                    !turn.interrupted && (!matches!(turn.kind, TurnKind::TaskNotification) || mode.host_access())
+                    !turn.interrupted && (!matches!(turn.kind, TurnKind::TaskNotification { .. }) || mode.host_access())
                 });
                 let allow_all = trusted && mode.host_access();
                 let mut guard_input = input.clone();
@@ -2685,12 +2738,16 @@ struct ClaudeStats {
     pending: TokenCounts,
     call: TokenCounts,
     last_cost: f64,
+    turn_context: Option<u64>,
+    compacted: bool,
+    last_result: Option<TurnUsage>,
 }
 
 #[derive(Default)]
 struct TokenCounts {
     input: u64,
-    output: u64,
+    plain_input: Option<u64>,
+    output: Option<u64>,
     thinking: Option<u64>,
     cache_read: Option<u64>,
     cache_write: Option<u64>,
@@ -2707,7 +2764,8 @@ impl TokenCounts {
     fn add(&self, other: &Self) -> Self {
         Self {
             input: self.input.saturating_add(other.input),
-            output: self.output.saturating_add(other.output),
+            plain_input: add_counts(self.plain_input, other.plain_input),
+            output: add_counts(self.output, other.output),
             thinking: add_counts(self.thinking, other.thinking),
             cache_read: add_counts(self.cache_read, other.cache_read),
             cache_write: add_counts(self.cache_write, other.cache_write),
@@ -2757,7 +2815,7 @@ impl ClaudeStats {
                 metadata.model = Some(stats.model);
             }
             if event["usage"].is_object() || event["modelUsage"].is_object() || event["model_usage_since_last_result"].is_object() {
-                metadata.tokens = Some(self.settled.input.saturating_add(self.settled.output));
+                metadata.tokens = Some(self.settled.input.saturating_add(self.settled.output.unwrap_or_default()));
             }
         }
     }
@@ -2786,6 +2844,8 @@ impl ClaudeStats {
                 stats.context_tokens = event["compact_metadata"]["post_tokens"].as_u64()
                     .or_else(|| event["compact_metadata"]["postTokens"].as_u64());
                 stats.context_breakdown = None;
+                self.turn_context = stats.context_tokens;
+                self.compacted = true;
             }),
             (Some("stream_event"), _, Some("message_start")) => store.update(hub, session, "claude", |stats| {
                 let message = &stream["message"];
@@ -2793,10 +2853,12 @@ impl ClaudeStats {
                 update_model(stats, message["model"].as_str());
                 let input = prompt_tokens(usage);
                 stats.context_tokens = input.or(stats.context_tokens);
+                self.turn_context = input.or(self.turn_context);
                 self.pending = self.pending.add(&self.call);
                 self.call = TokenCounts {
                     input: input.unwrap_or_default(),
-                    output: usage["output_tokens"].as_u64().unwrap_or_default(),
+                    plain_input: usage["input_tokens"].as_u64(),
+                    output: usage["output_tokens"].as_u64(),
                     thinking: usage["thinking_tokens"].as_u64(),
                     cache_read: usage["cache_read_input_tokens"].as_u64(),
                     cache_write: usage["cache_creation_input_tokens"].as_u64(),
@@ -2809,14 +2871,14 @@ impl ClaudeStats {
                 let thinking = usage["thinking_tokens"].as_u64();
                 if output.is_some() || thinking.is_some() {
                     store.update(hub, session, "claude", |stats| {
-                        self.call.output = output.unwrap_or(self.call.output);
+                        self.call.output = output.or(self.call.output);
                         self.call.thinking = thinking.or(self.call.thinking);
                         self.snapshot_tokens(stats);
                     });
                 }
             }
             (Some("result"), _, _) => store.update(hub, session, "claude", |stats| {
-                self.finish_result(stats, event);
+                self.last_result = Some(self.finish_result(stats, event));
                 read_context(stats);
                 self.snapshot_tokens(stats);
             }),
@@ -2827,13 +2889,13 @@ impl ClaudeStats {
     fn snapshot_tokens(&self, stats: &mut SessionStats) {
         let tokens = self.settled.add(&self.pending).add(&self.call);
         stats.input_tokens = tokens.input;
-        stats.output_tokens = tokens.output;
+        stats.output_tokens = tokens.output.unwrap_or_default();
         stats.thinking_tokens = tokens.thinking;
         stats.cache_read_tokens = tokens.cache_read;
         stats.cache_write_tokens = tokens.cache_write;
     }
 
-    fn finish_result(&mut self, stats: &mut SessionStats, event: &Value) {
+    fn finish_result(&mut self, stats: &mut SessionStats, event: &Value) -> TurnUsage {
         let model_usage = event["modelUsage"].as_object();
         let models = event["model_usage_since_last_result"]
             .as_object()
@@ -2860,14 +2922,17 @@ impl ClaudeStats {
                 .reduce(u64::saturating_add)
         };
         let streamed = std::mem::take(&mut self.pending).add(&std::mem::take(&mut self.call));
-        self.settled = self.settled.add(&TokenCounts {
+        let turn = TokenCounts {
             input: prompt_tokens(usage)
                 .or_else(|| sum_models(&["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"]))
                 .unwrap_or(streamed.input),
+            plain_input: usage["input_tokens"].as_u64()
+                .or_else(|| sum_models(&["inputTokens"]))
+                .or(streamed.plain_input),
             output: usage["output_tokens"]
                 .as_u64()
                 .or_else(|| sum_models(&["outputTokens"]))
-                .unwrap_or(streamed.output),
+                .or(streamed.output),
             thinking: usage["thinking_tokens"]
                 .as_u64()
                 .or_else(|| sum_models(&["thinkingTokens"]))
@@ -2878,15 +2943,27 @@ impl ClaudeStats {
             cache_write: usage["cache_creation_input_tokens"].as_u64()
                 .or_else(|| sum_models(&["cacheCreationInputTokens"]))
                 .or(streamed.cache_write),
-        });
+        };
+        self.settled = self.settled.add(&turn);
 
         // total_cost_usd はプロセス内で累積すると仮定する。減少したら新しい累積区間として加算する。
-        if let Some(cost) = event["total_cost_usd"].as_f64().filter(|c| *c >= 0.0) {
-            let increment = if cost >= self.last_cost { cost - self.last_cost } else { cost };
+        let cost_usd = event["total_cost_usd"].as_f64().filter(|c| *c >= 0.0).map(|cost| {
+            let previous = std::mem::replace(&mut self.last_cost, cost);
+            let increment = if cost >= previous { cost - previous } else { cost };
             stats.cost_usd = Some(stats.cost_usd.unwrap_or_default() + increment);
-            self.last_cost = cost;
-        }
+            increment
+        });
         stats.turns = stats.turns.saturating_add(event["num_turns"].as_u64().unwrap_or(1));
+        TurnUsage {
+            context_tokens: self.turn_context.take(),
+            input_tokens: turn.plain_input,
+            cache_read_tokens: turn.cache_read,
+            cache_write_tokens: turn.cache_write,
+            output_tokens: turn.output,
+            cost_usd,
+            compacted: std::mem::take(&mut self.compacted),
+            ..Default::default()
+        }
     }
 }
 
@@ -3301,6 +3378,28 @@ finally:
         let restored: PendingPrompt = serde_json::from_str(&saved)?;
         assert!(matches!(restored.preference_inheritance, crate::preferences::Inheritance::Captured(Some(_))));
         Ok(())
+    }
+
+    #[test]
+    fn unrelated_notification_does_not_acknowledge_durable_input() {
+        let mut pending = Some("durable-user-input");
+        let unrelated = [
+            json!({"type": "system", "subtype": "task_notification", "task_id": "earlier", "status": "completed"}),
+            json!({"type": "user", "origin": {"kind": "task-notification", "producer": "session-task"}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result"}]}}),
+            json!({"type": "assistant", "parent_tool_use_id": "subagent"}),
+            json!({"type": "assistant", "is_virtual": true}),
+            json!({"type": "assistant", "error": "authentication_failed"}),
+        ];
+        for frame in unrelated {
+            if acknowledges_durable_input(&frame) {
+                pending.take();
+            }
+        }
+        assert_eq!(pending, Some("durable-user-input"));
+        let start = json!({"type": "stream_event", "event": {"type": "message_start"}});
+        assert!(acknowledges_durable_input(&start));
+        assert!(acknowledges_durable_input(&json!({"type": "assistant"})));
     }
 
     #[test]
@@ -3766,6 +3865,20 @@ esac
             lines.into_iter().zip(expected).enumerate()
         {
             state.update("chat", &serde_json::from_str(line).unwrap(), &hub, &store);
+            let usage = match index {
+                6 => Some(TurnUsage {
+                    context_tokens: Some(80), input_tokens: Some(11), cache_read_tokens: Some(109),
+                    cache_write_tokens: Some(20), output_tokens: Some(33), cost_usd: Some(0.125),
+                    ..Default::default()
+                }),
+                8 => Some(TurnUsage {
+                    context_tokens: Some(50), input_tokens: Some(50), output_tokens: Some(8),
+                    cost_usd: Some(0.125), ..Default::default()
+                }),
+                9 => Some(TurnUsage { cost_usd: Some(0.0625), ..Default::default() }),
+                _ => None,
+            };
+            assert_eq!(state.last_result.take(), usage);
             let envelope = events.try_recv().unwrap();
             assert_eq!(envelope.seq, 0);
             let mut stats = serde_json::to_value(envelope.event).unwrap();

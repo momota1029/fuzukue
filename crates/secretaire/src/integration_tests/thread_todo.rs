@@ -247,7 +247,7 @@ async fn claude_task_notification_tools_follow_turn_authority() -> Result<()> {
         })?;
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", r#"
-for frame in status unrelated notice mixed finish background completion reply final; do
+for frame in status unrelated notice mixed finish background completion reply final external_start external_done external_reply external_end legacy_start legacy_done legacy_end mixed_active; do
     while [ ! -f "$frame" ]; do sleep .01; done
     cat "$frame"
 done
@@ -305,17 +305,7 @@ while IFS= read -r line; do :; done
             "message": {"role": "user", "content": "<task-notification>synthetic</task-notification>"}
         }), assistant("local notification output")])?;
         wait_for_notification_fixture(&mut events, text_seen("local notification output")).await?;
-        tools(mode == PermissionMode::AllowAll).await;
-        if mode == PermissionMode::AllowAll {
-            let help = call(&app, &thread, "exec", json!({"command": "gh pr merge --help"})).await;
-            assert!(mcp_data(&help)["exit_code"].is_number(), "{help}");
-            let chained = call(&app, &thread, "exec", json!({"command": "gh pr merge --help && true"})).await;
-            assert_eq!(mcp_data(&chained)["status"], "pending", "{chained}");
-
-            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::Auto))?;
-            tools(false).await;
-            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::AllowAll))?;
-        }
+        tools(false).await;
         send("mixed", &[json!({
             "type": "user", "origin": {"kind": "task-notification", "subkind": "external-event"}
         }), assistant("mixed notification output")])?;
@@ -328,8 +318,8 @@ while IFS= read -r line; do :; done
         wait_for_notification_fixture(&mut events, text_seen("later unrelated output")).await?;
         tools(false).await;
 
-        // Older CLI output can report a known task's completion without a
-        // typed user frame. Only its next top-level reply starts the turn.
+        // A completion's child output cannot start a turn. A top-level input
+        // must then identify the completed task to inherit its authority.
         if mode == PermissionMode::AllowAll {
             assert!(session.try_background_prompt("Start a synthetic background task".into(),
                 TurnKind::Conversation, None, Default::default()).await?);
@@ -357,13 +347,83 @@ while IFS= read -r line; do :; done
             tools(false).await;
 
             send("reply", &[json!({
-                "type": "user", "origin": {"kind": "task-notification"}
+                "type": "user", "origin": {"kind": "task-notification"},
+                "message": {"content": "<task-notification>\n<task-id>fixture</task-id>\n</task-notification>"}
             }), json!({
                 "type": "stream_event", "event": {"type": "message_start", "message": {"id": "completion"}}
             }), assistant("tracked notification output")])?;
             wait_for_notification_fixture(&mut events, text_seen("tracked notification output")).await?;
             tools(true).await;
-            send("final", &[result])?;
+            let help = call(&app, &thread, "exec", json!({"command": "gh pr merge --help"})).await;
+            let help_data = mcp_data(&help);
+            let needs_approval = app.hub.guarded_for_mode(
+                "exec",
+                &json!({"command": "gh pr merge --help", "cwd": project.path()}),
+                true,
+            ).is_some();
+            if needs_approval {
+                assert_eq!(help_data["status"], "pending", "{help}");
+            } else {
+                assert_eq!(help_data["exit_code"], 0, "{help}");
+            }
+            for command in ["./gh pr merge --help", "gh pr merge --help && true", "gh pr merge"] {
+                let result = call(&app, &thread, "exec", json!({"command": command})).await;
+                assert_eq!(mcp_data(&result)["status"], "pending", "{command}: {result}");
+            }
+
+            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::Auto))?;
+            tools(false).await;
+            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::AllowAll))?;
+            let ended = |event| matches!(event, ServerEvent::TurnEnded { actor: Actor::Claude, .. });
+            send("final", &[result.clone()])?;
+            wait_for_notification_fixture(&mut events, ended).await?;
+
+            let start = |task: &str| [json!({
+                "type": "assistant", "message": {"id": task, "content": [{
+                    "type": "tool_use", "id": format!("toolu_{task}"), "name": "Bash",
+                    "input": {"command": "true", "run_in_background": true}
+                }]}
+            }), json!({
+                "type": "system", "subtype": "task_started", "task_type": "local_bash",
+                "task_id": task, "tool_use_id": format!("toolu_{task}")
+            }), result.clone()];
+            let completed = |task: &str| json!({
+                "type": "system", "subtype": "task_notification", "task_id": task, "status": "completed"
+            });
+            assert!(session.try_background_prompt("External synthetic request".into(),
+                TurnKind::ExternalInput, None, Default::default()).await?);
+            send("external_start", &start("external_fixture"))?;
+            wait_for_notification_fixture(&mut events, ended).await?;
+            send("external_done", &[completed("external_fixture")])?;
+            send("external_reply", &[json!({
+                "type": "user", "task_id": "external_fixture",
+                "origin": {"kind": "task-notification", "producer": "session-task"}
+            }), assistant("external task output")])?;
+            wait_for_notification_fixture(&mut events, text_seen("external task output")).await?;
+            assert!(app.hub.external_approval_input(&thread));
+            tools(false).await;
+            send("external_end", &[result.clone()])?;
+            wait_for_notification_fixture(&mut events, ended).await?;
+
+            assert!(session.try_background_prompt("Trusted synthetic request".into(),
+                TurnKind::Conversation, None, Default::default()).await?);
+            send("legacy_start", &start("legacy_fixture"))?;
+            wait_for_notification_fixture(&mut events, ended).await?;
+            send("legacy_done", &[completed("legacy_fixture"), assistant("status-only reply")])?;
+            wait_for_notification_fixture(&mut events, text_seen("status-only reply")).await?;
+            tools(false).await;
+            send("legacy_end", &[result])?;
+            wait_for_notification_fixture(&mut events, ended).await?;
+
+            assert!(session.try_background_prompt("Another trusted request".into(),
+                TurnKind::Conversation, None, Default::default()).await?);
+            tools(true).await;
+            send("mixed_active", &[json!({
+                "type": "user", "origin": {"kind": "task-notification", "producer": "unknown"}
+            }), assistant("unbound notice during an active turn")])?;
+            wait_for_notification_fixture(&mut events, text_seen("unbound notice during an active turn")).await?;
+            assert!(app.hub.external_approval_input(&thread));
+            tools(false).await;
         }
     }
     Ok(())

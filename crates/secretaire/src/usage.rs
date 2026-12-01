@@ -442,6 +442,17 @@ impl Usage {
         self.windows_at(now(), false)
     }
 
+    pub(crate) fn reaches_threshold(
+        &self, t: i64, threshold: f32, matches: impl Fn(&UsageWindow) -> bool,
+    ) -> bool {
+        let local = self.windows.lock().unwrap();
+        let codex = self.codex.windows.lock().unwrap();
+        local.values().chain(codex.values()).any(|entry| {
+            let window = &entry.window;
+            matches(window) && window.used >= threshold && window.resets_at.is_none_or(|reset| reset > t)
+        })
+    }
+
     pub(crate) fn drain_windows(&self) -> Vec<UsageWindow> {
         let t = now();
         let local = self.windows.lock().unwrap();

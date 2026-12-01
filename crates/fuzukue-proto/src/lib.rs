@@ -99,7 +99,8 @@ pub const DURABLE_PROMPT_PROTOCOL: u32 = 92;
 pub const DURABLE_PROMPT_TEXT_LIMIT: usize = 256 * 1024;
 pub const THREAD_EDIT_PROTOCOL: u32 = 94;
 pub const USAGE_STATUS_PROTOCOL: u32 = 95;
-pub const PROTOCOL_VERSION: u32 = USAGE_STATUS_PROTOCOL;
+pub const WORKSPACE_FILE_REFERENCE_PROTOCOL: u32 = 96;
+pub const PROTOCOL_VERSION: u32 = WORKSPACE_FILE_REFERENCE_PROTOCOL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

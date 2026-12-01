@@ -489,6 +489,19 @@ class RemoteRepositoryTest {
         assertTrue(socket.historyRequests().isEmpty())
     }
 
+    @Test fun initialTailIsRequestedBeforeJobSummaries() {
+        val socket = beginScoped(protocol = PROTOCOL_VERSION)
+        repository.selectThread("s")
+        assertTrue(socket.historyRequests().isEmpty())
+        socket.sync(10)
+        assertEquals(
+            listOf("get_thread_tail", "get_thread_jobs"),
+            socket.historyRequests().map { it["type"]?.jsonPrimitive?.content },
+        )
+        socket.tail(1, 10, delta("latest", "fixture reply"))
+        assertEquals("fixture reply", message("latest"))
+    }
+
     @Test fun selectedTailAndOlderPagesDeduplicateAndKeepChronologicalOrder() {
         val socket = beginScoped()
         repository.selectThread("s")
@@ -682,10 +695,10 @@ class RemoteRepositoryTest {
     private fun rowIds() = state.timeline("s").rows.keys.toList()
     private fun message(id: String) = (state.timeline("s").rows[id] as TimelineRow.Message).text
 
-    private fun beginScoped(replay: Boolean = true): TestSocket {
+    private fun beginScoped(replay: Boolean = true, protocol: Int = 64): TestSocket {
         val socket = sockets.opened.last()
         socket.open()
-        socket.event("""{"type":"welcome","protocol":64,"selection_scoped_transcripts":true}""", workspace = null)
+        socket.event("""{"type":"welcome","protocol":$protocol,"selection_scoped_transcripts":true}""", workspace = null)
         socket.event("""{"type":"workspace_selected","id":"lab","replay":$replay}""", workspace = null)
         socket.event("""{"type":"threads","threads":[{"id":"s","title":"Thread","updated":0}]}""")
         return socket

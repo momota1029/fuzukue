@@ -182,6 +182,67 @@ fn file_actions_resolve_uploads_from_the_selected_folder() -> Result<()> {
 }
 
 #[test]
+fn chat_attachment_captures_the_target_before_a_workspace_alias_changes() -> Result<()> {
+    let project = TempProject::new()?;
+    let app = mcp_app(&project);
+    let root = project.path();
+    fs::write(root.join("original.tex"), "attached")?;
+    fs::write(root.join("other.tex"), "unattached")?;
+    symlink("original.tex", root.join("alias.tex"))?;
+    let prefix = fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX;
+    let alias = format!("{prefix}alias.tex");
+    let mut prompt = fuzukue_proto::ClientMsg::PromptWithAttachments {
+        session: String::new(),
+        text: "Read the first attachment".into(),
+        paths: vec![alias.clone()],
+    };
+    assert!(crate::prepare_prompt_thread(&app, &mut prompt)?.is_some());
+
+    let mut overflow = vec![format!("{prefix}missing.tex"); fuzukue_proto::MAX_ATTACHMENTS + 1];
+    let error = crate::capture_workspace_attachment_paths(root, &app.state_dir, &mut overflow).unwrap_err();
+    assert_eq!(error.to_string(), "Too many attachments");
+
+    let mut paths = vec![alias.clone()];
+    crate::capture_workspace_attachment_paths(root, &app.state_dir, &mut paths)?;
+    assert_eq!(paths, [format!("{prefix}original.tex")]);
+
+    fs::remove_file(root.join("alias.tex"))?;
+    symlink("other.tex", root.join("alias.tex"))?;
+    assert!(crate::attachment_read_path(root, &app.state_dir, &alias).is_err());
+    assert_eq!(crate::attachment_read_path(root, &app.state_dir, &paths[0])?,
+        root.join("original.tex").canonicalize()?);
+
+    fs::remove_file(root.join("original.tex"))?;
+    symlink("other.tex", root.join("original.tex"))?;
+    assert!(crate::attachment_read_path(root, &app.state_dir, &paths[0]).is_err());
+    Ok(())
+}
+
+#[test]
+fn saved_workspace_attachment_can_be_missing_after_a_rename() -> Result<()> {
+    let project = TempProject::new()?;
+    let app = mcp_app(&project);
+    let root = project.path();
+    let prefix = fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX;
+    fs::write(root.join("draft.tex"), "moved")?;
+    fs::write(root.join("notes.tex"), "still available")?;
+    let paths = [format!("{prefix}draft.tex"), format!("{prefix}notes.tex")];
+    fs::rename(root.join("draft.tex"), root.join("chapter.tex"))?;
+
+    assert!(crate::with_attachments(root, &app.state_dir, "Read these", &paths).is_err());
+    let (prompt, images) = crate::with_attachment_source(
+        root, &app.state_dir, "Read these", &paths, crate::AttachmentSource::Saved,
+    )?;
+    assert!(prompt.starts_with("Read these"));
+    assert!(prompt.contains(r#""kind":"unavailable workspace file""#));
+    assert!(prompt.contains(r#""path":"draft.tex""#));
+    assert!(prompt.contains(root.join("notes.tex").to_str().unwrap()));
+    assert!(!prompt.contains("chapter.tex"));
+    assert!(images.is_empty());
+    Ok(())
+}
+
+#[test]
 fn chat_attachment_references_a_workspace_file_without_copying() -> Result<()> {
     let project = TempProject::new()?;
     let app = mcp_app(&project);

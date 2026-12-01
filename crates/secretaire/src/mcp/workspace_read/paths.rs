@@ -25,8 +25,15 @@ pub(crate) struct ReadScope {
     sensitive_aliases: Vec<PathBuf>,
     access: Option<Access>,
     results: Option<result_spill::Owner>,
-    attachments: Vec<(PathBuf, bool)>,
+    attachments: Vec<Attachment>,
     host_access: bool,
+}
+
+#[derive(Clone)]
+pub(in crate::mcp) struct Attachment {
+    pub(in crate::mcp) path: PathBuf,
+    pub(in crate::mcp) stored: bool,
+    pub(in crate::mcp) directory: bool,
 }
 
 impl ReadScope {
@@ -62,14 +69,15 @@ impl ReadScope {
         self
     }
 
-    pub(in crate::mcp) fn with_attachments(mut self, attachments: Vec<(PathBuf, bool)>) -> Self {
+    pub(in crate::mcp) fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
         self.attachments = attachments;
         self
     }
 
     fn allows_attachment(&self, path: &Path, stored_only: bool) -> bool {
-        self.attachments.iter().any(|(root, stored)| {
-            (!stored_only || *stored) && path.starts_with(root)
+        self.attachments.iter().any(|attachment| {
+            (!stored_only || attachment.stored)
+                && (path == attachment.path || attachment.directory && path.starts_with(&attachment.path))
         })
     }
 

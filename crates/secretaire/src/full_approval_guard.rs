@@ -104,10 +104,14 @@ fn check_request(tool: &str, input: &Value, protected: &[PathBuf], host_access: 
                 && (!host_access || input["command"].is_null())).then_some(Reason::ExternalWrite);
             let cwd = input["cwd"].as_str().filter(|_| host_access).map(Path::new);
             let found = match &input["command"] {
-                Value::String(text) => match cwd {
-                    Some(cwd) => programs::Check { protected, home: home(), cwd: Some(cwd) }.script(text, 0),
-                    None => command(text, protected),
-                },
+                Value::String(text) => {
+                    let mut check = programs::Check::new(protected, cwd);
+                    // Only exec starts a clean shell with the server's PATH.
+                    if tool != "exec" {
+                        check.search_path = None;
+                    }
+                    check.script(text, 0)
+                }
                 Value::Array(words) => {
                     match words.iter().map(|word| word.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>() {
                         Some(words) => check_argv(&words, protected, cwd),
@@ -239,8 +243,9 @@ fn job_file(parts: &[&str]) -> bool {
 }
 
 /// Check one shell command line.
-pub(crate) fn command(text: &str, protected: &[PathBuf]) -> Option<Reason> {
-    programs::Check { protected, home: home(), cwd: None }.script(text, 0)
+#[cfg(test)]
+fn command(text: &str, protected: &[PathBuf]) -> Option<Reason> {
+    programs::Check::new(protected, None).script(text, 0)
 }
 
 /// Check a program and its arguments that no shell reads.
@@ -253,11 +258,11 @@ pub(crate) fn argv_allow_all(words: &[String], protected: &[PathBuf], cwd: &Path
 }
 
 fn check_argv(words: &[String], protected: &[PathBuf], cwd: Option<&Path>) -> Option<Reason> {
-    if programs::github_help(words.iter().map(String::as_str)) {
+    let check = programs::Check::new(protected, cwd);
+    if check.github_help(words.iter().map(String::as_str)) {
         return None;
     }
     let words: Vec<_> = words.iter().map(|word| parse::Word::literal(word)).collect();
-    let check = programs::Check { protected, home: home(), cwd };
     check.paths(&words).or_else(|| check.invocation(&parse::Simple { words, ..Default::default() }, 0))
 }
 

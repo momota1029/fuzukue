@@ -427,11 +427,17 @@ impl Workspace {
     }
 
     async fn thread_context(&self, session: &str) -> anyhow::Result<String> {
+        self.thread_context_in(self.front.default_folder(), session).await
+    }
+
+    async fn thread_context_in(
+        &self, folder: &work_destination::FolderContext, session: &str,
+    ) -> anyhow::Result<String> {
         let attached = self.hub.thread_attachments(session);
         if attached.is_empty() {
             return Ok(String::new());
         }
-        let project = self.project_dir.clone();
+        let project = folder.root.clone();
         Ok(tokio::task::spawn_blocking(move || workspace::thread_context(&project, &attached)).await?)
     }
 
@@ -788,6 +794,7 @@ async fn run_server() -> anyhow::Result<()> {
             !meta.target().starts_with("async_imap") && !meta.target().starts_with("ureq")
         })))
         .init();
+    threads::timing::watch_write_volume();
     let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME が設定されていない"))?;
     let home = PathBuf::from(home).canonicalize()?;
     let project_dir = std::path::absolute(first.map(PathBuf::from).unwrap_or_else(|| ".".into()))?;
@@ -3658,8 +3665,11 @@ fn prepare_prompt_thread(app: &Workspace, prompt: &mut ClientMsg) -> anyhow::Res
     let _work = app.admit_work("New thread prompt")?;
     anyhow::ensure!(!text.trim().is_empty() || !paths.is_empty(), "メッセージを入力する");
     anyhow::ensure!(paths.len() <= fuzukue_proto::MAX_ATTACHMENTS, "添付が多すぎます");
-    for path in paths {
-        attachment_read_path(&app.front.default_folder().root, &app.state_dir, path)?;
+    let project = &app.front.default_folder().root;
+    let mut checked_paths = paths.to_vec();
+    capture_workspace_attachment_paths(project, &app.state_dir, &mut checked_paths)?;
+    for path in &checked_paths {
+        attachment_read_path(project, &app.state_dir, path)?;
     }
     let id = app.hub.edit_threads(|store| store.create(None))?;
     *session = id.clone();
@@ -4286,6 +4296,20 @@ fn finish_goal_desk_turn(app: &Arc<Workspace>, session: &str, kind: TurnKind) {
     }
 }
 
+fn capture_workspace_attachment_paths(project: &Path, state: &Path, paths: &mut [String]) -> anyhow::Result<()> {
+    anyhow::ensure!(paths.len() <= fuzukue_proto::MAX_ATTACHMENTS, "Too many attachments");
+    for path in paths.iter_mut() {
+        let Some(relative) = fuzukue_proto::workspace_file_reference(path) else { continue };
+        let relative = Path::new(relative);
+        anyhow::ensure!(relative.is_relative(), "expected a workspace-relative attachment path");
+        let resolved = mcp::workspace_read::ReadScope::new(project, state, None)?.resolve(relative)?;
+        let root = project.canonicalize()?;
+        let resolved = resolved.strip_prefix(root)?.to_str().context("Attachment path is not UTF-8")?;
+        *path = format!("{}{resolved}", fuzukue_proto::WORKSPACE_FILE_REFERENCE_PREFIX);
+    }
+    Ok(())
+}
+
 fn attachment_read_path(project: &Path, state: &Path, path: &str) -> anyhow::Result<PathBuf> {
     if fuzukue_proto::is_folder_attachment(path) {
         folder_attachment::resolve(state, path)
@@ -4294,6 +4318,7 @@ fn attachment_read_path(project: &Path, state: &Path, path: &str) -> anyhow::Res
             let relative = Path::new(relative);
             anyhow::ensure!(relative.is_relative(), "expected a workspace-relative attachment path");
             let file = mcp::workspace_read::ReadScope::new(project, state, None)?.resolve(relative)?;
+            anyhow::ensure!(file == project.canonicalize()?.join(relative), "Workspace attachment path has changed");
             let metadata = file_browser::open_resolved_path(project, &file)?.metadata()?;
             anyhow::ensure!(metadata.is_file(), "expected a regular attachment file");
             (file, metadata.len())
@@ -4309,7 +4334,19 @@ fn attachment_read_path(project: &Path, state: &Path, path: &str) -> anyhow::Res
     }
 }
 
+#[derive(Clone, Copy)]
+enum AttachmentSource {
+    New,
+    Saved,
+}
+
 fn with_attachments(project: &Path, state: &Path, text: &str, paths: &[String]) -> anyhow::Result<(String, Vec<PathBuf>)> {
+    with_attachment_source(project, state, text, paths, AttachmentSource::New)
+}
+
+fn with_attachment_source(
+    project: &Path, state: &Path, text: &str, paths: &[String], source: AttachmentSource,
+) -> anyhow::Result<(String, Vec<PathBuf>)> {
     anyhow::ensure!(paths.len() <= fuzukue_proto::MAX_ATTACHMENTS, "添付が多すぎます");
     if paths.is_empty() {
         return Ok((text.to_owned(), Vec::new()));
@@ -4317,10 +4354,27 @@ fn with_attachments(project: &Path, state: &Path, text: &str, paths: &[String]) 
     let mut entries = Vec::new();
     let mut files = Vec::new();
     for path in paths {
-        let read_path = attachment_read_path(project, state, path)?;
+        let relative = fuzukue_proto::workspace_file_reference(path);
+        let read_path = match attachment_read_path(project, state, path) {
+            Ok(file) => file,
+            Err(error) => {
+                if let Some(relative) = relative.filter(|_| matches!(source, AttachmentSource::Saved)
+                    && error.downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound))
+                {
+                    entries.push(serde_json::json!({
+                        "path": relative,
+                        "kind": "unavailable workspace file",
+                        "note": "Tell the user this attachment is unavailable before answering from available context."
+                    }));
+                    continue;
+                }
+                return Err(error);
+            }
+        };
         if fuzukue_proto::is_folder_attachment(path) {
             entries.push(serde_json::json!({"read_path": read_path, "kind": "read-only folder"}));
-        } else if let Some(relative) = fuzukue_proto::workspace_file_reference(path) {
+        } else if let Some(relative) = relative {
             entries.push(serde_json::json!({"path": relative, "read_path": read_path, "kind": "workspace file"}));
         } else {
             entries.push(serde_json::json!({"path": path, "read_path": read_path}));
@@ -4341,7 +4395,9 @@ async fn rewrite_reply(app: &Arc<Workspace>, session: &str, item: &str) -> anyho
     let _work = app.admit_work("Rewrite reply")?;
     anyhow::ensure!(!app.delegates.is_running(session), "Worker is running");
     let ((prompt, images), items) = app.hub.edit_threads(|threads| {
-        threads.rewrite(session, item, |text, paths| with_attachments(&app.front.default_folder().root, &app.state_dir, text, paths))
+        threads.rewrite(session, item, |text, paths| {
+            with_attachment_source(&app.front.default_folder().root, &app.state_dir, text, paths, AttachmentSource::Saved)
+        })
     })?;
     app.hub.publish(ServerEvent::ReplySuperseded { session: session.into(), items });
     let prompt = harness_format!(
@@ -4449,7 +4505,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
             }
             Work::Prompt { text, paths, reply_blocks, reply_interactions } => {
                 if !matches!(app.drain.claim(&app.state_dir, session, &record.id), Ok(true)) { continue; }
-                let result = match with_attachments(&app.front.default_folder().root, &app.state_dir, &text, &paths) {
+                let result = match with_attachment_source(&app.front.default_folder().root, &app.state_dir, &text, &paths, AttachmentSource::Saved) {
                     Ok((prompt, images)) => {
                         let prompt = reply_components::guide(prompt, reply_blocks, reply_interactions);
                         start_user_prompt(app, session.clone(), settings, prompt, None, images, None).await
@@ -4721,7 +4777,7 @@ async fn handle_prompt_admitted(
                 commands::dispatch(app, session, text).await;
                 return Ok(());
             }
-            let (session, text, paths, job) = match prompt {
+            let (session, text, mut paths, job) = match prompt {
                 ClientMsg::Prompt { session, text } => (session, text, Vec::new(), None),
                 ClientMsg::PromptWithAttachments { session, text, paths } => (session, text, paths, None),
                 ClientMsg::RolePrompt { session, text, paths, to_worker } => {
@@ -4745,6 +4801,7 @@ async fn handle_prompt_admitted(
                 let project = app.front.default_folder().root.clone();
                 let state = app.state_dir.clone();
                 tokio::task::spawn_blocking(move || {
+                    capture_workspace_attachment_paths(&project, &state, &mut paths)?;
                     let (prompt, images) = with_attachments(&project, &state, &text, &paths)?;
                     Ok::<_, anyhow::Error>((text, paths, prompt, images))
                 }).await??

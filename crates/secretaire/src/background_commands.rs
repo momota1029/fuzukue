@@ -181,11 +181,17 @@ fn description(value: &Value) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Claude {
     pending: HashMap<String, PendingClaudeCommand>,
-    running: BTreeMap<String, BackgroundCommand>,
+    running: BTreeMap<String, (BackgroundCommand, Option<ClaudeTurnOrigin>)>,
     finished_before_result: HashSet<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ClaudeTurnOrigin {
+    pub(crate) external: bool,
+}
+
 struct PendingClaudeCommand {
+    origin: Option<ClaudeTurnOrigin>,
     description: Option<String>,
     summary: String,
     monitor: bool,
@@ -193,10 +199,19 @@ struct PendingClaudeCommand {
 
 impl Claude {
     pub(crate) fn running(&self) -> impl Iterator<Item = &BackgroundCommand> {
-        self.running.values()
+        self.running.values().map(|(command, _)| command)
     }
 
-    pub(crate) fn observe(&mut self, event: &Value) {
+    pub(crate) fn origin(&self, task: &str) -> Option<&ClaudeTurnOrigin> {
+        self.running.get(task)?.1.as_ref()
+    }
+
+    #[cfg(test)]
+    fn observe(&mut self, event: &Value) {
+        self.observe_with_origin(event, None);
+    }
+
+    pub(crate) fn observe_with_origin(&mut self, event: &Value, origin: Option<ClaudeTurnOrigin>) {
         match (event["type"].as_str(), event["subtype"].as_str()) {
             (Some("assistant"), _) => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
@@ -217,6 +232,7 @@ impl Claude {
                             summary = "Monitor".into();
                         }
                         self.pending.entry(id.into()).or_insert_with(|| PendingClaudeCommand {
+                            origin: origin.clone(),
                             description: description(&block["input"]["description"]),
                             summary,
                             monitor,
@@ -296,33 +312,16 @@ impl Claude {
             if let Some(id) = task.filter(|id| !self.finished_before_result.contains(*id)) {
                 self.running.entry(id.into()).or_insert_with(|| {
                     let title = call.description.or(task_description).unwrap_or(call.summary);
-                    running(id, title, now_ms())
+                    (running(id, title, now_ms()), call.origin)
                 });
             }
         }
     }
 
     fn notice_text(&mut self, text: Option<&str>, origin: Option<&str>) {
-        let Some(body) = text.and_then(|text| match origin {
-            Some("task-notification") => {
-                text.split_once("<task-notification>").map(|(_, body)| body)
-            }
-            None => text.trim_start().strip_prefix("<task-notification>"),
-            _ => None,
-        }) else {
-            return;
-        };
-        let Some((notice, _)) = body.split_once("</task-notification>") else {
-            return;
-        };
-        let field = |open, close| {
-            let (_, tail) = notice.split_once(open)?;
-            Some(tail.split_once(close)?.0.trim())
-        };
-        self.finish(
-            field("<task-id>", "</task-id>"),
-            field("<status>", "</status>"),
-        );
+        if let Some((task, status)) = text.and_then(|text| claude_notice(text, origin)) {
+            self.finish(task, status);
+        }
     }
 
     fn finish(&mut self, task: Option<&str>, status: Option<&str>) {
@@ -335,6 +334,34 @@ impl Claude {
             }
         }
     }
+}
+
+fn claude_notice<'a>(text: &'a str, origin: Option<&str>) -> Option<(Option<&'a str>, Option<&'a str>)> {
+    let body = match origin {
+        Some("task-notification") => text.split_once("<task-notification>")?.1,
+        None => text.trim_start().strip_prefix("<task-notification>")?,
+        _ => return None,
+    };
+    let (notice, _) = body.split_once("</task-notification>")?;
+    let field = |open, close| {
+        let (_, tail) = notice.split_once(open)?;
+        Some(tail.split_once(close)?.0.trim())
+    };
+    Some((field("<task-id>", "</task-id>"), field("<status>", "</status>")))
+}
+
+pub(crate) fn claude_notice_task(event: &Value) -> Option<&str> {
+    if let Some(id) = event["task_id"].as_str() {
+        return command_id(id);
+    }
+    let content = &event["message"]["content"];
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.first()?.get("text")?.as_str()?,
+        _ => return None,
+    };
+    let (task, _) = claude_notice(text, None)?;
+    task.and_then(command_id)
 }
 
 #[derive(Default)]

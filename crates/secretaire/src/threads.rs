@@ -1630,14 +1630,18 @@ impl Thread {
     fn save_with(&mut self, trigger: &'static str, open: impl FnOnce(&Path) -> Result<SaveFiles>) -> Result<()> {
         // A cold load has its own log line and stays out of the save duration.
         self.transcript.get();
-        let mut measure = timing::Save::start(trigger);
-        let result = self.write_checkpoint(open, &mut measure);
+        let measure = timing::Save::start(trigger);
+        let kind = if self.segmented { timing::WriteKind::SegmentedMarkdown } else { timing::WriteKind::Markdown };
+        let volume = timing::WriteVolume::new(kind);
+        let result = self.write_checkpoint(open, &measure, &volume);
+        volume.finish(result.is_ok());
         measure.log(result.is_ok());
         result
     }
 
     fn write_checkpoint(
-        &mut self, open: impl FnOnce(&Path) -> Result<SaveFiles>, measure: &mut timing::Save,
+        &mut self, open: impl FnOnce(&Path) -> Result<SaveFiles>, measure: &timing::Save,
+        volume: &timing::WriteVolume,
     ) -> Result<()> {
         self.transcript.check().with_context(|| format!("Thread file {}", self.path.display()))?;
         ensure!(self.transcript.items.is_sealed() == self.segmented,
@@ -1689,7 +1693,7 @@ impl Thread {
         }
         measure.prepared();
         let file = files.replace(
-            &self.path,
+            &self.path, volume,
             |output| {
                 let items = &self.transcript.items;
                 if items.is_sealed() {
@@ -1726,7 +1730,7 @@ impl Thread {
         let version = FileVersion::read(file.metadata()?)?;
         measure.replaced(version.length);
         self.file_version.replace(Some(version));
-        files.sync_replacement(&self.path)?;
+        files.sync_replacement(&self.path, volume)?;
         self.transcript.dirty.set(false);
         self.transcript.volatile_payloads = false;
         Ok(())
@@ -2773,7 +2777,7 @@ impl Store {
             revision: revision.clone(), workers: workers.clone(), page: page.clone(),
         })?;
         if encoded.len() > CACHE_PAGE_BYTES { return Ok(()); }
-        durable::write(&path, |output| Ok(output.write_all(&encoded)?))
+        timing::write(timing::WriteKind::TailCheckpoint, &path, |output| Ok(output.write_all(&encoded)?))
     }
 
     pub(crate) fn history_tail(
@@ -2932,7 +2936,7 @@ impl Store {
             let checkpoint = JobCheckpoint { revision, jobs };
             if let Ok(encoded) = serde_json::to_vec(&checkpoint) {
                 if encoded.len() < CACHE_PAGE_BYTES {
-                    if let Err(error) = durable::write(&path, |output| Ok(output.write_all(&encoded)?)) {
+                    if let Err(error) = timing::write(timing::WriteKind::JobCheckpoint, &path, |output| Ok(output.write_all(&encoded)?)) {
                         tracing::debug!(%error, session, "could not cache job summaries");
                     }
                 }
@@ -3529,10 +3533,14 @@ impl Store {
     }
 
     pub fn attach(&mut self, id: &str, decks: &[String]) -> Result<Vec<String>> {
+        self.attach_in(&self.project.clone(), id, decks)
+    }
+
+    pub(crate) fn attach_in(&mut self, project: &Path, id: &str, decks: &[String]) -> Result<Vec<String>> {
         ensure!(!decks.is_empty(), "付けるデッキを指定する");
         let decks = decks
             .iter()
-            .map(|deck| workspace::deck_path(&self.project, deck))
+            .map(|deck| workspace::deck_path(project, deck))
             .collect::<Result<Vec<_>>>()?;
         self.edit_attachments(id, |front| {
             let attached = &mut front.attached;

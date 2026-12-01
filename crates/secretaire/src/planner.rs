@@ -726,13 +726,14 @@ fn usage_progress(app: &Workspace, pace: GoalPace, backends: &[AgentBackend]) ->
     let relevant = |window: &fuzukue_proto::UsageWindow| {
         backends.iter().any(|backend| backend.usage_key() == window.agent)
     };
-    let blockers = app.usage.pause_windows(crate::usage::now(), pause_at, true, relevant);
+    let now = usage::now();
+    let blockers = app.usage.pause_windows(now, pause_at, true, relevant);
     if !blockers.is_empty() {
         let resume_at = blockers.iter().try_fold(0, |latest, window| {
             window.resets_at.map(|at| latest.max(at))
         });
         GoalProgress::Paused { resume_at }
-    } else if app.usage.current().iter().any(|window| relevant(window) && window.used >= slow_at) {
+    } else if app.usage.reaches_threshold(now, slow_at, relevant) {
         GoalProgress::Slowed
     } else {
         GoalProgress::Ready
@@ -2428,6 +2429,27 @@ timeout = 10
         assert_eq!(chosen.decision.tier, Tier::Standard);
         assert!(chosen.note.is_some_and(|note| chosen.decision.reason.ends_with(&note)));
         Ok(())
+    }
+
+    #[test]
+    fn goal_remains_slowed_after_restoring_an_unexpired_window() {
+        let directory = crate::test_support::TestDir::new();
+        let root = directory.path();
+        let workspace = || Workspace::new(root.into(), String::new(), root.join("state"), Arc::new(crate::Hub::new()));
+        let original = workspace();
+        let reset = usage::now() + 3600;
+        original.usage.update_claude(&json!({
+            "unifiedWindows": {"five_hour": {"utilization": 0.75, "resetsAt": reset}}
+        }));
+        let progress = |app| usage_progress(app, GoalPace::Normal, &[AgentBackend::Claude]);
+        assert!(matches!(progress(&original), GoalProgress::Slowed));
+
+        let restarted = workspace();
+        restarted.usage.restore(original.usage.drain_windows());
+        assert!(restarted.usage.current().is_empty());
+        assert!(matches!(progress(&restarted), GoalProgress::Slowed));
+        assert!(!restarted.usage.reaches_threshold(reset, 0.70, |_| true));
+        assert!(matches!(usage_progress(&restarted, GoalPace::Normal, &[AgentBackend::Codex]), GoalProgress::Ready));
     }
 
     #[tokio::test]

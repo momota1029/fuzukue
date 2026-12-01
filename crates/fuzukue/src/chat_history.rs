@@ -187,25 +187,22 @@ impl Workbench {
         }
         let session = self.active.clone();
         let Some(chat) = self.chats.get_mut(&session) else { return };
-        if self.protocol >= fuzukue_proto::JOB_SUMMARY_PROTOCOL && !chat.jobs.requested {
-            chat.jobs.requested = self.out.send(ClientMsg::GetThreadJobs { session: session.clone() }).is_ok();
-        }
-        if let Some(generation) = chat.history.generation {
-            match chat.history.jump {
-                Some(Jump::History(start)) => {
-                    self.request_history_from(&session, start, generation, true);
-                    return;
-                }
-                Some(Jump::Latest) => {}
-                None => return,
+        let request_jobs = self.protocol >= fuzukue_proto::JOB_SUMMARY_PROTOCOL && !chat.jobs.requested;
+        match (chat.history.generation, chat.history.jump) {
+            (Some(generation), Some(Jump::History(start))) => {
+                self.request_history_from(&session, start, generation, true);
             }
+            (None, _) | (Some(_), Some(Jump::Latest)) if chat.history.tail.is_none() => {
+                let request = next_request();
+                if self.out.send(ClientMsg::GetThreadTail { session: session.clone(), request }).is_ok() {
+                    chat.history.tail = Some(PendingTail { request, events: Vec::new() });
+                }
+            }
+            _ => {}
         }
-        if chat.history.tail.is_some() {
-            return;
-        }
-        let request = next_request();
-        if self.out.send(ClientMsg::GetThreadTail { session, request }).is_ok() {
-            chat.history.tail = Some(PendingTail { request, events: Vec::new() });
+        if request_jobs {
+            let requested = self.out.send(ClientMsg::GetThreadJobs { session: session.clone() }).is_ok();
+            self.chats.get_mut(&session).unwrap().jobs.requested = requested;
         }
     }
 
@@ -1633,8 +1630,28 @@ mod tests {
                 deliver(view, window, cx, 0, sync("first", 10, vec![]));
                 assert_eq!(view.active, A);
                 assert_eq!(view.scoped_worker(B), Some("delegate:job"));
-                let [(session, a)] = requests().try_into().unwrap();
-                assert_eq!(session, A);
+                let startup: Vec<_> = sent.try_iter().filter_map(|message| {
+                    match message {
+                        ClientMsg::InWorkspace { id, request } => {
+                            assert_eq!(id, WORKSPACE);
+                            match *request {
+                                ClientMsg::GetThreadTail { session, request } => Some((session, Some(request))),
+                                ClientMsg::GetThreadJobs { session } => Some((session, None)),
+                                _ => None,
+                            }
+                        }
+                        ClientMsg::GetThreadTail { .. } | ClientMsg::GetThreadJobs { .. } => {
+                            panic!("startup request lost its workspace");
+                        }
+                        _ => None,
+                    }
+                }).collect();
+                let [(tail_session, Some(a)), (jobs_session, None)] = startup.as_slice() else {
+                    panic!("expected the tail request followed by job summaries, got {startup:?}");
+                };
+                assert_eq!(tail_session, A);
+                assert_eq!(jobs_session, A);
+                let a = *a;
 
                 deliver(view, window, cx, 11, text(B, "unopened", "discarded"));
                 assert!(!view.chats.contains_key(B));

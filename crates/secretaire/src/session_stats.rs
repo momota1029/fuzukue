@@ -55,6 +55,34 @@ impl SessionStats {
     }
 }
 
+/// One backend turn, with absent figures left unknown.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct TurnUsage {
+    pub(crate) context_tokens: Option<u64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: Option<u64>,
+    pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) compacted: bool,
+    pub(crate) partial: bool,
+}
+
+impl TurnUsage {
+    pub(crate) fn enabled() -> bool {
+        tracing::enabled!(target: "secretaire::turn_usage", tracing::Level::DEBUG)
+    }
+
+    pub(crate) fn log(&self, backend: AgentBackend) {
+        tracing::debug!(target: "secretaire::turn_usage", backend = backend.usage_key(),
+            context_tokens = ?self.context_tokens, uncached_input_tokens = ?self.input_tokens,
+            cache_read_tokens = ?self.cache_read_tokens, cache_write_tokens = ?self.cache_write_tokens,
+            output_tokens = ?self.output_tokens, cost_usd = ?self.cost_usd,
+            compacted = self.compacted, partial = self.partial,
+            "model turn usage");
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SessionStatsStore {
     current: Mutex<BTreeMap<(String, &'static str), SessionStats>>,

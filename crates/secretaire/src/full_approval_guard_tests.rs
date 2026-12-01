@@ -60,9 +60,13 @@ fn external_destructive_administrator_and_credential_commands_need_a_person() {
 
 #[test]
 fn only_standalone_github_help_avoids_protected_command_approval() {
+    let binary_dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), binary_dir.path().join("gh")).unwrap();
+    let protected = state();
+    let mut check = programs::Check::new(&protected, Some(binary_dir.path()));
+    check.search_path = Some(binary_dir.path().as_os_str().to_owned());
     for text in ["gh pr merge --help", " \tgh   issue create\t--help\n", "gh auth token --help", "gh repo --help"] {
-        assert_eq!(command(text, &state()), None, "{text}");
-        assert_eq!(request_allow_all("exec", &json!({"command": text}), &state()), None, "{text}");
+        assert_eq!(check.script(text, 0), None, "{text}");
     }
     for text in [
         "gh pr merge",
@@ -103,9 +107,28 @@ fn only_standalone_github_help_avoids_protected_command_approval() {
     let direct = |words: &[&str]| {
         request_allow_all("item/commandExecution/requestApproval", &json!({"command": words}), &state())
     };
-    assert_eq!(direct(&["gh", "pr", "merge", "--help"]), None);
+    assert!(check.github_help(["gh", "pr", "merge", "--help"].into_iter()));
     assert_eq!(direct(&["gh", "pr", "merge", "--help", "fixture"]), Some(Reason::ExternalWrite));
     assert_eq!(direct(&["gh", "pr", "merge", "--help; true"]), Some(Reason::ExternalWrite));
+
+    assert_eq!(check.script("./gh pr merge --help", 0), Some(Reason::ExternalWrite));
+    assert_eq!(check.script("gh pr merge", 0), Some(Reason::ExternalWrite));
+    assert_eq!(check.script("gh pr view", 0), None);
+
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper_dir = tempfile::tempdir().unwrap();
+    let wrapper = wrapper_dir.path().join("gh");
+    std::fs::write(&wrapper, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    check.search_path = Some(std::env::join_paths([wrapper_dir.path(), binary_dir.path()]).unwrap());
+    assert_eq!(check.script("gh pr merge --help", 0), Some(Reason::ExternalWrite));
+    assert_eq!(check.script("gh pr merge", 0), Some(Reason::ExternalWrite));
+    assert_eq!(check.script("gh pr view", 0), None);
+
+    assert_eq!(
+        request_allow_all("Bash", &json!({"command": "gh pr merge --help"}), &protected),
+        Some(Reason::ExternalWrite),
+    );
 }
 
 #[test]

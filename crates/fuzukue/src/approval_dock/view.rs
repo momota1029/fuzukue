@@ -290,9 +290,15 @@ impl Workbench {
                         .child(tr!("approval-dock-patch", patch = card.patch.as_str(), head = card.head.as_str())));
             }
             let diff = args.get("diff").or_else(|| item.action.scope.get("diff"));
+            let mut arguments = args.clone();
+            if item.action.tool == "exec" {
+                if let Some(fields) = arguments.as_object_mut() {
+                    fields.remove("requester_description");
+                }
+            }
             details
                 .child(field(tr!("approval-dock-scope"), scope.clone(), theme))
-                .child(field(tr!("approval-dock-arguments"), serde_json::to_string_pretty(args).unwrap_or_else(|_| json(args)), theme))
+                .child(field(tr!("approval-dock-arguments"), serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| json(&arguments)), theme))
                 .children(diff.map(|diff| field(tr!("approval-dock-diff"), json(diff), theme)))
         });
         let body = match &card {
@@ -311,7 +317,8 @@ impl Workbench {
                 .child(div().text_sm().min_w_0().whitespace_normal().child(item.reason.clone()))
                 .children(item.action.args["requester_description"].as_str()
                     .filter(|_| item.action.tool == "exec")
-                    .map(|description| field(tr!("chat-approval-requester-description"), description.to_owned(), theme))),
+                    .and_then(fuzukue_proto::approval_requester_description)
+                    .map(|description| field(tr!("chat-approval-requester-description"), description, theme))),
         };
 
         v_flex().w_full().min_w_0().gap_1()
@@ -390,10 +397,6 @@ impl Workbench {
             .children((approval.shell && !approval.remember_shell).then(|| {
                 div().text_xs().text_color(theme.muted_foreground).whitespace_normal().child(tr!("chat-approval-shell-once"))
             }))
-            .children(approval.requester_description.as_ref().map(|description| {
-                field(tr!("chat-approval-requester-description"), description.clone(), theme)
-                    .id(SharedString::from(format!("approval-description-{id}")))
-            }))
             .children(clipped.then(|| div().id(SharedString::from(format!("approval-details-{id}")))
                 .role(Role::Button).aria_expanded(open).cursor_pointer()
                 .text_sm().text_color(theme.muted_foreground)
@@ -410,6 +413,10 @@ impl Workbench {
                 .max_h(px(if open { 240. } else { 66. })).pr_4()
                 .child(if clipped && !open { format!("{preview}…") } else { details.into_owned() })
                 .overflow_y_scrollbar().id(SharedString::from(format!("approval-preview-{id}"))))
+            .children(approval.requester_description.as_deref()
+                .and_then(fuzukue_proto::approval_requester_description)
+                .map(|description| field(tr!("chat-approval-requester-description"), description, theme)
+                    .id(SharedString::from(format!("approval-description-{id}")))))
             .when(first, |row| {
                 let painted = self.approvals.shortcut.painted.clone();
                 row.on_prepaint(move |bounds, _, _| painted.set(Painted { card: Some(bounds), ..painted.get() }))

@@ -1,5 +1,7 @@
 //! The programs and arguments that need a person.
 
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::parse::{self, Simple, Word, UNKNOWN};
@@ -12,6 +14,7 @@ pub(super) struct Check<'a> {
     pub protected: &'a [PathBuf],
     pub home: Option<String>,
     pub cwd: Option<&'a Path>,
+    pub search_path: Option<OsString>,
 }
 
 /// The options a wrapper accepts. Anything else is not understood.
@@ -83,7 +86,17 @@ fn long(arg: &str, option: &str) -> bool {
     arg.len() > 3 && option.starts_with(arg)
 }
 
-impl Check<'_> {
+impl<'a> Check<'a> {
+    pub(super) fn new(protected: &'a [PathBuf], cwd: Option<&'a Path>) -> Self {
+        Self { protected, home: super::home(), cwd, search_path: std::env::var_os("PATH") }
+    }
+
+    pub(super) fn github_help<'word>(&self, words: impl Iterator<Item = &'word str>) -> bool {
+        github_help_arguments(words) && self.search_path.as_deref()
+            .and_then(|path| resolve_github_cli(path, self.cwd))
+            .is_some_and(|path| native_executable(&path))
+    }
+
     pub(super) fn script(&self, text: &str, depth: usize) -> Option<Reason> {
         if depth > DEPTH {
             return Some(Unclassified);
@@ -93,7 +106,7 @@ impl Check<'_> {
         };
         // Check the whole line so shell syntax or extra arguments cannot turn
         // a protected operation into a help request.
-        if depth == 0 && github_help(text.trim_matches([' ', '\t', '\n'])
+        if depth == 0 && self.github_help(text.trim_matches([' ', '\t', '\n'])
             .split([' ', '\t']).filter(|word| !word.is_empty()))
         {
             return None;
@@ -703,9 +716,32 @@ fn sweeping(target: &str, home: Option<&str>) -> bool {
         || home.is_some_and(|home| target.trim_end_matches(['/', '*', '.']) == home)
 }
 
+fn resolve_github_cli(search_path: &OsStr, cwd: Option<&Path>) -> Option<PathBuf> {
+    for dir in std::env::split_paths(search_path) {
+        let dir = if dir.is_absolute() { dir } else { cwd?.join(dir) };
+        let candidate = dir.join("gh");
+        if candidate.is_file() && rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_ok() {
+            return candidate.canonicalize().ok();
+        }
+    }
+    None
+}
+
+fn native_executable(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut magic = [0; 4];
+    // Recognize native Linux and macOS binaries, including universal binaries.
+    file.read_exact(&mut magic).is_ok() && matches!(
+        &magic,
+        b"\x7fELF" | b"\xcf\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf"
+            | b"\xca\xfe\xba\xbe" | b"\xbe\xba\xfe\xca"
+            | b"\xca\xfe\xba\xbf" | b"\xbf\xba\xfe\xca"
+    )
+}
+
 // Only built-in command paths are eligible. An unknown word can name an
 // extension or be an operand to a command with its own help behavior.
-pub(super) fn github_help<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+fn github_help_arguments<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
     if words.next() != Some("gh") {
         return false;
     }

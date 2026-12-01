@@ -263,7 +263,10 @@ private fun ApprovalDockRow(
                         ApprovalField(R.string.approval_dock_scope, approval.action.scope.displayText())
                         val args = approval.action.args
                         val diff = (args as? JsonObject)?.get("diff") ?: (approval.action.scope as? JsonObject)?.get("diff")
-                        val arguments = if (args is JsonObject && diff != null) JsonObject(args - "diff") else args
+                        val arguments = if (args is JsonObject) {
+                            val displayed = if (diff != null) args - "diff" else args
+                            JsonObject(if (approval.action.tool == "exec") displayed - "requester_description" else displayed)
+                        } else args
                         ApprovalField(R.string.approval_dock_arguments, arguments.displayText())
                         if (diff != null) ApprovalField(R.string.approval_dock_diff, diff.displayText())
                         ApprovalField(R.string.approval_dock_requester, approval.requester)
@@ -370,7 +373,7 @@ private fun ApprovalList(title: String, lines: List<String>, listed: Int, unlist
 internal fun ApprovalRequesterDescription(description: String) {
     Text(stringResource(R.string.approval_requester_description), style = MaterialTheme.typography.labelMedium)
     SelectionContainer {
-        Text(description, style = MaterialTheme.typography.bodyMedium)
+        Text(description, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 

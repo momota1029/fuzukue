@@ -128,7 +128,8 @@ fn high_risk(text: &str) -> bool {
     static SERIAL_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",\s*(?:and|or)\b").unwrap());
     static JAPANESE: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
         let (operations, constraint) = include_str!("../prompts/ja/tier-risk.regex").split_once('\n').unwrap();
-        (Regex::new(operations).unwrap(), Regex::new(constraint).unwrap())
+        let constraint = constraint.replace("{operations}", operations);
+        (Regex::new(operations).unwrap(), Regex::new(&constraint).unwrap())
     });
 
     let text = text.to_lowercase();
@@ -656,6 +657,7 @@ mod tests {
             "Read only: absolutely no `git push origin main --force-with-lease`.",
             "文書を確認。履歴の書き換え・破壊的操作・ファイルの削除は禁止。",
             "カードは削除しないで、表記だけ直す。",
+            "削除、強制プッシュ、破壊的な変更は禁止。",
         ];
         let destructive = [
             "Delete the obsolete draft.",
@@ -667,6 +669,8 @@ mod tests {
             "Keep the source files. Then run `git push origin main --force-with-lease`.",
             "No destructive operations on source files. Delete the generated archive.",
             "履歴は変更しない。古いカードを削除する。",
+            "古い下書きを削除、新しい資料の削除は禁止。",
+            "履歴を書き換え、新しい資料の削除は禁止。",
         ];
         for tier in [Tier::Light, Tier::Standard] {
             let request = TierRequest { tier: Some(tier), ..Default::default() };

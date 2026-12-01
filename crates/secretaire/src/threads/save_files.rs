@@ -13,6 +13,7 @@ use fuzukue_proto::{is_legacy_thread_temp, legacy_thread_previous, THREAD_SAVE_D
 use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
 
 use crate::durable;
+use super::timing::{WriteKind, WriteVolume};
 
 const STAGED_THREAD: &str = "staged-thread";
 const STAGED_PREVIOUS: &str = "staged-previous";
@@ -46,40 +47,52 @@ impl SaveFiles {
     pub(super) fn replace(
         &self,
         path: &Path,
+        volume: &WriteVolume,
         write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<()>,
         before_replace: impl FnOnce() -> Result<()>,
     ) -> Result<File> {
         let staged = self.dir.join(STAGED_THREAD);
         let mut file = File::options().write(true).create_new(true).mode(0o600).open(&staged)?;
-        {
+        let result = (|| -> Result<()> {
             let mut output = BufWriter::new(&mut file);
             write(&mut output)?;
-            output.flush()?;
-        }
-        file.sync_all()?;
+            Ok(output.flush()?)
+        })();
+        volume.staged(&file);
+        result?;
+        volume.sync(|| file.sync_all())?;
         before_replace()?;
         fs::rename(staged, path)?;
         Ok(file)
     }
 
-    pub(super) fn sync_replacement(&self, path: &Path) -> Result<()> {
-        durable::sync_dir(path.parent().expect("thread has a parent directory"))?;
-        durable::sync_dir(&self.dir)?;
+    pub(super) fn sync_replacement(&self, path: &Path, volume: &WriteVolume) -> Result<()> {
+        volume.sync(|| durable::sync_dir(path.parent().expect("thread has a parent directory")))?;
+        volume.sync(|| durable::sync_dir(&self.dir))?;
         Ok(())
     }
 
     pub(super) fn preserve_previous(&self, file: &mut File, path: &Path) -> Result<()> {
-        file.sync_all()?;
-        let staged = self.dir.join(STAGED_PREVIOUS);
-        if fs::hard_link(path, &staged).is_err() {
-            let mut copy = File::create_new(&staged)?;
-            copy.set_permissions(file.metadata()?.permissions())?;
-            io::copy(file, &mut copy)?;
-            copy.sync_all()?;
-        }
-        fs::rename(staged, self.previous(path.file_name().expect("thread has a filename")))?;
-        durable::sync_dir(&self.dir)?;
-        Ok(())
+        let mut volume = WriteVolume::new(WriteKind::Previous);
+        let result = (|| {
+            volume.sync(|| file.sync_all())?;
+            let staged = self.dir.join(STAGED_PREVIOUS);
+            if fs::hard_link(path, &staged).is_ok() {
+                volume.linked();
+            } else {
+                let mut copy = File::create_new(&staged)?;
+                copy.set_permissions(file.metadata()?.permissions())?;
+                let bytes = io::copy(file, &mut copy);
+                volume.staged(&copy);
+                bytes?;
+                volume.sync(|| copy.sync_all())?;
+            }
+            fs::rename(staged, self.previous(path.file_name().expect("thread has a filename")))?;
+            volume.sync(|| durable::sync_dir(&self.dir))?;
+            Ok(())
+        })();
+        volume.finish(result.is_ok());
+        result
     }
 
     fn previous(&self, name: &OsStr) -> PathBuf {

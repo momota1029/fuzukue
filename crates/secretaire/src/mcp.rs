@@ -422,7 +422,8 @@ impl Tool {
             | Self::ListLedger | Self::ProposeLedger | Self::FetchLedger | Self::ReadLedgerAttempts
             | Self::RefreshReferences | Self::FindPapers | Self::FetchReference | Self::ImportLatexBook
             | Self::FileInbox | Self::SaveAttachment | Self::DraftMail
-            | Self::CreateResearch | Self::OpenPaper | Self::OpenDocument | Self::OpenFile
+            | Self::CreateResearch | Self::AttachThread | Self::DetachThread
+            | Self::OpenPaper | Self::OpenDocument | Self::OpenFile
             | Self::RulesStatus | Self::UpdateRules | Self::Research(_) | Self::Handoff(_)
             | Self::GitHub(crate::issue_threads::Tool::OpenIntake))
     }
@@ -2193,7 +2194,7 @@ fn import_paths(project: &Path, args: &ImportLatexArgs) -> Result<(PathBuf, Path
     Ok((main, output))
 }
 
-async fn attachment_roots(app: &Workspace, folder: &crate::work_destination::FolderContext, session: &str) -> Result<Vec<(PathBuf, bool)>> {
+async fn attachment_roots(app: &Workspace, folder: &crate::work_destination::FolderContext, session: &str) -> Result<Vec<workspace_read::Attachment>> {
     let project = folder.root.clone();
     let state = app.state_dir.clone();
     let paths = app.hub.thread_inbox_paths(session);
@@ -2203,7 +2204,11 @@ async fn attachment_roots(app: &Workspace, folder: &crate::work_destination::Fol
             let root = crate::attachment_read_path(&project, &state, path).ok()?;
             let stored = !path.starts_with("inbox/folders/ref-")
                 && inbox.as_ref().is_some_and(|inbox| root.starts_with(inbox));
-            Some((root, stored))
+            Some(workspace_read::Attachment {
+                path: root,
+                stored,
+                directory: fuzukue_proto::is_folder_attachment(path),
+            })
         }).collect()
     }).await?)
 }
@@ -2300,7 +2305,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
     let external = (claude.is_some() || codex.is_some()) && !exec::trusted_session(app, session);
     let allow_all = trusted && !crate::canary() && app.chat_settings(session).permission_mode.host_access();
     if name.contains('.') {
-        let (text, error) = crate::extensions::invoke(app.clone(), folder, name.into(), params["arguments"].clone()).await?;
+        let (text, error) = crate::extensions::invoke(app.clone(), name.into(), params["arguments"].clone()).await?;
         return Ok(text_result(text, error));
     }
     let tool = Tool::available(app.mail.is_some())
@@ -2692,8 +2697,8 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         }
         Tool::AttachThread => {
             let AttachThreadArgs { decks } = parse_args(args)?;
-            let attached = app.hub.edit_threads(|store| store.attach(session, &decks))?;
-            let context = app.thread_context(session).await?;
+            let attached = app.hub.edit_threads(|store| store.attach_in(project, session, &decks))?;
+            let context = app.thread_context_in(folder, session).await?;
             json!({ "attached": attached, "context": context })
         }
         Tool::OpenDocument => {

@@ -560,7 +560,11 @@ async fn image_reads_use_the_same_scope_for_desk_and_worker() -> Result<()> {
     fs::write(&attachment, &image)?;
     fs::write(f.outside.join("image.png"), &image)?;
     for scope in [f.front_desk()?, f.worker()?] {
-        let scope = scope.with_attachments(vec![(attachment.clone(), true)]);
+        let scope = scope.with_attachments(vec![paths::Attachment {
+            path: attachment.clone(),
+            stored: true,
+            directory: false,
+        }]);
         let data = Tool::Read.call(scope.clone(), &json!({"path": attachment})).await?;
         let result = mcp::read_result(Tool::Read, data);
         assert_eq!(result["content"][0]["type"], "image");

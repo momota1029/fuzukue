@@ -874,7 +874,11 @@ async fn thread_tools_validate_decks_and_refresh_only_the_calling_threads_contex
     }
     let outside = call("main".into(), "attach_thread", json!({ "decks": [research] })).await;
     assert_eq!(outside["isError"], true);
-    let attached = call(id.clone(), "attach_thread", json!({ "decks": [research, PAPER, research] })).await;
+    let folder = app.front.default_folder().id();
+    let unknown = call(id.clone(), "attach_thread", json!({ "decks": [research], "folder": "unknown" })).await;
+    assert_eq!(unknown["isError"], true);
+    assert!(unknown.to_string().contains("Unknown work folder"));
+    let attached = call(id.clone(), "attach_thread", json!({ "decks": [research, PAPER, research], "folder": folder })).await;
     assert_eq!(mcp_data(&attached)["attached"], json!([research, PAPER]));
 
     let context = app.thread_context(&id).await?;
@@ -889,10 +893,13 @@ async fn thread_tools_validate_decks_and_refresh_only_the_calling_threads_contex
 
     let invalid = call(id.clone(), "detach_thread", json!({ "deck": "papers/absent" })).await;
     assert_eq!(invalid["isError"], true);
-    for (deck, remaining) in [(research, json!([PAPER])), (PAPER, json!([]))] {
-        let detached = call(id.clone(), "detach_thread", json!({ "deck": deck })).await;
-        assert_eq!(mcp_data(&detached)["attached"], remaining);
-    }
+    let unknown = call(id.clone(), "detach_thread", json!({ "deck": research, "folder": "unknown" })).await;
+    assert_eq!(unknown["isError"], true);
+    assert!(unknown.to_string().contains("Unknown work folder"));
+    let detached = call(id.clone(), "detach_thread", json!({ "deck": research, "folder": folder })).await;
+    assert_eq!(mcp_data(&detached)["attached"], json!([PAPER]));
+    let detached = call(id.clone(), "detach_thread", json!({ "deck": PAPER })).await;
+    assert_eq!(mcp_data(&detached)["attached"], json!([]));
     assert!(app.thread_context(&id).await?.is_empty());
     assert_eq!(app.hub.thread_attachments(&other), [book]);
     Ok(())

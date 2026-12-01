@@ -1271,10 +1271,10 @@ private fun ApprovalPanel(
     val prefix = request.shellPrefix
     Panel(color = colors.surfaceContainer, border = BorderStroke(1.dp, colors.primary)) {
         Text(stringResource(R.string.approval_pending), color = colors.primary, style = MaterialTheme.typography.titleSmall)
-        request.requesterDescription?.takeIf { it.isNotBlank() }?.let { ApprovalRequesterDescription(it) }
         SelectionContainer {
             Text(request.summary, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
         }
+        request.requesterDescription?.takeIf { it.isNotBlank() }?.let { ApprovalRequesterDescription(it) }
         Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { onResolve(request.requestId, false) }, enabled = enabled) { Text(stringResource(R.string.deny)) }
             Button(onClick = { onResolve(request.requestId, true) }, enabled = enabled) {

@@ -20,7 +20,7 @@ use tokio::sync::{oneshot, OnceCell};
 use crate::agent_usage::RunMetadata;
 use crate::front_desk::{self, RelayReply, TurnKind};
 use crate::hub::Hub;
-use crate::session_stats::{SessionStats, SessionStatsStore};
+use crate::session_stats::{SessionStats, SessionStatsStore, TurnUsage};
 use crate::usage::Usage;
 
 pub(crate) mod elicitation;
@@ -266,6 +266,7 @@ struct ThreadStats {
     output_tokens: u64,
     thinking_tokens: u64,
     cache_read_tokens: u64,
+    usage: CodexTurnUsage,
 }
 
 impl ThreadStats {
@@ -299,6 +300,58 @@ impl ThreadStats {
         stats.effort.clone_from(&self.effort);
         stats.context_tokens = self.context_tokens;
         stats.context_window = self.context_window;
+    }
+}
+
+// The totals span the thread. The increments and context below are scoped to one turn.
+#[derive(Default)]
+struct CodexTurnUsage {
+    totals: [Option<u64>; 4],
+    increments: [Option<u64>; 4],
+    context_tokens: Option<u64>,
+    compacted: bool,
+    partial: bool,
+}
+
+impl CodexTurnUsage {
+    fn observe(&mut self, usage: &Value, active: bool) {
+        let last = &usage["last"];
+        for (i, key) in ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens"]
+            .into_iter().enumerate()
+        {
+            let Some(total) = usage["total"][key].as_u64() else { continue };
+            let previous = self.totals[i].replace(total);
+            if active {
+                let increment = previous.and_then(|previous| total.checked_sub(previous)).or_else(|| {
+                    // A resumed or reset counter can include earlier work. Only the latest
+                    // reported increment is attributable until we have a baseline.
+                    self.partial = true;
+                    last[key].as_u64()
+                });
+                if let Some(increment) = increment {
+                    let turn = self.increments[i].get_or_insert(0);
+                    *turn = turn.saturating_add(increment);
+                }
+            }
+        }
+        if active {
+            self.context_tokens = last["inputTokens"].as_u64().or(self.context_tokens);
+        }
+    }
+
+    fn finish(&mut self) -> TurnUsage {
+        let [input, cache_read_tokens, cache_write_tokens, output_tokens] =
+            std::mem::take(&mut self.increments);
+        TurnUsage {
+            context_tokens: self.context_tokens.take(),
+            input_tokens: input.zip(cache_read_tokens).map(|(input, cache)| input.saturating_sub(cache)),
+            cache_read_tokens,
+            cache_write_tokens,
+            output_tokens,
+            compacted: std::mem::take(&mut self.compacted),
+            partial: std::mem::take(&mut self.partial),
+            ..Default::default()
+        }
     }
 }
 
@@ -594,7 +647,7 @@ impl Codex {
                 = json!({"approval_mode": "approve"});
         }
         let (response, fresh) = self.start_or_resume(params, saved).await?;
-        let id = self.register_thread(&response, session, None, false, Some(options))?;
+        let id = self.register_thread(&response, session, None, false, Some(options), fresh)?;
         Ok((id, fresh))
     }
 
@@ -1020,7 +1073,7 @@ impl Codex {
             });
         }
         let requested_approval = params["approvalPolicy"].clone();
-        let r = if let Some(id) = saved.filter(|_| scope.is_some()) {
+        let (r, fresh) = if let Some(id) = saved.filter(|_| scope.is_some()) {
             anyhow::ensure!(!self.threads.lock().unwrap().contains_key(id), "Codex thread is already attached in fuzukue");
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
@@ -1039,9 +1092,9 @@ impl Codex {
                 anyhow::ensure!(!active, "Codex thread still has an active turn");
                 bail!("Codex resumed in a different working directory");
             }
-            r
+            (r, false)
         } else {
-            self.start_or_resume(params, saved).await?.0
+            self.start_or_resume(params, saved).await?
         };
         drop(skill_roots);
         if scope.is_some() && execution.is_none() && (r["activePermissionProfile"]["id"] != WORKER_PERMISSIONS
@@ -1060,7 +1113,7 @@ impl Codex {
                 bail!("Codex did not activate the requested worker execution policy");
             }
         }
-        let id = self.register_thread(&r, session, parent_tool_use, read_only, None)?;
+        let id = self.register_thread(&r, session, parent_tool_use, read_only, None, fresh)?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&id) {
             thread.worker_mode = worker.filter(|_| !read_only).map(|settings| settings.permission_mode);
         }
@@ -1069,14 +1122,17 @@ impl Codex {
 
     fn register_thread(
         &self, r: &Value, session: &str, parent_tool_use: Option<String>, read_only: bool,
-        partner: Option<PartnerOptions>,
+        partner: Option<PartnerOptions>, fresh: bool,
     ) -> Result<String> {
         let id = r["thread"]["id"].as_str().context("Codex: no thread id")?.to_string();
         if partner.is_some() {
             self.session_stats.identify(session, fuzukue_proto::AgentBackend::Codex, &id);
         }
         let stats = (!read_only && !parent_tool_use.as_deref().is_some_and(|id| id.starts_with(fuzukue_proto::DELEGATE_JOB))).then(|| {
-            let thread = ThreadStats::from_start(r);
+            let mut thread = ThreadStats::from_start(r);
+            if fresh {
+                thread.usage.totals = [Some(0); 4];
+            }
             self.session_stats.update(&self.hub, session, "codex", |stats| {
                 thread.apply_metadata(stats);
             });
@@ -1958,6 +2014,35 @@ impl Codex {
         {
             if let Some(thread) = self.threads.lock().unwrap().get_mut(thread_id) {
                 thread.background_commands.observe(method, p);
+            }
+        }
+        if TurnUsage::enabled() && matches!(&actor, Actor::Codex { parent_tool_use: None, .. })
+            && matches!(method, "thread/tokenUsage/updated" | "turn/started" | "turn/completed" |
+                "thread/compacted" | "thread/reverted" | "item/completed")
+        {
+            if let Some(thread) = self.threads.lock().unwrap().get_mut(thread_id) {
+                let current = thread.current_turn.as_deref();
+                if let Some(stats) = &mut thread.stats {
+                    match method {
+                        "thread/tokenUsage/updated" if current.is_none() ||
+                            current == p["turnId"].as_str() => {
+                            stats.usage.observe(&p["tokenUsage"], current.is_some());
+                        }
+                        "turn/started" if current != p["turn"]["id"].as_str() => {
+                            stats.usage.finish();
+                        }
+                        "turn/completed" if current.is_some() && current == p["turn"]["id"].as_str() => {
+                            stats.usage.finish().log(AgentBackend::Codex);
+                        }
+                        "thread/compacted" | "item/completed" if current.is_some() && !stats.usage.compacted &&
+                            (method == "thread/compacted" || p["item"]["type"] == "contextCompaction") => {
+                            stats.usage.compacted = true;
+                            stats.usage.context_tokens = None;
+                        }
+                        "thread/reverted" => stats.usage = CodexTurnUsage::default(),
+                        _ => {}
+                    }
+                }
             }
         }
         if self.compaction_event(thread_id, method, p) && method != "thread/tokenUsage/updated" {
@@ -3078,6 +3163,38 @@ mod tests {
             if session == "chat" && model == "gpt-6-mini"
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn codex_turn_usage_uses_thread_deltas_and_rebaselines() {
+    let mut usage = CodexTurnUsage::default();
+    usage.observe(&json!({"total": {
+        "inputTokens": 1000, "cachedInputTokens": 800, "outputTokens": 100
+    }}), false);
+    for (total, last) in [
+        ([1100, 880, 110], [100, 80]),
+        ([1250, 1000, 125], [150, 120]),
+        ([1250, 1000, 125], [150, 120]),
+    ] {
+        usage.observe(&json!({
+            "total": {"inputTokens": total[0], "cachedInputTokens": total[1], "outputTokens": total[2]},
+            "last": {"inputTokens": last[0], "cachedInputTokens": last[1]},
+        }), true);
+    }
+    assert_eq!(usage.finish(), TurnUsage {
+        context_tokens: Some(150), input_tokens: Some(50), cache_read_tokens: Some(200),
+        output_tokens: Some(25), ..Default::default()
+    });
+    assert_eq!(usage.finish(), TurnUsage::default());
+    usage.observe(&json!({
+        "total": {"inputTokens": 90, "cachedInputTokens": 50, "outputTokens": 12},
+        "last": {"inputTokens": 60, "cachedInputTokens": 30, "outputTokens": 7},
+    }), true);
+    assert_eq!(usage.finish(), TurnUsage {
+        context_tokens: Some(60), input_tokens: Some(30), cache_read_tokens: Some(30),
+        output_tokens: Some(7), partial: true, ..Default::default()
+    });
 }
 
 fn turn_input(text: &str, images: &[PathBuf]) -> Vec<Value> {
