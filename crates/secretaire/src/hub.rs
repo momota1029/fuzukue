@@ -17,7 +17,7 @@ pub(crate) mod folder_grants;
 mod approval_queue;
 pub(crate) mod approval_store;
 
-use crate::state::{BACKLOG, BACKLOG_BYTES};
+use crate::state::{BACKLOG, BACKLOG_BYTES, Timeline, TimelineStamp, TimelineWriter};
 use crate::threads::payloads::{self, Refs, Source};
 use crate::threads::timing as transcript_timing;
 use crate::tool_guard::{Guard, Limits, Refusal};
@@ -229,6 +229,24 @@ struct WorkerActivity {
     title: Option<String>,
 }
 
+pub(crate) struct PreparedTimeline {
+    stamp: TimelineStamp,
+    timeline: Timeline,
+    hub: Hub,
+    workers: BTreeMap<(String, String), WorkerActivity>,
+}
+
+impl PreparedTimeline {
+    pub(crate) fn read(dir: &std::path::Path) -> Option<Self> {
+        let stamp = TimelineStamp::read(dir)?;
+        let timeline = Timeline::read_only(dir)?;
+        let hub = Hub::new();
+        let workers = hub.replay_timeline(&timeline);
+        (TimelineStamp::read(dir).as_ref() == Some(&stamp))
+            .then_some(Self { stamp, timeline, hub, workers })
+    }
+}
+
 enum ApprovalWaiter {
     Backend,
     Folder { automatic: bool },
@@ -279,29 +297,56 @@ impl Hub {
         self.inner.lock().unwrap().writer.as_mut().unwrap().disable_writes(dir)
     }
 
+    fn replay_timeline(&self, timeline: &Timeline) -> BTreeMap<(String, String), WorkerActivity> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut workers = BTreeMap::new();
+        timeline.restore(|envelope, size| {
+            observe_approval(&mut inner, &envelope, ApprovalWaiter::Restored);
+            observe_question(&mut inner.questions, &envelope);
+            observe_worker(&mut workers, &envelope.event);
+            inner.next_seq = inner.next_seq.max(envelope.seq.saturating_add(1));
+            if let Some(size) = size {
+                inner.log.push(envelope, size);
+            }
+        });
+        workers
+    }
+
     pub(crate) fn subscribe_worker(&self) -> broadcast::Receiver<WorkerEvent> {
         self.worker_events.subscribe()
     }
 
-    /// ディスクの記録から始める。以後のイベントもそこへ追記する。
+    #[cfg(test)]
     pub fn with_timeline(dir: &std::path::Path) -> Self {
-        let hub = Self::new();
+        Self::open_timeline(dir, None)
+    }
+
+    pub(crate) fn open_timeline(dir: &std::path::Path, mut prepared: Option<PreparedTimeline>) -> Self {
+        // The writer can repair a partial tail. Validate the prepared replay after opening it.
+        let writer = TimelineWriter::open_with(dir, || {
+            if let Some(replay) = &prepared {
+                if TimelineStamp::read(dir).as_ref() == Some(&replay.stamp) {
+                    return replay.timeline.clone();
+                }
+                prepared = None;
+            }
+            Timeline::open(dir)
+        }).ok();
+        let (hub, timeline, workers) = match (writer.as_ref(), prepared) {
+            (Some(_), Some(replay)) => {
+                tracing::info!(target: "workspace_switch", phase = "workspace_prewarm_reused");
+                (replay.hub, replay.timeline, replay.workers)
+            }
+            _ => {
+                let hub = Self::new();
+                let timeline = writer.as_ref().map_or_else(|| Timeline::open(dir), TimelineWriter::timeline);
+                let workers = hub.replay_timeline(&timeline);
+                (hub, timeline, workers)
+            }
+        };
         {
             let mut inner = hub.inner.lock().unwrap();
-            let mut workers = BTreeMap::new();
-            inner.writer = crate::state::TimelineWriter::open(dir).ok();
-            let timeline = inner.writer.as_ref().map_or_else(
-                || crate::state::Timeline::open(dir), crate::state::TimelineWriter::timeline,
-            );
-            timeline.restore(|envelope, size| {
-                observe_approval(&mut inner, &envelope, ApprovalWaiter::Restored);
-                observe_question(&mut inner.questions, &envelope);
-                observe_worker(&mut workers, &envelope.event);
-                inner.next_seq = inner.next_seq.max(envelope.seq.saturating_add(1));
-                if let Some(size) = size {
-                    inner.log.push(envelope, size);
-                }
-            });
+            inner.writer = writer;
             // Approval owners from the previous process cannot answer after restart.
             hub.close_approvals(&mut inner, "cancelled", |_| true);
             for (session, items) in timeline.open_claude_tools() {
@@ -2156,7 +2201,11 @@ mod tests {
             // Older readers could write a turn end without finishing its tools.
             hub.publish(ServerEvent::TurnEnded { session: "s".into(), actor: Actor::Claude });
         }
-        let restored = Hub::with_timeline(dir.path());
+        let journal = dir.path().join("thread-timeline.jsonl");
+        let before = std::fs::read(&journal)?;
+        let prepared = PreparedTimeline::read(dir.path()).unwrap();
+        assert_eq!(std::fs::read(&journal)?, before);
+        let restored = Hub::open_timeline(dir.path(), Some(prepared));
         let results: Vec<_> = restored.subscribe(0).0.into_iter().filter_map(|e| match e.event {
             ServerEvent::ToolResult { item, ok, .. } => Some((item, ok)),
             _ => None,

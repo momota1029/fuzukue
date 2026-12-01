@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 
 use anyhow::{ensure, Context, Result};
 use fuzukue_proto::{WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
@@ -45,6 +45,7 @@ pub struct App {
     mail: Option<Arc<mail::Store>>,
     models: tokio::sync::OnceCell<Vec<fuzukue_proto::CodexModel>>,
     entries: Mutex<BTreeMap<String, Entry>>,
+    foreground_loads: AtomicUsize,
     pub changed: watch::Sender<()>,
     pub(crate) notices: tokio::sync::broadcast::Sender<fuzukue_proto::Envelope>,
     pub tailnet_addr: std::sync::OnceLock<std::net::SocketAddr>,
@@ -69,6 +70,22 @@ struct Known {
 struct Entry {
     known: Known,
     loaded: Option<Arc<Workspace>>,
+    prepared: Option<crate::hub::PreparedTimeline>,
+    loading: Arc<Mutex<()>>,
+}
+
+impl Entry {
+    fn new(known: Known) -> Self {
+        Self { known, loaded: None, prepared: None, loading: Default::default() }
+    }
+}
+
+struct ForegroundLoad<'a>(&'a AtomicUsize);
+
+impl Drop for ForegroundLoad<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -124,20 +141,9 @@ impl App {
             .workspaces
             .into_iter()
             .filter(|(id, known)| *id == id_for(&known.path))
-            .map(|(id, known)| {
-                (
-                    id,
-                    Entry {
-                        known,
-                        loaded: None,
-                    },
-                )
-            })
+            .map(|(id, known)| (id, Entry::new(known)))
             .collect();
-        entries.entry(default.clone()).or_insert_with(|| Entry {
-            known: known(project),
-            loaded: None,
-        });
+        entries.entry(default.clone()).or_insert_with(|| Entry::new(known(project)));
         let projects = entries.iter()
             .filter(|(_, entry)| checked_dir(&home, &entry.known.path).is_ok_and(|p| p == entry.known.path))
             .map(|(id, entry)| (id.as_str(), entry.known.path.as_path()));
@@ -170,6 +176,7 @@ impl App {
             workshop: crate::workshop::Workshop::new(registry.research),
             workspace_requests: crate::workspace_requests::Store::open(&state_dir)?,
             entries: Mutex::new(entries),
+            foreground_loads: Default::default(),
             changed,
             notices: tokio::sync::broadcast::channel(128).0,
         });
@@ -210,10 +217,11 @@ impl App {
             entries: Mutex::new(BTreeMap::from([(
                 id,
                 Entry {
-                    known: known(path),
                     loaded: Some(workspace.clone()),
+                    ..Entry::new(known(path))
                 },
             )])),
+            foreground_loads: Default::default(),
             changed,
             notices,
         });
@@ -399,7 +407,10 @@ impl App {
                 entries.get_mut(id).unwrap().known.hidden = false;
                 return Err(error);
             }
+            let prepared = entries.get_mut(id).unwrap().prepared.take();
             self.changed.send_replace(());
+            drop(entries);
+            drop(prepared);
         }
         Ok(())
     }
@@ -414,10 +425,7 @@ impl App {
             workspace.registration_order = next_registration_order(&entries);
             entries.insert(
                 id.clone(),
-                Entry {
-                    known: workspace,
-                    loaded: None,
-                },
+                Entry::new(workspace),
             );
             if let Err(err) = self.save(&entries) {
                 entries.remove(&id);
@@ -483,16 +491,13 @@ impl App {
         let registration_order = next_registration_order(&entries);
         entries.insert(
             id.clone(),
-            Entry {
-                known: Known {
-                    path: target.clone(),
-                    title: name.to_owned(),
-                    last_opened: None,
-                    registration_order,
-                    hidden: false,
-                },
-                loaded: None,
-            },
+            Entry::new(Known {
+                path: target.clone(),
+                title: name.to_owned(),
+                last_opened: None,
+                registration_order,
+                hidden: false,
+            }),
         );
         if let Err(err) = self.save(&entries) {
             entries.remove(&id);
@@ -938,27 +943,68 @@ impl App {
             let path = crate::diary::prepare(&self.home)?;
             let mut workspace = known(path);
             workspace.hidden = true;
-            entries.insert(id.into(), Entry { known: workspace, loaded: None });
+            entries.insert(id.into(), Entry::new(workspace));
         }
         let entry = entries
-            .get_mut(id)
+            .get(id)
             .context("ワークスペースが見つからない")?;
         let path = checked_dir(&self.home, &entry.known.path)?;
         ensure!(path == entry.known.path, "ワークスペースのパスが変わった");
-        if let Some(workspace) = &entry.loaded {
-            tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = true,
-                elapsed_us = started.elapsed().as_micros() as u64);
-            return Ok(workspace.clone());
+        let loading = entry.loading.clone();
+        drop(entries);
+
+        self.foreground_loads.fetch_add(1, Ordering::Relaxed);
+        let _foreground = ForegroundLoad(&self.foreground_loads);
+        let _loading = loading.lock().unwrap();
+        let prepared = {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.get_mut(id).unwrap();
+            if let Some(workspace) = &entry.loaded {
+                tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = true,
+                    elapsed_us = started.elapsed().as_micros() as u64);
+                return Ok(workspace.clone());
+            }
+            entry.prepared.take()
+        };
+        let workspace = Arc::new(self.open_workspace(id, path, prepared)?);
+        workspace.hub.watch_activity(self.changed.clone());
+        if !diary {
+            workspace.hub.attach_notification_feed(id, self.notices.clone());
         }
+        if !crate::canary() {
+            if let Err(error) = workspace.extensions.list(&workspace, "en") {
+                tracing::warn!(%error, "could not load extensions");
+            }
+        }
+        self.entries.lock().unwrap().get_mut(id).unwrap().loaded = Some(workspace.clone());
+        #[cfg(not(test))]
+        if !crate::canary() {
+            crate::self_update::drain::start(&workspace);
+        }
+        drop(_loading);
+        let watching = std::time::Instant::now();
+        #[cfg(not(test))]
+        {
+            workspace.start_watchers();
+            if diary {
+                crate::diary::start_archive_task(&workspace);
+            }
+        }
+        crate::workspace_sidebar::rows::watch(self, &workspace);
+        crate::workspace_switch::phase("watchers_start", watching);
+        tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = false,
+            elapsed_us = started.elapsed().as_micros() as u64);
+        Ok(workspace)
+    }
+
+    fn open_workspace(
+        self: &Arc<Self>, id: &str, path: PathBuf, prepared: Option<crate::hub::PreparedTimeline>,
+    ) -> Result<Workspace> {
         let lease = crate::workspace_layout::server_lease(&path)?;
         let state_dir = self.workspace_state_dir(id);
         let replay = std::time::Instant::now();
-        let hub = Arc::new(Hub::with_timeline(&state_dir));
+        let hub = Arc::new(Hub::open_timeline(&state_dir, prepared));
         crate::workspace_switch::phase("hub_journal_replay", replay);
-        hub.watch_activity(self.changed.clone());
-        if !diary {
-            hub.attach_notification_feed(id, self.notices.clone());
-        }
         let hold_planner_during_update = crate::delegate::admission::Overrides::load_workspace(&path)?
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
@@ -976,31 +1022,87 @@ impl App {
         if id == self.default {
             *workspace.deck.write().unwrap() = fuzukue_proto::compat::env("FUZUKUE_DECK").unwrap_or_default();
         }
-        if !crate::canary() {
-            if let Err(error) = workspace.extensions.list(&workspace, "en") {
-                tracing::warn!(%error, "could not load extensions");
-            }
-        }
-        let workspace = Arc::new(workspace);
-        entry.loaded = Some(workspace.clone());
-        #[cfg(not(test))]
-        if !crate::canary() {
-            crate::self_update::drain::start(&workspace);
-        }
-        drop(entries);
-        let watching = std::time::Instant::now();
-        #[cfg(not(test))]
-        {
-            workspace.start_watchers();
-            if diary {
-                crate::diary::start_archive_task(&workspace);
-            }
-        }
-        crate::workspace_sidebar::rows::watch(self, &workspace);
-        crate::workspace_switch::phase("watchers_start", watching);
-        tracing::info!(target: "workspace_switch", phase = "workspace_load", cached = false,
-            elapsed_us = started.elapsed().as_micros() as u64);
         Ok(workspace)
+    }
+
+    fn prewarm_candidates(&self) -> Vec<String> {
+        let mut candidates: Vec<_> = self.entries.lock().unwrap().iter()
+            .filter(|(id, entry)| *id != &self.default && !entry.known.hidden && entry.loaded.is_none())
+            .map(|(id, entry)| (entry.known.last_opened, id.clone()))
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        // Bound the amount of journal and manuscript state retained solely by prewarming.
+        candidates.into_iter().take(2).map(|(_, id)| id).collect()
+    }
+
+    fn prewarm_workspace(
+        &self, id: &str, prepare: impl FnOnce(&Path) -> Option<crate::hub::PreparedTimeline>,
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
+        let path = {
+            let entries = self.entries.lock().unwrap();
+            let Some(entry) = entries.get(id).filter(|entry| {
+                !entry.known.hidden && entry.loaded.is_none() && entry.prepared.is_none()
+            }) else { return Ok(()) };
+            entry.known.path.clone()
+        };
+        let state = self.workspace_state_dir(id);
+        if self.foreground_loads.load(Ordering::Relaxed) != 0
+            || crate::self_update::drain::Journal::exists(&state)
+        {
+            return Ok(());
+        }
+        let resolved = checked_dir(&self.home, &path)?;
+        ensure!(resolved == path, "Workspace path changed");
+
+        // Replay independently. Publish only if a foreground load has not claimed the entry.
+        let prepared = prepare(&state);
+        if let Some(prepared) = prepared {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.get_mut(id).unwrap();
+            if self.foreground_loads.load(Ordering::Relaxed) != 0
+                || entry.known.hidden || entry.loaded.is_some() || entry.prepared.is_some()
+            {
+                return Ok(());
+            }
+            entry.prepared = Some(prepared);
+            drop(entries);
+            crate::workspace_switch::phase("workspace_prewarm", started);
+        }
+        if self.foreground_loads.load(Ordering::Relaxed) == 0
+            && self.entries.lock().unwrap().get(id).is_some_and(|entry| !entry.known.hidden)
+        {
+            self.source_cards.prewarm_recent(&path, &state);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_prewarm(self: &Arc<Self>, update: Arc<crate::self_update::Update>) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            while update.trial_pending() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let runtime = tokio::runtime::Handle::current();
+            let result = std::thread::Builder::new().name("workspace-prewarm".into()).spawn(move || {
+                // Linux niceness is per thread. Leave Tokio workers at their normal priority.
+                #[cfg(target_os = "linux")]
+                unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); }
+                let _runtime = runtime.enter();
+                for id in app.prewarm_candidates() {
+                    while app.foreground_loads.load(Ordering::Relaxed) != 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    if app.prewarm_workspace(&id, crate::hub::PreparedTimeline::read).is_err() {
+                        tracing::debug!(target: "workspace_switch", phase = "workspace_prewarm_failed");
+                    }
+                }
+            });
+            if result.is_err() {
+                tracing::debug!(target: "workspace_switch", phase = "workspace_prewarm_failed");
+            }
+        });
     }
 }
 
@@ -1221,6 +1323,56 @@ mod tests {
         assert!(registry.create_in("~/project", "paper".into(), WorkspaceKind::Empty).is_err());
         let listing = registry.browse("~/project", false)?;
         assert!(listing.entries.iter().any(|e| e.name == "paper" && e.workspace && e.git && e.fuzukue));
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_workspace_load_completes_while_the_same_workspace_is_preparing() -> Result<()> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        for project in ["default", "warming", "closed"] {
+            fs::create_dir_all(home.join(project))?;
+        }
+        let app = App::new(home.clone(), home.join("default"), root.path().join("state"), String::new(), None)?;
+        let warming = app.register("~/warming")?;
+        let state = app.workspace_state_dir(&warming);
+        fs::create_dir_all(&state)?;
+        fs::write(state.join("thread-timeline.jsonl"), b"")?;
+        let closed = app.register("~/closed")?;
+        app.remove(&closed)?;
+        assert!(!app.prewarm_candidates().contains(&closed));
+        app.prewarm_workspace(&closed, |_| panic!("Closed workspace was prepared"))?;
+
+        let (entered, started) = mpsc::channel();
+        let (resume, waiting) = mpsc::channel();
+        let warm_app = app.clone();
+        let warm_id = warming.clone();
+        let warm = std::thread::spawn(move || {
+            warm_app.prewarm_workspace(&warm_id, |state| {
+                let prepared = crate::hub::PreparedTimeline::read(state);
+                entered.send(()).unwrap();
+                waiting.recv().unwrap();
+                prepared
+            })
+        });
+        started.recv_timeout(Duration::from_secs(5))?;
+        let (done, completed) = mpsc::channel();
+        let foreground_app = app.clone();
+        let foreground = warming.clone();
+        let load = std::thread::spawn(move || {
+            done.send(foreground_app.load(&foreground)).unwrap();
+        });
+        let result = completed.recv_timeout(Duration::from_secs(5));
+        resume.send(())?;
+        load.join().unwrap();
+        let loaded = result??;
+        assert_eq!(loaded.project_dir, home.join("warming"));
+        warm.join().unwrap()?;
+        assert!(app.entries.lock().unwrap()[&warming].prepared.is_none());
+        assert!(Arc::ptr_eq(&loaded, &app.load(&warming)?));
         Ok(())
     }
 

@@ -188,6 +188,7 @@ impl Workbench {
         // The acknowledged workspace now scopes this read-only request.
         if let Some(path) = &manuscript {
             self.resolve_tex_source(path.clone(), None);
+            self.show_early_manuscript(path, window, cx);
         }
         self.workspaces.pending = false;
         if let Some(timing) = &self.workspaces.switch_timing {
@@ -257,6 +258,7 @@ impl Workbench {
             }
         }
         let source = self.suspend_source(cx);
+        self.clear_early_manuscript();
         self.source_cards.suspend();
         let saved = SavedWorkspace {
             sidebar: self.take_workspace_items(),

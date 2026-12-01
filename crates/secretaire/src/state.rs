@@ -23,6 +23,43 @@ const LEGACY_TIMELINE: &str = "timeline.jsonl";
 const TIMELINE: &str = "thread-timeline.jsonl";
 const SESSIONS: &str = "thread-sessions.json";
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct TimelineStamp([Option<JournalStamp>; 2]);
+
+#[derive(PartialEq, Eq)]
+struct JournalStamp {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: std::time::SystemTime,
+    changed: (i64, i64),
+}
+
+impl TimelineStamp {
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        fn journal(path: &Path) -> Option<Option<JournalStamp>> {
+            let info = match std::fs::symlink_metadata(path) {
+                Ok(info) if info.is_file() => info,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+                _ => return None,
+            };
+            Some(Some(JournalStamp {
+                device: info.dev(),
+                inode: info.ino(),
+                bytes: info.len(),
+                modified: info.modified().ok()?,
+                changed: (info.ctime(), info.ctime_nsec()),
+            }))
+        }
+
+        let files = [journal(&dir.join(LEGACY_TIMELINE))?, journal(&dir.join(TIMELINE))?];
+        let bytes = files.iter().flatten().fold(0_u64, |total, file| total.saturating_add(file.bytes));
+        (bytes <= 128 * 1024 * 1024).then_some(Self(files))
+    }
+}
+
 pub fn root() -> PathBuf {
     let base = fuzukue_proto::compat::state_home();
     #[cfg(test)]
@@ -117,13 +154,18 @@ pub struct TimelineWriter {
 }
 
 impl TimelineWriter {
+    #[cfg(test)]
     pub fn open(dir: &Path) -> std::io::Result<Self> {
+        Self::open_with(dir, || Timeline::open(dir))
+    }
+
+    pub(crate) fn open_with(dir: &Path, timeline: impl FnOnce() -> Timeline) -> std::io::Result<Self> {
         crate::durable::create_dir_all(dir)?;
         let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(dir.join(TIMELINE))?;
         Self::seal_line(&mut file)?;
         file.sync_all()?;
         crate::durable::sync_dir(dir)?;
-        Ok(Self { file, timeline: Timeline::open(dir), repair_tail: false, append_failed: false })
+        Ok(Self { file, timeline: timeline(), repair_tail: false, append_failed: false })
     }
 
     fn seal_line(file: &mut std::fs::File) -> std::io::Result<u64> {

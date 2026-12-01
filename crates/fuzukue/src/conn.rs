@@ -253,6 +253,21 @@ impl HttpTarget {
         format!("{:x}", hash.finalize())
     }
 
+    pub(super) fn manuscript_cache_server(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        if self.base.is_empty() {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update((self.base.len() as u64).to_le_bytes());
+        hash.update(&self.base);
+        if let Some(authorization) = &self.authorization {
+            hash.update([1]);
+            hash.update(authorization);
+        }
+        Some(hash.finalize().into())
+    }
+
     pub(super) fn same_distribution_server(&self, other: &Self) -> bool {
         self.base == other.base && self.authorization == other.authorization
     }

@@ -323,12 +323,12 @@ impl Workbench {
             return row.child(editor);
         }
         let pane_width = |fraction: f32| (available - DIVIDER_WIDTH) * fraction;
+        if self.source_cards_visible() {
+            self.cancel_hidden_pane_drag(None);
+            let manuscript = self.render_source_cards(window, cx);
+            return row.child(self.render_editor_column(manuscript, true, window, cx));
+        }
         if self.tex_screen() && self.protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL {
-            if self.source_cards_visible() {
-                self.cancel_hidden_pane_drag(None);
-                let manuscript = self.render_source_cards(window, cx);
-                return row.child(self.render_editor_column(manuscript, true, window, cx));
-            }
             return self.render_tex_editor_columns(row, available, window, cx);
         }
         if self.document_view_selected() {

@@ -54,7 +54,7 @@ struct PairPaths {
 }
 
 impl PairPaths {
-    fn for_root(root: &Path, repository: &Path, mut directory: PathBuf) -> anyhow::Result<Self> {
+    fn for_root(root: &Path, repository: &Path, mut directory: PathBuf, create: bool) -> anyhow::Result<Self> {
         let relative = root.strip_prefix(repository)?;
         let name = relative.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| anyhow::anyhow!("expected a UTF-8 manuscript file name"))?;
@@ -63,7 +63,11 @@ impl PairPaths {
             let mut name = component.to_owned();
             name.push("~");
             directory.push(name);
-            ensure_directory(&directory)?;
+            if create {
+                ensure_directory(&directory)?;
+            } else {
+                anyhow::ensure!(fs::symlink_metadata(&directory)?.is_dir());
+            }
         }
         let stem = match name.strip_suffix(".tex") {
             Some(stem) if stem.starts_with('~') => format!("~{stem}"),
@@ -200,7 +204,7 @@ fn existing_file(path: &Path) -> Result<Option<File>, Failure> {
 }
 
 pub(super) fn refresh(
-    root: &Path, build_bbl: Option<&Path>, has_pair: bool, mut watch: impl FnMut(&Path),
+    root: &Path, build_bbl: Option<&Path>, has_pair: bool, speculative: bool, mut watch: impl FnMut(&Path),
     superseded: impl FnOnce(&HashSet<PathBuf>) -> bool,
     mut published: impl FnMut(&Path),
 ) -> Result<Option<Scan>, Failure> {
@@ -218,18 +222,33 @@ pub(super) fn refresh(
     }
     let root_dir = relative.parent().unwrap();
     let options = ScanOptions { base: Some(repository.clone()) };
-    let directory = migration::prepare(&repository)?;
-    let paths = PairPaths::for_root(root, &repository, directory)
+    let directory = if speculative {
+        let directory = repository.join(migration::STATE_DIR);
+        if directory.canonicalize().ok().as_ref() != Some(&directory) {
+            return Ok(None);
+        }
+        directory
+    } else {
+        migration::prepare(&repository)?
+    };
+    let paths = PairPaths::for_root(root, &repository, directory, !speculative)
         .map_err(|error| Failure::new(Issue::Storage, error))?;
     watch(&paths.map);
     watch(&paths.patch);
     let locking = Instant::now();
-    let lock = MapLock::acquire(&paths.lock);
+    // The speculative pass reads existing files only. It never holds the writer's lock.
+    let _lock = if speculative { None } else { Some(MapLock::acquire(&paths.lock)?) };
     crate::workspace_switch::phase("tojihimo_map_lock", locking);
-    let _lock = lock?;
     let lock_ms = locking.elapsed().as_secs_f64() * 1000.0;
     let (map, saved, initializing) = match (existing_file(&paths.map)?, existing_file(&paths.patch)?) {
         (Some(map), Some(patch)) => {
+            if speculative {
+                const MAX_PAIR_BYTES: u64 = 32 * 1024 * 1024;
+                let bytes = |file: &File| file.metadata().map_or(u64::MAX, |info| info.len());
+                if bytes(&map).saturating_add(bytes(&patch)) > MAX_PAIR_BYTES {
+                    return Ok(None);
+                }
+            }
             let map: ConfirmedMap = serde_json::from_reader(BufReader::new(map))
                 .map_err(|error| Failure::new(Issue::InvalidState, format_args!("{}: {error}", paths.map.display())))?;
             let patch: Patch = serde_json::from_reader(BufReader::new(patch))
@@ -237,6 +256,9 @@ pub(super) fn refresh(
             map.validate().map_err(|error| Failure::new(Issue::InvalidState, error))?;
             let recovered = v3::recover(&map, &patch).map_err(|error| Failure::new(Issue::BaseMismatch, error))?;
             let map = if let Some(recovered) = recovered {
+                if speculative {
+                    return Ok(None);
+                }
                 // Complete a validated CLI transaction while holding its lock.
                 StagedJson::new(&paths.map, &recovered)
                     .and_then(StagedJson::publish_synced)
@@ -249,7 +271,7 @@ pub(super) fn refresh(
             patch.validate(&map).map_err(|error| Failure::new(Issue::InvalidState, error))?;
             (map, patch, false)
         }
-        (None, None) if !has_pair => {
+        (None, None) if !has_pair && !speculative => {
             if paths.tracked(&repository).map_err(|error| Failure::new(Issue::Repository, error))? {
                 return Err(Failure::new(Issue::InvalidState, "the tracked map/patch pair is missing"));
             }
@@ -284,8 +306,18 @@ pub(super) fn refresh(
         }
         sources.insert(path);
     }
-    for diagnostic in &current.diagnostics {
-        tracing::debug!(path = %root.display(), %diagnostic, "Tojihimo reconciliation");
+    if speculative {
+        const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+        let source_bytes = current.snapshot.sources.iter().fold(0_usize, |bytes, source| {
+            bytes.saturating_add(source.original_text.len())
+        });
+        if source_bytes > MAX_SOURCE_BYTES {
+            return Ok(None);
+        }
+    } else {
+        for diagnostic in &current.diagnostics {
+            tracing::debug!(path = %root.display(), %diagnostic, "Tojihimo reconciliation");
+        }
     }
     let diagnostics: Vec<_> = current.procedure.as_ref().and_then(|procedure| procedure.tex_scan.as_ref())
         .into_iter().flat_map(|scan| &scan.diagnostics)
@@ -334,6 +366,9 @@ pub(super) fn refresh(
         return Ok(None);
     }
 
+    if speculative && changed {
+        return Ok(None);
+    }
     let saving = Instant::now();
     if initializing {
         // Stage both before exposing either. A crash between the two publishes

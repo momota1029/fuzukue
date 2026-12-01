@@ -74,6 +74,8 @@ impl Workbench {
         if let Some(timing) = &self.workspaces.switch_timing {
             timing.mark("tex_root_applied");
         }
+        let root = match roots.as_slice() { [document] if message.is_none() => Some(document.root.as_str()), _ => None };
+        self.manuscript_root_resolved(&path, root, roots.is_empty() || message.is_some());
         if message.is_none() || !self.source.tex.resolved.contains_key(&path) {
             self.source.tex.resolved.insert(path, Resolution { roots, message, cards });
         }

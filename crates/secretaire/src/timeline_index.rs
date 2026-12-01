@@ -197,7 +197,7 @@ struct Journal {
 }
 
 impl Journal {
-    fn open(path: PathBuf) -> io::Result<Self> {
+    fn open(path: PathBuf, checkpoint: bool) -> io::Result<Self> {
         let mut journal = Self { path, index: Index::fresh(), saved_end: 0 };
         let mut file = match File::open(&journal.path) {
             Ok(file) => file,
@@ -205,7 +205,16 @@ impl Journal {
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
-        if let Ok(bytes) = std::fs::read(journal.checkpoint_path()) {
+        let load_checkpoint = || -> io::Result<Vec<u8>> {
+            if checkpoint {
+                return std::fs::read(journal.checkpoint_path());
+            }
+            const MAX_PREWARM_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            File::open(journal.checkpoint_path())?.take(MAX_PREWARM_CHECKPOINT_BYTES).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        if let Ok(bytes) = load_checkpoint() {
             if let Ok(saved) = serde_json::from_slice::<Checkpoint>(&bytes) {
                 let end = saved.index.end;
                 if saved.version == INDEX_VERSION && end <= metadata.len()
@@ -233,7 +242,7 @@ impl Journal {
         }
         // An older writer can leave an unterminated line. Re-read it after any
         // future append, since its bytes are not a stable prefix.
-        if terminated && journal.saved_end != journal.index.end {
+        if checkpoint && terminated && journal.saved_end != journal.index.end {
             journal.save_checkpoint();
         }
         Ok(journal)
@@ -325,11 +334,17 @@ impl Timeline {
     pub(crate) fn open(dir: &Path) -> Self {
         Self(Arc::new(Mutex::new([super::LEGACY_TIMELINE, super::TIMELINE].map(|name| {
             let path = dir.join(name);
-            Journal::open(path.clone()).unwrap_or_else(|error| {
+            Journal::open(path.clone(), true).unwrap_or_else(|error| {
                 tracing::warn!(%error, ?path, "could not index timeline");
                 Journal { path, index: Index::fresh(), saved_end: 0 }
             })
         }))))
+    }
+
+    pub(crate) fn read_only(dir: &Path) -> Option<Self> {
+        let legacy = Journal::open(dir.join(super::LEGACY_TIMELINE), false).ok()?;
+        let current = Journal::open(dir.join(super::TIMELINE), false).ok()?;
+        Some(Self(Arc::new(Mutex::new([legacy, current]))))
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -424,7 +439,7 @@ impl Timeline {
         if journal.index.end != start {
             // A partial write or an older process appended past our indexed
             // boundary. Rebuild the affected suffix before publishing offsets.
-            if let Ok(reopened) = Journal::open(journal.path.clone()) {
+            if let Ok(reopened) = Journal::open(journal.path.clone(), true) {
                 *journal = reopened;
             }
             return;

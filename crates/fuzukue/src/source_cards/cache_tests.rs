@@ -614,3 +614,140 @@ fn manuscript_views_center_the_matching_file_and_keep_exact_round_trips() {
         assert_eq!(view.read(cx).source_cards.book.as_ref().unwrap().list.logical_scroll_top(), new_edit_position);
     });
 }
+
+fn disk_preview(changed: bool) {
+    with_workbench(move |view, window, cx| {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, messages) = mpsc::channel();
+        let all = rows(64);
+        let position = Bookmark { key: all[32].key.clone(), item: 32, offset: 0. };
+        let body = |text: &str| Arc::new(SourceCardBody {
+            key: position.key.clone(), text: text.into(), spans: Vec::new(),
+        });
+        view.update(cx, |view, cx| {
+            view.status = ConnectionStatus::Connected;
+            view.protocol = fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL;
+            view.out = out.into();
+            view.http = crate::conn::HttpTarget::for_distribution_test("127.0.0.1:31423".parse().unwrap());
+            view.workspaces.active = Some(WORKSPACE.into());
+            view.appearance.isolate_shot_settings(scratch.path().join("settings.toml"));
+            view.clear_materials(cx);
+            let cache = view.manuscript_disk_cache(ROOT).unwrap();
+            cache.save(&disk_cache::Preview {
+                summary: summary(all.len()), offset: 32, rows: all[32..40].to_vec(),
+                bodies: vec![body("A cached observation.")], bookmark: position.clone(),
+            }).unwrap();
+            view.show_early_manuscript(ROOT, window, cx);
+        });
+        draw(window, cx);
+        assert_cards(view, window, cx, &position);
+        assert!(!view.read(cx).source_cards.book.as_ref().unwrap().can_anchor());
+        open_root(view, window, cx, ROOT, &messages);
+        let request = messages.try_iter().map(unscoped).find_map(|message| match message {
+            ClientMsg::OpenSourceCards { request, preview: Some(preview), .. } => {
+                assert_eq!(preview.generation, Some(42));
+                assert!(preview.include_bodies);
+                Some(request)
+            }
+            _ => None,
+        }).unwrap();
+        let saved_view = view.update(cx, |view, cx| {
+            let book = view.source_cards.book.as_mut().unwrap();
+            book.input.update(cx, |input, cx| input.set_value(COMMENT, window, cx));
+            book.selection = Some((position.key.clone(), Selection { target: None, offset: Point::default() }));
+            book.bodies[&position.key].view.clone()
+        });
+        view.update(cx, |view, _| view.source_card_draft_request(SourceCardDraftOp::Edit {
+            id: "fixture".into(), previous: "Before".into(), text: COMMENT.into(),
+        }));
+        assert!(!messages.try_iter().map(unscoped).any(|message| matches!(message, ClientMsg::SourceCardDrafts { .. })));
+
+        let mut current = summary(all.len());
+        let mut index = all.clone();
+        let page = changed.then(|| {
+            current.generation += 1;
+            Arc::make_mut(&mut index[33]).revision = "a new revision".into();
+            Arc::new(SourceCardsPage {
+                offset: 32, next: Some(40),
+                rows: SourceCardsRows::Preview { index: index[32..40].to_vec(), bodies: vec![
+                    body("A cached observation."),
+                    Arc::new(SourceCardBody {
+                        key: index[33].key.clone(), text: "A new observation.".into(), spans: Vec::new(),
+                    }),
+                ] },
+            })
+        });
+        event(view, window, cx, ServerEvent::SourceCards {
+            request: Some(request), root: Some(ROOT.into()), candidates: Vec::new(),
+            summary: Some(current.clone()), page, issue: None,
+        });
+        assert_cards(view, window, cx, &position);
+        let request = messages.try_iter().map(unscoped).find_map(|message| match message {
+            ClientMsg::ReadSourceCards { request, generation, list: SourceCardsList::Index, .. } => {
+                assert_eq!(generation, current.generation);
+                Some(request)
+            }
+            _ => None,
+        }).unwrap();
+        event(view, window, cx, ServerEvent::SourceCards {
+            request: Some(request), root: Some(ROOT.into()), candidates: Vec::new(),
+            summary: Some(current), issue: None, page: Some(Arc::new(SourceCardsPage {
+                offset: 0, next: None, rows: SourceCardsRows::Index(index),
+            })),
+        });
+        let book = view.read(cx).source_cards.book.as_ref().unwrap();
+        assert!(book.can_anchor());
+        assert_eq!(book.input.read(cx).value(), COMMENT);
+        assert_eq!(book.selection.as_ref().unwrap().0, position.key);
+        assert_eq!(book.bodies[&position.key].view, saved_view);
+        if changed {
+            assert_eq!(book.bodies["fixture-33"].source.text, "A new observation.");
+        }
+        assert_cards(view, window, cx, &position);
+    });
+}
+
+#[test]
+fn disk_preview_revalidates_unchanged_generation_in_place() {
+    disk_preview(false);
+}
+
+#[test]
+fn disk_preview_replaces_changed_generation_in_place() {
+    disk_preview(true);
+}
+
+#[test]
+fn disk_preview_cache_is_private_scoped_bounded_and_corruption_safe() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = |server, workspace: &str, root: &str| {
+        disk_cache::Cache::new(scratch.path(), server, workspace, root)
+    };
+    let row = rows(1).remove(0);
+    let preview = disk_cache::Preview {
+        summary: summary(1), offset: 0, rows: vec![row.clone()],
+        bodies: vec![Arc::new(SourceCardBody { key: row.key.clone(), text: COMMENT.into(), spans: Vec::new() })],
+        bookmark: Bookmark { key: row.key.clone(), item: 0, offset: 0. },
+    };
+    let first = cache([1; 32], WORKSPACE, ROOT);
+    first.save(&preview).unwrap();
+    assert!(first.load().is_some());
+    assert!(cache([2; 32], WORKSPACE, ROOT).load().is_none());
+    assert!(cache([1; 32], "another", ROOT).load().is_none());
+    assert!(cache([1; 32], WORKSPACE, "another.tex").load().is_none());
+    let directory = std::fs::read_dir(scratch.path()).unwrap().next().unwrap().unwrap().path();
+    let entries = || std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "preview"));
+    let file = entries().next().unwrap();
+    for path in [&directory, &file] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    std::fs::write(file, "truncated JSON").unwrap();
+    assert!(first.load().is_none());
+    for index in 0..20 {
+        cache([1; 32], WORKSPACE, &format!("{index}.tex")).save(&preview).unwrap();
+    }
+    assert_eq!(entries().count(), 12);
+}

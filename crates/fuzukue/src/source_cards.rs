@@ -31,6 +31,7 @@ const BODY_CACHE_RADIUS: usize = 64;
 const CARD_HEIGHT_ESTIMATE: f32 = 124.;
 const MANUSCRIPT_WIDTH: f32 = 740.;
 
+mod disk_cache;
 mod view_sync;
 use view_sync::ViewSync;
 
@@ -40,6 +41,8 @@ pub(super) struct SourceCards {
     cached: VecDeque<Book>,
     drafts: HashMap<String, DraftEditor>,
     origin: Option<String>,
+    early_preview: Option<String>,
+    disk_save: Option<gpui_kit::Task<()>>,
 }
 
 struct Book {
@@ -59,6 +62,9 @@ struct Book {
     incoming_index: Vec<Arc<SourceCardIndex>>,
     streaming_index: bool,
     preview_offset: Option<usize>,
+    disk_preview: Option<DiskPreview>,
+    revalidated_bodies: Vec<Arc<SourceCardBody>>,
+    saved_preview: Option<(u64, usize, usize)>,
     bodies: HashMap<String, Body>,
     failed_bodies: HashSet<String>,
     stale_bodies: HashSet<String>,
@@ -83,6 +89,14 @@ struct Book {
     reconnect: bool,
     reanchor: Option<SourceCardDraft>,
     failure_details: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiskPreview {
+    Checking,
+    Changed,
+    Replacing,
+    Verified,
 }
 
 struct Details {
@@ -161,7 +175,9 @@ impl SourceCards {
             book.loads.clear();
             book.draft_request = None;
             book.draft_generation = None;
-            book.selection = None;
+            if book.disk_preview.is_none() {
+                book.selection = None;
+            }
             book.selecting = None;
         }
     }
@@ -225,6 +241,9 @@ impl Book {
             incoming_index: Vec::new(),
             streaming_index: false,
             preview_offset: None,
+            disk_preview: None,
+            revalidated_bodies: Vec::new(),
+            saved_preview: None,
             bodies: HashMap::new(),
             failed_bodies: HashSet::new(),
             stale_bodies: HashSet::new(),
@@ -261,7 +280,7 @@ impl Book {
     }
 
     fn can_anchor(&self) -> bool {
-        self.ready && !self.reconnect && self.open.is_none() && self.issue.is_none()
+        self.ready && self.disk_preview.is_none() && !self.reconnect && self.open.is_none() && self.issue.is_none()
     }
 
     fn anchor_part(
@@ -362,6 +381,38 @@ impl Book {
     fn install_index(&mut self, cx: &mut Context<Workbench>) {
         let rows = std::mem::take(&mut self.incoming_index);
         self.preview_offset = None;
+        if self.disk_preview.take() != Some(DiskPreview::Replacing) {
+            self.replace_index(rows, cx);
+            return;
+        }
+
+        // Keep selection and position attached to the old rows until the whole replacement arrives.
+        let bodies = std::mem::take(&mut self.revalidated_bodies);
+        if let Some((key, selection)) = &mut self.selection {
+            let same_revision = rows.iter().any(|row| row.key == *key && self.rows.iter()
+                .any(|old| old.key == *key && old.revision == row.revision));
+            if !same_revision {
+                let same_text = self.bodies.get(key).is_some_and(|old| bodies.iter()
+                    .any(|body| body.key == *key && body.text == old.source.text));
+                if same_text {
+                    selection.target = None;
+                } else {
+                    self.selection = None;
+                }
+            }
+        }
+        self.replace_index(rows, cx);
+        for body in bodies {
+            if let Some(index) = self.rows.iter().position(|row| row.key == body.key) {
+                self.set_body(index, body, cx);
+            }
+        }
+        for key in self.stale_bodies.drain() {
+            self.bodies.remove(&key);
+        }
+    }
+
+    fn replace_index(&mut self, rows: Vec<Arc<SourceCardIndex>>, cx: &mut Context<Workbench>) {
         let old: HashMap<_, _> = self.rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
         let new: HashMap<_, _> = rows.iter().map(|row| (row.key.as_str(), row.revision.as_str())).collect();
         self.bodies.retain(|key, _| new.contains_key(key.as_str()));
@@ -372,6 +423,21 @@ impl Book {
         }).cloned());
         self.replace_rows(rows);
         self.refresh_numbered_bodies(cx);
+    }
+
+    fn display_preview(
+        &mut self, offset: usize, rows: Vec<Arc<SourceCardIndex>>, bodies: &[Arc<SourceCardBody>],
+        cx: &mut Context<Workbench>,
+    ) {
+        self.bookmark = self.position().or(self.bookmark.take());
+        self.preview_offset = Some(offset);
+        self.replace_index(rows, cx);
+        for body in bodies {
+            if let Some(index) = self.rows.iter().position(|row| row.key == body.key) {
+                self.set_body(index, body.clone(), cx);
+            }
+        }
+        self.restore_position();
     }
 
     fn replace_rows(&mut self, new: Vec<Arc<SourceCardIndex>>) {
@@ -405,6 +471,30 @@ impl Book {
         self.list.remeasure_items(0..1);
     }
 
+    fn update_resources(&mut self, summary: &mut SourceCardsSummary, cx: &mut Context<Workbench>) {
+        let definitions = summary.math_macros.take().filter(|defs| defs != &self.definitions);
+        let resources = summary.resources.take().filter(|resources| resources != &self.resources);
+        if definitions.is_none() && resources.is_none() {
+            return;
+        }
+        if let Some(definitions) = definitions {
+            self.macros = MathMacros::new(&definitions);
+            self.definitions = definitions;
+        }
+        if let Some(resources) = resources {
+            self.citation_labels = resources.bibliography.iter()
+                .map(|entry| (entry.key.clone(), entry.label.clone())).collect();
+            self.resources = resources;
+        }
+        self.refresh_title(cx);
+        let loaded: Vec<_> = self.rows.iter().enumerate().filter_map(|(offset, row)| {
+            self.bodies.get(&row.key).map(|body| (offset, body.source.clone()))
+        }).collect();
+        for (offset, body) in loaded {
+            self.layout_body(offset, body, cx);
+        }
+    }
+
     fn set_body(&mut self, offset: usize, source: Arc<SourceCardBody>, cx: &mut Context<Workbench>) {
         self.stale_bodies.remove(&source.key);
         if let Some(cached) = self.bodies.get_mut(&source.key) {
@@ -422,7 +512,8 @@ impl Book {
         let (display, raw) = fuzukue_view::read_numbered_manuscript(
             &source.text, &self.macros, Some(self.manuscript_text()), Some(&numbers),
         );
-        let view = cx.new(|cx| TextViewState::markdown(&display.markdown, cx));
+        let view = self.bodies.get(&source.key).filter(|body| body.display.markdown == display.markdown)
+            .map(|body| body.view.clone()).unwrap_or_else(|| cx.new(|cx| TextViewState::markdown(&display.markdown, cx)));
         self.bodies.insert(source.key.clone(), Body { source, numbers, display, view, raw });
         self.list.remeasure_items(offset..offset + 1);
         if let Some(started) = started {
@@ -518,20 +609,89 @@ impl Workbench {
     }
 
     pub(super) fn source_cards_visible(&self) -> bool {
-        self.manuscript_modes_available() && !self.source.tex.line_open
-            && self.tex_document().is_some_and(|doc| self.manuscript_cards_selected(&doc.root))
+        !self.settings_open && !self.source.tex.line_open && (
+            self.source_cards.early_preview.is_some()
+                || (self.tex_screen() && source_cards_available(self.protocol)
+                    && self.visible_manuscript_root().is_some_and(|root| self.manuscript_cards_selected(root)))
+        )
     }
 
-    pub(super) fn sync_source_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !source_cards_available(self.protocol) || !self.tex_screen() {
+    fn visible_manuscript_root(&self) -> Option<&str> {
+        self.tex_document().map(|doc| doc.root.as_str()).or_else(|| {
+            let book = self.source_cards.book.as_ref()?;
+            let path = self.source.active_path()?;
+            (book.disk_preview.is_some() && path == book.root
+                && (self.tex_resolution_pending(path) || book.issue.as_ref().is_some_and(|issue| issue.kind == SourceCardsIssueKind::Resolve)
+                    || !matches!(self.status, crate::ConnectionStatus::Connected)))
+                .then_some(path)
+        })
+    }
+
+    fn manuscript_disk_cache(&self, root: &str) -> Option<disk_cache::Cache> {
+        #[cfg(not(test))]
+        let directory = dirs::cache_dir()?.join("fuzukue");
+        #[cfg(test)]
+        let directory = self.appearance.settings_path()?.parent()?.to_owned();
+        Some(disk_cache::Cache::new(
+            &directory, self.http.manuscript_cache_server()?, self.workspaces.active.as_deref()?, root,
+        ))
+    }
+
+    pub(super) fn clear_early_manuscript(&mut self) {
+        self.source_cards.early_preview = None;
+    }
+
+    pub(super) fn show_early_manuscript(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.manuscript_cards_selected(path) || self.source_cards.book.is_some()
+            || !crate::materials::is_tex(path)
+        {
             return;
         }
-        let Some(root) = self.tex_document().map(|document| document.root.clone()) else { return };
-        if self.source_cards_visible() && self.source.active_editor()
-            .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
-        {
-            self.paper_focus.focus(window, cx);
+        let Some(preview) = self.manuscript_disk_cache(path).and_then(|cache| cache.load()) else { return };
+        self.select_manuscript_book(path.to_owned(), Some(preview), window, cx);
+        if let Some(book) = &mut self.source_cards.book {
+            book.thread.clear();
         }
+        self.source_cards.early_preview = Some(path.to_owned());
+        if let Some(timing) = &self.workspaces.switch_timing {
+            timing.mark("manuscript_disk_preview_ready");
+        }
+        self.paper_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn manuscript_root_resolved(&mut self, path: &str, root: Option<&str>, unavailable: bool) {
+        let Some(book) = self.source_cards.book.as_mut().filter(|book| book.disk_preview.is_some() && book.root == path)
+            else { return };
+        if root == Some(book.root.as_str()) {
+            if book.issue.as_ref().is_some_and(|issue| issue.kind == SourceCardsIssueKind::Resolve) {
+                book.issue = None;
+            }
+        } else if unavailable {
+            book.issue = Some(SourceCardsIssue {
+                kind: SourceCardsIssueKind::Resolve, message: String::new(), diagnostics: Vec::new(),
+            });
+        } else {
+            self.source_cards.early_preview = None;
+        }
+    }
+
+    fn retry_source_cards(&mut self, cx: &mut Context<Self>) {
+        if let Some(book) = self.source_cards.book.as_mut().filter(|book| {
+            book.disk_preview.is_some() && book.issue.as_ref().is_some_and(|issue| issue.kind == SourceCardsIssueKind::Resolve)
+        }) {
+            book.reconnect = true;
+            let path = book.root.clone();
+            self.refresh_tex_source(path);
+        } else {
+            self.open_source_cards(cx);
+        }
+    }
+
+    fn select_manuscript_book(
+        &mut self, root: String, preview: Option<disk_cache::Preview>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let origin = self.source_cards.origin.take();
         if self.source_cards.book.as_ref().is_none_or(|book| book.root != root) {
             let (cached, previous) = self.source_cards.restore_cached(&root);
@@ -552,9 +712,38 @@ impl Workbench {
                     book.draft_scroll = draft.scroll;
                 }
                 book.reconnect = true;
+                if let Some(mut preview) = preview {
+                    if book.bookmark.as_ref().is_none_or(|bookmark| !preview.rows.iter().any(|row| row.key == bookmark.key)) {
+                        book.bookmark = Some(preview.bookmark);
+                    }
+                    book.disk_preview = Some(DiskPreview::Checking);
+                    book.update_resources(&mut preview.summary, cx);
+                    book.summary = Some(preview.summary);
+                    book.display_preview(preview.offset, preview.rows, &preview.bodies, cx);
+                }
                 self.source_cards.book = Some(book);
             }
             self.trim_manuscript_cache();
+        }
+    }
+
+    pub(super) fn sync_source_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !source_cards_available(self.protocol) || !self.tex_screen() {
+            return;
+        }
+        let Some(root) = self.tex_document().map(|document| document.root.clone()) else { return };
+        if self.source_cards_visible() && self.source.active_editor()
+            .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.paper_focus.focus(window, cx);
+        }
+        let in_memory = self.source_cards.book.iter().chain(&self.source_cards.cached).any(|book| book.root == root);
+        let preview = (!in_memory).then(|| self.manuscript_disk_cache(&root).and_then(|cache| cache.load())).flatten();
+        self.select_manuscript_book(root, preview, window, cx);
+        if let Some(book) = &mut self.source_cards.book {
+            if book.thread.is_empty() && book.editing.is_none() {
+                book.thread.clone_from(&self.active);
+            }
         }
         if self.source_cards_visible() && !self.receiving_backlog
             && matches!(self.status, crate::ConnectionStatus::Connected)
@@ -562,6 +751,43 @@ impl Workbench {
         {
             self.open_source_cards(cx);
         }
+    }
+
+    pub(super) fn save_manuscript_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.source_cards_visible() {
+            return;
+        }
+        let Some(book) = self.source_cards.book.as_ref().filter(|book| {
+            book.disk_preview.is_none() && book.open.is_none() && !book.reconnect && book.issue.is_none()
+        }) else { return };
+        let Some(cache) = self.manuscript_disk_cache(&book.root) else { return };
+        let (Some(bookmark), Some(summary)) = (book.position(), book.summary.as_ref()) else { return };
+        let start = bookmark.item.saturating_sub(book.preview_offset.unwrap_or(0));
+        let rows: Vec<_> = book.rows.iter().skip(start).take(disk_cache::ROWS).cloned().collect();
+        if !book.has_current_body(&bookmark.key) {
+            return;
+        }
+        let bodies: Vec<_> = rows.iter().filter(|row| book.has_current_body(&row.key))
+            .filter_map(|row| book.bodies.get(&row.key).map(|body| body.source.clone())).collect();
+        let stamp = (summary.generation, bookmark.item, bodies.len());
+        if book.saved_preview == Some(stamp) {
+            return;
+        }
+        let offset = bookmark.item;
+        let summary = SourceCardsSummary {
+            math_macros: Some(book.definitions.clone()),
+            resources: Some(book.resources.clone()),
+            ..summary.clone()
+        };
+        let preview = disk_cache::Preview { summary, offset, rows, bodies, bookmark };
+        self.source_cards.book.as_mut().unwrap().saved_preview = Some(stamp);
+        let previous = self.source_cards.disk_save.take();
+        self.source_cards.disk_save = Some(cx.background_executor().spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let _ = cache.save(&preview);
+        }));
     }
 
     pub(super) fn trim_manuscript_cache(&mut self) {
@@ -602,16 +828,23 @@ impl Workbench {
     }
 
     fn open_source_cards(&mut self, cx: &mut Context<Self>) {
-        let Some(book) = &mut self.source_cards.book else { return };
+        let Some(book) = &self.source_cards.book else { return };
+        if book.disk_preview.is_some() && !self.tex_document().is_some_and(|doc| doc.root == book.root) {
+            return;
+        }
+        let book = self.source_cards.book.as_mut().unwrap();
         book.reconnect = false;
         let request = self.source.id();
         let preview = (self.protocol >= SOURCE_CARDS_PREVIEW_PROTOCOL).then(|| {
-            let bookmark = book.bookmark.as_ref()
-                .filter(|_| book.rows.is_empty() && self.protocol >= fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL)
+            let disk_position = book.disk_preview.and_then(|_| book.position());
+            let position = disk_position.as_ref().or(book.bookmark.as_ref());
+            let needs_preview = book.rows.is_empty() || book.disk_preview.is_some();
+            let bookmark = position
+                .filter(|_| needs_preview && self.protocol >= fuzukue_proto::SOURCE_CARDS_BOOKMARK_PROTOCOL)
                 .map(|position| fuzukue_proto::SourceCardsBookmark { key: position.key.clone(), item: position.item });
             SourceCardsPreviewRequest {
-                generation: book.generation().filter(|_| book.ready),
-                include_bodies: book.rows.is_empty() && (book.bookmark.is_none() || bookmark.is_some()),
+                generation: book.generation().filter(|_| book.ready || book.disk_preview == Some(DiskPreview::Checking)),
+                include_bodies: needs_preview && (position.is_none() || bookmark.is_some()),
                 bookmark,
             }
         });
@@ -649,7 +882,7 @@ impl Workbench {
     fn request_source_card_body(&mut self, root: &str, key: &str, offset: usize) {
         let Some(book) = self.source_cards.book.as_mut().filter(|book| book.root == root) else { return };
         let Some(row) = book.rows.get(offset).filter(|row| row.key == key) else { return };
-        if (!book.ready && !book.streaming_index && book.preview_offset.is_none()) || book.open.is_some() || book.issue.is_some()
+        if book.reconnect || book.disk_preview.is_some() || (!book.ready && !book.streaming_index && book.preview_offset.is_none()) || book.open.is_some() || book.issue.is_some()
             || book.has_current_body(key)
             || book.failed_bodies.contains(key)
             || book.loads.values().any(|(list, _)| matches!(list, SourceCardsList::Bodies | SourceCardsList::BodyChunk { .. }))
@@ -700,6 +933,9 @@ impl Workbench {
     ) {
         let Some(book) = &mut self.source_cards.book else { return };
         let opening = request.is_some() && request == book.open;
+        if matches!(book.disk_preview, Some(DiskPreview::Checking | DiskPreview::Changed)) && !opening {
+            return;
+        }
         if opening {
             book.open = None;
         }
@@ -727,7 +963,9 @@ impl Workbench {
             }
             let reopen = issue.kind == SourceCardsIssueKind::Stale && load.is_some();
             book.issue = Some(issue);
-            book.selection = None;
+            if book.disk_preview.is_none() {
+                book.selection = None;
+            }
             book.chunk = None;
             if reopen {
                 self.open_source_cards(cx);
@@ -737,7 +975,39 @@ impl Workbench {
             return;
         }
         let Some(mut summary) = summary else { return };
+        if let Some(state) = book.disk_preview.filter(|_| opening) {
+            let replacing = state == DiskPreview::Replacing || book.generation() != Some(summary.generation);
+            if replacing {
+                match page.as_deref().map(|page| &page.rows) {
+                    Some(SourceCardsRows::Preview { bodies, .. }) => book.revalidated_bodies.clone_from(bodies),
+                    _ if state == DiskPreview::Checking => {
+                        // A delta needs a complete index. Ask for a fresh viewport first.
+                        book.disk_preview = Some(DiskPreview::Changed);
+                        self.open_source_cards(cx);
+                        return;
+                    }
+                    _ => book.revalidated_bodies.clear(),
+                }
+            }
+            book.disk_preview = Some(if replacing { DiskPreview::Replacing } else { DiskPreview::Verified });
+            book.incoming_index.clear();
+            book.issue = None;
+            book.update_resources(&mut summary, cx);
+            book.summary = Some(summary);
+            self.load_source_cards_page(SourceCardsList::Index, 0);
+            if let Some(timing) = &self.workspaces.switch_timing {
+                timing.mark("source_cards_open_applied");
+            }
+            cx.notify();
+            return;
+        }
         let changed = book.generation() != Some(summary.generation);
+        if changed && book.disk_preview.is_some() {
+            book.disk_preview = Some(DiskPreview::Changed);
+            self.open_source_cards(cx);
+            return;
+        }
+        let was_ready = book.ready;
         let was_stale = book.issue.take().is_some();
         if was_stale { book.failure_details = false; }
         let mut next = None;
@@ -763,26 +1033,7 @@ impl Workbench {
                     SourceCardsRows::Index(_) | SourceCardsRows::Preview { .. }));
             }
         }
-        let definitions = summary.math_macros.take().filter(|defs| defs != &book.definitions);
-        let resources = summary.resources.take().filter(|resources| resources != &book.resources);
-        if definitions.is_some() || resources.is_some() {
-            if let Some(definitions) = definitions {
-                book.macros = MathMacros::new(&definitions);
-                book.definitions = definitions;
-            }
-            if let Some(resources) = resources {
-                book.citation_labels = resources.bibliography.iter()
-                    .map(|entry| (entry.key.clone(), entry.label.clone())).collect();
-                book.resources = resources;
-            }
-            book.refresh_title(cx);
-            let loaded: Vec<_> = book.rows.iter().enumerate().filter_map(|(offset, row)| {
-                book.bodies.get(&row.key).map(|body| (offset, body.source.clone()))
-            }).collect();
-            for (offset, body) in loaded {
-                book.layout_body(offset, body, cx);
-            }
-        }
+        book.update_resources(&mut summary, cx);
         book.summary = Some(summary);
         if reload {
             self.load_source_cards_page(SourceCardsList::Index, 0);
@@ -898,11 +1149,14 @@ impl Workbench {
                 timing.mark("source_cards_open_applied");
             }
         }
-        if opening || changed || was_stale {
+        if opening || changed || was_stale || (!was_ready && self.source_cards.book.as_ref().is_some_and(|book| {
+            book.ready && book.draft_generation != book.generation() && book.draft_request.is_none()
+        })) {
             self.refresh_source_card_drafts();
         }
         if self.source_cards.book.as_ref().is_some_and(|book| !book.bodies.is_empty()) {
             self.finish_manuscript_git_refresh();
+            self.save_manuscript_preview(cx);
         }
         cx.notify();
     }
@@ -915,6 +1169,9 @@ impl Workbench {
             return;
         }
         let Some(book) = &mut self.source_cards.book else { return };
+        if book.disk_preview.is_some() || (!matches!(op, SourceCardDraftOp::Load) && !book.can_anchor()) {
+            return;
+        }
         if book.draft_request.is_some() {
             if matches!(op, SourceCardDraftOp::Load) {
                 book.draft_refresh = true;
@@ -1118,11 +1375,13 @@ impl Workbench {
     }
 
     fn render_manuscript_edit_header(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Stateful<gpui_kit::Div>> {
-        let manuscript = crate::materials::Material::tex(&self.tex_document()?.root);
+        let root = self.source_cards.early_preview.as_deref().or_else(|| self.visible_manuscript_root())?;
+        let manuscript = crate::materials::Material::tex(root);
         Some(gpui_pdf::pane_header(self.appearance.pdf_style.get())
             .id("manuscript-edit-header")
             .occlude()
-            .child(self.manuscript_view_button(true, cx))
+            .when(self.tex_document().is_some() && self.source_cards.book.as_ref().is_none_or(|book| book.disk_preview.is_none()),
+                |header| header.child(self.manuscript_view_button(true, cx)))
             .child(div().id("manuscript-edit-name").flex_1().min_w_0().truncate().child(manuscript.name().to_owned()))
             .when(self.source_cards.book.as_ref().is_some_and(|book| book.resources.stale_numbers), |header| {
                 header.child(div().id("source-card-stale-numbers").flex_none().text_xs()
@@ -1144,6 +1403,8 @@ impl Workbench {
         let issue = book.issue.as_ref();
         let message = if issue.is_some() {
             if book.rows.is_empty() { tr!("source-card-load-error") } else { tr!("source-card-stale") }
+        } else if matches!(book.disk_preview, Some(DiskPreview::Changed | DiskPreview::Replacing)) {
+            tr!("source-card-stale")
         } else if self.source.active_path().is_some_and(|path| self.source.material_dirty(path)) {
             tr!("source-card-unsaved")
         } else if diagnostic.is_some() {
@@ -1159,7 +1420,7 @@ impl Workbench {
             .child(div().truncate().child(message))
             .when(issue.is_some(), |line| line.child(
                 Button::new("source-card-retry").ghost().xsmall().label(tr!("source-card-retry"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_source_cards(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_source_cards(cx))),
             ))
             .when(has_details, |line| line.child(
                 Button::new("source-card-details").ghost().xsmall().label(tr!("source-card-details-open"))
@@ -1421,7 +1682,7 @@ impl Workbench {
                         }
                         cx.notify();
                     }));
-                let popup = if let Some(anchor) = selection.target.clone().filter(|_| self.protocol >= SOURCE_CARD_COMMENTS_PROTOCOL) {
+                let popup = if let Some(anchor) = selection.target.clone().filter(|_| book.can_anchor() && self.protocol >= SOURCE_CARD_COMMENTS_PROTOCOL) {
                     let label = if book.reanchor.is_some() { tr!("source-card-use-selection") } else { tr!("source-card-comment") };
                     popup.child(Button::new("source-card-comment").primary().label(label)
                         .on_click(move |_, window, cx| {
@@ -1642,6 +1903,9 @@ impl Details {
 impl Workbench {
     fn open_source_card_details(&mut self, list: SourceCardsList) {
         let Some(book) = &mut self.source_cards.book else { return };
+        if book.disk_preview.is_some() {
+            return;
+        }
         book.details = Some(Details { list, items: Vec::new(), next: None });
         self.load_source_cards_page(list, 0);
     }

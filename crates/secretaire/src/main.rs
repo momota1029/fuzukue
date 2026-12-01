@@ -883,10 +883,12 @@ async fn run_server() -> anyhow::Result<()> {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 start_server_work(&app, &update);
+                app.start_prewarm(update.clone());
                 update.follow_handoff(ready, app);
             });
         } else {
             update.follow_handoff(ready, app.clone());
+            app.start_prewarm(update.clone());
         }
     }
     let mut serving = std::pin::pin!(futures_util::future::try_join_all(servers));

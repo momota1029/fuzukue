@@ -526,6 +526,7 @@ impl Workbench {
         if let Some((root, bookmark)) = self.source_cards_position() {
             self.materials.tabs.manuscripts.entry(root.to_owned()).or_default().bookmark = Some(bookmark);
         }
+        self.save_manuscript_preview(cx);
         for (path, line) in self.source.material_lines(cx) {
             if let Some(tab) = self.materials.tab_mut(&Material::tex(path)) {
                 tab.tex_line = Some(line);
@@ -625,6 +626,7 @@ impl Workbench {
     }
 
     pub(super) fn material_navigation_changed(&mut self) {
+        self.clear_early_manuscript();
         self.materials.navigation = self.materials.navigation.wrapping_add(1);
         self.materials.tex_cards = None;
         self.materials.focused_card = false;

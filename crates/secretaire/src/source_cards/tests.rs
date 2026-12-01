@@ -44,6 +44,76 @@ fn snapshot(jobs: &Jobs, root: &Path) -> Arc<Snapshot> {
 }
 
 #[tokio::test]
+async fn prewarming_reuses_an_existing_pair_without_publishing_changes() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("main.tex");
+    let bbl = base.join("build/main.bbl");
+    let patch = base.join(".fuzukue/tojihimo/main.patch");
+    manuscript(&root, "The initial manuscript.");
+    let warm = Arc::new(Jobs::default());
+    warm.prewarm(root.clone(), bbl.clone());
+    assert!(!patch.exists());
+    assert!(!warm.0.lock().unwrap().contains_key(&root));
+    stop_watching(warm).await;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let jobs = Arc::new(Jobs::default());
+    jobs.open(root.clone(), "main.tex".into(), 1, &tx, Some(bbl.clone()));
+    assert!(receive(&mut rx).await.issue.is_none());
+    let original = fs::read(&patch).unwrap();
+    stop_watching(jobs).await;
+
+    let warm = Arc::new(Jobs::default());
+    warm.prewarm(root.clone(), bbl.clone());
+    let expected = snapshot(&warm, &root).summary.generation;
+    assert!(warm.0.lock().unwrap()[&root].subscribers.is_empty());
+    assert_eq!(fs::read(&patch).unwrap(), original);
+    warm.open(root.clone(), "main.tex".into(), 2, &tx, Some(bbl.clone()));
+    assert_eq!(receive(&mut rx).await.summary.unwrap().generation, expected);
+    stop_watching(warm).await;
+
+    manuscript(&root, "A changed manuscript.");
+    let warm = Arc::new(Jobs::default());
+    warm.prewarm(root.clone(), bbl);
+    assert!(!warm.0.lock().unwrap().contains_key(&root));
+    assert_eq!(fs::read(&patch).unwrap(), original);
+}
+
+#[tokio::test]
+async fn foreground_manuscript_open_completes_while_the_same_manuscript_is_prewarming() {
+    let repo = repository();
+    let base = repo.path().canonicalize().unwrap();
+    let root = base.join("main.tex");
+    let bbl = base.join("build/main.bbl");
+    manuscript(&root, "The initial manuscript.");
+
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let jobs = Arc::new(Jobs::default());
+    let warming = jobs.clone();
+    let warm_root = root.clone();
+    let warm_bbl = bbl.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        warming.prewarm_with(warm_root, warm_bbl, |jobs, root| {
+            entered.send(()).unwrap();
+            waiting.recv().unwrap();
+            jobs.pass(root, true)
+        });
+    });
+    tokio::time::timeout(Duration::from_secs(5), started).await.unwrap().unwrap();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.open(root.clone(), "main.tex".into(), 1, &tx, Some(bbl));
+    let result = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+    resume.send(()).unwrap();
+    task.await.unwrap();
+    let Some(ServerEvent::SourceCards { summary: Some(summary), issue: None, .. }) = result.unwrap()
+        else { panic!("Foreground open did not return a manuscript") };
+    assert_eq!(snapshot(&jobs, &root).summary.generation, summary.generation);
+}
+
+#[tokio::test]
 async fn two_roots_with_the_same_file_name_have_independent_pairs() {
     let repo = repository();
     let base = repo.path().canonicalize().unwrap();
@@ -364,10 +434,10 @@ fn superseded_scan_does_not_publish_its_patch() {
     let root = base.join("main.tex");
     let patch_path = base.join(".fuzukue/tojihimo/main.patch");
     manuscript(&root, "The initial body.");
-    assert!(matches!(tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {}), Ok(Some(_))));
+    assert!(matches!(tojihimo_state::refresh(&root, None, false, false, |_| {}, |_| false, |_| {}), Ok(Some(_))));
     let first = fs::read(&patch_path).unwrap();
     manuscript(&root, "The body changed during scanning.");
-    assert!(matches!(tojihimo_state::refresh(&root, None, true, |_| {}, |sources| sources.contains(&root), |_| {}), Ok(None)));
+    assert!(matches!(tojihimo_state::refresh(&root, None, true, false, |_| {}, |sources| sources.contains(&root), |_| {}), Ok(None)));
     assert_eq!(fs::read(patch_path).unwrap(), first);
 }
 
@@ -388,7 +458,7 @@ fn legacy_pair_stays_intact_until_parent_inputs_change_the_patch() {
     let body = "An unchanged confirmed paragraph.\n\n\\input{part}";
     manuscript(&root, body);
 
-    let scan = || tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {})
+    let scan = || tojihimo_state::refresh(&root, None, false, false, |_| {}, |_| false, |_| {})
         .map_err(|failure| failure.issue).unwrap().unwrap();
     let first = scan();
     assert_eq!(first.view.units[0].index.id.as_deref(), Some("p-322b3a4ade60"));
@@ -427,7 +497,7 @@ fn worktree_protected_inputs_cannot_publish_cards_or_state() {
         fs::create_dir_all(base.join(path)).unwrap();
         fs::write(base.join(path).join("dummy.tex"), "Synthetic protected content.\n").unwrap();
         manuscript(&root, &format!(r"\input{{../../{path}/dummy}}"));
-        let Err(failure) = tojihimo_state::refresh(&root, None, false, |_| {}, |_| false, |_| {}) else {
+        let Err(failure) = tojihimo_state::refresh(&root, None, false, false, |_| {}, |_| false, |_| {}) else {
             panic!("source cards accepted a protected input: {path}");
         };
         assert_eq!(failure.issue.kind, Issue::Scan);

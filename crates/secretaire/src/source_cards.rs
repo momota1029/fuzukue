@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
+    io::Read,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, SystemTime},
 };
 
@@ -28,11 +29,15 @@ use tojihimo_state::{Failure, Scan};
 type Reply = UnboundedSender<ServerEvent>;
 
 #[derive(Default)]
-pub(crate) struct Jobs(Mutex<HashMap<PathBuf, Manuscript>>);
+pub(crate) struct Jobs(
+    Mutex<HashMap<PathBuf, Manuscript>>,
+    Mutex<HashMap<PathBuf, Manuscript>>,
+);
 
 struct Manuscript {
     build_bbl: Option<PathBuf>,
     running: bool,
+    speculative: bool,
     saves: HashSet<PathBuf>,
     macro_candidates: HashSet<PathBuf>,
     watched_dirs: HashSet<PathBuf>,
@@ -59,16 +64,64 @@ struct OpenRequest {
     started: std::time::Instant,
 }
 
+const RECENT_MANUSCRIPT: &str = "recent-source-cards.json";
+const RECENT_LIMIT: u64 = 4096;
+
 impl Workspace {
+    fn recent_manuscript(state_dir: &Path) -> Option<(String, PathBuf)> {
+        let path = state_dir.join(RECENT_MANUSCRIPT);
+        if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(RECENT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > RECENT_LIMIT {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn remember_manuscript(&self, name: &str, pdf: &Path) {
+        if Self::recent_manuscript(&self.state_dir).is_some_and(|(old, build)| old == name && build == pdf) {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(&(name, pdf)) {
+            if bytes.len() as u64 <= RECENT_LIMIT {
+                let _ = crate::references::write_atomic(&self.state_dir, RECENT_MANUSCRIPT, &bytes);
+            }
+        }
+    }
+
+    fn source_card_changes(&self) -> Arc<dyn Fn(&HashSet<PathBuf>) + Send + Sync> {
+        let project = self.project_dir.canonicalize().ok();
+        let hub = self.hub.clone();
+        Arc::new(move |paths| {
+            let Some(project) = &project else { return };
+            for path in paths {
+                if let Ok(path) = path.strip_prefix(project) {
+                    if !protected_path(path) {
+                        hub.publish_snapshot(ServerEvent::FileChanged { path: wire_path(path) });
+                    }
+                }
+            }
+        })
+    }
+
     pub(crate) async fn open_source_cards(
         self: &Arc<Self>, request: u64, path: String, selected: Option<String>,
         preview: Option<SourceCardsPreviewRequest>, reply: Reply,
     ) {
         let open = OpenRequest { id: request, preview, started: std::time::Instant::now() };
-        if selected.as_deref().is_none_or(|selected| selected == path)
-            && crate::safe_join(&self.project_dir, &path).is_ok_and(|root| self.source_cards.reopen(&root, &path, &open, &reply))
-        {
-            return;
+        if selected.as_deref().is_none_or(|selected| selected == path) {
+            let opened = crate::safe_join(&self.project_dir, &path).ok()
+                .and_then(|root| self.source_cards.reopen(&root, &path, &open, &reply));
+            if let Some(bbl) = opened {
+                if let Ok(relative) = bbl.strip_prefix(&self.project_dir) {
+                    self.remember_manuscript(&path, &relative.with_extension("pdf"));
+                }
+                return;
+            }
         }
         let documents = match self.tex_documents(path, selected).await {
             Ok(documents) => documents,
@@ -86,18 +139,8 @@ impl Workspace {
         match crate::safe_join(&self.project_dir, &name) {
             Ok(root) => {
                 let build_bbl = self.project_dir.join(&document.pdf).with_extension("bbl");
-                let project = self.project_dir.canonicalize().ok();
-                let hub = self.hub.clone();
-                self.source_cards.open_with(root, name, open, &reply, Some(build_bbl), Some(Arc::new(move |paths| {
-                    let Some(project) = &project else { return };
-                    for path in paths {
-                        if let Ok(path) = path.strip_prefix(project) {
-                            if !protected_path(path) {
-                                hub.publish_snapshot(ServerEvent::FileChanged { path: wire_path(path) });
-                            }
-                        }
-                    }
-                })));
+                self.remember_manuscript(&name, &document.pdf);
+                self.source_cards.open_with(root, name, open, &reply, Some(build_bbl), Some(self.source_card_changes()));
             }
             Err(error) => {
                 tracing::debug!(%error, "source cards manuscript path");
@@ -155,6 +198,15 @@ fn dependency_candidate(repository: &Path, requested: &Path) -> Option<PathBuf> 
 }
 
 impl Jobs {
+    pub(crate) fn prewarm_recent(self: &Arc<Self>, project_dir: &Path, state_dir: &Path) {
+        let Some((name, pdf)) = Workspace::recent_manuscript(state_dir) else { return };
+        if !pdf.components().all(|component| matches!(component, Component::Normal(_))) {
+            return;
+        }
+        let Ok(root) = crate::safe_join(project_dir, &name) else { return };
+        self.prewarm(root, project_dir.join(pdf).with_extension("bbl"));
+    }
+
     #[cfg(test)]
     fn open(
         self: &Arc<Self>, root: PathBuf, name: String, request: u64, reply: &Reply,
@@ -163,15 +215,18 @@ impl Jobs {
         self.open_with(root, name, OpenRequest { id: request, preview: None, started: std::time::Instant::now() }, reply, build_bbl, None);
     }
 
-    fn reopen(self: &Arc<Self>, root: &Path, name: &str, request: &OpenRequest, reply: &Reply) -> bool {
+    fn reopen(
+        self: &Arc<Self>, root: &Path, name: &str, request: &OpenRequest, reply: &Reply,
+    ) -> Option<PathBuf> {
         let started = std::time::Instant::now();
         let mut manuscripts = self.0.lock().unwrap();
         crate::workspace_switch::phase("source_cards_jobs_lock", started);
-        let Some(job) = manuscripts.get_mut(root).filter(|job| {
+        let job = manuscripts.get_mut(root).filter(|job| {
             job.subscribers.iter().any(|subscriber| subscriber.root == name)
-        }) else { return false };
+        })?;
+        let bbl = job.build_bbl.clone()?;
         self.subscribe(root, job, name.to_owned(), request.clone(), reply);
-        true
+        Some(bbl)
     }
 
     fn open_with(
@@ -181,24 +236,11 @@ impl Jobs {
     ) {
         let mut manuscripts = self.0.lock().unwrap();
         let job = manuscripts.entry(root.clone()).or_insert_with(|| {
-            let mut job = Manuscript {
-                build_bbl: build_bbl.clone(),
-                running: false,
-                saves: HashSet::new(),
-                macro_candidates: HashSet::new(),
-                watched_dirs: HashSet::new(),
-                owned_writes: HashMap::new(),
-                watcher: self.dependency_watcher(&root),
-                sources: HashSet::from([root.clone()]),
-                snapshot: None,
-                has_pair: false,
-                issue: None,
-                publish_changes,
-                subscribers: Vec::new(),
-            };
-            job.watch_path(&root);
-            job
+            self.manuscript(&root, build_bbl.clone(), None)
         });
+        if job.publish_changes.is_none() {
+            job.publish_changes = publish_changes;
+        }
         if job.build_bbl != build_bbl {
             job.build_bbl = build_bbl;
             if !job.running {
@@ -209,9 +251,76 @@ impl Jobs {
         self.subscribe(&root, job, name, request, reply);
     }
 
+    fn manuscript(
+        self: &Arc<Self>, root: &Path, build_bbl: Option<PathBuf>,
+        promoted: Option<Arc<AtomicBool>>,
+    ) -> Manuscript {
+        let mut job = Manuscript {
+            build_bbl,
+            running: false,
+            speculative: false,
+            saves: HashSet::new(),
+            macro_candidates: HashSet::new(),
+            watched_dirs: HashSet::new(),
+            owned_writes: HashMap::new(),
+            watcher: self.dependency_watcher(root, promoted),
+            sources: HashSet::from([root.to_owned()]),
+            snapshot: None,
+            has_pair: false,
+            issue: None,
+            publish_changes: None,
+            subscribers: Vec::new(),
+        };
+        job.watch_path(root);
+        job
+    }
+
+    fn prewarm(self: &Arc<Self>, root: PathBuf, build_bbl: PathBuf) {
+        self.prewarm_with(root, build_bbl, |jobs, root| jobs.pass(root, true));
+    }
+
+    fn prewarm_with(
+        self: &Arc<Self>, root: PathBuf, build_bbl: PathBuf, scan: impl FnOnce(&Self, &Path) -> bool,
+    ) {
+        let started = std::time::Instant::now();
+        if self.0.lock().unwrap().contains_key(&root) {
+            return;
+        }
+        let promoted = Arc::new(AtomicBool::new(false));
+        {
+            let mut warming = self.1.lock().unwrap();
+            let std::collections::hash_map::Entry::Vacant(entry) = warming.entry(root.clone())
+                else { return };
+            let mut job = self.manuscript(&root, Some(build_bbl), Some(promoted.clone()));
+            if job.watcher.is_none() {
+                return;
+            }
+            job.speculative = true;
+            job.running = true;
+            entry.insert(job);
+        }
+        let retry = scan(self, &root);
+        let mut warming = self.1.lock().unwrap();
+        let job = warming.remove(&root).unwrap();
+        let mut cached = false;
+        if !retry && job.snapshot.is_some() && job.saves.is_empty() {
+            // Keep the watch active across publication. An open that raced the scan owns the live job.
+            if let Ok(mut manuscripts) = self.0.try_lock() {
+                if let std::collections::hash_map::Entry::Vacant(entry) = manuscripts.entry(root) {
+                    entry.insert(job);
+                    promoted.store(true, Ordering::Release);
+                    cached = true;
+                }
+            }
+        }
+        tracing::info!(target: "workspace_switch", phase = "source_cards_prewarm", cached,
+            elapsed_us = started.elapsed().as_micros() as u64);
+    }
+
     fn subscribe(
         self: &Arc<Self>, root: &Path, job: &mut Manuscript, name: String, request: OpenRequest, reply: &Reply,
     ) {
+        job.speculative = false;
         job.subscribers.retain(|subscriber| subscriber.reply.strong_count() > 0);
         match job.subscribers.iter_mut().find(|subscriber| subscriber.matches(&name, reply)) {
             Some(subscriber) => subscriber.requests.push(request),
@@ -220,7 +329,7 @@ impl Jobs {
             }),
         }
         if !job.running {
-            if job.snapshot.is_some() && job.issue.is_none() {
+            if job.snapshot.is_some() && job.issue.is_none() && job.saves.is_empty() {
                 job.notify(false, None);
             } else {
                 job.running = true;
@@ -269,13 +378,17 @@ impl Jobs {
                 job.saves.insert(path.to_owned());
             } else if job.sources.contains(path) || job.macro_candidates.contains(path) {
                 job.saves.insert(path.to_owned());
-                job.running = true;
-                self.start(root.clone());
+                if !job.speculative {
+                    job.running = true;
+                    self.start(root.clone());
+                }
             }
         }
     }
 
-    fn dependency_watcher(self: &Arc<Self>, root: &Path) -> Option<RecommendedWatcher> {
+    fn dependency_watcher(
+        self: &Arc<Self>, root: &Path, promoted: Option<Arc<AtomicBool>>,
+    ) -> Option<RecommendedWatcher> {
         let jobs = Arc::downgrade(self);
         let root = root.to_owned();
         let runtime = tokio::runtime::Handle::current();
@@ -288,32 +401,24 @@ impl Jobs {
             }
             let Some(jobs) = jobs.upgrade() else { return };
             let root = root.clone();
+            let promoted = promoted.clone();
             runtime.spawn(async move {
-                let mut manuscripts = jobs.0.lock().unwrap();
-                let Some(job) = manuscripts.get_mut(&root) else { return };
-                if matches!(event.kind, notify::EventKind::Remove(_)
-                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))
-                {
-                    for path in &event.paths {
-                        if job.watched_dirs.remove(path) {
-                            if let Some(watcher) = &mut job.watcher {
-                                let _ = watcher.unwatch(path);
+                if let Some(promoted) = promoted {
+                    if !promoted.load(Ordering::Acquire) {
+                        let mut warming = jobs.1.lock().unwrap();
+                        if !promoted.load(Ordering::Acquire) {
+                            if let Some(job) = warming.get_mut(&root) {
+                                job.record_change(event);
                             }
+                            return;
                         }
                     }
                 }
-                let changed: HashSet<_> = event.paths.into_iter()
-                    .filter(|path| {
-                        job.macro_candidates.iter().any(|candidate| candidate.starts_with(path))
-                            && !job.owned_writes.get(path).is_some_and(|stamp| file_stamp(path) == Some(*stamp))
-                    })
-                    .collect();
-                if !changed.is_empty() {
-                    job.saves.extend(changed);
-                    if !job.running {
-                        job.running = true;
-                        jobs.start(root);
-                    }
+                let mut manuscripts = jobs.0.lock().unwrap();
+                let Some(job) = manuscripts.get_mut(&root) else { return };
+                if job.record_change(event) && !job.running && !job.speculative {
+                    job.running = true;
+                    jobs.start(root);
                 }
             });
         }).map_err(|error| tracing::warn!(%error, "source cards dependency watcher")).ok()
@@ -327,7 +432,7 @@ impl Jobs {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 let path = root.clone();
                 let running = jobs.clone();
-                match tokio::task::spawn_blocking(move || running.pass(&path)).await {
+                match tokio::task::spawn_blocking(move || running.pass(&path, false)).await {
                     Ok(true) => continue,
                     Ok(false) => break,
                     Err(error) => {
@@ -344,12 +449,14 @@ impl Jobs {
     }
 
     // Returns true when a save superseded this pass.
-    fn pass(&self, root: &Path) -> bool {
+    fn pass(&self, root: &Path, speculative: bool) -> bool {
+        let jobs = if speculative { &self.1 } else { &self.0 };
         let (has_pair, previous, build_bbl, changed, publish) = {
-            let mut manuscripts = self.0.lock().unwrap();
+            let mut manuscripts = jobs.lock().unwrap();
             let job = manuscripts.get_mut(root).unwrap();
+            let publish = (!job.speculative).then(|| job.publish_changes.clone()).flatten();
             (job.has_pair, job.snapshot.clone(), job.build_bbl.clone(),
-                std::mem::take(&mut job.saves), job.publish_changes.clone())
+                std::mem::take(&mut job.saves), publish)
         };
         if let Some(publish) = publish {
             publish(&changed);
@@ -359,15 +466,16 @@ impl Jobs {
             root,
             build_bbl.as_deref(),
             has_pair,
-            |path| self.0.lock().unwrap().get_mut(root).unwrap().watch_path(path),
+            speculative,
+            |path| jobs.lock().unwrap().get_mut(root).unwrap().watch_path(path),
             |sources| {
-                let manuscripts = self.0.lock().unwrap();
+                let manuscripts = jobs.lock().unwrap();
                 let job = &manuscripts[root];
                 job.build_bbl != build_bbl || job.superseded(sources)
             },
             |path| {
                 if let Some(stamp) = file_stamp(path) {
-                    let mut manuscripts = self.0.lock().unwrap();
+                    let mut manuscripts = jobs.lock().unwrap();
                     let job = manuscripts.get_mut(root).unwrap();
                     job.owned_writes.insert(path.to_owned(), stamp);
                     job.saves.remove(path);
@@ -376,6 +484,9 @@ impl Jobs {
         );
         tracing::info!(target: "workspace_switch", phase = "source_cards_refresh", cached = previous.is_some(),
             elapsed_us = started.elapsed().as_micros() as u64);
+        if speculative && result.is_err() {
+            return true;
+        }
         let result = match result {
             Ok(None) => return true,
             Ok(Some(Scan { view, sources, macro_paths })) => {
@@ -387,7 +498,7 @@ impl Jobs {
             Err(error) => Err(error),
         };
 
-        let mut manuscripts = self.0.lock().unwrap();
+        let mut manuscripts = jobs.lock().unwrap();
         let job = manuscripts.get_mut(root).unwrap();
         if job.build_bbl != build_bbl {
             return true;
@@ -434,6 +545,29 @@ impl Subscriber {
 }
 
 impl Manuscript {
+    fn record_change(&mut self, event: notify::Event) -> bool {
+        if matches!(event.kind, notify::EventKind::Remove(_)
+            | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))
+        {
+            for path in &event.paths {
+                if self.watched_dirs.remove(path) {
+                    if let Some(watcher) = &mut self.watcher {
+                        let _ = watcher.unwatch(path);
+                    }
+                }
+            }
+        }
+        let changed: HashSet<_> = event.paths.into_iter()
+            .filter(|path| {
+                self.macro_candidates.iter().any(|candidate| candidate.starts_with(path))
+                    && !self.owned_writes.get(path).is_some_and(|stamp| file_stamp(path) == Some(*stamp))
+            })
+            .collect();
+        let any = !changed.is_empty();
+        self.saves.extend(changed);
+        any
+    }
+
     fn watch_path(&mut self, path: &Path) {
         self.macro_candidates.insert(path.to_owned());
         let Some(directory) = path.ancestors().skip(1).find(|parent| parent.is_dir()) else { return };
@@ -505,7 +639,9 @@ impl Manuscript {
                 let unchanged = known.is_some() && known == summary.map(|summary| summary.generation);
                 let page = if issue.is_some() || unchanged {
                     None
-                } else if known.is_some() && known == summary.and_then(|summary| summary.delta_from) {
+                } else if known.is_some() && known == summary.and_then(|summary| summary.delta_from)
+                    && !open.preview.as_ref().is_some_and(|preview| preview.include_bodies)
+                {
                     Some(delta.get_or_init(|| make_page(SourceCardsList::Changes)))
                 } else if let Some(requested) = open.preview.filter(|preview| preview.include_bodies) {
                     let make_preview = || snapshot.map(|snapshot| snapshot.preview(requested.bookmark.as_ref()).map(Arc::new)).transpose();
