@@ -152,6 +152,23 @@ pub struct ClaudeSession {
     refusals: Mutex<crate::full_approval::guard::Refusals>,
 }
 
+fn observe_access(usage: &Usage, frame: &Value) {
+    use fuzukue_proto::{AgentBackend::Claude, UsageIssue::LoginRequired};
+
+    if frame["error"] == "authentication_failed" {
+        usage.issue(Claude, LoginRequired);
+    } else if frame["type"] == "result" {
+        if frame["is_error"] != true {
+            usage.authenticated(Claude);
+        } else if frame["result"].as_str().into_iter()
+            .chain(frame["errors"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .any(crate::usage::login_required)
+        {
+            usage.issue(Claude, LoginRequired);
+        }
+    }
+}
+
 struct ClaudeProcess {
     job: Arc<crate::job_process::Job>,
     child: crate::job_process::JobChild,
@@ -442,7 +459,10 @@ impl ClaudeSession {
         let launch = ClaudeLaunch { program, system, mcp_config, mail_enabled, diary: app.is_diary() };
         let settings = launch.effective(settings);
         let cmd = launch.command(&settings, resume.as_deref());
-        let (process, stdout) = ClaudeProcess::start(cmd, &project, settings)?;
+        let (process, stdout) = ClaudeProcess::start(cmd, &project, settings).inspect_err(|_| {
+            app.usage.issue(fuzukue_proto::AgentBackend::Claude, fuzukue_proto::UsageIssue::StartupFailed);
+        })?;
+        app.usage.started(fuzukue_proto::AgentBackend::Claude);
         Ok(Self::spawn_inner(process, stdout, id, project, app, on_session_id, mcp_key, Some(launch), resume, recovery_summary))
     }
 
@@ -548,6 +568,7 @@ impl ClaudeSession {
                 }
                 match serde_json::from_str::<Value>(&line) {
                     Ok(v) => {
+                        observe_access(&me.usage, &v);
                         if resume_missing(&v) && !saw_turn_output && me.resume_id.lock().unwrap().is_some() {
                             missing_resume = true;
                             break;
@@ -2181,7 +2202,13 @@ pub(crate) async fn run_worker(
             crate::capture::worker_tool_timeout(&launch.tools), mode.host_access());
         cmd.env("MCP_TOOL_TIMEOUT", (timeout * 1000).to_string());
     }
-    let (mut process, stdout) = ClaudeProcess::start_tracked(cmd, cwd, settings, Some(attempt))?;
+    let (mut process, stdout) = ClaudeProcess::start_tracked(cmd, cwd, settings, Some(attempt))
+        .inspect_err(|error| {
+            if !error.is::<crate::cancellation::Cancelled>() {
+                app.usage.issue(fuzukue_proto::AgentBackend::Claude, fuzukue_proto::UsageIssue::StartupFailed);
+            }
+        })?;
+    app.usage.started(fuzukue_proto::AgentBackend::Claude);
     let cancel = steering.cancellation();
     let result = tokio::select! {
         biased;
@@ -2240,6 +2267,7 @@ pub(crate) async fn run_worker(
                     }
                 };
                 let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+                observe_access(&app.usage, &frame);
                 stream.stats.observe_invocation(metadata, &frame);
                 on_model(metadata);
                 stream.map_event_for(session, &frame, &app.hub, Some(job));

@@ -44,6 +44,7 @@ pub struct App {
     addr: String,
     mail: Option<Arc<mail::Store>>,
     models: tokio::sync::OnceCell<Vec<fuzukue_proto::CodexModel>>,
+    codex_usage: Arc<crate::usage::CodexUsage>,
     entries: Mutex<BTreeMap<String, Entry>>,
     foreground_loads: AtomicUsize,
     pub changed: watch::Sender<()>,
@@ -173,6 +174,7 @@ impl App {
             addr,
             mail,
             models: Default::default(),
+            codex_usage: Arc::default(),
             workshop: crate::workshop::Workshop::new(registry.research),
             workspace_requests: crate::workspace_requests::Store::open(&state_dir)?,
             entries: Mutex::new(entries),
@@ -214,6 +216,7 @@ impl App {
             addr: workspace.addr.clone(),
             mail: workspace.mail.clone(),
             models: Default::default(),
+            codex_usage: workspace.usage.codex.clone(),
             entries: Mutex::new(BTreeMap::from([(
                 id,
                 Entry {
@@ -287,7 +290,7 @@ impl App {
                 #[cfg(not(test))]
                 {
                     let hub = Arc::new(Hub::new());
-                    let usage = Arc::new(crate::Usage::new(hub.clone()));
+                    let usage = workspace.usage.clone();
                     if let Ok(codex) =
                         crate::Codex::spawn(&workspace.project_dir, hub, usage, Arc::default())
                             .await
@@ -1018,7 +1021,10 @@ impl App {
             .hold_planner_during_update.unwrap_or(self.hold_planner_during_update);
         let root = self.state_dir.parent().unwrap_or(&self.state_dir);
         let opening = std::time::Instant::now();
-        let mut workspace = Workspace::new_with_root(id.into(), path, self.addr.clone(), state_dir, hub, root, self.github_auth.clone());
+        let mut workspace = Workspace::new_with_root(
+            id.into(), path, self.addr.clone(), state_dir, hub, root,
+            self.github_auth.clone(), self.codex_usage.clone(),
+        );
         crate::workspace_switch::phase("workspace_init", opening);
         workspace._layout_lease = Some(lease);
         workspace.memo_home = self.home.clone();

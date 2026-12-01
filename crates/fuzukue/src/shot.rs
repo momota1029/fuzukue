@@ -407,10 +407,12 @@ enum UsageMeterForecast {
     Critical,
     NoPace,
     Approximate,
+    Unknown,
+    Unavailable,
 }
 
 fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut Context<Workbench>) {
-    use fuzukue_proto::{ChatSettings, UsagePace, UsageWindow};
+    use fuzukue_proto::{AgentBackend, BackendUsageStatus, ChatSettings, UsageIssue, UsagePace, UsageWindow};
 
     let session = String::from("usage-meter-fixture");
     view.switch_session(session.clone(), cx);
@@ -445,14 +447,25 @@ fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut
         UsageMeterForecast::Critical => (0.78, 4.),
         _ => (0.23, 0.12),
     };
-    view.on_event(ServerEvent::Usage {
-        windows: vec![
-            window("claude", "5h", used, 900, rate),
-            window("claude", "7d", 0.54, 122_400, 0.006),
-            window("codex", "7d", 0.57, 172_800, 0.004),
-        ],
-        pause_at: 0.95,
-    }, cx);
+    let mut windows = vec![
+        window("claude", "5h", used, 900, rate),
+        window("claude", "7d", 0.54, 122_400, 0.006),
+    ];
+    let status = match forecast {
+        UsageMeterForecast::Unknown => vec![BackendUsageStatus { backend: AgentBackend::Codex, issue: None }],
+        UsageMeterForecast::Unavailable => {
+            windows.clear();
+            vec![
+                BackendUsageStatus { backend: AgentBackend::Claude, issue: Some(UsageIssue::StartupFailed) },
+                BackendUsageStatus { backend: AgentBackend::Codex, issue: Some(UsageIssue::ReadFailed) },
+            ]
+        }
+        _ => {
+            windows.push(window("codex", "7d", 0.57, 172_800, 0.004));
+            Vec::new()
+        }
+    };
+    view.on_event(ServerEvent::Usage { windows, pause_at: 0.95, status }, cx);
 }
 
 struct Runner {
@@ -800,6 +813,7 @@ impl Runner {
                             window("codex", "7d", 0.57, 36_000, None),
                         ],
                         pause_at: 0.95,
+                        status: Vec::new(),
                     }, cx);
                     cx.notify();
                 })?;

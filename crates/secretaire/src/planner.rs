@@ -1176,7 +1176,7 @@ impl Ticket {
     ) -> Result<(S, crate::tiers::Routed, bool)> {
         let mut changed = self.thread.changed.subscribe();
         let mut usage = app.usage.subscribe();
-        let mut codex_ready = false;
+        let mut codex_checked = false;
         loop {
             let (lane, gate) = {
                 let mut state = self.thread.state.lock().unwrap();
@@ -1203,13 +1203,11 @@ impl Ticket {
                 }
                 continue;
             }
-            if backend == AgentBackend::Codex && !codex_ready {
-                if !app.codex.try_lock().is_ok_and(|slot| slot.is_some()) {
-                    waiting(WaitReason::BackendBusy { backend });
-                }
-                // Initializing the server fetches Codex's current usage windows.
-                app.codex().await?;
-                codex_ready = true;
+            if backend == AgentBackend::Codex && !codex_checked && app.needs_codex_usage_probe() {
+                waiting(WaitReason::BackendBusy { backend });
+                // Use account-level discovery before admission, without starting a desk process.
+                app.probe_codex_usage().await;
+                codex_checked = true;
                 continue;
             }
             let slot = tokio::select! {

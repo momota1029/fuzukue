@@ -247,10 +247,13 @@ impl Workspace {
     fn new(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>) -> Self {
         let root = state_dir.parent().unwrap_or(&state_dir).to_owned();
         let auth = Arc::new(github_auth::Auth::standalone(&state_dir));
-        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root, auth)
+        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root, auth, Arc::default())
     }
 
-    fn new_with_root(id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>, root: &Path, github_auth: Arc<github_auth::Auth>) -> Self {
+    fn new_with_root(
+        id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>,
+        root: &Path, github_auth: Arc<github_auth::Auth>, codex_usage: Arc<usage::CodexUsage>,
+    ) -> Self {
         if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
@@ -263,7 +266,7 @@ impl Workspace {
             tracing::warn!(%error, workspace = %id, "Could not restore full approvals");
         }
         let mut workspace = Self {
-            usage: Arc::new(Usage::new(hub.clone())),
+            usage: Usage::with_codex(hub.clone(), codex_usage),
             session_stats: Arc::default(),
             history: history::History::new(&project_dir, &state_dir, hub.clone()),
             hub,
@@ -611,6 +614,18 @@ impl Workspace {
 
     async fn running_codex(&self) -> Option<Arc<Codex>> {
         self.codex.lock().await.clone()
+    }
+
+    fn needs_codex_usage_probe(&self) -> bool {
+        self.registry.strong_count() > 0 && self.usage.needs_codex_probe()
+    }
+
+    async fn probe_codex_usage(&self) {
+        if self.running_codex().await.is_none() {
+            if let Some(registry) = self.registry.upgrade() {
+                registry.codex_models(self).await;
+            }
+        }
     }
 
     async fn codex_models(&self) -> Vec<fuzukue_proto::CodexModel> {
@@ -1639,7 +1654,12 @@ impl std::io::Write for BoundedJson<'_> {
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
-async fn deck_event(project: &Path, protocol: u32, event: ServerEvent) -> ServerEvent {
+async fn deck_event(project: &Path, protocol: u32, mut event: ServerEvent) -> ServerEvent {
+    if let ServerEvent::Usage { status, .. } = &mut event {
+        if protocol < fuzukue_proto::USAGE_STATUS_PROTOCOL {
+            status.clear();
+        }
+    }
     if let ServerEvent::DeckCardsChanged { deck } = &event {
         if protocol < fuzukue_proto::LAZY_DECK_PROTOCOL {
             static LEGACY_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -1952,6 +1972,11 @@ async fn serve_workspace(
     let mut findings_deck = deck.clone();
     let supports_findings = protocol >= fuzukue_proto::REVIEW_FINDINGS_PROTOCOL;
     let snapshot_deck = deck.clone();
+    #[cfg(not(test))]
+    if protocol >= fuzukue_proto::USAGE_STATUS_PROTOCOL && app.needs_codex_usage_probe() {
+        let app = app.clone();
+        tokio::spawn(async move { app.probe_codex_usage().await; });
+    }
     let reading_deck = std::time::Instant::now();
     if let Ok(((c, d, w), a)) = tokio::task::spawn_blocking(move || {
         cards::workspace_snapshots(&dir, &snapshot_deck)

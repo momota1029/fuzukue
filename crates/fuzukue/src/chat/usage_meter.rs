@@ -204,6 +204,29 @@ pub(super) fn quota_rows(quotas: &[Quota], width: Pixels, cx: &App) -> Option<im
         })))
 }
 
+pub(super) fn backend_status(
+    statuses: &[fuzukue_proto::BackendUsageStatus], measured: &[String], cx: &App,
+) -> Option<impl IntoElement> {
+    use fuzukue_proto::UsageIssue;
+
+    (!statuses.is_empty()).then(|| {
+        v_flex().id("quota-backend-status").gap_1().text_sm().text_color(cx.theme().muted_foreground)
+            .children(statuses.iter().map(|status| {
+                let backend = status.backend.label();
+                let unknown = !measured.iter().any(|agent| agent == status.backend.usage_key());
+                let text = match status.issue {
+                    None => tr!("chat-quota-status-unknown", backend = backend),
+                    Some(UsageIssue::CliMissing) => tr!("chat-quota-status-cli-missing", backend = backend),
+                    Some(UsageIssue::StartupFailed) => tr!("chat-quota-status-startup-failed", backend = backend),
+                    Some(UsageIssue::LoginRequired) => tr!("chat-quota-status-login-required", backend = backend),
+                    Some(UsageIssue::ReadFailed) if unknown => tr!("chat-quota-status-unknown-read-failed", backend = backend),
+                    Some(UsageIssue::ReadFailed) => tr!("chat-quota-status-read-failed", backend = backend),
+                };
+                div().child(text)
+            }))
+    })
+}
+
 pub(super) fn session_groups(groups: &[(String, Vec<String>, ContextUsage)], cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     v_flex().id("composer-context-details").gap_2().text_sm().text_color(theme.foreground)

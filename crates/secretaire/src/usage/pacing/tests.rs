@@ -49,7 +49,7 @@ fn leaving_the_tight_state_needs_time_and_a_margin() {
     assert_eq!(state(&usage, AT), TIGHT);
     // A much slower series would outlast the reset, but the tight reading is recent.
     readings(&usage, &[(AT + 60, 0.78), (AT + 240, 0.781), (AT + 480, 0.782)]);
-    assert!(usage.windows.lock().unwrap().values().next().unwrap().recent_pace(AT + 480).is_none());
+    assert!(usage.windows_at(AT + 480, true)[0].recent_pace.is_none());
     assert_eq!(state(&usage, AT + 480), TIGHT);
     readings(&usage, &[(AT + 600, 0.786), (AT + 960, 0.791)]);
     assert_eq!(state(&usage, AT + 960), Condition::Open);
@@ -74,11 +74,23 @@ fn model(name: &str) -> TierModel {
 fn candidates(pinned: bool, urgent: bool, lowerable: bool) -> Candidates {
     Candidates {
         current: Choice { tier: Tier::Standard, model: model("gpt-6.2-sol") },
+        current_unavailable: false,
         same: vec![model("claude-sonnet-5-5")],
         lower: lowerable.then(|| Choice { tier: Tier::Light, model: model("gpt-6.1-terra") }).into_iter().collect(),
+        unknown: Vec::new(),
         pinned,
         urgent,
     }
+}
+
+#[test]
+fn confirmed_headroom_ranks_before_an_unmeasured_built_in() {
+    let mut candidates = candidates(false, false, false);
+    candidates.same.clear();
+    candidates.current_unavailable = true;
+    candidates.unknown.push(Choice { tier: Tier::Standard, model: model("claude-sonnet-5-5") });
+    candidates.lower.push(Choice { tier: Tier::Light, model: model("claude-haiku-5-5") });
+    assert_eq!(run(candidates, Settings::default(), Condition::Open, Condition::Open), "light claude-haiku-5-5");
 }
 
 fn run(candidates: Candidates, settings: Settings, codex: Condition, claude: Condition) -> String {

@@ -98,7 +98,8 @@ pub const ISSUE_RESPOND_STATUS_PROTOCOL: u32 = 91;
 pub const DURABLE_PROMPT_PROTOCOL: u32 = 92;
 pub const DURABLE_PROMPT_TEXT_LIMIT: usize = 256 * 1024;
 pub const THREAD_EDIT_PROTOCOL: u32 = 94;
-pub const PROTOCOL_VERSION: u32 = THREAD_EDIT_PROTOCOL;
+pub const USAGE_STATUS_PROTOCOL: u32 = 95;
+pub const PROTOCOL_VERSION: u32 = USAGE_STATUS_PROTOCOL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2150,6 +2151,22 @@ impl UsagePeriod {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageIssue {
+    CliMissing,
+    StartupFailed,
+    LoginRequired,
+    ReadFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendUsageStatus {
+    pub backend: AgentBackend,
+    /// An absent issue means the backend is available and usage is unknown.
+    pub issue: Option<UsageIssue>,
+}
+
 /// 使用量の枠 1 つ。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UsageWindow {
@@ -3274,7 +3291,12 @@ pub enum ServerEvent {
     /// `SaveFile` が済んだ。
     Saved { path: String },
     /// 使用量のスナップショット。`pause_at` はこの率を超えたら休む閾値。
-    Usage { windows: Vec<UsageWindow>, pause_at: f32 },
+    Usage {
+        windows: Vec<UsageWindow>,
+        pause_at: f32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        status: Vec<BackendUsageStatus>,
+    },
     /// v2 以降のスナップショット。キーは (session, agent) で、agent は "claude" / "codex"。
     SessionStats {
         session: String,
@@ -3445,6 +3467,27 @@ impl ServerEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_status_is_additive() {
+        let legacy = serde_json::json!({"type": "usage", "windows": [], "pause_at": 0.95});
+        let event: ServerEvent = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(event, ServerEvent::Usage { status, .. } if status.is_empty()));
+
+        let updated = serde_json::to_value(ServerEvent::Usage {
+            windows: Vec::new(),
+            pause_at: 0.95,
+            status: vec![BackendUsageStatus { backend: AgentBackend::Codex, issue: None }],
+        }).unwrap();
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacyEvent {
+            Usage { windows: Vec<UsageWindow>, pause_at: f32 },
+        }
+        let LegacyEvent::Usage { windows, pause_at } = serde_json::from_value(updated).unwrap();
+        assert!(windows.is_empty());
+        assert_eq!(pause_at, 0.95);
+    }
 
     #[test]
     fn hello_markdown_components_are_additive() {

@@ -206,7 +206,7 @@ fn document_sources(question: &str, focus: &str) -> Vec<Source> {
         .collect()
 }
 
-fn executable(dirs: &[std::path::PathBuf], name: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn executable(dirs: &[std::path::PathBuf], name: &str) -> Option<std::path::PathBuf> {
     let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     dirs.iter().map(|dir| dir.join(&filename)).find(|path| {
         let Ok(metadata) = path.metadata() else { return false };

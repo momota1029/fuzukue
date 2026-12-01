@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {"action": "size", "width": 1120, "height": 800},
+    {"action": "theme", "theme": "light"},
+    {"action": "locale", "locale": "ja"},
+    {"action": "usage_meter_preview", "forecast": "unknown"},
+    {"action": "click", "id": "composer-context-ring"},
+    {"action": "wait_element", "id": "quota-backend-status"},
+    {"action": "screenshot", "name": "usage-unknown-ja"},
+    {"action": "key", "key": "Escape"},
+    {"action": "locale", "locale": "en"},
+    {"action": "usage_meter_preview", "forecast": "unavailable"},
+    {"action": "click", "id": "composer-context-ring"},
+    {"action": "wait_element", "id": "quota-backend-status"},
+    {"action": "screenshot", "name": "usage-failures-en"}
+  ]
+}

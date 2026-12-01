@@ -5,7 +5,7 @@ use fuzukue_proto::{
 
 use crate::{
     agent_usage::RunMetadata,
-    usage::pacing::{self, Candidates, Cause, Choice, Outcome},
+    usage::pacing::{self, Candidates, Cause, Choice, Outcome, Switch},
     Workspace,
 };
 
@@ -279,15 +279,23 @@ impl Route {
         let tier = routed.decision.tier;
         let current = routed.model.selection.clone();
         let can_lower = !self.sensitive && !lowered && tier > self.min && tier > Tier::Light;
+        let (same, unknown_same) = self.alternatives(app, &settings, tier, &current);
+        let lower_tier = tier.lower();
+        let (lower, unknown_lower) = if can_lower {
+            self.alternatives(app, &settings, lower_tier, &current)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let automatic = !self.configured_default
+            && !settings.tier_models.contains_key(&tier)
+            && !settings.tiers.models.get(&tier).is_some_and(|models| !models.is_empty())
+            && !(tier == Tier::Light && settings.fallbacks.contains_key(&self.role));
         let candidates = Candidates {
-            same: self.alternatives(app, &settings, tier, &current),
-            lower: if can_lower {
-                let lower = tier.lower();
-                self.alternatives(app, &settings, lower, &current).into_iter()
-                    .map(|model| Choice { tier: lower, model }).collect()
-            } else {
-                Vec::new()
-            },
+            current_unavailable: automatic && !app.usage.available(current.backend),
+            same,
+            lower: lower.into_iter().map(|model| Choice { tier: lower_tier, model }).collect(),
+            unknown: unknown_same.into_iter().map(|model| Choice { tier, model })
+                .chain(unknown_lower.into_iter().map(|model| Choice { tier: lower_tier, model })).collect(),
             current: Choice { tier, model: routed.model.clone() },
             pinned: self.pinned,
             urgent: self.urgent || pace == Some(GoalPace::Full),
@@ -316,7 +324,7 @@ impl Route {
     /// Configured models for a tier, then the built-in ones when no ordered list is set.
     fn alternatives(
         &self, app: &Workspace, settings: &AgentSettings, tier: Tier, current: &AgentSelection,
-    ) -> Vec<TierModel> {
+    ) -> (Vec<TierModel>, Vec<TierModel>) {
         let listed = settings.tiers.models.get(&tier).filter(|models| !models.is_empty());
         let plain = |selection: &AgentSelection| TierModel {
             selection: selection.clone(),
@@ -328,17 +336,18 @@ impl Route {
         // by lowering its tier, and high-risk work never takes it.
         let role = settings.fallbacks.get(&self.role)
             .filter(|_| tier == Tier::Light && !self.sensitive).map(&plain);
-        let defaults = (listed.is_none() && self.codex_defaults.is_none())
+        let different = |model: &TierModel| {
+            model.selection.backend != current.backend || model.selection.model != current.model
+        };
+        let mut alternatives: Vec<_> = preferred.into_iter()
+            .chain(listed.into_iter().flatten().cloned()).chain(role).filter(different).collect();
+        let (known, unknown): (Vec<_>, Vec<_>) = (listed.is_none() && self.codex_defaults.is_none())
             .then(|| pacing::default_fallbacks(tier)).into_iter().flatten()
-            .filter(|model| app.usage.known(model.selection.backend.usage_key()));
-        preferred.into_iter()
-            .chain(listed.into_iter().flatten().cloned())
-            .chain(role)
-            .chain(defaults)
-            .filter(|model| {
-                model.selection.backend != current.backend || model.selection.model != current.model
-            })
-            .collect()
+            .filter(different)
+            .filter(|model| app.usage.available(model.selection.backend))
+            .partition(|model| app.usage.known(model.selection.backend.usage_key()));
+        alternatives.extend(known);
+        (alternatives, unknown)
     }
 
     /// The route of the next attempt one tier up. It queues again, so the usage gate
@@ -415,15 +424,16 @@ impl Route {
 }
 
 /// The line shown in job details and lists when usage changes a job's model.
-fn switch_note(from: &AgentSelection, to: &AgentSelection, cause: Option<Cause>, lowered: Option<Tier>) -> String {
+fn switch_note(from: &AgentSelection, to: &AgentSelection, cause: Option<Switch>, lowered: Option<Tier>) -> String {
     let name = |selection: &AgentSelection| match &selection.model {
         Some(model) => format!("{} {model}", selection.backend.label()),
         None => selection.backend.label().into(),
     };
     let (backend, from, to) = (from.backend.label(), name(from), name(to));
     let why = match cause {
-        Some(Cause::Paused) => harness_format!("{backend} usage is paused", "{backend} の使用量による一時停止"),
-        Some(Cause::Tight) => harness_format!(
+        Some(Switch::Unavailable) => format!("{backend}{}", harness_text!(" is unavailable", " が利用できない")),
+        Some(Switch::Usage(Cause::Paused)) => harness_format!("{backend} usage is paused", "{backend} の使用量による一時停止"),
+        Some(Switch::Usage(Cause::Tight)) => harness_format!(
             "{backend} usage is projected to run out before reset",
             "{backend} の使用量がリセット前に尽きる見込み"
         ),
@@ -622,6 +632,32 @@ mod tests {
             classify("Security review", Some(Tier::Standard), &request));
         route.sensitive = true;
         assert!(matches!(route.plan(&app, None).hold, Some((AgentBackend::Codex, Some(_), Cause::Paused))));
+    }
+
+    #[test]
+    fn a_cold_workspace_can_route_to_codex_before_getting_usage() {
+        let project = crate::test_support::TestDir::new();
+        let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
+            project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
+        let reset = crate::usage::now() + 3600;
+        app.usage.update_claude(&serde_json::json!({
+            "unifiedWindows": {"five_hour": {"utilization": 0.96, "resetsAt": reset}},
+        }));
+        app.usage.started(AgentBackend::Codex);
+        let route = Route::new(&app, "fixture", "worker",
+            AgentSelection::from_model(Some("claude-sonnet-5-5".into()), None), false,
+            classify("Update the notes", None, &TierRequest::default()));
+
+        let routed = route.plan(&app, None);
+        assert_eq!(routed.model.selection.backend, AgentBackend::Codex);
+        assert_eq!(routed.decision.tier, Tier::Standard);
+        assert_eq!(routed.limit, Some(app.worker_admission().usage_pacing().tight_running));
+
+        app.usage.issue(AgentBackend::Codex, fuzukue_proto::UsageIssue::ReadFailed);
+        assert_eq!(route.plan(&app, None).model.selection.backend, AgentBackend::Codex);
+        app.usage.issue(AgentBackend::Codex, fuzukue_proto::UsageIssue::LoginRequired);
+        let routed = route.plan(&app, None);
+        assert!(matches!(routed.hold, Some((AgentBackend::Claude, Some(_), Cause::Paused))));
     }
 
     #[test]

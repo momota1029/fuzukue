@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
-use fuzukue_proto::{Actor, ChatSettings, CodexModel, PermissionMode, ServerEvent};
+use fuzukue_proto::{Actor, AgentBackend, ChatSettings, CodexModel, PermissionMode, ServerEvent, UsageIssue};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -383,7 +383,11 @@ impl Codex {
     ) -> Result<Arc<Self>> {
         command.current_dir(project_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let (mut child, job) = crate::job_process::Job::spawn_tracked(&mut command, "codex", attempt)
-            .context("failed to spawn codex app-server")?;
+            .context("failed to spawn codex app-server").inspect_err(|error| {
+                if !error.is::<crate::cancellation::Cancelled>() {
+                    usage.issue(AgentBackend::Codex, UsageIssue::StartupFailed);
+                }
+            })?;
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let codex = Arc::new(Self {
@@ -428,16 +432,23 @@ impl Codex {
             reader.cancel_approvals(None, None);
         });
 
-        tokio::time::timeout(std::time::Duration::from_secs(5),
-            codex.request("initialize", json!({
-                "clientInfo": { "name": "fuzukue", "version": env!("CARGO_PKG_VERSION") },
-                "capabilities": { "experimentalApi": true },
-            }))).await??;
-        codex.notify("initialized", json!({})).await?;
-        // 使用量は最初に一度読み、あとは通知で追う。
-        if let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(3),
+        let startup = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5),
+                codex.request("initialize", json!({
+                    "clientInfo": { "name": "fuzukue", "version": env!("CARGO_PKG_VERSION") },
+                    "capabilities": { "experimentalApi": true },
+                }))).await??;
+            codex.notify("initialized", json!({})).await
+        };
+        startup.await.inspect_err(|_| {
+            codex.usage.issue(AgentBackend::Codex, UsageIssue::StartupFailed);
+        })?;
+        codex.usage.started(AgentBackend::Codex);
+        // The discovery process and turn processes use the same account samples.
+        match tokio::time::timeout(std::time::Duration::from_secs(3),
             codex.request("account/rateLimits/read", json!({}))).await {
-            codex.usage.update_codex(&r["rateLimits"]);
+            Ok(Ok(r)) => codex.usage.update_codex(&r["rateLimits"]),
+            _ => codex.usage.issue(AgentBackend::Codex, UsageIssue::ReadFailed),
         }
         Ok(codex)
     }
@@ -481,7 +492,14 @@ impl Codex {
             self.pending.lock().unwrap().remove(&id);
             return Err(err);
         }
-        rx.await.map_err(|_| anyhow!("codex dropped request {method}"))?.map_err(|e| anyhow!("{method}: {e}"))
+        rx.await.map_err(|_| anyhow!("codex dropped request {method}"))?.map_err(|e| {
+            if matches!(method, "initialize" | "account/rateLimits/read" | "thread/start" | "thread/resume" | "turn/start")
+                && crate::usage::login_required(&e)
+            {
+                self.usage.issue(AgentBackend::Codex, UsageIssue::LoginRequired);
+            }
+            anyhow!("{method}: {e}")
+        })
     }
 
     pub async fn models(&self) -> Vec<CodexModel> {
@@ -1848,6 +1866,14 @@ impl Codex {
         if method == "account/rateLimits/updated" {
             self.usage.update_codex(&p["rateLimits"]);
             return;
+        }
+        if method == "turn/completed" {
+            let turn = &p["turn"];
+            if turn["status"] == "completed" {
+                self.usage.authenticated(AgentBackend::Codex);
+            } else if turn["error"]["message"].as_str().is_some_and(crate::usage::login_required) {
+                self.usage.issue(AgentBackend::Codex, UsageIssue::LoginRequired);
+            }
         }
         let thread_id = p["threadId"].as_str().unwrap_or("");
         if method == "serverRequest/resolved" {

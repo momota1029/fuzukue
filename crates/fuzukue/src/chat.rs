@@ -5459,6 +5459,8 @@ impl Workbench {
             .unwrap_or(tr!("thread-details-default")).to_owned();
         let now = crate::unix_now();
         let quota: Vec<_> = self.usage.iter().map(|window| usage_meter::Quota::new(window, now, self.pause_at)).collect();
+        let usage_status = self.usage_status.clone();
+        let measured: Vec<_> = self.usage.iter().map(|window| window.agent.clone()).collect();
         Some(
             Popover::new(format!("composer-context-popover-{}", self.active))
                 .anchor(Anchor::BottomRight)
@@ -5481,7 +5483,8 @@ impl Workbench {
                      let width = (dimensions.width - px(48.)).clamp(px(180.), px(520.));
                      let details = v_flex().min_w_0().gap_3().whitespace_normal()
                          .children(usage_meter::quota_rows(&quota, width, cx))
-                         .children((!quota.is_empty()).then(|| div().h(px(1.)).flex_none().bg(divider)))
+                         .children(usage_meter::backend_status(&usage_status, &measured, cx))
+                         .children((!quota.is_empty() || !usage_status.is_empty()).then(|| div().h(px(1.)).flex_none().bg(divider)))
                          .children(groups.is_empty().then(|| v_flex().text_color(color)
                              .child(tr!("chat-usage-model", model = model.clone()))
                              .child(tr!("thread-details-reasoning-effort", effort = effort.as_str()))))

@@ -2,10 +2,10 @@
 //! cards/design/usage-awareness
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fuzukue_proto::{ServerEvent, UsagePace, UsagePeriod, UsageWindow};
+use fuzukue_proto::{AgentBackend, BackendUsageStatus, ServerEvent, UsageIssue, UsagePace, UsagePeriod, UsageWindow};
 use fuzukue_view::usage::outlook;
 use serde_json::Value;
 
@@ -151,8 +151,70 @@ impl UsageEntry {
     }
 }
 
+type Windows = BTreeMap<(String, String), UsageEntry>;
+
+struct Access {
+    present: bool,
+    issue: Option<UsageIssue>,
+}
+
+impl Access {
+    fn detect(backend: AgentBackend) -> Self {
+        // Unit and integration tests must establish availability with fixtures.
+        let present = if cfg!(test) {
+            false
+        } else {
+            let path = std::env::var_os("PATH");
+            let dirs = path.as_deref().into_iter().flat_map(std::env::split_paths).collect::<Vec<_>>();
+            crate::app_help::executable(&dirs, backend.usage_key()).is_some()
+        };
+        Self { present, issue: None }
+    }
+
+    fn issue(&self) -> Option<UsageIssue> {
+        self.issue.or((!self.present).then_some(UsageIssue::CliMissing))
+    }
+}
+
+pub(crate) fn login_required(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["not logged in", "not signed in", "not authenticated", "login required", "requires login",
+        "please log in", "please login", "authentication required", "requires authentication",
+        "authentication_failed", "401 unauthorized", "401: unauthorized", "status code: 401"]
+        .iter().any(|phrase| message.contains(phrase))
+}
+
+/// One Codex account per server. Every workspace observes the same samples and pacing latches.
+pub(crate) struct CodexUsage {
+    windows: Mutex<Windows>,
+    access: Mutex<Access>,
+    subscribers: Mutex<Vec<Weak<Usage>>>,
+}
+
+impl Default for CodexUsage {
+    fn default() -> Self {
+        Self {
+            windows: Default::default(),
+            access: Mutex::new(Access::detect(AgentBackend::Codex)),
+            subscribers: Default::default(),
+        }
+    }
+}
+
+impl CodexUsage {
+    fn publish(&self) {
+        self.subscribers.lock().unwrap().retain(|weak| {
+            let Some(usage) = weak.upgrade() else { return false };
+            usage.publish();
+            true
+        });
+    }
+}
+
 pub struct Usage {
-    windows: Mutex<BTreeMap<(String, String), UsageEntry>>,
+    windows: Mutex<Windows>,
+    claude_access: Mutex<Access>,
+    pub(crate) codex: Arc<CodexUsage>,
     hub: Arc<Hub>,
     changed: tokio::sync::watch::Sender<()>,
     /// 休むかを判定する閾値（0.0〜1.0）。FUZUKUE_PAUSE_AT で変えられる。
@@ -160,68 +222,208 @@ pub struct Usage {
 }
 
 impl Usage {
+    #[cfg(test)]
     pub fn new(hub: Arc<Hub>) -> Self {
+        Self::new_local(hub, Arc::default())
+    }
+
+    fn new_local(hub: Arc<Hub>, codex: Arc<CodexUsage>) -> Self {
         let pause_at = fuzukue_proto::compat::env("FUZUKUE_PAUSE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.95);
-        Self { windows: Mutex::new(BTreeMap::new()), hub, changed: tokio::sync::watch::channel(()).0, pause_at }
+        Self {
+            windows: Default::default(), claude_access: Mutex::new(Access::detect(AgentBackend::Claude)),
+            codex, hub, changed: tokio::sync::watch::channel(()).0, pause_at,
+        }
+    }
+
+    pub(crate) fn with_codex(hub: Arc<Hub>, codex: Arc<CodexUsage>) -> Arc<Self> {
+        let usage = Arc::new(Self::new_local(hub, codex));
+        let mut subscribers = usage.codex.subscribers.lock().unwrap();
+        subscribers.retain(|weak| weak.strong_count() > 0);
+        subscribers.push(Arc::downgrade(&usage));
+        drop(subscribers);
+        usage
+    }
+
+    fn access(&self, backend: AgentBackend) -> &Mutex<Access> {
+        match backend {
+            AgentBackend::Claude => &self.claude_access,
+            AgentBackend::Codex => &self.codex.access,
+        }
+    }
+
+    pub(crate) fn available(&self, backend: AgentBackend) -> bool {
+        matches!(self.access(backend).lock().unwrap().issue(), None | Some(UsageIssue::ReadFailed))
+    }
+
+    pub(crate) fn needs_codex_probe(&self) -> bool {
+        !self.known("codex") && self.codex.access.lock().unwrap().issue().is_none()
+    }
+
+    pub(crate) fn started(&self, backend: AgentBackend) {
+        self.update_access(backend, |access| {
+            access.present = true;
+            if access.issue == Some(UsageIssue::StartupFailed) {
+                access.issue = None;
+            }
+        });
+    }
+
+    pub(crate) fn authenticated(&self, backend: AgentBackend) {
+        self.update_access(backend, |access| {
+            access.present = true;
+            if matches!(access.issue, Some(UsageIssue::LoginRequired | UsageIssue::StartupFailed)) {
+                access.issue = None;
+            }
+        });
+    }
+
+    pub(crate) fn issue(&self, backend: AgentBackend, issue: UsageIssue) {
+        self.update_access(backend, |access| {
+            if access.issue != Some(UsageIssue::LoginRequired) {
+                access.issue = Some(issue);
+            }
+        });
+    }
+
+    fn update_access(&self, backend: AgentBackend, update: impl FnOnce(&mut Access)) {
+        let changed = {
+            let mut access = self.access(backend).lock().unwrap();
+            let previous = access.issue();
+            update(&mut access);
+            access.issue() != previous
+        };
+        if changed {
+            match backend {
+                AgentBackend::Claude => self.publish(),
+                AgentBackend::Codex => self.publish_codex(),
+            }
+        }
     }
 
     pub(crate) fn restore(&self, windows: Vec<UsageWindow>) {
         let t = now();
-        self.record_windows(t, windows.into_iter()
-            .filter(|window| window.resets_at.is_some_and(|until| until > t))
-            .map(|window| (window, false)));
-        self.publish();
+        let mut codex_restored = false;
+        {
+            let mut local = self.windows.lock().unwrap();
+            let mut shared = self.codex.windows.lock().unwrap();
+            for window in windows.into_iter().filter(|w| w.resets_at.is_some_and(|until| until > t)) {
+                let key = (window.agent.clone(), window.name.clone());
+                let entry = Self::entry(window);
+                if key.0 == "codex" {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = shared.entry(key) {
+                        slot.insert(entry);
+                        codex_restored = true;
+                    }
+                } else {
+                    local.insert(key, entry);
+                }
+            }
+        }
+        if codex_restored {
+            self.publish_codex();
+        } else {
+            self.publish();
+        }
     }
 
+    fn entry(window: UsageWindow) -> UsageEntry {
+        UsageEntry { window, samples: VecDeque::new(), threshold_checks: Vec::new(), tight_at: None }
+    }
+
+    #[cfg(test)]
     fn record_windows(&self, at: i64, readings: impl IntoIterator<Item = (UsageWindow, bool)>) {
-        let mut windows = self.windows.lock().unwrap();
         for (window, measured) in readings {
-            windows.entry((window.agent.clone(), window.name.clone()))
-                .or_insert_with(|| UsageEntry {
-                    window: window.clone(), samples: VecDeque::new(), threshold_checks: Vec::new(), tight_at: None,
-                })
-                .record(window, at, measured);
+            let mut windows = self.windows_for(&window.agent).lock().unwrap();
+            Self::record_reading(&mut windows, at, window, measured);
         }
+    }
+
+    fn windows_for(&self, agent: &str) -> &Mutex<Windows> {
+        if agent == "codex" { &self.codex.windows } else { &self.windows }
+    }
+
+    pub(crate) fn known(&self, agent: &str) -> bool {
+        self.windows_for(agent).lock().unwrap().keys().any(|(name, _)| name == agent)
+    }
+
+    fn record_reading(windows: &mut Windows, at: i64, window: UsageWindow, measured: bool) {
+        windows.entry((window.agent.clone(), window.name.clone()))
+            .or_insert_with(|| Self::entry(window.clone()))
+            .record(window, at, measured);
     }
 
     /// Claude の `rate_limit_event.rate_limit_info`
     pub fn update_claude(&self, info: &Value) {
         if let Some(map) = info["unifiedWindows"].as_object() {
-            self.record_windows(now(), map.iter().map(|(key, w)| {
+            let at = now();
+            let mut windows = self.windows.lock().unwrap();
+            for (key, w) in map {
                 let used = w["utilization"].as_f64();
+                let status = w["status"].as_str();
+                let rejected = status.is_some_and(|s| s != "allowed" && s != "allowed_warning");
+                let name = window_name(key, None);
+                if used.is_none() && !rejected {
+                    // An explicit allowance releases any earlier rejection without inventing a percentage.
+                    if status.is_some() {
+                        windows.remove(&("claude".into(), name));
+                    }
+                    continue;
+                }
                 let window = UsageWindow {
-                    agent: "claude".into(),
-                    name: window_name(key, None),
-                    used: used.unwrap_or(0.0) as f32,
-                    resets_at: w["resetsAt"].as_i64(),
-                    rejected: w["status"].as_str().is_some_and(|s| s != "allowed" && s != "allowed_warning"),
-                    recent_pace: None,
+                    agent: "claude".into(), name, used: used.unwrap_or(0.0) as f32,
+                    resets_at: w["resetsAt"].as_i64(), rejected, recent_pace: None,
                 };
-                (window, used.is_some())
-            }));
+                Self::record_reading(&mut windows, at, window, used.is_some());
+            }
+            drop(windows);
+            if !map.is_empty() {
+                self.authenticated(AgentBackend::Claude);
+            }
         }
         self.publish();
     }
 
     /// Codex の `rateLimits`（`account/rateLimits/updated` / `account/rateLimits/read`）
     pub fn update_codex(&self, rl: &Value) {
-        self.record_windows(now(), ["primary", "secondary"].into_iter().filter_map(|key| {
+        let readings: Vec<_> = ["primary", "secondary"].into_iter().filter_map(|key| {
             let w = &rl[key];
-            if w.is_null() {
-                return None;
-            }
-            let used = w["usedPercent"].as_f64();
+            let used = w["usedPercent"].as_f64()?;
             let window = UsageWindow {
                 agent: "codex".into(),
                 name: window_name(key, w["windowDurationMins"].as_i64()),
-                used: (used.unwrap_or(0.0) / 100.0) as f32,
+                used: (used / 100.0) as f32,
                 resets_at: w["resetsAt"].as_i64(),
                 rejected: false,
                 recent_pace: None,
             };
-            Some((window, used.is_some()))
-        }));
-        self.publish();
+            Some(window)
+        }).collect();
+        if readings.is_empty() {
+            self.issue(AgentBackend::Codex, UsageIssue::ReadFailed);
+            return;
+        }
+        {
+            let at = now();
+            let mut windows = self.codex.windows.lock().unwrap();
+            for window in readings {
+                Self::record_reading(&mut windows, at, window, true);
+            }
+        }
+        {
+            let mut access = self.codex.access.lock().unwrap();
+            access.present = true;
+            access.issue = None;
+        }
+        self.publish_codex();
+    }
+
+    fn publish_codex(&self) {
+        self.codex.publish();
+        // Standalone usage fixtures have no workspace subscription.
+        #[cfg(test)]
+        if self.codex.subscribers.lock().unwrap().is_empty() {
+            self.publish();
+        }
     }
 
     /// リセット時刻を過ぎた枠は 0 に戻した、今の値。
@@ -230,11 +432,9 @@ impl Usage {
     }
 
     fn windows_at(&self, t: i64, display: bool) -> Vec<UsageWindow> {
-        self.windows
-            .lock()
-            .unwrap()
-            .values()
-            .map(|entry| {
+        let local = self.windows.lock().unwrap();
+        let codex = self.codex.windows.lock().unwrap();
+        local.values().chain(codex.values()).map(|entry| {
                 let mut w = entry.window.clone();
                 if w.resets_at.is_some_and(|r| r <= t) {
                     w.used = 0.0;
@@ -249,7 +449,15 @@ impl Usage {
     }
 
     pub fn snapshot(&self) -> ServerEvent {
-        ServerEvent::Usage { windows: self.windows_at(now(), true), pause_at: self.pause_at }
+        let windows = self.windows_at(now(), true);
+        let status = AgentBackend::ALL.into_iter()
+            .filter_map(|backend| {
+                let issue = self.access(backend).lock().unwrap().issue();
+                (issue.is_some() || !windows.iter().any(|window| window.agent == backend.usage_key()))
+                    .then_some(BackendUsageStatus { backend, issue })
+            })
+            .collect();
+        ServerEvent::Usage { windows, pause_at: self.pause_at, status }
     }
 
     pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
@@ -282,15 +490,16 @@ impl Usage {
         &self, t: i64, threshold: f32, allow_projection: bool,
         matches: impl Fn(&UsageWindow) -> bool,
     ) -> Vec<UsageWindow> {
-        let mut windows = self.windows.lock().unwrap();
+        let mut local = self.windows.lock().unwrap();
+        let mut codex = self.codex.windows.lock().unwrap();
         // A window without a reset cannot qualify. Retain any known pause deadlines
         // when that window is also over the threshold.
-        let allow_projection = allow_projection && !windows.values().any(|entry| {
+        let allow_projection = allow_projection && !local.values().chain(codex.values()).any(|entry| {
             let window = &entry.window;
             matches(window) && window.resets_at.is_none()
                 && (window.rejected || window.used >= threshold)
         });
-        windows.values_mut()
+        local.values_mut().chain(codex.values_mut())
             .filter_map(|entry| {
                 (matches(&entry.window) && entry.should_pause(t, threshold, allow_projection))
                     .then(|| entry.window.clone())
@@ -355,6 +564,43 @@ mod tests {
         let mut usage = Usage::new(Arc::new(Hub::new()));
         usage.pause_at = 0.95;
         usage
+    }
+
+    #[test]
+    fn codex_account_readings_and_failures_reach_other_workspaces() {
+        let account = Arc::default();
+        let first = Usage::with_codex(Arc::new(Hub::new()), Arc::clone(&account));
+        let other = Usage::with_codex(Arc::new(Hub::new()), account);
+        let mut changed = other.subscribe();
+        first.started(AgentBackend::Codex);
+        assert!(changed.has_changed().unwrap());
+        changed.borrow_and_update();
+        let ServerEvent::Usage { windows, status, .. } = other.snapshot() else { unreachable!() };
+        assert!(windows.is_empty());
+        assert!(status.contains(&BackendUsageStatus { backend: AgentBackend::Codex, issue: None }));
+
+        first.update_codex(&serde_json::json!({"primary": {"windowDurationMins": 300}}));
+        assert!(other.available(AgentBackend::Codex));
+        assert!(!other.known("codex"));
+        let ServerEvent::Usage { status, .. } = other.snapshot() else { unreachable!() };
+        assert!(status.contains(&BackendUsageStatus { backend: AgentBackend::Codex, issue: Some(UsageIssue::ReadFailed) }));
+
+        let reset = now() + 600;
+        first.update_codex(&serde_json::json!({
+            "primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset},
+        }));
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(other.blocked("codex").map(|(until, _)| until), Some(reset));
+        first.update_claude(&serde_json::json!({
+            "unifiedWindows": {"five_hour": {"status": "allowed", "resetsAt": reset}},
+        }));
+        assert!(!first.known("claude"));
+        first.update_claude(&serde_json::json!({
+            "unifiedWindows": {"five_hour": {"utilization": 0.96, "resetsAt": reset}},
+        }));
+        assert!(!other.known("claude"));
+        let ServerEvent::Usage { status, .. } = other.snapshot() else { unreachable!() };
+        assert!(!status.iter().any(|status| status.backend == AgentBackend::Codex));
     }
 
     fn window(name: &str, used: f32, reset: Option<i64>) -> UsageWindow {

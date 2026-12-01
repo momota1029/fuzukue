@@ -214,6 +214,7 @@ struct Workbench {
     http: HttpTarget,
     connection_epoch: u64,
     usage: Vec<UsageWindow>,
+    usage_status: Vec<fuzukue_proto::BackendUsageStatus>,
     usage_clock: Option<gpui_kit::Task<()>>,
     usage_popover_open: bool,
     pause_at: f32,
@@ -789,6 +790,7 @@ impl Workbench {
             http: HttpTarget::default(),
             connection_epoch: 0,
             usage: Vec::new(),
+            usage_status: Vec::new(),
             usage_clock: None,
             usage_popover_open: false,
             pause_at: 0.95,
@@ -2067,6 +2069,7 @@ impl Workbench {
         self.workshop.loaded = false;
         self.workshop.approvals.clear();
         self.usage.clear();
+        self.usage_status.clear();
         self.usage_clock = None;
         self.selected = None;
         self.comments.clear();
@@ -2504,8 +2507,9 @@ impl Workbench {
                     }
                 }
             }
-            ServerEvent::Usage { windows, pause_at } => {
+            ServerEvent::Usage { windows, pause_at, status } => {
                 self.usage = windows;
+                self.usage_status = status;
                 self.pause_at = pause_at;
             }
             ServerEvent::Paused { session, until, reason, queued } => self.chat(&session, cx).paused = Some((until, reason, queued)),

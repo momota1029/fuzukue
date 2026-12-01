@@ -47,6 +47,12 @@ pub(crate) enum Cause {
     Tight,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Switch {
+    Usage(Cause),
+    Unavailable,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Choice {
     pub tier: Tier,
@@ -55,10 +61,14 @@ pub(crate) struct Choice {
 
 pub(crate) struct Candidates {
     pub current: Choice,
+    /// Only an automatic model can be replaced due to availability alone.
+    pub current_unavailable: bool,
     /// Alternatives at the same tier, in order of preference.
     pub same: Vec<TierModel>,
     /// Cheaper models one tier down. Empty when the job must keep its tier.
     pub lower: Vec<Choice>,
+    /// Built-in alternatives with unknown headroom, same tier first.
+    pub unknown: Vec<Choice>,
     /// The user chose this model, so it is never replaced.
     pub pinned: bool,
     /// Someone is waiting for the result.
@@ -70,7 +80,7 @@ pub(crate) enum Outcome {
     Start {
         choice: Choice,
         /// Set when the choice differs from the current one.
-        changed: Option<Cause>,
+        changed: Option<Switch>,
         /// Start only while fewer jobs than this run on the chosen backend.
         limit: Option<usize>,
     },
@@ -82,26 +92,30 @@ pub(crate) fn decide(
     settings: Settings,
     condition: impl Fn(AgentBackend) -> Condition,
 ) -> Outcome {
-    let Candidates { current, same, lower, pinned, urgent } = candidates;
+    let Candidates { current, current_unavailable, same, lower, unknown, pinned, urgent } = candidates;
     let condition = |backend| match condition(backend) {
         Condition::Tight { .. } if !settings.pacing => Condition::Open,
         condition => condition,
     };
     let backend = current.model.selection.backend;
-    let (cause, resume_at) = match condition(backend) {
-        Condition::Open => return Outcome::Start { choice: current, changed: None, limit: None },
-        Condition::Tight { resume_at } => (Cause::Tight, resume_at),
-        Condition::Paused { resume_at } => (Cause::Paused, resume_at),
+    let reroute = !pinned && settings.reroute;
+    let unavailable = reroute && current_unavailable;
+    let pause = match condition(backend) {
+        Condition::Open if !unavailable => return Outcome::Start { choice: current, changed: None, limit: None },
+        Condition::Open => None,
+        Condition::Tight { resume_at } => Some((Cause::Tight, resume_at)),
+        Condition::Paused { resume_at } => Some((Cause::Paused, resume_at)),
     };
     let limit = Some(settings.tight_running);
-    if !pinned && settings.reroute {
-        let start = |choice: Choice, limit| Outcome::Start { choice, changed: Some(cause), limit };
+    let changed = if unavailable { Some(Switch::Unavailable) } else { pause.map(|(cause, _)| Switch::Usage(cause)) };
+    if let Some(changed) = changed.filter(|_| reroute) {
+        let start = |choice: Choice, limit| Outcome::Start { choice, changed: Some(changed), limit };
         let at_tier = |model: &TierModel| Choice { tier: current.tier, model: model.clone() };
         if let Some(model) = same.iter().find(|model| condition(model.selection.backend) == Condition::Open) {
             return start(at_tier(model), None);
         }
         // A tight backend still has room for work someone is waiting for.
-        if cause == Cause::Paused && urgent {
+        if (unavailable || pause.is_some_and(|(cause, _)| cause == Cause::Paused)) && urgent {
             if let Some(model) = same.iter().find(|model| !condition(model.selection.backend).paused()) {
                 return start(at_tier(model), limit);
             }
@@ -114,11 +128,22 @@ pub(crate) fn decide(
                 return start(choice.clone(), limit);
             }
         }
+        // Urgent work can keep a known tight backend. Try unmeasured alternatives
+        // after choices with confirmed headroom and bound their concurrency.
+        if unavailable || !urgent || pause.is_some_and(|(cause, _)| cause == Cause::Paused) {
+            if let Some(choice) = unknown.into_iter().find(|choice| {
+                (settings.pacing || choice.tier == current.tier)
+                    && condition(choice.model.selection.backend) == Condition::Open
+            }) {
+                return start(choice, limit);
+            }
+        }
     }
-    if cause == Cause::Tight && urgent {
-        return Outcome::Start { choice: current, changed: None, limit };
+    match pause {
+        None => Outcome::Start { choice: current, changed: None, limit: None },
+        Some((Cause::Tight, _)) if urgent => Outcome::Start { choice: current, changed: None, limit },
+        Some((cause, resume_at)) => Outcome::Wait { backend, resume_at, cause },
     }
-    Outcome::Wait { backend, resume_at, cause }
 }
 
 /// Models tried when no ordered list is configured for a tier.
@@ -172,17 +197,12 @@ impl Usage {
         if resume_at.is_some() || goal_threshold.is_some() && !blockers.is_empty() {
             return Condition::Paused { resume_at };
         }
-        let resume_at = self.windows.lock().unwrap().values_mut()
+        let resume_at = self.windows_for(agent).lock().unwrap().values_mut()
             .filter(|entry| entry.window.agent == agent)
             // Evaluate every window so that each keeps its own latch current.
             .filter_map(|entry| entry.tight(now, pacing_from))
             .max();
         resume_at.map_or(Condition::Open, |at| Condition::Tight { resume_at: Some(at) })
-    }
-
-    /// Whether this backend has reported any usage, which shows that it is in use here.
-    pub(crate) fn known(&self, agent: &str) -> bool {
-        self.windows.lock().unwrap().keys().any(|(name, _)| name == agent)
     }
 }
 
