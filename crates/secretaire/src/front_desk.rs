@@ -52,6 +52,7 @@ pub(crate) enum TurnKind {
     Escalated,
     Nudge,
     WorkerDigest,
+    TaskNotification,
     WatchWake(crate::watch::WakeId),
     GoalDecision(u64),
     UpdateResult,
@@ -63,7 +64,7 @@ impl TurnKind {
     }
 
     pub(crate) fn best_effort(self) -> bool {
-        matches!(self, Self::ExternalInput | Self::UpdateResult)
+        matches!(self, Self::ExternalInput | Self::UpdateResult | Self::TaskNotification)
     }
 
     pub(crate) fn buffers_reply(self) -> bool {

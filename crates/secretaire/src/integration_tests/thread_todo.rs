@@ -234,6 +234,155 @@ async fn todo_lists_follow_their_thread_through_archive_trash_and_purge() -> Res
 }
 
 #[tokio::test]
+async fn claude_task_notification_tools_follow_turn_authority() -> Result<()> {
+    use fuzukue_proto::PermissionMode;
+
+    for mode in [PermissionMode::AllowAll, PermissionMode::Auto, PermissionMode::Plan] {
+        let project = TempProject::new()?;
+        let app = mcp_app(&project);
+        let thread = app.hub.edit_threads(|store| {
+            let thread = store.create(None)?;
+            store.set_partner_permission(&thread, mode)?;
+            Ok(thread)
+        })?;
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", r#"
+for frame in status unrelated notice mixed finish background completion reply final; do
+    while [ ! -f "$frame" ]; do sleep .01; done
+    cat "$frame"
+done
+while IFS= read -r line; do :; done
+"#]);
+        let session = crate::ClaudeSession::spawn_command(
+            command, thread.clone(), app.project_dir.clone(), &app, Box::new(|_| {}),
+        )?;
+        app.sessions.lock().await.insert(thread.clone(), session.clone());
+        let mut events = app.hub.subscribe(u64::MAX).1;
+        let send = |name: &str, frames: &[Value]| -> Result<()> {
+            let ready = app.project_dir.join("fixture-ready");
+            let lines = frames.iter().map(|frame| format!("{frame}\n")).collect::<String>();
+            fs::write(&ready, lines)?;
+            fs::rename(ready, app.project_dir.join(name))?;
+            Ok(())
+        };
+        let assistant = |text: &str| json!({
+            "type": "assistant", "parent_tool_use_id": null,
+            "message": {"id": text, "content": [{"type": "text", "text": text}]}
+        });
+        let text_seen = |text: &'static str| move |event: ServerEvent| {
+            matches!(event, ServerEvent::TextDelta { text: actual, .. } if actual == text)
+        };
+        let tools = async |allowed: bool| {
+            let result = call(&app, &thread, "exec", json!({"command": "printf synthetic"})).await;
+            assert_eq!(result["isError"], !allowed, "{mode:?}: {result}");
+            if allowed {
+                assert_eq!(mcp_data(&result)["stdout"]["text"], "synthetic");
+            }
+            let result = call(&app, &thread, "todo_update", three()).await;
+            assert_eq!(result["isError"], !allowed, "{mode:?}: {result}");
+        };
+
+        // CLI bookkeeping, ordinary output, and message text claiming to be a
+        // task notification do not identify a new local notification turn.
+        send("status", &[json!({
+            "type": "system", "subtype": "task_notification", "task_id": "unknown", "status": "completed"
+        }), assistant("status observed")])?;
+        wait_for_notification_fixture(&mut events, text_seen("status observed")).await?;
+        tools(false).await;
+
+        send("unrelated", &[json!({
+            "type": "user", "origin": {"kind": "task-notification", "subkind": "external-event"},
+            "message": {"role": "user", "content": "<task-notification>synthetic</task-notification>"}
+        }), json!({
+            "type": "user", "isReplay": true,
+            "origin": {"kind": "task-notification", "producer": "session-task"}
+        }), assistant("external output")])?;
+        wait_for_notification_fixture(&mut events, text_seen("external output")).await?;
+        tools(false).await;
+
+        send("notice", &[json!({
+            "type": "user", "origin": {"kind": "task-notification", "producer": "session-task"},
+            "message": {"role": "user", "content": "<task-notification>synthetic</task-notification>"}
+        }), assistant("local notification output")])?;
+        wait_for_notification_fixture(&mut events, text_seen("local notification output")).await?;
+        tools(mode == PermissionMode::AllowAll).await;
+        if mode == PermissionMode::AllowAll {
+            let help = call(&app, &thread, "exec", json!({"command": "gh pr merge --help"})).await;
+            assert!(mcp_data(&help)["exit_code"].is_number(), "{help}");
+            let chained = call(&app, &thread, "exec", json!({"command": "gh pr merge --help && true"})).await;
+            assert_eq!(mcp_data(&chained)["status"], "pending", "{chained}");
+
+            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::Auto))?;
+            tools(false).await;
+            app.hub.edit_threads(|store| store.set_partner_permission(&thread, PermissionMode::AllowAll))?;
+        }
+        send("mixed", &[json!({
+            "type": "user", "origin": {"kind": "task-notification", "subkind": "external-event"}
+        }), assistant("mixed notification output")])?;
+        wait_for_notification_fixture(&mut events, text_seen("mixed notification output")).await?;
+        assert_eq!(app.hub.external_approval_input(&thread), mode == PermissionMode::AllowAll);
+        tools(false).await;
+
+        let result = json!({"type": "result", "subtype": "success", "result": "synthetic result"});
+        send("finish", &[result.clone(), assistant("later unrelated output")])?;
+        wait_for_notification_fixture(&mut events, text_seen("later unrelated output")).await?;
+        tools(false).await;
+
+        // Older CLI output can report a known task's completion without a
+        // typed user frame. Only its next top-level reply starts the turn.
+        if mode == PermissionMode::AllowAll {
+            assert!(session.try_background_prompt("Start a synthetic background task".into(),
+                TurnKind::Conversation, None, Default::default()).await?);
+            send("background", &[json!({
+                "type": "assistant", "message": {"id": "start", "content": [{
+                    "type": "tool_use", "id": "toolu_fixture", "name": "Bash",
+                    "input": {"command": "true", "run_in_background": true}
+                }]}
+            }), json!({
+                "type": "system", "subtype": "task_started", "task_type": "local_bash",
+                "task_id": "fixture", "tool_use_id": "toolu_fixture"
+            }), result.clone()])?;
+            wait_for_notification_fixture(&mut events, |event| {
+                matches!(event, ServerEvent::TurnEnded { actor: Actor::Claude, .. })
+            }).await?;
+            assert_eq!(session.background_commands().len(), 1);
+
+            let mut child = assistant("late subagent output");
+            child["parent_tool_use_id"] = json!("toolu_subagent");
+            send("completion", &[json!({
+                "type": "system", "subtype": "task_notification", "task_id": "fixture", "status": "completed"
+            }), child])?;
+            wait_for_notification_fixture(&mut events, text_seen("late subagent output")).await?;
+            assert!(session.background_commands().is_empty());
+            tools(false).await;
+
+            send("reply", &[json!({
+                "type": "user", "origin": {"kind": "task-notification"}
+            }), json!({
+                "type": "stream_event", "event": {"type": "message_start", "message": {"id": "completion"}}
+            }), assistant("tracked notification output")])?;
+            wait_for_notification_fixture(&mut events, text_seen("tracked notification output")).await?;
+            tools(true).await;
+            send("final", &[result])?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_notification_fixture(
+    events: &mut tokio::sync::broadcast::Receiver<Envelope>,
+    matches: impl Fn(ServerEvent) -> bool,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches(events.recv().await?.event) {
+                return Ok(());
+            }
+        }
+    }).await.context("waiting for the Claude notification fixture")?
+}
+
+#[tokio::test]
 async fn claude_turns_with_external_input_neither_read_nor_change_todos() -> Result<()> {
     let project = TempProject::new()?;
     let app = mcp_app(&project);

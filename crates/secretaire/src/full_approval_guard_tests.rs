@@ -59,6 +59,56 @@ fn external_destructive_administrator_and_credential_commands_need_a_person() {
 }
 
 #[test]
+fn only_standalone_github_help_avoids_protected_command_approval() {
+    for text in ["gh pr merge --help", " \tgh   issue create\t--help\n", "gh auth token --help", "gh repo --help"] {
+        assert_eq!(command(text, &state()), None, "{text}");
+        assert_eq!(request_allow_all("exec", &json!({"command": text}), &state()), None, "{text}");
+    }
+    for text in [
+        "gh pr merge",
+        "gh pr merge 123 --help",
+        "gh pr merge fixture --help",
+        "gh pr unknown --help",
+        "gh pr merge --help 123",
+        "gh pr merge --help --admin",
+        "gh pr merge -- --help",
+        "gh pr merge --help=false",
+        "gh pr merge --body --help",
+        "gh pr merge --help && true",
+        "true || gh pr merge --help",
+        "gh pr merge --help; git push",
+        "gh pr merge --help; printf synthetic",
+        "gh pr merge --help | true",
+        "gh pr merge --help &",
+        "gh pr merge --help\ntrue",
+        "gh pr merge\n--help",
+        "gh pr merge --help >fixture",
+        "gh pr merge --help # side text",
+        "GH_PAGER=fixture gh pr merge --help",
+        "env gh pr merge --help",
+        "bash -c 'gh pr merge --help'",
+        "gh pr merge \"$(printf -- --help)\"",
+        "gh pr merge --help `true`",
+        "gh pr merge --help <(true)",
+        "gh pr merge --help \"$EXTRA\"",
+        "gh pr merge --help *",
+    ] {
+        assert_eq!(command(text, &state()), Some(Reason::ExternalWrite), "{text}");
+        assert_eq!(
+            request_allow_all("exec", &json!({"command": text}), &state()),
+            Some(Reason::ExternalWrite), "{text}",
+        );
+    }
+
+    let direct = |words: &[&str]| {
+        request_allow_all("item/commandExecution/requestApproval", &json!({"command": words}), &state())
+    };
+    assert_eq!(direct(&["gh", "pr", "merge", "--help"]), None);
+    assert_eq!(direct(&["gh", "pr", "merge", "--help", "fixture"]), Some(Reason::ExternalWrite));
+    assert_eq!(direct(&["gh", "pr", "merge", "--help; true"]), Some(Reason::ExternalWrite));
+}
+
+#[test]
 fn publish_flags_and_sweeping_deletes_need_a_person() {
     use Reason::*;
     for text in [

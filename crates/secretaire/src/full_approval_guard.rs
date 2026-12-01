@@ -253,6 +253,9 @@ pub(crate) fn argv_allow_all(words: &[String], protected: &[PathBuf], cwd: &Path
 }
 
 fn check_argv(words: &[String], protected: &[PathBuf], cwd: Option<&Path>) -> Option<Reason> {
+    if programs::github_help(words.iter().map(String::as_str)) {
+        return None;
+    }
     let words: Vec<_> = words.iter().map(|word| parse::Word::literal(word)).collect();
     let check = programs::Check { protected, home: home(), cwd };
     check.paths(&words).or_else(|| check.invocation(&parse::Simple { words, ..Default::default() }, 0))

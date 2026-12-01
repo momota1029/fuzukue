@@ -43,6 +43,7 @@ const TURN_SETTLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 
 struct TurnState {
     idle_since: Option<std::time::Instant>,
     active: Option<ActiveTurn>,
+    task_notification_pending: bool,
     closed: bool,
     /// 休憩中なら、再開する時刻
     paused_until: Option<i64>,
@@ -600,9 +601,17 @@ impl ClaudeSession {
                             // Start-turn records must precede tool calls in the replay journal.
                             let assistant = v["type"] == "assistant";
                             let message_start = v["type"] == "stream_event" && v["event"]["type"] == "message_start";
-                            let mut turns = if assistant || message_start { Some(me.state.lock().await) } else { None };
+                            let can_use_tool = v["type"] == "control_request" && v["request"]["subtype"] == "can_use_tool";
+                            let task_notification = v["type"] == "system" && v["subtype"] == "task_notification";
+                            let reply_started = (assistant && v["is_virtual"] != true) || message_start || can_use_tool;
+                            let mut turns = if assistant || reply_started || task_notification || v["type"] == "user" {
+                                Some(me.state.lock().await)
+                            } else { None };
                             if me.process_generation.load(Ordering::Acquire) != generation {
                                 return;
+                            }
+                            if let Some(turns) = turns.as_mut() {
+                                me.observe_task_notification(turns, &v, task_notification, reply_started).await;
                             }
                             if v["is_error"] != true && v["error"].is_null() && v["message"]["error"].is_null() {
                                 if let Some(turn) = turns.as_mut().and_then(|turns| turns.active.as_mut()) {
@@ -822,6 +831,7 @@ impl ClaudeSession {
 
     /// ターンの境界を直列化し、入力を渡す前に変更前の状態を記録する。
     async fn start_turn(self: &Arc<Self>, turns: &mut TurnState, prompt: &PendingPrompt) -> Result<()> {
+        turns.task_notification_pending = false;
         let kind = prompt.kind;
         let text = &prompt.text;
         let before = match self.app.upgrade() {
@@ -1158,6 +1168,7 @@ impl ClaudeSession {
         let content = if instructions.is_empty() { "/compact".into() } else { format!("/compact {instructions}") };
         let (complete, mut result) = tokio::sync::oneshot::channel();
         turns.idle_since = None;
+        turns.task_notification_pending = false;
         turns.active = Some(ActiveTurn {
             _payload_hold: self.hub.hold_payload_conversion(&self.id),
             exec: Default::default(),
@@ -1211,6 +1222,7 @@ impl ClaudeSession {
     }
 
     async fn interrupt_turn(&self, turns: &mut TurnState) -> Result<()> {
+        turns.task_notification_pending = false;
         if let Some(turn) = &mut turns.active {
             turn.before = None;
             turn.resume_prompt = None;
@@ -1409,9 +1421,10 @@ impl ClaudeSession {
             return Ok(());
         }
         self.recovery.lock().unwrap().take();
+        turns.task_notification_pending = false;
         self.finish_backend_tools();
         let mut active = turns.active.take();
-        if let Some(turn) = active.as_mut() {
+        if let Some(turn) = active.as_mut().filter(|turn| !matches!(turn.kind, TurnKind::TaskNotification)) {
             let accepted = result["is_error"] != true
                 && result["subtype"].as_str().is_none_or(|subtype| subtype == "success")
                 && !turn.interrupted && turns.interrupted.is_none();
@@ -1642,9 +1655,70 @@ impl ClaudeSession {
     }
 
     pub(crate) async fn trusted_turn(&self) -> bool {
-        self.state.lock().await.active.as_ref().is_some_and(|turn| {
-            !turn.interrupted && !turn.kind.has_external_input()
-        })
+        let turns = self.state.lock().await;
+        let Some(turn) = turns.active.as_ref() else { return false };
+        !turn.interrupted && !turn.kind.has_external_input()
+            && (!matches!(turn.kind, TurnKind::TaskNotification) || self.task_notification_allowed().await)
+    }
+
+    async fn task_notification_allowed(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| app.worker_permission(&self.id, false).host_access())
+            && !self.plan_only().await
+    }
+
+    async fn observe_task_notification(
+        &self, turns: &mut TurnState, event: &Value, task_notification: bool, reply_started: bool,
+    ) {
+        if !event["parent_tool_use_id"].is_null() || !event["request"]["agent_id"].is_null() {
+            return;
+        }
+        if let Some(turn) = &turns.active {
+            if matches!(turn.kind, TurnKind::TaskNotification) && event["type"] == "user"
+                && event["origin"]["subkind"] == "external-event"
+            {
+                self.hub.mark_external_approval_input(&self.id);
+            }
+            return;
+        }
+        if turns.closed || turns.paused_until.is_some() {
+            return;
+        }
+        // A completion frame can arrive without a reply. Remember only a
+        // tracked local task, and wait for the CLI to start a top-level reply.
+        if task_notification {
+            if event["owned_by_subagent"] != true && event["ambient"] != true
+                && matches!(event["status"].as_str(), Some("completed" | "failed" | "stopped"))
+                && self.stream.lock().unwrap().background_commands.running()
+                    .any(|task| event["task_id"] == task.id)
+            {
+                turns.task_notification_pending = true;
+            }
+            return;
+        }
+        let notification_input = event["type"] == "user" && event["origin"]["kind"] == "task-notification"
+            && event["origin"]["subkind"].is_null() && event["isReplay"] != true;
+        let producer = &event["origin"]["producer"];
+        let local_input = notification_input && producer == "session-task";
+        if event["type"] == "user" && !(local_input || notification_input && producer.is_null()) {
+            turns.task_notification_pending = false;
+        }
+        if !local_input && !(reply_started && turns.task_notification_pending) {
+            return;
+        }
+        turns.task_notification_pending = false;
+        if !self.task_notification_allowed().await {
+            return;
+        }
+        turns.idle_since = None;
+        turns.active = Some(ActiveTurn {
+            _payload_hold: self.hub.hold_payload_conversion(&self.id),
+            exec: Default::default(),
+            history: None, before: None, resume_prompt: None,
+            kind: TurnKind::TaskNotification, acted_or_asked: false, last_text: String::new(),
+            interrupted: false, compaction: None, escalation: None,
+            records: Vec::new(), durable_id: None, todo_notices: Default::default(), preference_candidate: None,
+        });
+        self.hub.publish_partner_turn_started_with_origin(&self.id, None, false, None, false);
     }
 
     /// 許可の問い合わせに答える。自分の問い合わせでなければ false。
@@ -1830,7 +1904,9 @@ impl ClaudeSession {
                     self.hub.role_settings(&self.id).map(|(settings, _)| settings.permission_mode));
                 let external = turns.active.as_ref().is_some_and(|turn| turn.kind.has_external_input())
                     || self.app.upgrade().is_some_and(|app| !crate::mcp::exec::trusted_session(&app, &self.id));
-                let trusted = !external && turns.active.as_ref().is_some_and(|turn| !turn.interrupted);
+                let trusted = !external && turns.active.as_ref().is_some_and(|turn| {
+                    !turn.interrupted && (!matches!(turn.kind, TurnKind::TaskNotification) || mode.host_access())
+                });
                 let allow_all = trusted && mode.host_access();
                 let mut guard_input = input.clone();
                 if let Some(object) = guard_input.as_object_mut() {

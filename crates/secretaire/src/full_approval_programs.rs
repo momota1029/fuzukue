@@ -91,6 +91,13 @@ impl Check<'_> {
         let Some(script) = parse::script(text, self.home.as_deref()) else {
             return Some(Unclassified);
         };
+        // Check the whole line so shell syntax or extra arguments cannot turn
+        // a protected operation into a help request.
+        if depth == 0 && github_help(text.trim_matches([' ', '\t', '\n'])
+            .split([' ', '\t']).filter(|word| !word.is_empty()))
+        {
+            return None;
+        }
         self.paths(&script.words).or_else(|| {
             let found: Vec<_> = script.commands.iter().filter_map(|command| self.invocation(command, depth)).collect();
             // Name a definite operation before an unreadable one.
@@ -694,6 +701,33 @@ fn sweeping(target: &str, home: Option<&str>) -> bool {
     parts.next_if_eq(&"~");
     parts.all(|part| matches!(part, ".." | "*" | "**" | ".*"))
         || home.is_some_and(|home| target.trim_end_matches(['/', '*', '.']) == home)
+}
+
+// Only built-in command paths are eligible. An unknown word can name an
+// extension or be an operand to a command with its own help behavior.
+pub(super) fn github_help<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    if words.next() != Some("gh") {
+        return false;
+    }
+    match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("auth" | "gist" | "issue" | "label" | "pr" | "release" | "repo" | "run"
+            | "secret" | "variable" | "workflow"), Some("--help"), None, None) => true,
+        (Some(group), Some(verb), Some("--help"), None) => match group {
+            "auth" => matches!(verb, "login" | "logout" | "refresh" | "setup-git" | "switch" | "token"),
+            "gist" => matches!(verb, "create" | "delete" | "edit" | "rename"),
+            "issue" => matches!(verb, "close" | "comment" | "create" | "delete" | "develop" | "edit" | "lock"
+                | "pin" | "reopen" | "transfer" | "unlock" | "unpin"),
+            "label" => matches!(verb, "create" | "delete" | "edit"),
+            "pr" => matches!(verb, "close" | "comment" | "create" | "edit" | "lock" | "merge" | "ready" | "reopen" | "review" | "unlock"),
+            "release" => matches!(verb, "create" | "delete" | "delete-asset" | "edit" | "upload"),
+            "repo" => matches!(verb, "archive" | "create" | "delete" | "edit" | "fork" | "rename" | "set-default" | "sync" | "unarchive"),
+            "run" => matches!(verb, "cancel" | "delete" | "rerun"),
+            "secret" | "variable" => matches!(verb, "delete" | "set"),
+            "workflow" => matches!(verb, "disable" | "enable" | "run"),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn github(args: &[Word]) -> Option<Reason> {
