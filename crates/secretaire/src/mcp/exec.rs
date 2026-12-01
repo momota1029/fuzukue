@@ -30,6 +30,7 @@ pub(super) const TRUST_REQUIRED: &str = "exec requires an active trusted front-d
 #[serde(deny_unknown_fields)]
 struct Args {
     command: String,
+    description: Option<String>,
     cwd: Option<PathBuf>,
     timeout_ms: Option<u64>,
 }
@@ -45,6 +46,10 @@ pub(super) fn definition() -> Value {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "maxLength": MAX_COMMAND_BYTES},
+                "description": {
+                    "type": "string",
+                    "description": "Optional description for the approval card. In the user's language, use one or two plain-language sentences to say what the command does, whether it writes, and whether it sends data to an external destination."
+                },
                 "cwd": {"type": "string", "description": harness_text!(
                     "Working directory. Accepts absolute paths and paths relative to the workspace or worker checkout, which is also the default.",
                     "受付ではワークスペースからの相対パスを指定する。作業役ではチェックアウトからの相対パスで、既定はそのルート。ルートは . で指定できる。"
@@ -436,7 +441,7 @@ pub(super) async fn call(
         caller.cancel.check()?;
         ensure!(trusted_session(app, session), "{TRUST_REQUIRED}");
         let snapshot = Snapshot::new(args.command, absolute_cwd, &cwd, timeout, &caller.owner)?;
-        return snapshot.defer(app, session, summary).await;
+        return snapshot.defer(app, session, summary, args.description).await;
     }
     ensure!(crate::full_approval::authorize(&app.hub, registration)?, "{FULL_REQUIRED}");
     let start = Instant::now();
@@ -497,7 +502,9 @@ impl Snapshot {
         }
     }
 
-    async fn defer(self, app: &Arc<Workspace>, session: &str, reason: String) -> Result<Value> {
+    async fn defer(
+        self, app: &Arc<Workspace>, session: &str, reason: String, description: Option<String>,
+    ) -> Result<Value> {
         use crate::deferred_approvals::{Registered, Request, owner, register};
         let action = self.action();
         let mut registration = crate::full_approval::registration(
@@ -506,6 +513,9 @@ impl Snapshot {
         crate::full_approval::require_person(&mut registration);
         registration.reason = reason;
         registration.display_args = json!({"command": self.command});
+        if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+            registration.display_args["requester_description"] = json!(description);
+        }
         registration.expires_at = fuzukue_proto::APPROVAL_NO_EXPIRY;
         let request = Request {
             registration, payload: serde_json::to_value(&self)?, reviewed: &["device", "inode"],

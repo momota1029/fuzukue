@@ -308,7 +308,10 @@ impl Workbench {
                 .child(div().text_sm().min_w_0().whitespace_normal().child(target(item)))
                 .child(div().text_xs().min_w_0().truncate().text_color(theme.muted_foreground)
                     .child(format!("{} · {scope}", tr!("approval-dock-scope"))))
-                .child(div().text_sm().min_w_0().whitespace_normal().child(item.reason.clone())),
+                .child(div().text_sm().min_w_0().whitespace_normal().child(item.reason.clone()))
+                .children(item.action.args["requester_description"].as_str()
+                    .filter(|_| item.action.tool == "exec")
+                    .map(|description| field(tr!("chat-approval-requester-description"), description.to_owned(), theme))),
         };
 
         v_flex().w_full().min_w_0().gap_1()
@@ -386,6 +389,10 @@ impl Workbench {
             .child(header)
             .children((approval.shell && !approval.remember_shell).then(|| {
                 div().text_xs().text_color(theme.muted_foreground).whitespace_normal().child(tr!("chat-approval-shell-once"))
+            }))
+            .children(approval.requester_description.as_ref().map(|description| {
+                field(tr!("chat-approval-requester-description"), description.clone(), theme)
+                    .id(SharedString::from(format!("approval-description-{id}")))
             }))
             .children(clipped.then(|| div().id(SharedString::from(format!("approval-details-{id}")))
                 .role(Role::Button).aria_expanded(open).cursor_pointer()

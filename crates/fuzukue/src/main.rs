@@ -2646,7 +2646,9 @@ impl Workbench {
                     self.workshop.approvals.push((request_id, i18n::Message { fallback: summary, localized }));
                 }
             }
-            ServerEvent::ApprovalRequested { session, request_id, actor, summary, localized, shell_directory, .. } => {
+            ServerEvent::ApprovalRequested {
+                session, request_id, actor, summary, localized, requester_description, shell_directory, ..
+            } => {
                 if !replaying && !self.chats.get(&session).is_some_and(|chat| chat.has_approval(&request_id)) {
                     self.legacy_sidebar_input(&session, None);
                 }
@@ -2654,7 +2656,9 @@ impl Workbench {
                 if actor == fuzukue_proto::Actor::System && request_id.starts_with(fuzukue_proto::GIT_APPROVAL) {
                     self.thread_info.git.show_approval(&session, &request_id, &summary);
                 }
-                self.chat(&session, cx).request_approval(request_id, actor, summary, shell_directory.is_some(), cx);
+                self.chat(&session, cx).request_approval(
+                    request_id, actor, summary, requester_description, shell_directory.is_some(), cx,
+                );
             }
             ServerEvent::ApprovalResolved { request_id, decision, automatic } => {
                 self.thread_info.git.clear_approval(&request_id);

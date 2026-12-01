@@ -62,7 +62,7 @@ fn desktop_navigation_shortcuts_preserve_drafts_and_find_waiting_threads() {
                         view.on_event(ServerEvent::ApprovalRequested {
                             session: "approval".into(), request_id: "approve".into(),
                             actor: Actor::Claude, summary: "Check the file".into(),
-                            localized: None, shell_directory: None, shell_prefix: None,
+                            localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
                         }, cx);
                         Ok(())
                     })??;

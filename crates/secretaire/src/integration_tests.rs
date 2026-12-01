@@ -11074,8 +11074,14 @@ command = ["bash", "-c", "enable -p"]
 command = ["git", "reset", "--hard", "HEAD"]
 "#)?;
     let test_approval = check_allow_all_test_calls(&app, &call).await?;
-    let pending = call("exec", json!({"command":"git reset --hard HEAD"})).await?;
+    let pending = call("exec", json!({
+        "command": "git reset --hard HEAD",
+        "description": "Reset the checkout to HEAD, discarding local changes.",
+    })).await?;
     assert_eq!(pending["status"], "pending");
+    let (approval, _) = app.hub.approval_record(pending["approval_id"].as_str().unwrap())?.unwrap();
+    assert_eq!(approval.action.args["command"], "git reset --hard HEAD");
+    assert_eq!(approval.action.args["requester_description"], "Reset the checkout to HEAD, discarding local changes.");
     let push = call("git_push", json!({})).await?;
     assert_eq!(push["status"], "pending");
 

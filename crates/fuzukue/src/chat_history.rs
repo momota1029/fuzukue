@@ -1339,7 +1339,7 @@ mod tests {
                 chat.apply_history_row(text(A, "reply", "A conversation boundary"), cx);
                 chat.apply_history_row(call("after-text", "Read"), cx);
                 chat.request_approval("pending".into(), Actor::Claude,
-                    crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, false, cx);
+                    crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, None, false, cx);
                 chat.apply_history_row(call("after-pending", "Read"), cx);
                 let runs = ToolRuns::new(chat, |row| row.kind(false) != RowKind::Hidden);
                 for item in ["after-text", "after-pending"] {
@@ -1372,7 +1372,7 @@ mod tests {
                 let worker = |job: &str| Actor::Codex { thread_id: "fixture".into(), parent_tool_use: Some(job.into()) };
                 let decide = |chat: &mut Chat, id: &str, actor: Actor, cx: &mut Context<Workbench>| {
                     chat.request_approval(id.into(), actor,
-                        crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, false, cx);
+                        crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, None, false, cx);
                     chat.resolve_approval(id, "accept", false, cx);
                 };
                 let hidden = |chat: &mut Chat, item: &str, cx: &mut Context<Workbench>| {
@@ -1419,7 +1419,7 @@ mod tests {
 
                 // An unanswered request keeps its place until it is decided.
                 chat.request_approval("waiting".into(), Actor::Claude,
-                    crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, false, cx);
+                    crate::i18n::Message { fallback: "Permission requested".into(), localized: None }, None, false, cx);
                 let row = chat.by_approval["waiting"].0;
                 assert!(layout(chat).at(row).is_none());
                 chat.resolve_approval("waiting", "decline", false, cx);

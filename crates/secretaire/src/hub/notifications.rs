@@ -193,7 +193,7 @@ mod tests {
             request_id: "approval".into(),
             actor: Actor::Claude,
             summary: "Private details".into(),
-            localized: None, shell_directory: None, shell_prefix: None,
+            localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
         };
         hub.publish(approval.clone());
         hub.publish(approval);

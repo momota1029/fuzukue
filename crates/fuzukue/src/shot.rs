@@ -119,7 +119,7 @@ enum Step {
     ResolveApproval { decision: String },
     SeedApprovalDock,
     SeedIntegrateApproval,
-    SeedCommandApproval,
+    SeedCommandApproval { requester_description: Option<String> },
     SeedComposerContext,
     SeedGoalStatus { reason: String },
     SeedCrowdedActivity,
@@ -905,7 +905,7 @@ impl Runner {
                 ensure!(!self.read_only, "approval dock needs an isolated fixture");
                 self.update(cx, |view, window, cx| view.seed_integrate_approval_fixture(window, cx))?;
             }
-            Step::SeedCommandApproval => {
+            Step::SeedCommandApproval { requester_description } => {
                 ensure!(!self.read_only, "command approval needs an isolated fixture");
                 self.update(cx, |view, _, cx| {
                     view.on_event(ServerEvent::ApprovalRequested {
@@ -913,7 +913,7 @@ impl Runner {
                         request_id: "command-fixture".into(),
                         actor: fuzukue_proto::Actor::Claude,
                         summary: long_approval_command(),
-                        localized: None, shell_directory: None, shell_prefix: None,
+                        localized: None, requester_description, shell_directory: None, shell_prefix: None,
                     }, cx);
                 })?;
             }
@@ -3143,7 +3143,7 @@ mod tests {
                 for id in ["approved", "denied", "pending"] {
                     view.on_event(ServerEvent::ApprovalRequested {
                         session: "approvals".into(), request_id: id.into(), actor: fuzukue_proto::Actor::Claude,
-                        summary: long_approval_command(), localized: None, shell_directory: None, shell_prefix: None,
+                        summary: long_approval_command(), localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
                     }, cx);
                 }
                 for (id, decision) in [("approved", "accept"), ("denied", "decline")] {
@@ -3216,7 +3216,7 @@ mod tests {
                             ServerEvent::ApprovalRequested {
                                 session: "approvals".into(), request_id: "delegate:fixture:approval".into(),
                                 actor: fuzukue_proto::Actor::Claude, summary: "Bash: git status".into(),
-                                localized: None, shell_directory: None, shell_prefix: None,
+                                localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
                             },
                         ];
                         for event in events {
@@ -6508,7 +6508,7 @@ mod tests {
                             }, "Bash を実行中… +1"),
                             (ServerEvent::ApprovalRequested {
                                 session: session.clone(), request_id: "approval".into(), actor: Actor::Claude,
-                                summary: "Bash: pwd".into(), localized: None, shell_directory: None, shell_prefix: None,
+                                summary: "Bash: pwd".into(), localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
                             }, "待機中…"),
                             (ServerEvent::ApprovalResolved {
                                 request_id: "approval".into(), decision: "accept".into(), automatic: false,

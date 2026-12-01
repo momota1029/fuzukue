@@ -338,6 +338,15 @@ fn human_only(request: &Value, tool: &str) -> bool {
         || request.get("human_only").is_some_and(|value| value != &Value::Bool(false))
 }
 
+pub(crate) fn command_description(tool: &str, input: &Value) -> Option<String> {
+    if !matches!(tool, "Bash" | "Monitor") || !input["command"].is_string() {
+        return None;
+    }
+    input["description"].as_str()
+        .filter(|description| !description.trim().is_empty())
+        .map(str::to_owned)
+}
+
 fn shell_can_be_reviewed(request: &Value) -> bool {
     !human_only(request, "Bash") && ["blocked_path", "blockedPath"].into_iter().all(|key| {
         request.get(key).is_none_or(|value| value.is_null() || value.as_str() == Some(""))
@@ -1898,6 +1907,7 @@ impl ClaudeSession {
                     actor: Actor::Claude,
                     summary: format!("{tool}: {detail}"),
                     localized: None,
+                    requester_description: command_description(tool, &input),
                     shell_directory,
                     shell_prefix,
                 };
@@ -3010,7 +3020,7 @@ mod tests {
 IFS= read -r line
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"fake"}}'
 printf '%s\n' '{{"type":"assistant","message":{{"id":"m","content":[{{"type":"tool_use","name":"Bash","id":"tool1","input":{{"command":"true"}}}}]}}}}'
-printf '%s\n' '{{"type":"control_request","request_id":"rpc","request":{{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool1","input":{{"command":"true"}}}}}}'
+printf '%s\n' '{{"type":"control_request","request_id":"rpc","request":{{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool1","input":{{"command":"true","description":"Return a successful status."}}}}}}'
 {ending}
 IFS= read -r line
 "#))?;
@@ -3032,7 +3042,11 @@ IFS= read -r line
                 while !(requested.is_some() && resolved && finished) {
                     let envelope = events.recv().await?;
                     match envelope.event {
-                        ServerEvent::ApprovalRequested { request_id, .. } => requested = Some((request_id, envelope.seq)),
+                        ServerEvent::ApprovalRequested { request_id, summary, requester_description, .. } => {
+                            assert_eq!(summary, "Bash: true");
+                            assert_eq!(requester_description.as_deref(), Some("Return a successful status."));
+                            requested = Some((request_id, envelope.seq));
+                        }
                         ServerEvent::ApprovalResolved { request_id, decision, .. } => {
                             assert_eq!(Some(&request_id), requested.as_ref().map(|(id, _)| id));
                             assert_eq!(decision, "cancelled");

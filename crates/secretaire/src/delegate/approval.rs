@@ -26,6 +26,16 @@ impl Owner {
     }
 }
 
+pub(super) fn tool_summary(tool: &str, input: &Value, has_description: bool) -> String {
+    if has_description {
+        if let Some(mut fields) = input.as_object().cloned() {
+            fields.remove("description");
+            return format!("{tool} {}", Value::Object(fields));
+        }
+    }
+    format!("{tool} {input}")
+}
+
 pub(super) async fn request(
     app: &Workspace, owner: Owner, tool: &str, input: &Value, human_only: bool, item: Option<&str>,
 ) -> anyhow::Result<String> {
@@ -38,12 +48,14 @@ pub(super) async fn request(
     if !trusted || human_only || guarded.is_some() || !crate::full_approval::guard::automatic_tool(tool) {
         crate::full_approval::require_person(&mut full);
     }
-    let mut summary = format!("{tool} {input}");
+    let requester_description = crate::claude::command_description(tool, input);
+    let mut summary = tool_summary(tool, input, requester_description.is_some());
     if matches!(tool, "Bash" | "Monitor") && guarded.is_some_and(|reason| reason.may_push()) {
         summary.push_str(&crate::privacy_findings::push_note(&app.project_dir, &app.state_dir).await);
     }
+    let summary = super::ApprovalSummary::Plain { text: summary, requester_description };
     let (_wait, reply) = super::open_approval_with(app, &owner.session, &owner.job, Actor::Claude,
-        summary.into(), Some(owner.clone()), None, None, Some(full))?;
+        summary, Some(owner.clone()), None, None, Some(full))?;
     Ok(reply.await?.decision)
 }
 
@@ -338,12 +350,18 @@ sys.stdin.readline()
         let root = &app.project_dir;
         let scope = crate::worker_scope::Scope::open(root, root, root)?;
         let shell = |command: &str| {
-            super::super::request_shell_approval(&app, SESSION, JOB, "backend", &scope, json!({"command": command}), None)
+            super::super::request_shell_approval(&app, SESSION, JOB, "backend", &scope,
+                json!({"command": command, "description": "Run a fixture command."}), None)
         };
         let rejected = shell("rm README.md");
         tokio::pin!(rejected);
         assert!(poll!(rejected.as_mut()).is_pending());
         let rejected_id = pending(&app);
+        let events = app.hub.subscribe_client(0, true).0;
+        assert!(events.iter().any(|env| matches!(&env.event, ServerEvent::ApprovalRequested {
+            request_id, summary, requester_description: Some(description), ..
+        } if request_id == &rejected_id && summary == r#"Bash {"command":"rm README.md"}"#
+            && description == "Run a fixture command.")));
         assert!(crate::remember_shell_approval(&app, &rejected_id, None).await.is_err());
         assert!(app.shell_approval_rules.list().is_empty());
         assert!(app.delegates.resolve_approval(&rejected_id, "decline", false)?);
@@ -355,8 +373,9 @@ sys.stdin.readline()
         let id = pending(&app);
         let events = app.hub.subscribe_client(0, true).0;
         assert!(events.iter().any(|env| matches!(&env.event, ServerEvent::ApprovalRequested {
-            request_id, shell_directory: Some(directory), shell_prefix: Some(prefix), ..
-        } if request_id == &id && directory == root.to_str().unwrap() && prefix == "cat")));
+            request_id, shell_directory: Some(directory), shell_prefix: Some(prefix), requester_description: Some(description), ..
+        } if request_id == &id && directory == root.to_str().unwrap() && prefix == "cat"
+            && description == "Run a fixture command.")));
         assert!(crate::remember_shell_approval(&app, &id, Some("sh")).await.is_err());
         assert!(app.shell_approval_rules.list().is_empty());
         crate::remember_shell_approval(&app, &id, Some("cat")).await?;

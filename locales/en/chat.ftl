@@ -19,6 +19,7 @@ chat-approval-waiting = Awaiting approval
 chat-approval-in-dock = Awaiting approval
 chat-question-in-dock = Question (answer above the message box)
 chat-approval-details = Command or tool details
+chat-approval-requester-description = Requester’s description (unverified)
 chat-approval-shell-once = This request can only be approved once here. Saved shell rules are available for commands the server can check.
 chat-remember-shell = Always allow this command
 chat-ask-every-time = Ask

@@ -122,6 +122,7 @@ class ProtocolTest {
         ) as ServerEvent.ApprovalRequested
         assertEquals("Bash: pwd\n/work", approval.notificationDetails())
         assertNull(approval.shellPrefix)
+        assertNull(approval.requesterDescription)
         assertNull(approval.copy(shellDirectory = null).notificationDetails())
         assertNull(approval.copy(summary = "Bash: " + "x".repeat(101)).notificationDetails())
         assertMessage("""{"type":"remember_shell_approval","request_id":"live"}""", ClientMessage.RememberShellApproval("live"))
@@ -133,6 +134,9 @@ class ProtocolTest {
         val approval = ServerEvent.ApprovalRequested("s", "live", "Bash: rg foo notes.md", "/work", "rg")
         assertEquals(approval, decodeEvent(
             """{"type":"approval_requested","session":"s","request_id":"live","summary":"Bash: rg foo notes.md","shell_directory":"/work","shell_prefix":"rg"}""",
+        ))
+        assertEquals(approval.copy(requesterDescription = "Search notes.md for a word."), decodeEvent(
+            """{"type":"approval_requested","session":"s","request_id":"live","summary":"Bash: rg foo notes.md","shell_directory":"/work","shell_prefix":"rg","requester_description":"Search notes.md for a word."}""",
         ))
         val rule = ShellApprovalRule("rule", "/work", "rg foo notes.md", "rg")
         assertEquals(ServerEvent.WorkerApprovalPolicyChanged(WorkerApprovalPolicy.Ask, listOf(rule)),

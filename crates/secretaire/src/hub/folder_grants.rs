@@ -194,6 +194,7 @@ impl Hub {
                 )),
                 shell_directory: None,
                 shell_prefix: None,
+                requester_description: None,
             },
             None,
             ApprovalWaiter::Folder { automatic },

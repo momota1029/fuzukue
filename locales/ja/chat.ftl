@@ -16,6 +16,7 @@ chat-approval-waiting = 承認待ち
 chat-approval-in-dock = 承認待ち
 chat-question-in-dock = 質問（入力欄の上で回答できる）
 chat-approval-details = コマンド・ツールの詳細
+chat-approval-requester-description = 実行申請者による説明（未検証）
 chat-approval-shell-once = この依頼は一回限り。サーバーが安全性を検査できるコマンドは、許可を記憶できる。
 chat-remember-shell = このコマンドを常に許可
 chat-ask-every-time = 確認

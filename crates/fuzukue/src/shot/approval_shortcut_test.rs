@@ -221,7 +221,7 @@ fn approval_shortcut_allows_only_a_visible_settled_first_card() {
                         runner.update(cx, |view, _, cx| {
                             view.on_event(ServerEvent::ApprovalRequested {
                                 session: view.active.clone(), request_id: id.into(), actor: Actor::Claude,
-                                summary: "Bash: ls".into(), localized: None, shell_directory: None, shell_prefix: None,
+                                summary: "Bash: ls".into(), localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
                             }, cx);
                             cx.notify();
                         })?;

@@ -1469,7 +1469,7 @@ impl Codex {
         let alive = Arc::new(());
         let event = ServerEvent::ApprovalRequested {
             session, request_id: request_id.clone(), actor,
-            summary: crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, &summary), localized: Some(summary), shell_directory: None, shell_prefix: None,
+            summary: crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, &summary), localized: Some(summary), requester_description: None, shell_directory: None, shell_prefix: None,
         };
         let sweepable = full.is_some();
         if let Some(registration) = full {

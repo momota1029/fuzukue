@@ -68,6 +68,7 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
         request_id,
         actor,
         localized: Some(message),
+        requester_description,
         shell_directory,
         shell_prefix,
         ..
@@ -79,6 +80,7 @@ pub(crate) fn event(event: &ServerEvent, locale: Locale, protocol: u32) -> Optio
             actor: actor.clone(),
             summary: render(locale, message),
             localized: (protocol >= LOCALE_PROTOCOL).then(|| message.clone()),
+            requester_description: requester_description.clone(),
             shell_directory: shell_directory.clone(),
             shell_prefix: shell_prefix.clone(),
         });
@@ -423,6 +425,7 @@ mod tests {
             request_id: "1".into(),
             actor: Actor::System,
             summary: "original".into(),
+            requester_description: Some("Inspect the checkout status.".into()),
             shell_directory: None,
             shell_prefix: None,
             localized: Some(LocalizedMessage::new(
@@ -436,13 +439,14 @@ mod tests {
         ] {
             let locale = negotiate(protocol, Some("en-US"));
             let Some(ServerEvent::ApprovalRequested {
-                summary, localized, ..
+                summary, localized, requester_description, ..
             }) = event(&approval, locale, protocol)
             else {
                 panic!("expected an approval");
             };
             assert_eq!(summary, expected);
             assert_eq!(localized.is_some(), structured);
+            assert_eq!(requester_description.as_deref(), Some("Inspect the checkout status."));
         }
     }
 }

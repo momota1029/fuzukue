@@ -14,6 +14,7 @@
     <string name="allow">許可</string>
     <string name="app_name">fuzukue</string>
     <string name="approval_pending">承認待ち</string>
+    <string name="approval_requester_description">実行申請者による説明（未検証）</string>
     <string name="workspace_approvals">ワークスペースの承認</string>
     <string name="permission_mode">仕事場の権限</string>
     <string name="permission_mode_default">確認</string>

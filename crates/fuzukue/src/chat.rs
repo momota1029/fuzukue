@@ -543,6 +543,7 @@ struct Message {
 pub(super) struct PendingLiveApproval {
     pub request_id: String,
     pub summary: crate::i18n::Message,
+    pub requester_description: Option<String>,
     pub shell: bool,
     pub remember_shell: bool,
 }
@@ -550,6 +551,7 @@ pub(super) struct PendingLiveApproval {
 struct Approval {
     request_id: String,
     summary: crate::i18n::Message,
+    requester_description: Option<String>,
     resolved: Option<String>,
     automatic: bool,
     shell: bool,
@@ -784,6 +786,7 @@ impl Chat {
             Some((row, index, PendingLiveApproval {
                 request_id: id.clone(),
                 summary: approval.summary.clone(),
+                requester_description: approval.requester_description.clone(),
                 shell: approval.shell,
                 remember_shell: approval.remember_shell,
             }))
@@ -809,6 +812,7 @@ impl Chat {
         request_id: String,
         actor: Actor,
         summary: crate::i18n::Message,
+        requester_description: Option<String>,
         remember_shell: bool,
         cx: &mut Context<Workbench>,
     ) {
@@ -830,6 +834,7 @@ impl Chat {
             group.approvals.push(Approval {
                 request_id,
                 summary,
+                requester_description,
                 resolved: None,
                 automatic: false,
                 shell,

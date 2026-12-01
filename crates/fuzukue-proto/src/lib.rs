@@ -3226,6 +3226,9 @@ pub enum ServerEvent {
         summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         localized: Option<LocalizedMessage>,
+        /// Command description supplied by the requester for display only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester_description: Option<String>,
         /// The working directory of an eligible literal Bash command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shell_directory: Option<String>,
@@ -3532,12 +3535,15 @@ mod tests {
             "summary": "Bash: rg word notes.md", "shell_directory": "/work",
         });
         let approval = serde_json::from_value::<ServerEvent>(legacy.clone()).unwrap();
-        assert!(matches!(&approval, ServerEvent::ApprovalRequested { shell_prefix: None, .. }));
+        assert!(matches!(&approval, ServerEvent::ApprovalRequested { shell_prefix: None, requester_description: None, .. }));
         assert_eq!(serde_json::to_value(approval).unwrap(), legacy);
         let mut offered = legacy;
         offered["shell_prefix"] = serde_json::json!("rg");
+        offered["requester_description"] = serde_json::json!("Search notes.md for a word.");
         let approval = serde_json::from_value::<ServerEvent>(offered.clone()).unwrap();
-        assert!(matches!(&approval, ServerEvent::ApprovalRequested { shell_prefix: Some(prefix), .. } if prefix == "rg"));
+        assert!(matches!(&approval, ServerEvent::ApprovalRequested {
+            shell_prefix: Some(prefix), requester_description: Some(description), ..
+        } if prefix == "rg" && description == "Search notes.md for a word."));
         assert_eq!(serde_json::to_value(approval).unwrap(), offered);
         let remember = serde_json::json!({"type": "remember_shell_approval", "request_id": "live"});
         let exact = serde_json::from_value::<ClientMsg>(remember.clone()).unwrap();

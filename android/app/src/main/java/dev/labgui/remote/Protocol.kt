@@ -447,7 +447,8 @@ sealed interface ServerEvent {
     data class ApprovalRequested(override val session: String, @SerialName("request_id") val requestId: String,
                                  val summary: String,
                                  @SerialName("shell_directory") val shellDirectory: String? = null,
-                                 @SerialName("shell_prefix") val shellPrefix: String? = null) : InThread {
+                                 @SerialName("shell_prefix") val shellPrefix: String? = null,
+                                 @SerialName("requester_description") val requesterDescription: String? = null) : InThread {
         val isFolderAccess: Boolean get() = requestId.startsWith(FOLDER_ACCESS_REQUEST)
     }
 

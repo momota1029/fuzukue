@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.text.DateFormat
 import java.util.Date
 
@@ -239,6 +241,10 @@ private fun ApprovalDockRow(
                 ApprovalField(R.string.approval_dock_target, target, lines = 2)
                 ApprovalField(R.string.approval_dock_scope, approval.action.scope.displayText(), lines = 2)
                 ApprovalField(R.string.approval_dock_reason, approval.reason, lines = if (details) Int.MAX_VALUE else 3)
+                if (approval.action.tool == "exec") {
+                    val description = (approval.action.args as? JsonObject)?.get("requester_description") as? JsonPrimitive
+                    description?.takeIf { it.isString }?.contentOrNull?.let { ApprovalRequesterDescription(it) }
+                }
             }
             Text(stringResource(R.string.approval_dock_expires, expires), style = MaterialTheme.typography.bodySmall)
             if (details && card != null) {
@@ -357,6 +363,14 @@ private fun ApprovalList(title: String, lines: List<String>, listed: Int, unlist
     if (hidden > 0) {
         Text(stringResource(R.string.approval_integrate_more, hidden), Modifier.padding(start = 8.dp),
             style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+internal fun ApprovalRequesterDescription(description: String) {
+    Text(stringResource(R.string.approval_requester_description), style = MaterialTheme.typography.labelMedium)
+    SelectionContainer {
+        Text(description, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

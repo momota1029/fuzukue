@@ -3047,12 +3047,12 @@ impl Drop for ApprovalWait<'_> {
 }
 
 pub(crate) enum ApprovalSummary {
-    Plain(String),
+    Plain { text: String, requester_description: Option<String> },
     Localized(fuzukue_proto::LocalizedMessage),
 }
 
 impl From<String> for ApprovalSummary {
-    fn from(text: String) -> Self { Self::Plain(text) }
+    fn from(text: String) -> Self { Self::Plain { text, requester_description: None } }
 }
 
 impl From<fuzukue_proto::LocalizedMessage> for ApprovalSummary {
@@ -3096,10 +3096,10 @@ fn open_approval_with<'a>(
     let request_id = format!("{prefix}:{}", mail::session_key());
     let (tx, rx) = oneshot::channel();
     let alive = Arc::new(());
-    let (summary, localized) = match summary {
-        ApprovalSummary::Plain(text) => (text, None),
+    let (summary, localized, requester_description) = match summary {
+        ApprovalSummary::Plain { text, requester_description } => (text, None, requester_description),
         ApprovalSummary::Localized(message) => (
-            crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, &message), Some(message),
+            crate::l10n::render(fuzukue_i18n::Locale::JAPANESE, &message), Some(message), None,
         ),
     };
     let shell_directory = shell.as_ref()
@@ -3107,7 +3107,7 @@ fn open_approval_with<'a>(
     let shell_prefix = shell.as_ref().and_then(|shell| shell.prefix).map(str::to_owned);
     let event = ServerEvent::ApprovalRequested {
         session: session.into(), actor, request_id: request_id.clone(), summary,
-        localized, shell_directory, shell_prefix,
+        localized, requester_description, shell_directory, shell_prefix,
     };
     let reply = Arc::new(Mutex::new(Some(tx)));
     let mut approvals = app.delegates.approvals.lock().unwrap();
@@ -3165,11 +3165,12 @@ pub(crate) async fn request_shell_approval(
 ) -> Result<Option<serde_json::Value>> {
     let protected = crate::worker_scope::protected_roots(&app.state_dir);
     let shell = crate::worker_scope::shell::check(scope, &input, &protected);
+    let requester_description = crate::claude::command_description("Bash", &input);
     let (mut summary, candidate) = if let Some(approved) = shell {
         let candidate = ShellApproval { scope: scope.clone(), input: input.clone(), prefix: approved.prefix };
         (format!("Bash: {}", approved.command), Some(candidate))
     } else {
-        (format!("Bash {input}"), None)
+        (approval::tool_summary("Bash", &input, requester_description.is_some()), None)
     };
     let mut full = crate::full_approval::worker_registration(session, job, "claude", "Bash", backend_id, &input);
     full.tool_item = item.map(|id| crate::full_approval::worker_tool_item(job, "claude", id));
@@ -3180,7 +3181,8 @@ pub(crate) async fn request_shell_approval(
     if guarded.is_some_and(|reason| reason.may_push()) {
         summary.push_str(&crate::privacy_findings::push_note(&app.project_dir, &app.state_dir).await);
     }
-    let (_wait, reply) = open_approval_with(app, session, job, Actor::Claude, summary.into(),
+    let summary = ApprovalSummary::Plain { text: summary, requester_description };
+    let (_wait, reply) = open_approval_with(app, session, job, Actor::Claude, summary,
         Some(approval::Owner::new(session, job, backend_id)), None, candidate, Some(full))?;
     let reply = reply.await?;
     Ok((reply.decision == "accept").then(|| reply.shell_input.unwrap_or(input)))
@@ -3362,7 +3364,7 @@ mod tier_retry_tests {
             });
             hub.publish(ServerEvent::ApprovalRequested {
                 session: "test".into(), actor: actor.clone(), request_id: request.into(),
-                summary: "approval".into(), localized: None, shell_directory: None, shell_prefix: None,
+                summary: "approval".into(), localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
             });
             tokio::time::sleep(COMMAND_LIMIT * 2).await;
             hub.publish(ServerEvent::ApprovalResolved {

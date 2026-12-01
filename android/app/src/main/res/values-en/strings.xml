@@ -14,6 +14,7 @@
     <string name="allow">Allow</string>
     <string name="app_name">fuzukue</string>
     <string name="approval_pending">Awaiting approval</string>
+    <string name="approval_requester_description">Requester’s description (unverified)</string>
     <string name="workspace_approvals">Workspace approvals</string>
     <string name="permission_mode">Workspace permission</string>
     <string name="permission_mode_default">Ask</string>

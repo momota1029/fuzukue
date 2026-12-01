@@ -204,7 +204,7 @@ async fn restart_closes_orphaned_worker_approvals_and_expires_other_orphans() ->
     for (request_id, actor) in &requests {
         workspace.hub.publish(ServerEvent::ApprovalRequested {
             session: session.clone(), request_id: request_id.clone(), actor: actor.clone(),
-            summary: "fixture".into(), localized: None, shell_directory: None, shell_prefix: None,
+            summary: "fixture".into(), localized: None, requester_description: None, shell_directory: None, shell_prefix: None,
         });
     }
     let cursor = workspace.hub.subscribe(0).0.last().unwrap().seq;
