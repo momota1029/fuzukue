@@ -264,6 +264,9 @@ fn verify_navigation(
     assert!(!view.read(cx).source_cards_visible());
     reopen(view, window, cx);
     assert_cards(view, window, cx, expected);
+    let card = format!("source-card-body-{}", expected.item);
+    let viewport = window.shot_element_bounds("source-cards-viewport").unwrap();
+    let card_offset = window.shot_element_bounds(&card).unwrap().top() - viewport.top();
 
     view.update(cx, |view, cx| view.workspace_selected("secondary".into(), false, window, cx));
     draw(window, cx);
@@ -273,7 +276,10 @@ fn verify_navigation(
     });
     draw(window, cx);
     assert_eq!(view.read(cx).workspaces.active.as_deref(), Some("secondary"));
-    assert!(window.shot_element_bounds("workspace-manuscript-preview").is_some());
+    let preview = window.shot_element_bounds("workspace-manuscript-preview").unwrap();
+    let preview_offset = window.shot_element_bounds(&card).unwrap().top()
+        - (preview.top() + gpui_pdf::PANE_HEADER_HEIGHT);
+    assert_eq!(preview_offset, card_offset);
     assert!(window.shot_element_bounds("tex-composer-viewport").is_some());
     assert!(window.shot_element_bounds("chat-input").is_some());
     click(window, cx, "source-cards-hide");

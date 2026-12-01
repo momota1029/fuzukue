@@ -38,8 +38,12 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/registry
-          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'crates/fuzukue/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
+      - name: Check desktop release compilation
+        env:
+          RUST_FONTCONFIG_DLOPEN: '1'
+        run: cargo check --locked --release --manifest-path crates/fuzukue/Cargo.toml --bins --examples
       # The shared test helper skips loopback tests if the runner cannot bind.
       - name: Test server and shared crates
         env:

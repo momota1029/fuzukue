@@ -1749,11 +1749,13 @@ impl Chat {
         // controls and request state are rebuilt in the acknowledged workspace.
         if session.is_empty() { return None; }
         let viewport = self.scroller.viewport_bounds();
-        let frame = self.scroller.frame_stats();
-        let start = frame.first_painted?;
-        let rows: Vec<_> = (start..start + frame.painted).filter_map(|index| {
+        let rows: Vec<_> = self.scroller.visible_item_range().filter_map(|index| {
             let bounds = self.scroller.bounds_for_item(index)?;
-            if bounds.top() >= viewport.bottom() || bounds.bottom() <= viewport.top() { return None; }
+            if bounds.size.height <= px(0.) || bounds.top() >= viewport.bottom()
+                || bounds.bottom() <= viewport.top()
+            {
+                return None;
+            }
             let row = self.rows.get(index)?;
             let Content::Message(message) = &row.content else { return None };
             let content = if message.markdown {

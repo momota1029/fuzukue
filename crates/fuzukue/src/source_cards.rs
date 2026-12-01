@@ -294,9 +294,7 @@ impl Book {
 
     fn workspace_preview_rows(&self) -> impl Iterator<Item = (usize, Pixels, &SourceCardIndex, &Body)> {
         let viewport = self.list.viewport_bounds();
-        let frame = self.list.frame_stats();
-        let first = frame.first_painted.unwrap_or(0);
-        (first..first + frame.painted).filter_map(move |index| {
+        self.list.visible_item_range().filter_map(move |index| {
             let bounds = self.list.bounds_for_item(index)?;
             let row = self.rows.get(index)?;
             if bounds.top() >= viewport.bottom() || bounds.bottom() <= viewport.top()
@@ -1637,7 +1635,7 @@ impl Workbench {
         &self, cards: &SourceCards, root: &str, cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let book = cards.workspace_book(root)?;
-        // Borrow the last painted rows and their offsets without scrolling or
+        // Reuse the visible rows and their offsets without scrolling or
         // fetching bodies on behalf of a workspace the server has not selected.
         let rows: Vec<_> = book.workspace_preview_rows().map(|(index, top, row, body)| {
             let card = div().w_full().flex().justify_center().px_3()

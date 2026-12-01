@@ -537,8 +537,16 @@ attachments = [{{ name = "fixture.png", path = "inbox/fixture.png" }}]
             view.threads = threads();
             view.restore_composer_draft(window, cx);
             view.on_event(message("Cached conversation"), cx);
+            view.chat(THREAD, cx).push_error(" ".into(), cx);
+            view.on_event(ServerEvent::TextDelta {
+                session: THREAD.into(), item: "second-fixture-message".into(),
+                actor: Actor::User, text: "Another visible message".into(),
+            }, cx);
         });
         draw(window, cx);
+        let scroller = &view.read(cx).chats[THREAD].scroller;
+        let top = scroller.viewport_bounds().top();
+        let visible_offsets = [0, 2].map(|index| scroller.bounds_for_item(index).unwrap().top() - top);
         let capabilities = || ServerEvent::ChatCapabilities {
             effort_levels: vec![], mail_restricted: false, mcp_tools: vec![], folder_attachments: false,
         };
@@ -556,7 +564,12 @@ attachments = [{{ name = "fixture.png", path = "inbox/fixture.png" }}]
             view.select_workspace_thread(Some(WORKSPACE.into()), THREAD.into(), window, cx);
         });
         draw(window, cx);
-        assert!(window.shot_element_bounds("workspace-chat-preview").is_some());
+        let preview = window.shot_element_bounds("workspace-chat-preview").unwrap();
+        for (index, offset) in [0, 2].into_iter().zip(visible_offsets) {
+            let bubble = window.shot_element_bounds(&format!("chat-message-bubble-{index}")).unwrap();
+            assert_eq!(bubble.top() - preview.top(), offset);
+        }
+        assert!(window.shot_element_bounds("chat-message-bubble-1").is_none());
         assert!(window.shot_element_bounds("chat-input").is_some());
         assert_eq!(view.read(cx).input.read(cx).value().as_str(), "Target draft");
         view.update(cx, |view, cx| assert!(view.paste_attachment(&clipboard, cx)));
