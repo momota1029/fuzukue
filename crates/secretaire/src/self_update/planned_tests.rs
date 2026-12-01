@@ -40,7 +40,7 @@ echo 'fuzukue audit complete'
 "#)?;
     assert!(desk.lean.lake.set(vec!["/bin/sh".into(), lake.into()]).is_ok());
 
-    let sweep = desk.check_lean(crate::lean::Run::Open);
+    let sweep = desk.check_lean(desk.front.default_folder(), crate::lean::Run::Open);
     let child = tools.path().join("child");
     tokio::time::timeout(Duration::from_secs(20), async {
         while !child.is_file() {

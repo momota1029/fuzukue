@@ -83,10 +83,11 @@ impl Tool {
     pub(super) async fn call(
         self,
         app: &crate::Workspace,
+        folder: &crate::work_destination::FolderContext,
         job: Option<&str>,
         args: &Value,
     ) -> Result<Value> {
-        let project = app.project_dir.clone();
+        let project = folder.root.clone();
         match self {
             Self::Propose => {
                 let proposal: Proposal = super::parse_args(args).map_err(|_| {

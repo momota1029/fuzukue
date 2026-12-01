@@ -97,7 +97,7 @@ pub(crate) fn definition() -> Value {
     definition
 }
 
-pub(crate) async fn call(app: &Arc<Workspace>, session: &str, args: &Value) -> Result<Value> {
+pub(crate) async fn call(app: &Arc<Workspace>, folder: &crate::work_destination::FolderContext, session: &str, args: &Value) -> Result<Value> {
     let action: Action = serde_json::from_value(args.clone()).context("watch の引数を読めない")?;
     match action {
         Action::Create(input) => {
@@ -107,7 +107,7 @@ pub(crate) async fn call(app: &Arc<Workspace>, session: &str, args: &Value) -> R
                 "監視を始めるスレッドが見つからない"
             );
             let id = format!("{:032x}", rand::random::<u128>());
-            let mut watch = input.into_watch(id.clone(), &app.project_dir, session)?;
+            let mut watch = input.into_watch(id.clone(), &folder.root, session)?;
             watch.repo = poll::validate(&watch.repo, &watch.remote).await?;
             let mut store = app.watches.lock()?;
             ensure!(store.get(&watch.name).is_none(), "同じ名前の監視がある");

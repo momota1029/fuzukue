@@ -63,6 +63,10 @@ async fn work_folder_is_optional_and_bound_to_the_routed_workspace() -> Result<(
         ("run_tests", json!({})),
         ("list_recipes", json!({})),
         ("exec", json!({"command": "true"})),
+        ("list_decks", json!({})),
+        ("search_library", json!({"query": "fixture"})),
+        ("delegate", json!({"prompt": "Synthetic fixture"})),
+        ("watch", json!({"action": "list"})),
     ] {
         args["folder"] = json!(wrong);
         let result = request(&first, "tools/call", json!({"name": name, "arguments": args})).await?;

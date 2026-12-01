@@ -400,7 +400,7 @@ pub(crate) async fn propose(
     app: &Arc<Workspace>,
     input: LedgerSource,
 ) -> Result<Vec<LedgerProposal>> {
-    let (reason, drafts) = references::run(app, move |project| {
+    let (reason, drafts) = references::run(app, app.front.default_folder(), move |project| {
         let (reason, texts) = source(project, input)?;
         Ok((reason, drafts(texts)))
     })
@@ -439,7 +439,7 @@ pub(crate) async fn propose(
     deadline.abort();
 
     let workspace = app.clone();
-    references::run(app, move |project| {
+    references::run(app, app.front.default_folder(), move |project| {
         let ledger = Ledger::load(project)?;
         let mut state = workspace.ledger.lock().unwrap();
         let mut proposed = Vec::<LedgerProposal>::new();
@@ -550,7 +550,7 @@ fn allocate_key(reserved: &BTreeSet<String>, loc: &Location) -> String {
 
 pub(super) async fn accept(app: &Arc<Workspace>, ids: Vec<u64>) -> Result<()> {
     let workspace = app.clone();
-    references::run(app, move |project| {
+    references::run(app, app.front.default_folder(), move |project| {
         let mut ledger = Ledger::load(project)?;
         let mut state = workspace.ledger.lock().unwrap();
         let mut keys = occupied_keys(project, &ledger)?;

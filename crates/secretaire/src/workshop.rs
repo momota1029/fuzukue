@@ -642,6 +642,7 @@ async fn resolve(registry: &Arc<App>, references: &[String]) -> Result<Vec<Entry
         let key = format!("{deck}#{card}");
         let neighbors = graph::WorkspaceGraph::call(
             workspace.clone(),
+            workspace.front.default_folder(),
             graph::mcp::Tool::Neighbors,
             json!({"card": key, "depth": 1, "direction": "out"}),
         )

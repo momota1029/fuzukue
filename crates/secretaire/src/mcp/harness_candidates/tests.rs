@@ -330,13 +330,13 @@ async fn list_clamps_its_limit() -> Result<()> {
     );
     for (limit, expected) in boundary_cases(1, 50, 20) {
         let args = limit.map_or_else(|| json!({}), |limit| json!({"limit": limit}));
-        let result = Tool::List.call(&app, None, &args).await?;
+        let result = Tool::List.call(&app, app.front.default_folder(), None, &args).await?;
         assert_eq!(result["candidates"].as_array().unwrap().len(), expected);
         assert_eq!(result["truncated"], true);
     }
     for limit in wrong_types() {
         let error = Tool::List
-            .call(&app, None, &json!({"limit": limit}))
+            .call(&app, app.front.default_folder(), None, &json!({"limit": limit}))
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("expected an integer"));

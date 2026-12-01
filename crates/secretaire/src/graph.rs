@@ -198,13 +198,15 @@ impl WorkspaceGraph {
 
     pub(crate) async fn call(
         app: std::sync::Arc<crate::Workspace>,
+        folder: &crate::work_destination::FolderContext,
         tool: mcp::Tool,
         args: Value,
     ) -> anyhow::Result<Value> {
+        let project = folder.root.clone();
         tokio::task::spawn_blocking(move || {
             let mut result = app.graph
-                .with_graph(&app.project_dir, &app.state_dir, true, |graph| {
-                    let result = tool.call(graph, args, &app.project_dir);
+                .with_graph(&project, &app.state_dir, true, |graph| {
+                    let result = tool.call(graph, args, &project);
                     if tool.writes() && result.is_ok() {
                         app.graph.invalidate();
                     }

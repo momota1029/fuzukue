@@ -53,7 +53,7 @@ pub(crate) fn watch(app: Arc<Workspace>, changed: Arc<Notify>) {
     tokio::spawn(async move {
         loop {
             let workspace = app.clone();
-            match run(&app, move |project| {
+            match run(&app, app.front.default_folder(), move |project| {
                 match ledger::reconcile_project(project) {
                     Ok(true) => ledger::changed(&workspace),
                     Err(e) => tracing::warn!("reference ledger: {e:#}"),
@@ -77,10 +77,11 @@ pub(crate) fn watch(app: Arc<Workspace>, changed: Arc<Notify>) {
 
 pub(crate) async fn run<T: Send + 'static>(
     app: &Arc<Workspace>,
+    folder: &crate::work_destination::FolderContext,
     work: impl FnOnce(&Path) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let guard = app.reference_lock.clone().lock_owned().await;
-    let project = app.project_dir.clone();
+    let project = folder.root.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         work(&project)

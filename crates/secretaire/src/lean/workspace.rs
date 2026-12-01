@@ -26,7 +26,7 @@ impl Workspace {
     pub(crate) fn check_lean_on_open(self: &Arc<Self>) {
         // A workspace with no editor attached does not need to build Lean packages.
         if !crate::canary() && !self.lean.open_queued.swap(true, Ordering::AcqRel) {
-            self.check_lean(Run::Open);
+            self.check_lean(self.front.default_folder(), Run::Open);
         }
     }
 
@@ -37,12 +37,14 @@ impl Workspace {
 
     pub(crate) fn check_lean(
         self: &Arc<Self>,
+        folder: &crate::work_destination::FolderContext,
         run: Run,
     ) -> tokio::task::JoinHandle<anyhow::Result<Vec<(String, String)>>> {
         let app = self.clone();
+        let project = folder.root.clone();
         tokio::spawn(async move {
             let guard = app.lean.run.lock().await;
-            let result = app.run_lean(run).await;
+            let result = app.run_lean(&project, run).await;
             if run == Run::Open {
                 app.lean.open_queued.store(false, Ordering::Release);
             }
@@ -55,11 +57,11 @@ impl Workspace {
         })
     }
 
-    async fn run_lean(self: &Arc<Self>, run: Run) -> anyhow::Result<(Vec<(String, String)>, bool)> {
+    async fn run_lean(self: &Arc<Self>, project: &std::path::Path, run: Run) -> anyhow::Result<(Vec<(String, String)>, bool)> {
         let current = self.lean_status.lock().unwrap().clone();
         let findings = self.lean_doc_findings.lock().unwrap().clone();
         self.publish_lean(current, true, findings);
-        let doc_findings = crate::lean_reading::doc_check(&self.project_dir)
+        let doc_findings = crate::lean_reading::doc_check(project)
             .await
             .map(|check| check.findings)
             .unwrap_or_default();
@@ -73,7 +75,7 @@ impl Workspace {
             self.publish_lean(rows(statuses), true, doc_findings.clone());
         };
         let result = super::check(Check {
-            project: &self.project_dir,
+            project,
             state: &self.state_dir,
             reading: true,
             run,

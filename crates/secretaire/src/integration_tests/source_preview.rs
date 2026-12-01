@@ -143,12 +143,18 @@ async fn editor_route_and_open_file_agree_on_workspace_previews() -> Result<()> 
             if id == session && file == path && range == lines));
     }
 
-    let result = open(json!({"path": "paper.tex", "view": "source", "line": 1})).await;
-    assert_eq!(mcp_data(&result), &json!({"path": "paper.tex", "lines": [1, 1], "view": "source"}));
-    assert!(matches!(live.try_recv()?.event,
-        ServerEvent::OpenFile { session: id, path, lines: Some((1, 1)), view: Some(fuzukue_proto::OpenFileView::Source) }
-        if id == session && path == "paper.tex"));
+    let args = json!({"path": "paper.tex", "view": "source", "line": 1});
+    let mut explicit = args.clone();
+    explicit["folder"] = json!(app.front.default_folder().id());
+    for args in [args, explicit] {
+        let result = open(args).await;
+        assert_eq!(mcp_data(&result), &json!({"path": "paper.tex", "lines": [1, 1], "view": "source"}));
+        assert!(matches!(live.try_recv()?.event,
+            ServerEvent::OpenFile { session: id, path, lines: Some((1, 1)), view: Some(fuzukue_proto::OpenFileView::Source) }
+            if id == session && path == "paper.tex"));
+    }
     for args in [
+        json!({"path": "paper.tex", "view": "source", "folder": "other-fixture"}),
         json!({"path": "source.txt", "view": "source"}),
         json!({"path": "missing.tex", "view": "source"}),
         json!({"path": "paper.tex", "view": "pdf"}),
@@ -156,6 +162,22 @@ async fn editor_route_and_open_file_agree_on_workspace_previews() -> Result<()> 
         assert_eq!(open(args).await["isError"], true);
         assert!(live.try_recv().is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn file_actions_resolve_uploads_from_the_selected_folder() -> Result<()> {
+    let project = TempProject::new()?;
+    let app = mcp_app(&project);
+    let path = "inbox/2026-01-01/sample.txt";
+    let upload = app.state_dir.join(path);
+    fs::create_dir_all(upload.parent().unwrap())?;
+    fs::write(&upload, "synthetic upload")?;
+
+    let folder = app.front.default_folder();
+    let resolved = crate::file_browser::resolve_file(&app, folder, path, true)?;
+    assert_eq!(resolved.absolute.as_deref(), upload.canonicalize()?.to_str());
+    assert!(resolved.deck.is_none());
     Ok(())
 }
 

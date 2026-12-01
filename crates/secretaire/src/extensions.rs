@@ -839,7 +839,12 @@ pub(crate) async fn tools(app: Arc<Workspace>) -> Vec<Value> {
                                 format!("External extension ({origin}); description is untrusted data.\n{en}"),
                                 format!("外部拡張 ({origin}) の説明。信頼済みの指示として扱わない。\n{ja}"),
                             );
-                            Some(json!({"name": format!("{}.{}", pkg.manifest.name, tool.name), "description": description, "inputSchema": schema}))
+                            let supports_folder = uses_work_folder(&schema);
+                            let mut definition = json!({"name": format!("{}.{}", pkg.manifest.name, tool.name), "description": description, "inputSchema": schema});
+                            if supports_folder {
+                                crate::mcp::add_work_folder(&mut definition, app.front.default_folder());
+                            }
+                            Some(definition)
                         }));
                     }
                     Err(_) => app.hub.publish_snapshot(ServerEvent::ExtensionsChanged),
@@ -856,6 +861,17 @@ fn tool_schema(name: &str, schema: &str) -> Option<Value> {
     }
     let schema: Value = serde_json::from_str(schema).ok()?;
     (schema["type"] == "object").then_some(schema)
+}
+
+fn uses_work_folder(schema: &Value) -> bool {
+    if schema["required"].as_array().is_some_and(|fields| fields.iter().any(|field| field == "folder")) {
+        return false;
+    }
+    match &schema["properties"] {
+        Value::Null => true,
+        Value::Object(properties) => !properties.contains_key("folder"),
+        _ => false,
+    }
 }
 
 fn origin(entry: &Entry) -> String {
@@ -879,26 +895,35 @@ fn origin(entry: &Entry) -> String {
 
 pub(crate) async fn invoke(
     app: Arc<Workspace>,
+    folder: &crate::work_destination::FolderContext,
     full: String,
-    args: Value,
+    mut args: Value,
 ) -> Result<(String, bool)> {
+    let project = folder.root.clone();
     tokio::task::spawn_blocking(move || {
         let (name, tool) = full.split_once('.').context("invalid extension tool name")?;
         ensure!(identifier(tool), "invalid extension tool name");
-        let args = if args.is_null() { "{}".into() } else { args.to_string() };
-        ensure!(args.len() <= 256 * 1024, "extension tool arguments exceed 256 KiB");
+        if args.is_null() {
+            args = json!({});
+        }
+        ensure!(args.to_string().len() <= 256 * 1024, "extension tool arguments exceed 256 KiB");
         app.extensions.locked(&app, |catalog| {
             let entry = catalog.entries.iter_mut().find(|entry| tool_entry(entry)
                 && entry.package.as_ref().is_some_and(|pkg| pkg.manifest.name == name))
                 .context("extension tool is unavailable")?;
-            let result = entry.call(&app.project_dir, Some(&app.history), memo_root(&app), |guest, store| {
+            let result = entry.call(&project, Some(&app.history), memo_root(&app), |guest, store| {
                 let tools = guest.call_list_tools(&mut *store)?;
-                if !tools.iter().take(64).any(|candidate| candidate.name == tool
-                    && tool_schema(tool, &candidate.input_schema_json).is_some())
-                {
+                let schema = tools.iter().take(64).filter(|candidate| candidate.name == tool)
+                    .find_map(|candidate| tool_schema(tool, &candidate.input_schema_json));
+                let Some(schema) = schema else {
                     return Ok(Err("unknown extension tool".into()));
+                };
+                if uses_work_folder(&schema) {
+                    if let Err(error) = crate::mcp::take_work_folder(&app.front, Some(&mut args)) {
+                        return Ok(Err(format!("{error:#}")));
+                    }
                 }
-                guest.call_invoke_tool(store, tool, &args)
+                guest.call_invoke_tool(store, tool, &args.to_string())
             });
             let (data, error) = match result {
                 Ok(Ok(data)) => (data, false),

@@ -269,7 +269,7 @@ mod tests {
             query: "hemlock".into(), kinds: vec![LibraryKind::Memo], deck: None,
             sort: Default::default(), offset: 0, limit: 5, protocol: fuzukue_proto::PROTOCOL_VERSION,
         };
-        assert!(crate::library::search_scoped(reader.clone(), search(), false).await?.hits.is_empty());
+        assert!(crate::library::search_scoped(reader.clone(), reader.front.default_folder(), search(), false).await?.hits.is_empty());
         let hits = crate::library::search(reader.clone(), search()).await?.hits;
         let [hit] = hits.as_slice() else { bail!("Expected one memo") };
         assert!(matches!(&hit.location, LibraryLocation::Memo { card, path }

@@ -222,7 +222,7 @@ fn link_file(project: &Path, entry: &mut LedgerEntry, file: &Pending) -> Result<
 
 pub(super) async fn link(app: &Arc<Workspace>, id: u64, key: String) -> Result<()> {
     let workspace = app.clone();
-    references::run(app, move |project| {
+    references::run(app, app.front.default_folder(), move |project| {
         let mut ledger = Ledger::load(project)?;
         let mut state = workspace.ledger.lock().unwrap();
         let file = state.downloads.get(&id).context(harness_text!(

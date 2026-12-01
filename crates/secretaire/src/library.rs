@@ -131,11 +131,11 @@ pub(crate) fn prompt() -> &'static str {
 }
 
 pub(crate) async fn search(app: Arc<Workspace>, search: Search) -> Result<Results> {
-    search_scoped(app, search, true).await
+    search_scoped(app.clone(), app.front.default_folder(), search, true).await
 }
 
 pub(crate) async fn search_scoped(
-    app: Arc<Workspace>, mut search: Search, home_memos: bool,
+    app: Arc<Workspace>, folder: &crate::work_destination::FolderContext, mut search: Search, home_memos: bool,
 ) -> Result<Results> {
     if app.is_diary() {
         if search.kinds.is_empty() {
@@ -157,11 +157,12 @@ pub(crate) async fn search_scoped(
             "limit は 1〜{LIBRARY_PAGE_SIZE} で指定する"
         )
     );
+    let project = folder.root.clone();
     let reference_guard = app.reference_lock.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _reference_guard = reference_guard;
         let mut index = app.library.lock().unwrap();
-        index.refresh_scoped(&app.project_dir.canonicalize()?,
+        index.refresh_scoped(&project.canonicalize()?,
             home_memos.then_some(app.memo_home.as_path()));
         let result = index.search(&search, &app.hub);
         index.last_used = Some(Instant::now());

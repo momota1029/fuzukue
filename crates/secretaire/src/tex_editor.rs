@@ -390,7 +390,7 @@ impl Workspace {
                     Ok(_work) => {
                         let cancel = Cancellation::default();
                         if let Some((deck, entry)) = document.entry {
-                            app.finish_build_entry(deck.to_string_lossy().into_owned(), entry.as_deref(), &cancel, false).await
+                            app.finish_build_entry(&app.front.default_folder().root, deck.to_string_lossy().into_owned(), entry.as_deref(), &cancel, false).await
                         } else {
                             build::build_tex_document(&app.project_dir, &document.root, &document.pdf, &cancel).await
                         }

@@ -701,7 +701,7 @@ async fn tool_actions_keep_previews_and_static_definitions_read_only() -> Result
     let run = |args| {
         let app = &app;
         let thread = &thread;
-        async move { super::call(app, thread, &args).await }
+        async move { super::call(app, app.front.default_folder(), thread, &args).await }
     };
 
     let listing = run(json!({"action":"list"})).await?;

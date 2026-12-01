@@ -63,9 +63,10 @@ pub(crate) fn plan_schema() -> Value {
     }}})
 }
 
-pub(crate) async fn run(app: Arc<Workspace>, request: Request) -> Result<Value> {
+pub(crate) async fn run(app: Arc<Workspace>, folder: &crate::work_destination::FolderContext, request: Request) -> Result<Value> {
     let deck = request.deck().map(str::to_owned).unwrap_or_else(|| app.current_deck());
     // Every operation reads `course.toml` and may rewrite it, so one at a time.
+    let project = folder.root.clone();
     let guard = app.file_save.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -73,7 +74,7 @@ pub(crate) async fn run(app: Arc<Workspace>, request: Request) -> Result<Value> 
             Path::new(&deck).is_relative() && !deck.is_empty(),
             "deck には講義デッキのプロジェクト相対パスを指定する"
         );
-        let project = app.project_dir.canonicalize()?;
+        let project = project.canonicalize()?;
         let (lecture, deck_key) = workspace::resolve_deck(&project, Path::new(&deck))?;
         let recovered = reviews::reconcile(&app, &deck_key, &lecture)?;
         let result = match request {

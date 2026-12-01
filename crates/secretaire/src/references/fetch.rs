@@ -199,13 +199,13 @@ fn find_with(http: &impl Http, query: &str, source: Source, limit: usize) -> Res
     Ok(json!({ "candidates": candidates, "errors": errors }))
 }
 
-pub(crate) async fn fetch(app: &Arc<Workspace>, id: &str, key: Option<String>) -> Result<Value> {
+pub(crate) async fn fetch(app: &Arc<Workspace>, folder: &crate::work_destination::FolderContext, id: &str, key: Option<String>) -> Result<Value> {
     if let Some(key) = &key {
         validate_key(key)?;
     }
     let id = Identifier::parse(id)?;
     let fetched = tokio::task::spawn_blocking(move || download(&NETWORK, &id)).await??;
-    super::run(app, move |project| store(project, fetched, key.as_deref())).await
+    super::run(app, folder, move |project| store(project, fetched, key.as_deref())).await
 }
 
 pub(super) fn validate_key(key: &str) -> Result<()> {

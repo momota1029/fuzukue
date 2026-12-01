@@ -353,7 +353,7 @@ pub(crate) fn blind_text(project: &Path, key: &str) -> Result<(std::path::PathBu
 
 pub(crate) async fn list(app: &Arc<Workspace>) -> Result<LedgerView> {
     let workspace = app.clone();
-    super::run(app, move |project| {
+    super::run(app, app.front.default_folder(), move |project| {
         let mut ledger = Ledger::load(project)?;
         ledger.reconcile(project)?;
         let state = workspace.ledger.lock().unwrap();
@@ -385,7 +385,7 @@ pub(crate) async fn dispatch(app: &Arc<Workspace>, action: LedgerAction) -> Resu
             fetch(app, key).await?;
         }
         LedgerAction::Abandon { key } => {
-            super::run(app, move |project| {
+            super::run(app, app.front.default_folder(), move |project| {
                 let mut ledger = Ledger::load(project)?;
                 let entry = ledger.entry_mut(&key)?;
                 ensure!(
@@ -423,7 +423,7 @@ pub(crate) fn worker_hint() -> &'static str {
 
 pub(crate) async fn trash_entry(app: &Arc<Workspace>, key: String) -> Result<()> {
     let workspace = app.clone();
-    super::run(app, move |project| {
+    super::run(app, app.front.default_folder(), move |project| {
         let mut ledger = Ledger::load(project)?;
         let index = ledger.entries.iter().position(|entry| entry.key == key).context("Ledger entry not found")?;
         let entry = ledger.entries.remove(index);
@@ -439,7 +439,7 @@ pub(crate) async fn trash_entry(app: &Arc<Workspace>, key: String) -> Result<()>
 
 pub(crate) async fn restore_entry(app: &Arc<Workspace>, entry: LedgerEntry) -> Result<()> {
     let workspace = app.clone();
-    super::run(app, move |project| {
+    super::run(app, app.front.default_folder(), move |project| {
         let mut ledger = Ledger::load(project)?;
         ensure!(!ledger.entries.iter().any(|other| other.key == entry.key), "Ledger entry already exists");
         ledger.entries.push(entry);

@@ -406,7 +406,25 @@ impl Tool {
             | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::GitRead
             | Self::GitCommit | Self::GitCommitScoped | Self::GitIntegratePatch
             | Self::GitBranch | Self::GitPush | Self::GitPull
-            | Self::ListBranches | Self::BranchDiff | Self::MergeBranch)
+            | Self::ListBranches | Self::BranchDiff | Self::MergeBranch
+            | Self::Graph(_) | Self::HarnessCandidates(_) | Self::Watch
+            | Self::CodexRun | Self::Delegate | Self::AppHelp
+            | Self::Desk(desk::Tool::ListJobs | desk::Tool::JobStatus | desk::Tool::JobWriteAudit
+                | desk::Tool::CancelJob | desk::Tool::RenameJob)
+            | Self::BuildPaper | Self::BuildPapers | Self::CheckCards | Self::CheckBibliography
+            | Self::CheckStepLedger | Self::ReadingSyncCheck | Self::ExportReadingPage | Self::GenerateReadingPage
+            | Self::CardContext | Self::LocatePdf | Self::LeanStatus | Self::LeanDocCheck | Self::ListDecks
+            | Self::RequestReview | Self::ReadSectionReview | Self::RegisterSectionReviewFinding
+            | Self::ListReviewSubmissions | Self::ReadReviewPoint | Self::UpdateReviewPoint | Self::WriteReviewResponse
+            | Self::ListReviewFindings | Self::RecordReviewFinding | Self::UpdateReviewFinding
+            | Self::CoursePlan | Self::CourseNext | Self::CourseCommit
+            | Self::ListReferences | Self::SearchReferences | Self::SearchLibrary | Self::ReadReference
+            | Self::ListLedger | Self::ProposeLedger | Self::FetchLedger | Self::ReadLedgerAttempts
+            | Self::RefreshReferences | Self::FindPapers | Self::FetchReference | Self::ImportLatexBook
+            | Self::FileInbox | Self::SaveAttachment | Self::DraftMail
+            | Self::CreateResearch | Self::OpenPaper | Self::OpenDocument | Self::OpenFile
+            | Self::RulesStatus | Self::UpdateRules | Self::Research(_) | Self::Handoff(_)
+            | Self::GitHub(crate::issue_threads::Tool::OpenIntake))
     }
 
     fn git_remote(self) -> Option<git::RemoteOperation> {
@@ -1503,7 +1521,13 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
         })),
         "ping" => Ok(json!({})),
         "tools/list" if planner => Ok(json!({
-            "tools": planning_tools(consult).iter().copied().map(Tool::definition).collect::<Vec<_>>(),
+            "tools": planning_tools(consult).iter().copied().map(|tool| {
+                let mut definition = tool.definition();
+                if tool.uses_work_folder() {
+                    add_work_folder(&mut definition, folder);
+                }
+                definition
+            }).collect::<Vec<_>>(),
         })),
         "tools/list" => {
             let mut list = match &worker {
@@ -1609,12 +1633,12 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req:
                     let scope = app.delegates.workspace_read_scope(job)?.with_results(spill_owner.clone())
                         .with_host_access(exec::worker_allow_all(&app, &q.session, job));
                     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    let scope = scope.with_attachments(attachment_roots(&app, &q.session).await?);
+                    let scope = scope.with_attachments(attachment_roots(&app, folder, &q.session).await?);
                     Ok(read_result(tool, call_read_tool(&app, &q.session, Some(job), tool, scope, &args).await?))
                 }.await
             } else if let Some(tool) = harness_candidates::Tool::named(name) {
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                Box::pin(tool.call(&app, Some(job), &args)).await.map(|data| data_result(data, false))
+                Box::pin(tool.call(&app, folder, Some(job), &args)).await.map(|data| data_result(data, false))
             } else if name == Tool::Escalate.name() {
                 (|| {
                     let args: EscalateArgs = parse_args(&params["arguments"])?;
@@ -1674,7 +1698,7 @@ fn uses_work_folder(name: &str, mail: bool) -> bool {
         || workspace_write::Tool::named(name).is_some()
 }
 
-fn add_work_folder(definition: &mut Value, folder: &crate::work_destination::FolderContext) {
+pub(crate) fn add_work_folder(definition: &mut Value, folder: &crate::work_destination::FolderContext) {
     definition["inputSchema"]["properties"]["folder"] = json!({
         "type": "string",
         "enum": [folder.id()],
@@ -1682,7 +1706,7 @@ fn add_work_folder(definition: &mut Value, folder: &crate::work_destination::Fol
     });
 }
 
-fn take_work_folder<'a>(
+pub(crate) fn take_work_folder<'a>(
     front: &'a crate::work_destination::FrontContext, args: Option<&mut Value>,
 ) -> Result<&'a crate::work_destination::FolderContext> {
     let folder = args.and_then(Value::as_object_mut).and_then(|args| args.remove("folder"));
@@ -2169,8 +2193,8 @@ fn import_paths(project: &Path, args: &ImportLatexArgs) -> Result<(PathBuf, Path
     Ok((main, output))
 }
 
-async fn attachment_roots(app: &Workspace, session: &str) -> Result<Vec<(PathBuf, bool)>> {
-    let project = app.project_dir.clone();
+async fn attachment_roots(app: &Workspace, folder: &crate::work_destination::FolderContext, session: &str) -> Result<Vec<(PathBuf, bool)>> {
+    let project = folder.root.clone();
     let state = app.state_dir.clone();
     let paths = app.hub.thread_inbox_paths(session);
     Ok(tokio::task::spawn_blocking(move || {
@@ -2276,7 +2300,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
     let external = (claude.is_some() || codex.is_some()) && !exec::trusted_session(app, session);
     let allow_all = trusted && !crate::canary() && app.chat_settings(session).permission_mode.host_access();
     if name.contains('.') {
-        let (text, error) = crate::extensions::invoke(app.clone(), name.into(), params["arguments"].clone()).await?;
+        let (text, error) = crate::extensions::invoke(app.clone(), folder, name.into(), params["arguments"].clone()).await?;
         return Ok(text_result(text, error));
     }
     let tool = Tool::available(app.mail.is_some())
@@ -2476,7 +2500,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         }
         Tool::Research(_) | Tool::GitHub(_) | Tool::GitHubAuth(_) | Tool::GitHubRead(_) | Tool::Handoff(_)
         | Tool::WorkspaceRequest(_) => unreachable!("handled above"),
-        Tool::Graph(tool) => crate::graph::WorkspaceGraph::call(app.clone(), tool, args.clone()).await?,
+        Tool::Graph(tool) => crate::graph::WorkspaceGraph::call(app.clone(), folder, tool, args.clone()).await?,
         Tool::Lsp(tool) => json!({ "result": tool.call(&folder.lsp, args).await? }),
         Tool::GitStatus => {
             let _: NoArgs = parse_args(args)?;
@@ -2497,7 +2521,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 return Ok(data_result(workspace_read::read_home_memo(
                     app.memo_home.clone(), path.to_owned(), args.clone()).await?, false));
             }
-            let attachments = attachment_roots(app, session).await?;
+            let attachments = attachment_roots(app, folder, session).await?;
             let scope = workspace_read::ReadScope::new(project, &app.state_dir, None)?
                 .with_attachments(attachments)
                 .with_host_access(allow_all)
@@ -2505,7 +2529,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 .with_grants(crate::folder_grants::Access { hub: app.hub.clone(), session: session.into(), worker_grants: None });
             return Ok(read_result(tool, Box::pin(call_read_tool(app, session, None, tool, scope, args)).await?));
         }
-        Tool::HarnessCandidates(tool) => Box::pin(tool.call(app, None, args)).await?,
+        Tool::HarnessCandidates(tool) => Box::pin(tool.call(app, folder, None, args)).await?,
         Tool::WorkspaceWrite(_) => unreachable!("Workspace writes use the authenticated worker route"),
         Tool::FolderGrants => {
             // The front desk branch has already authenticated the session in dispatch.
@@ -2532,7 +2556,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         Tool::GitPush | Tool::GitPull => unreachable!("handled by the Git approval flow"),
         Tool::FileInbox => {
             let args = parse_args(args)?;
-            crate::inbox::file_and_report(app, session, args).await?
+            crate::inbox::file_and_report(app, folder, session, args).await?
         }
         Tool::Delegate => {
             let mut args: DelegateArgs = parse_args(args)?;
@@ -2769,7 +2793,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
             let _: NoArgs = parse_args(args)?;
             json!({ "suites": crate::project_tests::suites_in(project).await? })
         }
-        Tool::Watch => Box::pin(crate::watch::call(app, session, args)).await?,
+        Tool::Watch => Box::pin(crate::watch::call(app, folder, session, args)).await?,
         Tool::SelfUpdate => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -2912,7 +2936,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
             let deck = deck.unwrap_or_else(|| app.current_deck());
             deck_path(project, &deck)?;
             let built = app
-                .build_paper_entry(deck, entry)
+                .build_paper_entry(folder, deck, entry)
                 .await?
                 .context("PDF の組み立てに失敗した")?;
             if built.ok {
@@ -2938,7 +2962,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 output: Option<String>,
             }
             let Args { output } = parse_args(args)?;
-            let report = app.build_papers(output).await??;
+            let report = app.build_papers(folder, output).await??;
             let mut text = report.markdown.clone();
             if let Some(error) = &report.output_error {
                 text.push_str(&format!("\n{} {error}\n", harness_text!("Could not save the report.", "結果表を保存できなかった。")));
@@ -2967,7 +2991,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 bib: Option<String>,
             }
             let Args { bib } = parse_args(args)?;
-            references::run(app, move |project| {
+            references::run(app, folder, move |project| {
                 let default = if project.join("index.bib").is_file() {
                     "index.bib"
                 } else {
@@ -3048,7 +3072,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
             let LeanArgs { refresh, full } = parse_args(args)?;
             let decls = if refresh || full {
                 let run = crate::lean::Run::Manual { full };
-                app.check_lean(run).await?.context("Lean の検査に失敗した")?
+                app.check_lean(folder, run).await?.context("Lean の検査に失敗した")?
             } else {
                 app.lean_status.lock().unwrap().clone()
             };
@@ -3095,11 +3119,11 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         }
         Tool::ListReferences => {
             let _: NoArgs = parse_args(args)?;
-            references::run(app, references::list).await?
+            references::run(app, folder, references::list).await?
         }
         Tool::SearchReferences => {
             let SearchReferencesArgs { query, limit } = parse_args(args)?;
-            references::run(app, move |project| {
+            references::run(app, folder, move |project| {
                 references::search(project, &query, limit.unwrap_or(references::DEFAULT_LIMIT))
             }).await?
         }
@@ -3131,7 +3155,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         Tool::AppHelp => unreachable!("app_help is dispatched with an authenticated caller"),
         Tool::SearchLibrary => {
             let SearchLibraryArgs { query, kinds, deck, limit } = parse_args(args)?;
-            let result = crate::library::search_scoped(app.clone(), crate::library::Search {
+            let result = crate::library::search_scoped(app.clone(), folder, crate::library::Search {
                 query,
                 kinds: kinds.unwrap_or_default(),
                 deck,
@@ -3200,17 +3224,17 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 Tool::CourseNext => course::Request::Next(parse_args(args)?),
                 _ => course::Request::Commit(parse_args(args)?),
             };
-            Box::pin(course::run(app.clone(), request)).await?
+            Box::pin(course::run(app.clone(), folder, request)).await?
         }
         Tool::ReadReference => {
             let ReadReferenceArgs { key, file, pages } = parse_args(args)?;
-            references::run(app, move |project| {
+            references::run(app, folder, move |project| {
                 references::read(project, &key, file.as_deref(), pages.as_deref())
             }).await?
         }
         Tool::RefreshReferences => {
             let _: NoArgs = parse_args(args)?;
-            let counts = references::run(app, references::refresh).await?;
+            let counts = references::run(app, folder, references::refresh).await?;
             let is_error = !counts.errors.is_empty();
             return Ok(data_result(serde_json::to_value(counts)?, is_error));
         }
@@ -3220,7 +3244,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         }
         Tool::FetchReference => {
             let FetchReferenceArgs { id, key } = parse_args(args)?;
-            references::fetch::fetch(app, &id, key).await?
+            references::fetch::fetch(app, folder, &id, key).await?
         }
         Tool::RulesStatus => {
             let _: NoArgs = parse_args(args)?;

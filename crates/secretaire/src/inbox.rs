@@ -762,6 +762,7 @@ pub(crate) async fn confirmed_file(
     }
     file_and_report(
         app,
+        app.front.default_folder(),
         session,
         FileArgs {
             path: path.into(),
@@ -811,12 +812,13 @@ fn bibliography_for(file: &Path, proposal: InboxProposal) -> toml::Table {
 
 pub(crate) async fn file_and_report(
     app: &std::sync::Arc<crate::Workspace>,
+    folder: &crate::work_destination::FolderContext,
     session: &str,
     args: FileArgs,
 ) -> Result<serde_json::Value> {
     let path = args.path.clone();
     let state = app.state_dir.clone();
-    let result = crate::references::run(app, move |project| file(project, &state, args)).await?;
+    let result = crate::references::run(app, folder, move |project| file(project, &state, args)).await?;
     app.record_artifacts(session, result["path"].as_str());
     app.hub.publish_snapshot(ServerEvent::InboxFiled {
         path,

@@ -311,15 +311,17 @@ impl Workspace {
         self: &Arc<Self>,
         deck: String,
     ) -> tokio::task::JoinHandle<Result<Built>> {
-        self.build_paper_entry(deck, None)
+        self.build_paper_entry(self.front.default_folder(), deck, None)
     }
 
     pub(crate) fn build_paper_entry(
         self: &Arc<Self>,
+        folder: &crate::work_destination::FolderContext,
         deck: String,
         entry: Option<String>,
     ) -> tokio::task::JoinHandle<Result<Built>> {
         let app = self.clone();
+        let project = folder.root.clone();
         tokio::spawn(async move {
             let _serial = app.builds.serial.lock().await;
             let _work = app.admit_work("Deck entry build")?;
@@ -331,7 +333,7 @@ impl Workspace {
                     root: root.clone(), status: fuzukue_proto::TexBuildStatus::Building,
                 });
             }
-            let result = app.finish_build_entry(deck, entry.as_deref().map(Path::new), &cancel, false).await;
+            let result = app.finish_build_entry(&project, deck, entry.as_deref().map(Path::new), &cancel, false).await;
             if let Some(root) = root {
                 app.hub.publish(ServerEvent::TexBuild { root, status: crate::tex_editor::build_status(&result) });
             }
@@ -372,9 +374,11 @@ impl Workspace {
 
     pub(crate) fn build_papers(
         self: &Arc<Self>,
+        folder: &crate::work_destination::FolderContext,
         output: Option<String>,
     ) -> tokio::task::JoinHandle<Result<build::batch::Report>> {
         let app = self.clone();
+        let project = folder.root.clone();
         tokio::spawn(async move {
             let _serial = app.builds.serial.lock().await;
             let cancel = Arc::new(Cancellation::default());
@@ -384,7 +388,7 @@ impl Workspace {
                 *batch = Some(cancel.clone());
                 work
             };
-            let result = build::batch::run(&app.project_dir, output, cancel).await;
+            let result = build::batch::run(&project, output, cancel).await;
             app.builds.batch.lock().unwrap().take();
             result
         })
@@ -417,20 +421,21 @@ impl Workspace {
         cancel: &Cancellation,
         automatic: bool,
     ) -> Result<Built> {
-        self.finish_build_entry(deck, None, cancel, automatic).await
+        self.finish_build_entry(&self.front.default_folder().root, deck, None, cancel, automatic).await
     }
 
     pub(crate) async fn finish_build_entry(
         &self,
+        project: &Path,
         deck: String,
         entry: Option<&Path>,
         cancel: &Cancellation,
         automatic: bool,
     ) -> Result<Built> {
-        let mut result = build::build_entry(&self.project_dir, &deck, entry, cancel).await;
+        let mut result = build::build_entry(project, &deck, entry, cancel).await;
         if let Some(built) = result.as_mut().ok().filter(|built| built.ok && cancel.check().is_ok()) {
             for pdf in std::iter::once(&built.pdf).chain(&built.additional_pdfs) {
-                built.pdf_audit.push(crate::pdf_audit::audit(&self.project_dir, pdf).await);
+                built.pdf_audit.push(crate::pdf_audit::audit(project, pdf).await);
             }
         }
         self.report_build(deck, &result, automatic).await;

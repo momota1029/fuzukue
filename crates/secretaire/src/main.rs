@@ -2461,7 +2461,9 @@ async fn serve_workspace(
                 _ = upload_cleanup.tick() => {
                     uploads.expire_idle();
                     let workspace = app.clone();
-                    tokio::task::spawn_blocking(move || workspace.upload_receipts.maybe_clean(&workspace.project_dir, &workspace.state_dir));
+                    tokio::task::spawn_blocking(move || workspace.upload_receipts.maybe_clean(
+                        &workspace.front.default_folder().root, &workspace.state_dir,
+                    ));
                     continue;
                 }
                 update = async { approval_updates.as_mut().unwrap().recv().await }, if approval_updates.is_some() => {
@@ -2828,8 +2830,9 @@ async fn serve_workspace(
                             Some(id) if id != app.id => registry.known_workspace(&id)?,
                             _ => app,
                         };
-                        if documents { file_browser::list_materials(&app.project_dir, &dir, hidden) }
-                        else { file_browser::list(&app.project_dir, &dir, hidden) }
+                        let project = &app.front.default_folder().root;
+                        if documents { file_browser::list_materials(project, &dir, hidden) }
+                        else { file_browser::list(project, &dir, hidden) }
                     }).await.map_err(anyhow::Error::from).and_then(|result| result)
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::FileList { request, result });
@@ -2842,13 +2845,13 @@ async fn serve_workspace(
                         let error = |err: anyhow::Error| format!("{err:#}");
                         match msg {
                             ClientMsg::ListFiles { request, dir, hidden } => ServerEvent::FileList {
-                                request, result: file_browser::list(&app.project_dir, &dir, hidden).map_err(error),
+                                request, result: file_browser::list(&app.front.default_folder().root, &dir, hidden).map_err(error),
                             },
                             ClientMsg::FindFiles { request, query, hidden, recent } => ServerEvent::FileMatches {
-                                request, result: file_browser::find(&app.project_dir, &query, hidden, &recent).map_err(error),
+                                request, result: file_browser::find(&app.front.default_folder().root, &query, hidden, &recent).map_err(error),
                             },
                             ClientMsg::ResolveFile { request, path, lookup_deck } => ServerEvent::FileResolved {
-                                request, result: file_browser::resolve_file(&app, &path, lookup_deck).map_err(error),
+                                request, result: file_browser::resolve_file(&app, app.front.default_folder(), &path, lookup_deck).map_err(error),
                             },
                             _ => unreachable!(),
                         }
@@ -2858,7 +2861,7 @@ async fn serve_workspace(
                     }
                 }
                 Ok(ClientMsg::NewDocument { request, name }) if protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL => {
-                    let project = app.project_dir.clone();
+                    let project = app.front.default_folder().root.clone();
                     let result = tokio::task::spawn_blocking(move || file_browser::new_document(&project, name))
                         .await.map_err(anyhow::Error::from).and_then(|result| result)
                         .map_err(|error| format!("{error:#}"));
@@ -2990,10 +2993,10 @@ async fn serve_workspace(
                     let workspace = app.clone();
                     match tokio::task::spawn_blocking(move || {
                         if offset == 0 {
-                            workspace.upload_receipts.maybe_clean(&workspace.project_dir, &workspace.state_dir);
+                            workspace.upload_receipts.maybe_clean(&workspace.front.default_folder().root, &workspace.state_dir);
                         }
                         let retry = upload_key.as_deref().map(|key| (&workspace.upload_receipts, key));
-                        let event = uploads.receive(&workspace.project_dir, &workspace.state_dir,
+                        let event = uploads.receive(&workspace.front.default_folder().root, &workspace.state_dir,
                             id, name, size, offset, &data, retry);
                         (uploads, event)
                     }).await {
@@ -3005,7 +3008,7 @@ async fn serve_workspace(
                                 tokio::spawn(async move {
                                     if let ServerEvent::AttachmentUploaded { path: Some(path), proposal, .. } = &mut event {
                                         let attached = session.as_deref().map(|id| app.hub.thread_attachments(id)).unwrap_or_default();
-                                        *proposal = Some(inbox::proposal(&app.project_dir, &app.state_dir, path, &attached).await
+                                        *proposal = Some(inbox::proposal(&app.front.default_folder().root, &app.state_dir, path, &attached).await
                                             .unwrap_or_else(|| fuzukue_proto::InboxProposal {
                                                 to: "inbox".into(), title: None, reference_id: None,
                                             }));
@@ -3136,7 +3139,7 @@ async fn serve_workspace(
                 Ok(ClientMsg::GetLeanReadingCards { request, deck, declarations })
                     if protocol >= fuzukue_proto::LITERATE_LEAN_PROTOCOL =>
                 {
-                    let project = app.project_dir.clone();
+                    let project = app.front.default_folder().root.clone();
                     let reply = reply.clone();
                     tokio::task::spawn_blocking(move || {
                         let cards = lean_reading::reading_cards(&project, &deck, &declarations);
@@ -3155,10 +3158,11 @@ async fn serve_workspace(
                 }
                 Ok(ClientMsg::SelectPaper { deck }) if desktop_cards && protocol >= 9 => {
                     let path = if deck.is_empty() { "." } else { &deck };
-                    let target = if path == "." && app.project_dir.join("cards").is_dir() {
+                    let project = &app.front.default_folder().root;
+                    let target = if path == "." && project.join("cards").is_dir() {
                         Ok(".".to_owned())
                     } else {
-                        workspace::deck_path(&app.project_dir, path)
+                        workspace::deck_path(project, path)
                     };
                     match target {
                         Ok(deck) => {
@@ -3181,8 +3185,9 @@ async fn serve_workspace(
                     let app = app.clone();
                     let reply = reply.clone();
                     tokio::spawn(async move {
-                        let located = if safe_join(&app.project_dir, &pdf).is_ok() {
-                            synctex::locate(&app.project_dir, &pdf, page, x, y).await.ok()
+                        let project = &app.front.default_folder().root;
+                        let located = if safe_join(project, &pdf).is_ok() {
+                            synctex::locate(project, &pdf, page, x, y).await.ok()
                         } else {
                             None
                         };
@@ -3212,7 +3217,7 @@ async fn serve_workspace(
                 Ok(ClientMsg::TexForwardSync { request, pdf, path, line }) if protocol >= fuzukue_proto::TEX_EDITOR_PROTOCOL => {
                     let (app, reply) = (app.clone(), reply.clone());
                     tokio::spawn(async move {
-                        let location = synctex::forward(&app.project_dir, &pdf, &path, line).await.ok();
+                        let location = synctex::forward(&app.front.default_folder().root, &pdf, &path, line).await.ok();
                         let _ = reply.send(ServerEvent::TexForwardLocation { request, pdf, location });
                     });
                 }
@@ -3262,7 +3267,7 @@ async fn serve_workspace(
                     tokio::spawn(async move {
                         let _guard = guard;
                         let path = edit.path.clone();
-                        let outcome = source_editor::save(&app.project_dir, &app.state_dir, edit, Some(app.clone())).await
+                        let outcome = source_editor::save(&app.front.default_folder().root, &app.state_dir, edit, Some(app.clone())).await
                             .unwrap_or_else(|error| fuzukue_proto::SourceSaveOutcome::Error {
                                 message: format!("{error:#}"),
                             });
@@ -3280,8 +3285,9 @@ async fn serve_workspace(
                 }
                 Ok(ClientMsg::EditorClosed { path }) if protocol >= fuzukue_proto::EDITOR_PROTOCOL => {
                     let _guard = app.file_save.lock().await;
-                    if let Ok(path) = source_editor::closed_path(&app.project_dir, &path) {
-                        app.human_file_closed(&app.project_dir.join(&path));
+                    let project = &app.front.default_folder().root;
+                    if let Ok(path) = source_editor::closed_path(project, &path) {
+                        app.human_file_closed(&project.join(&path));
                         app.hub.publish(ServerEvent::EditorClosed { path });
                     }
                 }
@@ -3290,7 +3296,7 @@ async fn serve_workspace(
                     let edited_deck = deck.clone();
                     let noting = app.clone();
                     let saved = tokio::task::spawn_blocking(move || {
-                        cards::save_card_with_build(&noting.project_dir, &edited_deck, &card, part, &body, &base_hash, Some(&noting))
+                        cards::save_card_with_build(&noting.front.default_folder().root, &edited_deck, &card, part, &body, &base_hash, Some(&noting))
                     }).await;
                     let (outcome, build) = match saved {
                         Ok(Ok(saved)) => saved,
@@ -3320,10 +3326,10 @@ async fn serve_workspace(
                     let noting = app.clone();
                     let outcome = match tokio::task::spawn_blocking(move || {
                         let outcome = cards::record_source_fingerprint(
-                            &noting.project_dir, &deck, &card, &revision, Some(&noting),
+                            &noting.front.default_folder().root, &deck, &card, &revision, Some(&noting),
                         )?;
                         if matches!(outcome, CardSaveOutcome::Saved) {
-                            let root = safe_join(&noting.project_dir, &deck)?;
+                            let root = safe_join(&noting.front.default_folder().root, &deck)?;
                             noting.human_deck_closed(&root, human_edits::SETTLE);
                         }
                         Ok::<_, anyhow::Error>(outcome)
@@ -3653,7 +3659,7 @@ fn prepare_prompt_thread(app: &Workspace, prompt: &mut ClientMsg) -> anyhow::Res
     anyhow::ensure!(!text.trim().is_empty() || !paths.is_empty(), "メッセージを入力する");
     anyhow::ensure!(paths.len() <= fuzukue_proto::MAX_ATTACHMENTS, "添付が多すぎます");
     for path in paths {
-        attachment_read_path(&app.project_dir, &app.state_dir, path)?;
+        attachment_read_path(&app.front.default_folder().root, &app.state_dir, path)?;
     }
     let id = app.hub.edit_threads(|store| store.create(None))?;
     *session = id.clone();
@@ -4335,7 +4341,7 @@ async fn rewrite_reply(app: &Arc<Workspace>, session: &str, item: &str) -> anyho
     let _work = app.admit_work("Rewrite reply")?;
     anyhow::ensure!(!app.delegates.is_running(session), "Worker is running");
     let ((prompt, images), items) = app.hub.edit_threads(|threads| {
-        threads.rewrite(session, item, |text, paths| with_attachments(&app.project_dir, &app.state_dir, text, paths))
+        threads.rewrite(session, item, |text, paths| with_attachments(&app.front.default_folder().root, &app.state_dir, text, paths))
     })?;
     app.hub.publish(ServerEvent::ReplySuperseded { session: session.into(), items });
     let prompt = harness_format!(
@@ -4443,7 +4449,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
             }
             Work::Prompt { text, paths, reply_blocks, reply_interactions } => {
                 if !matches!(app.drain.claim(&app.state_dir, session, &record.id), Ok(true)) { continue; }
-                let result = match with_attachments(&app.project_dir, &app.state_dir, &text, &paths) {
+                let result = match with_attachments(&app.front.default_folder().root, &app.state_dir, &text, &paths) {
                     Ok((prompt, images)) => {
                         let prompt = reply_components::guide(prompt, reply_blocks, reply_interactions);
                         start_user_prompt(app, session.clone(), settings, prompt, None, images, None).await
@@ -4736,7 +4742,7 @@ async fn handle_prompt_admitted(
                 let prompt = text.clone();
                 (text, paths, prompt, Vec::new())
             } else {
-                let project = app.project_dir.clone();
+                let project = app.front.default_folder().root.clone();
                 let state = app.state_dir.clone();
                 tokio::task::spawn_blocking(move || {
                     let (prompt, images) = with_attachments(&project, &state, &text, &paths)?;
@@ -4866,14 +4872,14 @@ async fn handle_prompt_admitted(
             let root = safe_join(&app.project_dir, &deck)?;
             // ビルドを押したら、そのデッキでたまっている人の編集を待たずに確認へ回す。
             app.human_deck_closed(&root, std::time::Duration::ZERO);
-            app.build_paper_entry(deck, entry);
+            app.build_paper_entry(app.front.default_folder(), deck, entry);
         }
         ClientMsg::ListTests | ClientMsg::RunTests { .. } | ClientMsg::StopTests { .. }
         | ClientMsg::LspBuffer { .. } | ClientMsg::LspRequest { .. } => {}
         ClientMsg::CancelBuild { deck } => app.cancel_build(&deck),
         ClientMsg::CancelReview { deck, kind } => app.cancel_review(&deck, &kind)?,
         ClientMsg::CheckLean { full } => {
-            app.check_lean(lean::Run::Manual { full });
+            app.check_lean(app.front.default_folder(), lean::Run::Manual { full });
         }
         ClientMsg::RequestReview { deck, kind } => {
             if let Err(e) = app.request_review(deck.clone(), &kind, None).await {

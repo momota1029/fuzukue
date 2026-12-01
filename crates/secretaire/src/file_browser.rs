@@ -494,18 +494,20 @@ pub(crate) fn find(
     })
 }
 
-pub(crate) fn resolve_file(app: &Workspace, path: &str, lookup_deck: bool) -> Result<ResolvedFile> {
+pub(crate) fn resolve_file(
+    app: &Workspace, folder: &crate::work_destination::FolderContext, path: &str, lookup_deck: bool,
+) -> Result<ResolvedFile> {
     if fuzukue_proto::is_inbox_upload_path(Path::new(path)) {
-        let path = crate::inbox::attachment(&app.project_dir, &app.state_dir, path)?;
+        let path = crate::inbox::attachment(&folder.root, &app.state_dir, path)?;
         return Ok(ResolvedFile { absolute: path.to_str().map(str::to_owned), deck: None });
     }
-    let root = Root::new(&app.project_dir)?;
+    let root = Root::new(&folder.root)?;
     let (relative, _) = root.open_file(path)?;
     let absolute = root.path.join(relative);
     let deck = (lookup_deck && !crate::tex_editor::is_tex(Path::new(path)))
         .then(|| {
             app.graph
-                .deck_for_file(&app.project_dir, &app.state_dir, &absolute)
+                .deck_for_file(&folder.root, &app.state_dir, &absolute)
         })
         .flatten();
     Ok(ResolvedFile {
