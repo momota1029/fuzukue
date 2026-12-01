@@ -1713,6 +1713,7 @@ impl Workbench {
             ConnEvent::DurableServer(epoch) => self.prompt_outbox.server_epoch = epoch,
             ConnEvent::DurableSyncError(error) => self.prompt_outbox.sync_error = error,
             ConnEvent::Reset(http) => {
+                self.record_composer_text(cx);
                 if self.http.url() == http.url() {
                     self.thread_edits.disconnected();
                 } else {
@@ -1730,7 +1731,7 @@ impl Workbench {
                 self.reset_server_sidebar_rows();
                 self.transcripts.scoped = false;
                 if self.connection_epoch != 0 {
-                    self.clear_workspace(window, cx);
+                    self.clear_workspace(false, window, cx);
                 }
                 self.connection_epoch += 1;
                 self.http = http;
@@ -1987,7 +1988,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn clear_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_workspace(&mut self, keep_composer: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_scoped_workspace();
         self.workspace_link_error = None;
         self.dismiss_screenshot_preview(window, cx);
@@ -2006,7 +2007,9 @@ impl Workbench {
         self.reviews = Default::default();
         self.clear_extensions(window, cx);
         self.disconnect_chat_uploads();
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        if !keep_composer {
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
         self.comment_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.comment_popup = None;
         self.comment_selection = None;
@@ -2715,6 +2718,10 @@ impl Render for Workbench {
             pdf.update(cx, |pdf, cx| pdf.release(window, cx));
         }
         self.sync_materials(window, cx);
+        if self.workspace_composer_held() {
+            // Bind the input to the preview before its first paint.
+            composer_markdown::restore_draft(self, window, cx);
+        }
         self.finish_workspace_navigation(window, cx);
         self.ensure_paper_pdf(window, cx);
         #[cfg(target_os = "macos")]
@@ -2744,7 +2751,11 @@ impl Render for Workbench {
             && !matches!(self.right, RightPane::WorkspaceGit | RightPane::WorkspaceFolder | RightPane::DiarySettings)
             && !self.source_editor_view() && !self.workspace_pdf_selected() && !self.memos_visible()
             && !self.single_material_pane(window);
-        let chat_col = if let Some(panel) = symbols {
+        let chat_col = if let Some(preview) = self.workspace_chat_preview() {
+            chat_col
+                .child(div().flex_1().min_h_0().child(preview.render(self, cx)))
+                .child(chat::chat_column().pt_2().pb_5().child(self.render_composer(window, cx)))
+        } else if let Some(panel) = symbols {
             let panel = if self.pane_close_id() == Some("symbol-close") {
                 self.render_pane_notice(panel.into_any_element(), cx)
             } else {
@@ -2774,7 +2785,7 @@ impl Render for Workbench {
         };
         let uncovered = !self.workspace_browser_open() && self.palette.is_none()
             && !window.has_active_dialog(cx);
-        self.report_workspace_request_surface(chat_visible, uncovered);
+        self.report_workspace_request_surface(chat_visible && self.workspace_chat_preview().is_none(), uncovered);
         let root = self.render_workbench_layout(chat_col, window, cx);
         let tooltip_owner = self.sidebar.row_tooltip_owner.clone();
         let tooltip_seen = self.sidebar.row_tooltip_seen.clone();

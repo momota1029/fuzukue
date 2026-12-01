@@ -505,6 +505,14 @@ enum Update {
     Theme,
 }
 
+pub(super) fn restore_draft(this: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) -> bool {
+    if !this.restore_composer_draft(window, cx) {
+        return false;
+    }
+    this.composer_markdown.update(&this.input, &this.appearance, Update::Text, window, cx);
+    true
+}
+
 pub(super) fn observe(
     input: &Entity<TextareaState>,
     window: &mut Window,
@@ -540,14 +548,7 @@ pub(super) fn observe(
     // Workspace and thread transitions already notify the Workbench after
     // replacing its conversation state. Restore the composer at that boundary.
     cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
-        if this.restore_composer_draft(window, cx) {
-            this.composer_markdown.update(
-                &this.input,
-                &this.appearance,
-                Update::Text,
-                window,
-                cx,
-            );
+        if restore_draft(this, window, cx) {
             cx.notify();
         } else if this.composer_markdown.code_font.as_ref() != Some(&this.appearance.code_font)
             || this.composer_markdown.code_font_scale != this.appearance.settings.code_font_scale()

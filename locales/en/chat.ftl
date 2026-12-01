@@ -128,6 +128,7 @@ chat-saving = Saving…
 chat-selected-recipient = Selected recipient
 chat-type-a-message = Type a message
 chat-send-held-for-update = Your message will be held until the update finishes
+chat-composer-switching-workspace = Send and attach after loading.
 chat-send = Send
 chat-send-ctrl-enter = Send (Ctrl+Enter)
 chat-send-cmd-enter = Send (Command+Enter)

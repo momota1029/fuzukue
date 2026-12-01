@@ -32,7 +32,7 @@ impl Workbench {
         clipboard: &ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.chat_capabilities.is_none() {
+        if self.chat_capabilities.is_none() && !self.workspace_composer_held() {
             return false;
         }
         let mut has_text = false;
@@ -47,8 +47,14 @@ impl Workbench {
                 ClipboardEntry::ExternalPaths(entry) => paths.extend_from_slice(entry.paths()),
             }
         }
+        let action = paste_action(has_text, image.is_some(), &paths);
+        if self.workspace_composer_held() {
+            // The composer already explains that attachments are held until
+            // the switch finishes. Leave the original items on the clipboard.
+            return action != PasteAction::PasteText;
+        }
         let session = self.active.clone();
-        match paste_action(has_text, image.is_some(), &paths) {
+        match action {
             PasteAction::PasteText => return false,
             PasteAction::AttachFiles => self.add_attachments(session, paths, cx),
             PasteAction::AttachImage => {

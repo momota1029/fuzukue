@@ -1082,7 +1082,9 @@ impl Workbench {
         self.sidebar.server_settings = server;
         self.agent_management.tab = Default::default();
         self.settings_open = true;
-        if !server {
+        if server {
+            self.ensure_workspace_git_status();
+        } else {
             self.refresh_github_report_status(cx);
         }
         if server && self.protocol >= fuzukue_proto::SELF_UPDATE_PROTOCOL {

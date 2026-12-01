@@ -270,6 +270,15 @@ fn verify_navigation(
     assert!(!view.read(cx).source_cards_visible());
     view.update(cx, |view, cx| {
         view.open_workspace_sidebar_material(Some(WORKSPACE.into()), String::new(), Material::tex(ROOT), window, cx);
+    });
+    draw(window, cx);
+    assert_eq!(view.read(cx).workspaces.active.as_deref(), Some("secondary"));
+    assert!(window.shot_element_bounds("workspace-manuscript-preview").is_some());
+    assert!(window.shot_element_bounds("tex-composer-viewport").is_some());
+    assert!(window.shot_element_bounds("chat-input").is_some());
+    click(window, cx, "source-cards-hide");
+    assert!(window.shot_element_bounds("workspace-manuscript-preview").is_some());
+    view.update(cx, |view, cx| {
         view.receiving_backlog = true;
         view.workspace_selected(WORKSPACE.into(), false, window, cx);
     });

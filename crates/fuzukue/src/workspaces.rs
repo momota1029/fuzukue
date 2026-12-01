@@ -16,7 +16,9 @@ use gpui_kit::{
 };
 use fuzukue_proto::{ClientMsg, SidebarThreadActivity, ThreadView, WorkspaceDirectory, WorkspaceEntry, WorkspaceInfo, WorkspaceKind};
 
-use crate::{chat::WorkspaceTranscriptPosition, composing, icons::Symbol, Workbench};
+use crate::{chat::{WorkspaceChatPreview, WorkspaceTranscriptPosition}, composing, icons::Symbol, Workbench};
+
+const WORKSPACE_CHAT_PREVIEW_LIMIT: usize = 6;
 
 #[derive(Default)]
 pub(super) struct SidebarListing {
@@ -29,6 +31,7 @@ pub(super) struct SidebarListing {
 struct WorkspaceNavigation {
     workspace: String,
     manuscript: Option<String>,
+    thread: Option<String>,
     open: Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>,
 }
 
@@ -44,6 +47,8 @@ pub(super) struct SavedWorkspace {
     card_editor: Option<crate::paper_edit::CardEditor>,
     question_drafts: HashMap<String, Entity<crate::chat_question::QuestionCard>>,
     positions: HashMap<String, WorkspaceTranscriptPosition>,
+    chat_preview: Option<WorkspaceChatPreview>,
+    git_branch: Option<String>,
 }
 
 #[derive(Default)]
@@ -52,6 +57,8 @@ pub(super) struct WorkspaceState {
     pub entries: Vec<WorkspaceInfo>,
     pub(super) closed: HashSet<String>,
     pub pending: bool,
+    switching_to: Option<String>,
+    chat_preview: Option<WorkspaceChatPreview>,
     pending_draft_inbox: Option<String>,
     pending_navigation: Option<WorkspaceNavigation>,
     pub(super) switch_timing: Option<crate::switch_timing::Switch>,
@@ -127,6 +134,17 @@ impl Workbench {
             self.workspaces.closed.remove(&id);
         }
         let changed = self.workspaces.active.as_ref().is_some_and(|previous| previous != &id);
+        // An explicit switch can also require a full server replay.
+        let revisit = self.workspaces.switching_to.as_ref() == Some(&id) && changed;
+        let cached_manuscript = self.workspaces.saved.get(&id).filter(|_| revisit)
+            .and_then(|saved| self.cached_workspace_manuscript(&id, saved)
+                .filter(|root| saved.source_cards.has_ready_book(root)))
+            .map(str::to_owned);
+        let preview_thread = revisit.then(|| self.pending_workspace_composer()
+            .map(|(_, thread)| thread.to_owned())).flatten();
+        let keep_composer = preview_thread.as_ref().is_some_and(|thread| {
+            self.composer_shows(&id, thread, self.connection_epoch + 1)
+        });
         if changed || replay {
             self.record_composer_text(cx);
             self.flush_composer_drafts();
@@ -152,6 +170,8 @@ impl Workbench {
                 self.suspend_workspace(previous, cx);
             }
         }
+        self.workspaces.switching_to = None;
+        self.workspaces.chat_preview = None;
         self.load_sidebar_preferences();
         let previous = self.workspaces.active.replace(id.clone());
         let first = previous.is_none();
@@ -161,15 +181,15 @@ impl Workbench {
             self.workspaces
                 .last_thread
                 .insert(previous, self.active.clone());
-            self.clear_workspace(window, cx);
+            self.clear_workspace(keep_composer, window, cx);
             self.connection_epoch += 1;
-            self.restore_workspace(&id, window, cx);
+            self.restore_workspace(&id, revisit, window, cx);
             let clicked = self.workspaces.pending_thread.as_ref()
                 .filter(|(workspace, _)| workspace == &id)
                 .map(|(_, session)| session);
             let last = self.workspaces.last_thread.get(&id)
                 .filter(|thread| !self.thread_row_closed(None, thread));
-            if let Some(thread) = clicked.or(last).cloned() {
+            if let Some(thread) = clicked.or(preview_thread.as_ref()).or(last).cloned() {
                 self.switch_session(thread, cx);
             }
         }
@@ -194,10 +214,15 @@ impl Workbench {
         if let Some(timing) = &self.workspaces.switch_timing {
             timing.mark("workspace_selected_applied");
         }
+        if let Some(root) = &cached_manuscript {
+            self.revalidate_workspace_manuscript(root, cx);
+        }
         self.subscribe_workspace_sidebars();
         self.close_workspace_browser(window, cx);
         self.workspaces.error = None;
-        self.workspaces.git_after_manuscript = manuscript.is_some();
+        // Request full Git status on demand for a cached book. Its reply can
+        // occupy the switch connection long after the manuscript is ready.
+        self.workspaces.git_after_manuscript = manuscript.is_some() && cached_manuscript.is_none();
         if self.workspaces.git_after_manuscript {
             // Git status can send a large frame on the same connection as the book.
             // Refresh after the first body, with a fallback for raw source and errors.
@@ -210,7 +235,7 @@ impl Workbench {
                     }
                 });
             }).detach();
-        } else {
+        } else if cached_manuscript.is_none() {
             self.refresh_workspace_git();
         }
         self.resume_workspace_link(&id, cx);
@@ -271,12 +296,28 @@ impl Workbench {
             card_editor: self.card_editor.take(),
             question_drafts: std::mem::take(&mut self.question_drafts),
             positions,
+            chat_preview: self.chats.get(&self.active).and_then(|chat| chat.workspace_preview(&self.active)),
+            git_branch: self.thread_info.git.branch_indicator(),
         };
         self.workspaces.saved.insert(id, saved);
+        let mut previews = self.workspaces.saved.values_mut().filter_map(|saved| {
+            let cached_at = saved.chat_preview.as_ref()?.cached_at;
+            Some((cached_at, &mut saved.chat_preview))
+        }).collect::<Vec<_>>();
+        if previews.len() > WORKSPACE_CHAT_PREVIEW_LIMIT {
+            previews.sort_unstable_by_key(|(cached_at, _)| *cached_at);
+            if let Some((_, oldest)) = previews.first_mut() {
+                **oldest = None;
+            }
+        }
     }
 
-    fn restore_workspace(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(saved) = self.workspaces.saved.remove(id) {
+    fn restore_workspace(&mut self, id: &str, revisit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut saved) = self.workspaces.saved.remove(id) {
+            if revisit && self.cached_workspace_chat(id, &saved).is_some() {
+                self.workspaces.chat_preview = saved.chat_preview.take();
+            }
+            self.thread_info.git.cached_branch = saved.git_branch;
             self.restore_workspace_items(saved.sidebar);
             self.restore_workspace_materials(saved.materials);
             self.tabs = saved.tabs;
@@ -296,15 +337,90 @@ impl Workbench {
         }
     }
 
+    fn cached_workspace_chat<'a>(&self, id: &str, saved: &'a SavedWorkspace) -> Option<&'a WorkspaceChatPreview> {
+        let preview = saved.chat_preview.as_ref()?;
+        if self.thread_row_closed(Some(id), &preview.session) { return None; }
+        let selected = match &self.workspaces.pending_thread {
+            Some((workspace, session)) => workspace == id && session == &preview.session,
+            None => self.workspaces.pending_navigation.is_none() && saved.materials.conversation_selected(),
+        };
+        selected.then_some(preview)
+    }
+
+    pub(super) fn pending_workspace_chat(&self) -> Option<(&str, &WorkspaceChatPreview)> {
+        let id = self.workspaces.switching_to.as_deref()?;
+        Some((id, self.cached_workspace_chat(id, self.workspaces.saved.get(id)?)?))
+    }
+
+    pub(super) fn pending_workspace_composer(&self) -> Option<(&str, &str)> {
+        let id = self.workspaces.switching_to.as_deref()?;
+        let saved = self.workspaces.saved.get(id)?;
+        if let Some(preview) = self.cached_workspace_chat(id, saved) {
+            return Some((id, &preview.session));
+        }
+        let root = self.cached_workspace_manuscript(id, saved)?;
+        if !saved.source_cards.has_visible_preview(root) {
+            return None;
+        }
+        let thread = self.workspaces.pending_navigation.as_ref()
+            .filter(|navigation| navigation.workspace == id)
+            .and_then(|navigation| navigation.thread.as_ref())
+            .or_else(|| self.workspaces.last_thread.get(id))
+            .filter(|thread| !thread.is_empty() && !self.thread_row_closed(Some(id), thread))?;
+        Some((id, thread))
+    }
+
+    pub(super) fn workspace_chat_preview(&self) -> Option<&WorkspaceChatPreview> {
+        if self.workspaces.switching_to.is_some() {
+            return self.pending_workspace_chat().map(|(_, preview)| preview);
+        }
+        self.workspaces.chat_preview.as_ref()
+    }
+
+    pub(super) fn workspace_composer_held(&self) -> bool {
+        self.workspaces.switching_to.is_some() || self.workspaces.chat_preview.is_some()
+    }
+
+    fn cached_workspace_manuscript<'a>(&self, id: &str, saved: &'a SavedWorkspace) -> Option<&'a str> {
+        if self.workspaces.pending_thread.is_some() {
+            return None;
+        }
+        let path = match &self.workspaces.pending_navigation {
+            Some(_) => self.pending_workspace_manuscript(id)?,
+            None => saved.materials.revisited_manuscript()?,
+        };
+        let root = &saved.source.tex.document(path)?.root;
+        (saved.materials.manuscript_cards_selected(root)
+            && !self.shared_material_closed(Some(id), &crate::materials::Material::tex(path), &saved.tabs))
+            .then_some(root)
+    }
+
+    pub(super) fn render_workspace_manuscript_revisit(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if let Some(id) = self.workspaces.switching_to.as_deref() {
+            let saved = self.workspaces.saved.get(id)?;
+            let root = self.cached_workspace_manuscript(id, saved)?;
+            return self.render_workspace_manuscript_preview(&saved.source_cards, root, cx);
+        } else if self.receiving_backlog && !self.source_cards_visible() {
+            // The saved book has been moved into the selected workspace. The
+            // ordinary navigation will activate the material after thread sync.
+            let path = self.pending_workspace_manuscript(self.workspaces.active.as_deref()?)?;
+            let root = &self.source.tex.document(path)?.root;
+            if self.manuscript_cards_selected(root) {
+                return self.render_workspace_manuscript_preview(&self.source_cards, root, cx);
+            }
+        }
+        None
+    }
+
     pub(super) fn navigate_workspace(
         &mut self, id: Option<String>, action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.navigate_workspace_with_manuscript(id, None, action, window, cx);
+        self.navigate_workspace_with_manuscript(id, None, None, action, window, cx);
     }
 
     pub(super) fn navigate_workspace_with_manuscript(
-        &mut self, id: Option<String>, manuscript: Option<String>,
+        &mut self, id: Option<String>, manuscript: Option<String>, thread: Option<String>,
         action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
@@ -313,7 +429,7 @@ impl Workbench {
                 self.switch_workspace(id.clone(), cx);
                 if self.workspaces.pending {
                     self.workspaces.pending_navigation = Some(WorkspaceNavigation {
-                        workspace: id, manuscript, open: Box::new(action),
+                        workspace: id, manuscript, thread, open: Box::new(action),
                     });
                 }
             }
@@ -334,6 +450,7 @@ impl Workbench {
             self.select_sidebar_thread(session, window, cx);
             return;
         };
+        self.record_composer_text(cx);
         self.workspaces.pending_navigation = None;
         self.workspaces.pending_thread = Some((workspace, session));
         self.finish_workspace_thread_selection(window, cx);
@@ -365,6 +482,13 @@ impl Workbench {
 
     pub(super) fn finish_workspace_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_workspace_thread_selection(window, cx);
+        if !self.receiving_backlog && self.workspaces.chat_preview.as_ref().is_some_and(|preview| {
+            self.active != preview.session || self.right != crate::RightPane::None
+                || !self.threads.iter().any(|thread| thread.id == preview.session)
+                || !self.chats.get(&self.active).is_some_and(|chat| chat.workspace_preview_refreshing())
+        }) {
+            self.workspaces.chat_preview = None;
+        }
         if !self.receiving_backlog && self.threads_loaded && self.workspaces.pending_navigation.as_ref()
             .is_some_and(|navigation| Some(&navigation.workspace) == self.workspaces.active.as_ref())
         {
@@ -406,6 +530,8 @@ impl Workbench {
             self.workspaces.pending_thread = None;
         }
         self.workspaces.pending = false;
+        self.workspaces.switching_to = None;
+        self.workspaces.chat_preview = None;
         self.workspaces.error = Some(message.into());
     }
 
@@ -420,7 +546,11 @@ impl Workbench {
 
     pub(super) fn switch_workspace(&mut self, id: String, cx: &mut Context<Self>) {
         if self.workspaces.active.as_ref() != Some(&id) && !self.workspaces.pending {
-            self.request_workspace(ClientMsg::SwitchWorkspace { id }, cx);
+            self.record_composer_text(cx);
+            self.request_workspace(ClientMsg::SwitchWorkspace { id: id.clone() }, cx);
+            if self.workspaces.pending && matches!(self.status, crate::ConnectionStatus::Connected) {
+                self.workspaces.switching_to = Some(id);
+            }
         }
     }
 
@@ -442,6 +572,7 @@ impl Workbench {
             cx.notify();
             return;
         }
+        self.workspaces.chat_preview = None;
         self.workspaces.switch_timing = crate::switch_timing::Switch::start();
         self.workspaces.pending = match message {
             ClientMsg::SwitchWorkspace { id } if matches!(self.status, crate::ConnectionStatus::Reconnecting(_)) => {
@@ -605,6 +736,8 @@ impl Workbench {
         self.workspaces.pending_navigation = None;
         self.workspaces.pending_thread = None;
         self.workspaces.pending = false;
+        self.workspaces.switching_to = None;
+        self.workspaces.chat_preview = None;
     }
 
     fn browse_workspace(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {

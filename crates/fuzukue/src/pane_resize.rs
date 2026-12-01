@@ -183,7 +183,7 @@ impl Workbench {
             if self.pane_resize.drag.get().is_some_and(|drag| drag.kind == SplitKind::Sidebar) {
                 self.pane_resize.drag.set(None);
             }
-            if self.sidebar.mobile_open {
+            if self.sidebar.mobile_open && !self.workspace_composer_held() {
                 return div().size_full().child(div().id("workbench-sidebar").size_full()
                     .child(self.render_sidebar(px(available), window, cx)));
             }
@@ -278,6 +278,14 @@ impl Workbench {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground);
+        if self.workspace_chat_preview().is_some() {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(chat);
+        }
+        if let Some(manuscript) = self.render_workspace_manuscript_revisit(cx) {
+            self.cancel_hidden_pane_drag(None);
+            return row.child(self.render_editor_column(manuscript, true, window, cx));
+        }
         if self.settings_open {
             self.cancel_hidden_pane_drag(None);
             return row.child(div().id("workbench-main-pane").size_full().child(self.render_settings_pane(cx)));
@@ -467,7 +475,7 @@ impl Workbench {
     fn render_editor_column(
         &self, document: AnyElement, tex: bool, window: &mut Window, cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let expanded = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let expanded = !self.workspace_composer_held() && self.input.read(cx).focus_handle(cx).is_focused(window);
         let theme = cx.theme().clone();
         let chat_height = (window.viewport_size().height - gpui_kit::component::TITLE_BAR_HEIGHT) * 0.42;
         let composer_height = if expanded { chat_height * 0.56 } else { px(47.) };

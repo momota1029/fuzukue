@@ -220,6 +220,20 @@ pub(super) struct Materials {
 }
 
 impl Materials {
+    pub(super) fn revisited_manuscript(&self) -> Option<&str> {
+        if !self.tabs.editing { return None; }
+        let Material::Tex { path } = self.tabs.tex.as_ref()? else { return None };
+        Some(path)
+    }
+
+    pub(super) fn manuscript_cards_selected(&self, root: &str) -> bool {
+        self.tabs.manuscripts.get(root).is_none_or(|position| position.cards)
+    }
+
+    pub(super) fn conversation_selected(&self) -> bool {
+        !self.tabs.editing && self.tabs.chat.is_none()
+    }
+
     pub(super) fn legacy_closed_materials(&self) -> impl Iterator<Item = String> + '_ {
         self.tabs.closed.iter().filter(|tab| !tab.preview_only).map(|tab| tab.item.sidebar_key())
     }
@@ -318,7 +332,7 @@ impl Workbench {
         self.materials = Default::default();
     }
 
-    fn shared_material_closed(
+    pub(super) fn shared_material_closed(
         &self, workspace: Option<&str>, item: &Material, decks: &[fuzukue_proto::TabView],
     ) -> bool {
         self.server_material_rows(workspace).is_some_and(|rows| {
@@ -488,7 +502,7 @@ impl Workbench {
     }
 
     pub(super) fn manuscript_cards_selected(&self, root: &str) -> bool {
-        self.materials.tabs.manuscripts.get(root).is_none_or(|position| position.cards)
+        self.materials.manuscript_cards_selected(root)
     }
 
     pub(super) fn set_manuscript_cards_selected(&mut self, root: String, cards: bool, cx: &mut Context<Self>) {
@@ -1240,7 +1254,8 @@ impl Workbench {
             Material::Tex { path } => Some(path.clone()),
             _ => None,
         };
-        self.navigate_workspace_with_manuscript(workspace, manuscript, move |this, window, cx| {
+        let thread = (!session.is_empty()).then(|| session.clone());
+        self.navigate_workspace_with_manuscript(workspace, manuscript, thread, move |this, window, cx| {
             if !session.is_empty() && this.active != session {
                 this.select_thread(session, cx);
             }

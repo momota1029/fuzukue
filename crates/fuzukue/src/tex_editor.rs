@@ -35,6 +35,17 @@ struct Resolution {
 }
 
 impl TexEditor {
+    pub(super) fn document(&self, path: &str) -> Option<&TexDocument> {
+        let roots = self.resolved.get(path).map(|resolution| resolution.roots.as_slice()).unwrap_or_default();
+        if let Some((_, document)) = self.linked_root.as_ref().filter(|(linked, _)| path == linked) {
+            return roots.iter().find(|root| root.root == document.root).or(Some(document));
+        }
+        match roots {
+            [document] => Some(document),
+            _ => None,
+        }
+    }
+
     pub(super) fn disconnect(&mut self) {
         self.pending.clear();
         self.forward = None;
@@ -90,15 +101,7 @@ impl Workbench {
     }
 
     pub(super) fn tex_document(&self) -> Option<&TexDocument> {
-        if let Some((_, document)) = self.source.tex.linked_root.as_ref()
-            .filter(|(path, _)| self.source.active_path() == Some(path))
-        {
-            return self.tex_resolution().and_then(|resolution| {
-                resolution.roots.iter().find(|root| root.root == document.root)
-            }).or(Some(document));
-        }
-        let roots = &self.tex_resolution()?.roots;
-        (roots.len() == 1).then(|| &roots[0])
+        self.source.tex.document(self.source.active_path()?)
     }
 
     pub(super) fn resolved_tex_pdf(&self) -> Option<&str> {

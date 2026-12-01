@@ -17,7 +17,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gpui_kit::base::{Disableable as _, ElementExt as _, ScrollBounce, Selectable, StyledExt as _, TextSelection, TextSelectionScopeId};
 use gpui_kit::base::input::{Enter, InputEditsEvent, MoveDown, MoveUp, RopeExt as _};
 use gpui_kit::base::text::editor_host::{parse_markdown, BlockNode};
-use gpui_kit::base::text::MarkdownExtensions;
+use gpui_kit::base::text::{MarkdownExtensions, TextViewState};
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
@@ -125,6 +125,42 @@ fn chat_tail_padding(scale: f32) -> Pixels {
 
 pub(super) fn chat_column() -> gpui_kit::Div {
     div().w_full().max_w(px(CHAT_WIDTH)).mx_auto().px(CHAT_COLUMN_INSET)
+}
+
+pub(super) struct WorkspaceChatPreview {
+    pub(super) session: String,
+    rows: Vec<(usize, Pixels, bool, WorkspaceMessage)>,
+    math: MarkdownExtensions,
+    pub(super) cached_at: Instant,
+}
+
+enum WorkspaceMessage {
+    Markdown(Entity<TextViewState>),
+    Text(SharedString),
+}
+
+impl WorkspaceChatPreview {
+    pub(super) fn render(&self, view: &Workbench, cx: &gpui_kit::App) -> AnyElement {
+        let theme = cx.theme();
+        div().id("workspace-chat-preview").relative().size_full().overflow_hidden()
+            .children(self.rows.iter().map(|(index, top, user, message)| {
+                let text = match message {
+                    WorkspaceMessage::Markdown(state) => view
+                        .chat_code_style(TextView::new(state).markdown_extensions(self.math.clone()), cx)
+                        .selectable(false).code_block_actions(|_, _, _| div()).into_any_element(),
+                    WorkspaceMessage::Text(text) => div().child(text.clone()).into_any_element(),
+                };
+                let bubble = div().id(format!("chat-message-bubble-{index}")).w_full().min_w_0()
+                    .text_base().line_height(UI_LINE_HEIGHT).child(text)
+                    .when(*user, |bubble| style_user_bubble(bubble.px_4().py_3(), rems(0.75)).bg(theme.secondary));
+                div().absolute().top(*top).w_full().child(chat_column().flex().justify_end()
+                    .child(div().w(if *user { relative(0.8) } else { relative(1.) }).min_w_0().child(bubble)))
+            }))
+            .child(div().absolute().inset_0().occlude())
+            .child(div().absolute().bottom_2().right_3().text_xs()
+                .text_color(theme.muted_foreground).child(tr!("workbench-loading")))
+            .into_any_element()
+    }
 }
 
 pub(super) struct Chat {
@@ -1702,6 +1738,35 @@ impl Chat {
     pub(super) fn clear_transcript_hover(&mut self) {
         self.hovered_message_row = None;
         self.quote_position = None;
+    }
+
+    pub(super) fn workspace_preview_refreshing(&self) -> bool {
+        self.history.replacing_tail()
+    }
+
+    pub(super) fn workspace_preview(&self, session: &str) -> Option<WorkspaceChatPreview> {
+        // Keep only the visible message bodies and their positions. Live transcript
+        // controls and request state are rebuilt in the acknowledged workspace.
+        if session.is_empty() { return None; }
+        let viewport = self.scroller.viewport_bounds();
+        let frame = self.scroller.frame_stats();
+        let start = frame.first_painted?;
+        let rows: Vec<_> = (start..start + frame.painted).filter_map(|index| {
+            let bounds = self.scroller.bounds_for_item(index)?;
+            if bounds.top() >= viewport.bottom() || bounds.bottom() <= viewport.top() { return None; }
+            let row = self.rows.get(index)?;
+            let Content::Message(message) = &row.content else { return None };
+            let content = if message.markdown {
+                WorkspaceMessage::Markdown(self.transcript.cached_message(row.id)?)
+            } else {
+                WorkspaceMessage::Text(message.text.as_str().into())
+            };
+            Some((index, bounds.top() - viewport.top(), row.actor == Actor::User, content))
+        }).take(24).collect();
+        (!rows.is_empty()).then(|| WorkspaceChatPreview {
+            session: session.into(), rows, math: crate::math::extensions_with_macros(&self.math_macros),
+            cached_at: Instant::now(),
+        })
     }
 
     pub(super) fn activate_transcript(&self) {
@@ -4586,7 +4651,7 @@ impl Workbench {
     }
 
     pub(super) fn can_attach_screenshot(&self) -> bool {
-        self.chat_capabilities.is_some() && self.threads_loaded
+        !self.workspace_composer_held() && self.chat_capabilities.is_some() && self.threads_loaded
             && self.chats.get(&self.active).is_some_and(|chat| {
                 chat.attachments.len() < MAX_ATTACHMENTS && chat.worker_target.is_none()
             })
@@ -4606,7 +4671,7 @@ impl Workbench {
     }
 
     pub(super) fn add_attachments(&mut self, session: String, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.chat_capabilities.is_none() || paths.is_empty() {
+        if self.workspace_composer_held() || self.chat_capabilities.is_none() || paths.is_empty() {
             return;
         }
         if !self.has_attachment_room(&session, paths.len(), cx) {
@@ -4623,7 +4688,21 @@ impl Workbench {
         self.chats[&self.active].attachments.last().unwrap().id
     }
 
+    fn composer_draft_target(&self) -> Option<(String, String, u64)> {
+        if let Some((workspace, thread)) = self.pending_workspace_composer() {
+            return Some((workspace.to_owned(), thread.to_owned(), self.connection_epoch + 1));
+        }
+        Some((self.workspaces.active.clone()?, self.active.clone(), self.connection_epoch))
+    }
+
+    pub(super) fn composer_shows(&self, workspace: &str, session: &str, epoch: u64) -> bool {
+        self.composer_markdown.drafts.as_ref().and_then(|drafts| drafts.shown.as_ref())
+            .is_some_and(|(w, s, e)| w == workspace && s == session && *e == epoch)
+    }
+
     pub(super) fn restore_composer_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let shown = self.composer_draft_target();
+        let pending = shown.as_ref().is_some_and(|(_, _, epoch)| *epoch != self.connection_epoch);
         let drafts = self.composer_markdown.drafts.get_or_insert_with(|| {
             ComposerDrafts::load(self.appearance.settings_path())
         });
@@ -4631,20 +4710,21 @@ impl Workbench {
         if let Some(workspace) = workspace.filter(|_| self.threads_loaded) {
             drafts.reconcile_threads(workspace, self.connection_epoch, &self.threads, cx);
         }
-        let shown = workspace.map(|workspace| (workspace.to_owned(), self.active.clone(), self.connection_epoch));
-        if drafts.shown == shown {
-            return false;
-        }
+        let text_changed = drafts.shown != shown;
         drafts.shown = shown;
-        let draft = workspace.and_then(|workspace| drafts.drafts.get(workspace, &self.active));
-        let text = draft.map_or("", |draft| draft.text.as_str());
-        self.input.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
-            if !text.is_empty() {
-                input.move_caret_to(text.len(), false, cx);
-            }
-        });
-        if let Some((draft, chat)) = draft.zip(self.chats.get_mut(&self.active)) {
+        let draft = drafts.shown.as_ref().and_then(|(workspace, thread, _)| drafts.drafts.get(workspace, thread));
+        if text_changed {
+            let text = draft.map_or("", |draft| draft.text.as_str());
+            self.input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                if !text.is_empty() {
+                    input.move_caret_to(text.len(), false, cx);
+                }
+            });
+        }
+        // A preview already loaded the text before acknowledgement. Restore
+        // saved attachments when the corresponding live chat exists.
+        if let Some((draft, chat)) = draft.zip(self.chats.get_mut(&self.active)).filter(|_| !pending) {
             for item in &draft.attachments {
                 if !chat.attachments.iter().any(|draft| {
                     matches!(&draft.state, AttachmentState::Saved(path) if path == &item.path)
@@ -4660,10 +4740,13 @@ impl Workbench {
                 }
             }
         }
-        true
+        text_changed
     }
 
     pub(super) fn track_reply_draft_edits(&mut self, event: &InputEditsEvent) {
+        if self.pending_workspace_composer().is_some() {
+            return;
+        }
         let Some(chat) = self.chats.get_mut(&self.active) else { return };
         for (edit, after) in event.edits() {
             if chat.reply_draft.is_empty() {
@@ -4726,13 +4809,12 @@ impl Workbench {
         card_quote: Option<(String, crate::materials::CardQuoteAnchor)>,
         cx: &mut Context<Self>,
     ) {
+        let target = self.composer_draft_target();
         let Some(drafts) = self.composer_markdown.drafts.as_mut() else { return };
-        let Some((workspace, thread, epoch)) = drafts.shown.as_ref() else { return };
-        if self.workspaces.active.as_ref() != Some(workspace) || self.active != *thread
-            || self.connection_epoch != *epoch
-        {
+        if drafts.shown != target {
             return;
         }
+        let Some((workspace, thread, _)) = drafts.shown.as_ref() else { return };
         let mut changed = drafts.drafts.set_text(workspace, thread, &self.input.read(cx).value());
         if let Some((block, anchor)) = card_quote {
             changed |= drafts.drafts.edit(workspace, thread, |draft| {
@@ -4784,7 +4866,7 @@ impl Workbench {
     }
 
     pub(super) fn composer_command_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.protocol < fuzukue_proto::SLASH_COMMAND_PROTOCOL || !self.threads_loaded
+        if self.workspace_composer_held() || self.protocol < fuzukue_proto::SLASH_COMMAND_PROTOCOL || !self.threads_loaded
             || window.has_active_dialog(cx) || !self.input.read(cx).focus_handle(cx).is_focused(window)
         {
             return false;
@@ -4865,7 +4947,7 @@ impl Workbench {
     }
 
     fn composer_arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+        if self.workspace_composer_held() || window.has_active_dialog(cx) {
             return;
         }
         if composing(&self.input, window, cx) {
@@ -4882,7 +4964,14 @@ impl Workbench {
     }
 
     pub(super) fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.threads_loaded || composing(&self.input, window, cx) {
+        if self.workspace_composer_held() || !self.threads_loaded || composing(&self.input, window, cx) {
+            return;
+        }
+        if self.composer_markdown.drafts.as_ref().and_then(|drafts| drafts.shown.as_ref())
+            .is_some_and(|(workspace, thread, epoch)| {
+                self.workspaces.active.as_ref() != Some(workspace) || &self.active != thread || self.connection_epoch != *epoch
+            })
+        {
             return;
         }
         let mut text = self.input.read(cx).value().to_string();
@@ -5067,6 +5156,16 @@ impl Workbench {
     }
 
     pub(super) fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let input = self.render_composer_input(cx);
+        if self.workspace_composer_held() {
+            let theme = cx.theme();
+            return h_flex().id("composer-input-frame").w_full().items_center()
+                .rounded(px(23.)).border_1().border_color(theme.border).px_3().gap_2()
+                .child(input)
+                .child(div().max_w(relative(0.5)).text_xs().text_color(theme.muted_foreground)
+                    .child(tr!("chat-composer-switching-workspace")))
+                .into_any_element();
+        }
         let ime = composing(&self.input, window, cx);
         let theme = cx.theme();
         let chat = &self.chats[&self.active];
@@ -5176,31 +5275,6 @@ impl Workbench {
                     }))
                     .child(remove)
             }));
-        let input = Textarea::new(&self.input)
-            .on_paste({
-                let workbench = cx.weak_entity();
-                move |item, _, cx| workbench.update(cx, |this, cx| this.paste_attachment(item, cx)).unwrap_or(false)
-            })
-            .appearance(false)
-            .xsmall()
-            .pl_0()
-            .pr(px(6.))
-            .aria_label(tr!("chat-enter-a-message"))
-            .text_base()
-            .line_height(UI_LINE_HEIGHT);
-        // Centre one line against the buttons without adding space between wrapped lines.
-        let input_padding = (COMPOSER_BUTTON_SIZE - ui_line_height_in_rems(rems(1.))) * 0.5;
-        let input = div().flex_1().min_w_0().py(input_padding)
-            .capture_action(cx.listener(Self::composer_enter))
-            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                this.composer_arrow(false, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                this.composer_arrow(true, window, cx);
-            }))
-            .child(input);
-        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-        let input = input.id("chat-input");
         let surfaces = ThemeSurfaces::current(cx);
         let (disabled_fill, disabled_icon) = surfaces.composer_disabled(theme.is_dark());
         let (stop_fill, stop_icon) = surfaces.composer_stop(theme.is_dark());
@@ -5372,6 +5446,35 @@ impl Workbench {
                 this.add_attachments(this.active.clone(), paths.paths().to_vec(), cx);
             }))
             .into_any_element()
+    }
+
+    fn render_composer_input(&self, cx: &Context<Self>) -> impl IntoElement {
+        let input = Textarea::new(&self.input)
+            .on_paste({
+                let workbench = cx.weak_entity();
+                move |item, _, cx| workbench.update(cx, |this, cx| this.paste_attachment(item, cx)).unwrap_or(false)
+            })
+            .appearance(false)
+            .xsmall()
+            .pl_0()
+            .pr(px(6.))
+            .aria_label(tr!("chat-enter-a-message"))
+            .text_base()
+            .line_height(UI_LINE_HEIGHT);
+        // Centre one line against the buttons without adding space between wrapped lines.
+        let input_padding = (COMPOSER_BUTTON_SIZE - ui_line_height_in_rems(rems(1.))) * 0.5;
+        let input = div().flex_1().min_w_0().py(input_padding)
+            .capture_action(cx.listener(Self::composer_enter))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                this.composer_arrow(false, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                this.composer_arrow(true, window, cx);
+            }))
+            .child(input);
+        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+        let input = input.id("chat-input");
+        input
     }
 
     fn composer_context_ring(&self, cx: &Context<Self>) -> Option<AnyElement> {

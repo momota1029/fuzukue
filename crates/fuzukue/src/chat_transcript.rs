@@ -176,6 +176,14 @@ impl TranscriptView {
         self.style.borrow().clone()
     }
 
+    pub(super) fn cached_message(&self, row: u64) -> Option<Entity<TextViewState>> {
+        let cache = self.markdown.borrow();
+        let view = cache.get(&(row, MarkdownPart::Message))?;
+        let state = view.state.borrow();
+        let (fingerprint, state) = state.as_ref()?;
+        (Some(*fingerprint) == view.fingerprint).then(|| state.clone())
+    }
+
     pub fn invalidate_markdown(&self) {
         self.markdown.borrow_mut().clear();
     }

@@ -125,6 +125,7 @@ chat-saving = 保存中…
 chat-selected-recipient = 送信先に選択中
 chat-type-a-message = 入力してください
 chat-send-held-for-update = 更新が終わるまで保留されます
+chat-composer-switching-workspace = 読み込み後に送信・添付できます。
 chat-send = 送信
 chat-send-ctrl-enter = 送信（Ctrl+Enter）
 chat-send-cmd-enter = 送信（Command+Enter）

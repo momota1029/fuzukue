@@ -23,6 +23,7 @@ struct Diff {
 #[derive(Default)]
 pub(super) struct WorkspaceGit {
     pub(super) status: Option<GitStatus>,
+    pub(super) cached_branch: Option<String>,
     pub(super) commits: Vec<GitCommit>,
     status_error: Option<String>,
     status_id: Option<u64>,
@@ -42,7 +43,7 @@ impl WorkspaceGit {
     }
 
     pub(super) fn branch_indicator(&self) -> Option<String> {
-        let status = self.status.as_ref()?;
+        let Some(status) = &self.status else { return self.cached_branch.clone() };
         let branch = status.branch.as_deref().unwrap_or("HEAD");
         let dirty = if status.files.is_empty() { "" } else { " *" };
         Some(format!("{branch}{dirty}"))
@@ -109,10 +110,18 @@ impl Workbench {
         }
     }
 
+    pub(super) fn ensure_workspace_git_status(&mut self) {
+        let git = &self.thread_info.git;
+        if git.status.is_none() && git.status_id.is_none() {
+            self.refresh_workspace_git();
+        }
+    }
+
     pub(super) fn workspace_git_result(&mut self, id: u64, outcome: GitOutcome) {
         let git = &mut self.thread_info.git;
         if git.status_id == Some(id) {
             git.status_id = None;
+            git.cached_branch = None;
             match outcome {
                 GitOutcome::Status { status, commits } => {
                     if git

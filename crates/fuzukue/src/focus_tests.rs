@@ -510,6 +510,120 @@ fn screenshot_preview_dismissal_restores_the_composer() {
 }
 
 #[test]
+fn workspace_thread_preview_keeps_the_target_draft_and_ime_through_the_fresh_tail() {
+    use gpui_kit::EntityInputHandler as _;
+
+    with_workbench(|view, window, cx| {
+        const OTHER: &str = "other-focus-fixture";
+        let (out, requests) = std::sync::mpsc::channel();
+        let threads = || vec![serde_json::from_value(serde_json::json!({
+            "id": THREAD, "title": THREAD, "updated": 1
+        })).unwrap()];
+        let message = |text: &str| ServerEvent::TextDelta {
+            session: THREAD.into(), item: "fixture-message".into(), actor: Actor::User, text: text.into(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("settings.state.toml"), format!(r#"
+[composer_drafts."{WORKSPACE}"."{THREAD}"]
+text = "Target draft"
+attachments = [{{ name = "fixture.png", path = "inbox/fixture.png" }}]
+"#)).unwrap();
+        view.update(cx, |view, cx| {
+            view.appearance.isolate_shot_settings(directory.path().join("settings.toml"));
+            view.composer_markdown.drafts = None;
+            view.status = ConnectionStatus::Connected;
+            view.out = out.into();
+            view.out.select_workspace(Some(WORKSPACE.into()));
+            view.threads = threads();
+            view.restore_composer_draft(window, cx);
+            view.on_event(message("Cached conversation"), cx);
+        });
+        draw(window, cx);
+        let capabilities = || ServerEvent::ChatCapabilities {
+            effort_levels: vec![], mail_restricted: false, mcp_tools: vec![], folder_attachments: false,
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let clipboard = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png.into_inner()));
+
+        view.update(cx, |view, cx| {
+            view.workspace_selected(OTHER.into(), false, window, cx);
+            view.switch_session(THREAD.into(), cx);
+            view.threads = threads();
+            view.threads_loaded = true;
+            view.restore_composer_draft(window, cx);
+            view.input.update(cx, |input, cx| input.set_value("Other workspace draft", window, cx));
+            view.select_workspace_thread(Some(WORKSPACE.into()), THREAD.into(), window, cx);
+        });
+        draw(window, cx);
+        assert!(window.shot_element_bounds("workspace-chat-preview").is_some());
+        assert!(window.shot_element_bounds("chat-input").is_some());
+        assert_eq!(view.read(cx).input.read(cx).value().as_str(), "Target draft");
+        view.update(cx, |view, cx| assert!(view.paste_attachment(&clipboard, cx)));
+        let focus = composer(view, cx);
+        focus.focus(window, cx);
+        view.update(cx, |view, cx| {
+            view.input.update(cx, |input, cx| input.set_value("/help", window, cx));
+            view.send_prompt(window, cx);
+            assert_eq!(view.input.read(cx).value().as_str(), "/help");
+            view.input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(Some(0..5), "é", Some(1..1), window, cx);
+            });
+        });
+        assert!(requests.try_iter().all(|message| !matches!(message, ClientMsg::Prompt { .. })
+            && !matches!(message, ClientMsg::InWorkspace { request, .. } if matches!(*request, ClientMsg::Prompt { .. }))));
+
+        view.update(cx, |view, cx| {
+            view.receiving_backlog = true;
+            view.transcripts.scoped = true;
+            view.workspace_selected(WORKSPACE.into(), true, window, cx);
+        });
+        draw(window, cx);
+        assert!(focus.is_focused(window));
+        assert!(window.shot_element_bounds("workspace-chat-preview").is_some());
+        view.update(cx, |view, cx| {
+            view.threads = threads();
+            view.threads_loaded = true;
+            view.receiving_backlog = false;
+            view.finish_workspace_navigation(window, cx);
+        });
+        let tail = requests.try_iter().find_map(|message| match message {
+            ClientMsg::InWorkspace { id, request } if id == WORKSPACE => match *request {
+                ClientMsg::GetThreadTail { request, .. } => Some(request),
+                _ => None,
+            },
+            _ => None,
+        }).unwrap();
+        event(view, window, cx, ServerEvent::ThreadTail {
+            session: THREAD.into(), request: tail, generation: 1, through: 1,
+            events: vec![message("Fresh conversation")], workers: vec![], next_before: None,
+        });
+        assert!(window.shot_element_bounds("workspace-chat-preview").is_none());
+        assert!(focus.is_focused(window));
+        event(view, window, cx, capabilities());
+        view.update(cx, |view, cx| {
+            view.input.update(cx, |input, cx| {
+                assert_eq!(input.marked_text_range(window, cx), Some(0..1));
+                assert_eq!(input.value().as_str(), "é");
+                input.unmark_text(window, cx);
+            });
+            view.send_prompt(window, cx);
+        });
+        assert!(requests.try_iter().any(|message| matches!(message,
+            ClientMsg::InWorkspace { id, request } if id == WORKSPACE
+                && matches!(request.as_ref(), ClientMsg::PromptWithAttachments { session, text, paths }
+                    if session == THREAD && text == "é" && paths.as_slice() == ["inbox/fixture.png"]))));
+        view.update(cx, |view, cx| {
+            view.transcripts.scoped = false;
+            view.workspace_selected(OTHER.into(), false, window, cx);
+            view.switch_session(THREAD.into(), cx);
+            view.restore_composer_draft(window, cx);
+            assert_eq!(view.input.read(cx).value().as_str(), "Other workspace draft");
+        });
+    });
+}
+
+#[test]
 fn manuscript_switch_starts_resolution_after_ack_and_defers_initial_git_status() {
     with_workbench(|view, window, cx| {
         let (out, messages) = std::sync::mpsc::channel();

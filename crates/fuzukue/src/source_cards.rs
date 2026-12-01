@@ -169,6 +169,18 @@ impl SourceCards {
         self.cached.len() + usize::from(self.book.is_some())
     }
 
+    fn workspace_book(&self, root: &str) -> Option<&Book> {
+        self.book.iter().chain(&self.cached).find(|book| book.root == root)
+    }
+
+    pub(super) fn has_visible_preview(&self, root: &str) -> bool {
+        self.workspace_book(root).is_some_and(|book| book.workspace_preview_rows().next().is_some())
+    }
+
+    pub(super) fn has_ready_book(&self, root: &str) -> bool {
+        self.workspace_book(root).is_some_and(|book| book.ready && book.disk_preview.is_none())
+    }
+
     pub(super) fn suspend(&mut self) {
         for book in self.book.iter_mut().chain(&mut self.cached) {
             book.reconnect = true;
@@ -278,6 +290,22 @@ impl Book {
 
     fn generation(&self) -> Option<u64> {
         self.summary.as_ref().map(|summary| summary.generation)
+    }
+
+    fn workspace_preview_rows(&self) -> impl Iterator<Item = (usize, Pixels, &SourceCardIndex, &Body)> {
+        let viewport = self.list.viewport_bounds();
+        let frame = self.list.frame_stats();
+        let first = frame.first_painted.unwrap_or(0);
+        (first..first + frame.painted).filter_map(move |index| {
+            let bounds = self.list.bounds_for_item(index)?;
+            let row = self.rows.get(index)?;
+            if bounds.top() >= viewport.bottom() || bounds.bottom() <= viewport.top()
+                || !self.has_current_body(&row.key)
+            {
+                return None;
+            }
+            Some((index, bounds.top() - viewport.top(), row.as_ref(), self.bodies.get(&row.key)?))
+        })
     }
 
     fn can_anchor(&self) -> bool {
@@ -826,6 +854,18 @@ impl Workbench {
     pub(super) fn source_cards_position(&self) -> Option<(&str, Bookmark)> {
         let book = self.source_cards.book.as_ref()?;
         Some((&book.root, book.position()?))
+    }
+
+    pub(super) fn revalidate_workspace_manuscript(&mut self, root: &str, cx: &mut Context<Self>) {
+        if matches!(self.status, crate::ConnectionStatus::Connected)
+            && self.source_cards.book.as_ref().is_some_and(|book| {
+                book.root == root && book.reconnect && book.ready && book.disk_preview.is_none()
+            })
+        {
+            // The workspace is acknowledged. Verify its cached book before
+            // subscribing to the heavier background sidebar snapshots.
+            self.open_source_cards(cx);
+        }
     }
 
     fn open_source_cards(&mut self, cx: &mut Context<Self>) {
@@ -1593,6 +1633,50 @@ impl Workbench {
         pane.child(div().flex_1().min_h_0().child(list_section)).into_any_element()
     }
 
+    pub(super) fn render_workspace_manuscript_preview(
+        &self, cards: &SourceCards, root: &str, cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let book = cards.workspace_book(root)?;
+        // Borrow the last painted rows and their offsets without scrolling or
+        // fetching bodies on behalf of a workspace the server has not selected.
+        let rows: Vec<_> = book.workspace_preview_rows().map(|(index, top, row, body)| {
+            let card = div().w_full().flex().justify_center().px_3()
+                .child(self.source_card_row_layout(book, row, index)
+                    .child(self.render_source_card_text(index, body, false, cx)));
+            let row = v_flex().w_full()
+                .children((index == 0).then(|| self.render_source_title(book, cx)).flatten())
+                .child(card);
+            div().absolute().top(top).w_full().child(row)
+        }).collect();
+        if rows.is_empty() { return None; }
+        let manuscript = crate::materials::Material::tex(root);
+        let header = gpui_pdf::pane_header(self.appearance.pdf_style.get())
+            .child(self.manuscript_view_button(true, cx).disabled(true))
+            .child(div().flex_1().min_w_0().truncate().child(manuscript.name().to_owned()))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!("workbench-loading")));
+        Some(v_flex().id("workspace-manuscript-preview").size_full().min_h_0()
+            .child(header)
+            .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().children(rows)
+                .child(div().absolute().inset_0().occlude()))
+            .into_any_element())
+    }
+
+    fn source_card_row_layout(&self, book: &Book, row: &SourceCardIndex, index: usize) -> gpui_kit::Div {
+        div().relative().w_full().max_w(px(MANUSCRIPT_WIDTH)).min_w_0().px_4()
+            .when(index == 0 && book.title.is_none(), |row| row.pt_6())
+            .when(row.kind == SourceCardKind::Heading && index != 0, |row| row.pt_3())
+            .when(row.kind == SourceCardKind::Figure, |row| row.pt_2())
+            .pb_2()
+    }
+
+    fn render_source_card_text(
+        &self, index: usize, body: &Body, selectable: bool, cx: &App,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        self.appearance.style_manuscript(div().relative().w_full().min_w_0())
+            .id(format!("source-card-body-{index}"))
+            .child(crate::paper::manuscript_text(TextView::new(&body.view), None, cx).selectable(selectable))
+    }
+
     fn render_source_title(&self, book: &Book, cx: &App) -> Option<AnyElement> {
         let title = book.title.as_ref()?;
         let title_size = px(self.appearance.settings.paper_font_size * 1.75);
@@ -1646,8 +1730,7 @@ impl Workbench {
             let entity = entity.clone();
             let key = row.key.clone();
             let target = book.selection.as_ref().filter(|(key, _)| *key == row.key);
-            let mut content = self.appearance.style_manuscript(div().relative().w_full().min_w_0())
-                .id(format!("source-card-body-{index}"))
+            let mut content = self.render_source_card_text(index, body, true, cx)
                 .capture_any_mouse_down({
                     let entity = entity.clone();
                     move |event, window, cx| {
@@ -1663,8 +1746,7 @@ impl Workbench {
                             });
                         }
                     }
-                })
-                .child(crate::paper::manuscript_text(TextView::new(&body.view), None, cx).selectable(true));
+                });
             if self.workspaces.switch_timing.as_ref().is_some_and(|timing| timing.awaiting_body()) {
                 let owner = entity.downgrade();
                 content = content.on_prepaint(move |_, _, cx| {
@@ -1703,12 +1785,8 @@ impl Workbench {
                 .into_any_element()
         };
         div().w_full().flex().justify_center().px_3()
-            .child(div().id(format!("source-card-{index}")).relative()
-                .w_full().max_w(px(MANUSCRIPT_WIDTH)).min_w_0().px_4()
-                .when(index == 0 && book.title.is_none(), |row| row.pt_6())
-                .when(row.kind == SourceCardKind::Heading && index != 0, |row| row.pt_3())
-                .when(row.kind == SourceCardKind::Figure, |row| row.pt_2())
-                .pb_2().child(content).children(status)
+            .child(self.source_card_row_layout(book, row, index).id(format!("source-card-{index}"))
+                .child(content).children(status)
                 .when(has_comment, |row| row.child(
                     div().id(format!("source-card-comment-mark-{index}"))
                         .absolute().right_1().top_1().bottom_2().w(px(2.))

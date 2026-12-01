@@ -72,6 +72,11 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn replacing_tail(&self) -> bool {
+        self.generation.is_none() && self.tail.is_some()
+            || self.forward.as_ref().is_some_and(|pending| pending.jump)
+    }
+
     pub(super) fn loading_newer(&self) -> bool {
         self.forward.as_ref().is_some_and(|pending| !pending.jump)
     }
