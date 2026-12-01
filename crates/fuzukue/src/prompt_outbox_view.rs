@@ -109,7 +109,7 @@ impl Workbench {
         });
         let entries: Vec<_> = state.entries.iter().filter(|entry| {
             !(entry.live && entry.resolution.is_none()
-                && matches!(entry.receipt, None | Some(Receipt::Running))
+                && matches!(entry.receipt, None | Some(Receipt::Queued | Receipt::Running))
                 && self.out.current_prompt_workspace(&self.http, entry)
                 && state.server_epoch.is_some() && !state.sync_error && !self.prompt_input_paused())
         }).collect();

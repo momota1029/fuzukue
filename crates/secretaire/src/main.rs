@@ -2494,20 +2494,17 @@ async fn serve_workspace(
                             if current_epoch != epoch {
                                 let _ = reply.send(ServerEvent::DurablePromptHealth { epoch: Some(current_epoch) });
                             }
-                            if let Some(claim) = claim {
+                            if let Some(mut claim) = claim {
                                 let prompt = ClientMsg::Prompt { session: session.clone(), text: text.clone() };
-                                let handle = handle_prompt_admitted(&app, prompt, Some((&screenshot_client, reply_blocks)), true);
+                                let handle = handle_prompt_admitted(&app, prompt, Some((&screenshot_client, reply_blocks)), Some(&mut claim));
                                 match send_latency::Received::scope(received, handle).await {
-                                    Ok(()) => {
-                                        claim.delivered();
-                                        Ok((revision, State::Running))
-                                    }
+                                    Ok(()) => Ok((revision, claim.delivered())),
                                     Err(error) => {
-                                        drop(claim);
+                                        let state = claim.failed();
                                         let notice = backend_switch_notice(&session, &error)
                                             .unwrap_or_else(|| ServerEvent::Error { message: format!("{error:#}") });
                                         let _ = reply.send(notice);
-                                        Ok((revision, State::NeedsReview))
+                                        Ok((revision, state))
                                     }
                                 }
                             } else {
@@ -2524,7 +2521,7 @@ async fn serve_workspace(
                     let _ = reply.send(ServerEvent::DurablePromptReceipt { id, session, action, requested_revision: revision, result });
                 }
                 Ok(ClientMsg::ListDurablePrompts) if workspace_request && protocol >= fuzukue_proto::DURABLE_PROMPT_PROTOCOL => {
-                    let event = match durable_prompt_access(&app, || app.durable_prompts.snapshot(&app.state_dir)) {
+                    let event = match durable_prompt_access(&app, || durable_prompts::snapshot(&app)) {
                         Ok((epoch, entries)) => ServerEvent::DurablePromptSnapshot { epoch, entries },
                         Err(error) => {
                             tracing::warn!(%error, "could not list durable prompts");
@@ -4026,7 +4023,12 @@ async fn run_codex_with_images(
                         app.drain.begin_submission(&app.state_dir, &session, std::slice::from_ref(&delivery.id))?;
                     }
                     Ok(())
-                }, || todo::delivered(&app, &session, notices)).await;
+                }, || {
+                    if let Some(id) = durable_id.as_deref().filter(|_| !is_nudge) {
+                        durable_prompts::finish(&app, id, true);
+                    }
+                    todo::delivered(&app, &session, notices);
+                }).await;
                 app.hub.set_github_auth_request(&session, None);
                 result
             }.await;
@@ -4042,7 +4044,7 @@ async fn run_codex_with_images(
             }
             let _start = app.prompt_start.lock().await;
             if let Some(id) = durable_id.as_deref().filter(|_| !is_nudge) {
-                durable_prompts::finish(&app, id, result.is_ok());
+                durable_prompts::finish(&app, id, false);
             }
             if let TurnKind::WatchWake(id) = kind {
                 if let Ok(text) = &result {
@@ -4163,7 +4165,7 @@ async fn prompt_claude_with_images(
 async fn prompt_claude_turn(
     app: &Arc<Workspace>, session: &str, prompt: String, user_event: Option<ServerEvent>, images: Vec<PathBuf>, kind: TurnKind,
     report: Option<String>, escalation: Option<fuzukue_proto::ChatSettings>, background: bool,
-    inheritance: preferences::Inheritance, durable_id: Option<String>,
+    inheritance: preferences::Inheritance, delivery: Option<durable_prompts::ClaudeDelivery>,
 ) -> anyhow::Result<bool> {
     let is_report = report.is_some();
     let github_auth = github_auth_request(kind, &prompt, user_event.as_ref());
@@ -4198,7 +4200,7 @@ async fn prompt_claude_turn(
     let result = if is_report || background {
         s.try_background_prompt(prompt, kind, report, inheritance).await
     } else {
-        s.queue_user_prompt(&prompt, images, kind, github_auth, escalation, escalation_images, inheritance, durable_id).await.map(|()| true)
+        s.queue_user_prompt(&prompt, images, kind, github_auth, escalation, escalation_images, inheritance, delivery).await.map(|()| true)
     };
     match result {
         Ok(false) => return Ok(false),
@@ -4341,12 +4343,20 @@ async fn rewrite_reply(app: &Arc<Workspace>, session: &str, item: &str) -> anyho
 async fn start_user_prompt(
     app: &Arc<Workspace>, session: String, settings: fuzukue_proto::ChatSettings,
     prompt: String, user_event: Option<ServerEvent>, images: Vec<PathBuf>,
+    live: Option<&mut durable_prompts::LiveClaim<'_>>,
 ) -> anyhow::Result<()> {
+    let delivery = live.as_ref().map(|claim| claim.id().to_owned());
     if AgentBackend::for_model(settings.model.as_deref()) == AgentBackend::Codex {
-        return prompt_codex_with_images(app, session, settings, prompt, user_event, images, TurnKind::UserConversation, None, preferences::Inheritance::Desk).await;
+        run_codex_with_images(app, session, settings, prompt, user_event, images, TurnKind::UserConversation,
+            None, preferences::Inheritance::Desk, delivery).await?;
+        if let Some(claim) = live {
+            claim.defer();
+        }
+        return Ok(());
     }
 
-    prompt_claude_with_images(app, &session, prompt, user_event, images, TurnKind::UserConversation, None).await.map(|_| ())
+    prompt_claude_turn(app, &session, prompt, user_event, images, TurnKind::UserConversation, None,
+        None, false, preferences::Inheritance::Desk, delivery.map(durable_prompts::ClaudeDelivery::Live)).await.map(|_| ())
 }
 
 fn has_held_prompt(app: &Workspace, session: &str) -> anyhow::Result<bool> {
@@ -4366,10 +4376,15 @@ async fn replay_prompts(app: &Arc<Workspace>) {
     let _start = app.prompt_start.lock().await;
     let Ok(_work) = app.admit_work("Held prompt replay") else { return };
     let Ok(records) = app.drain.records(&app.state_dir) else { return };
+    let recovered_handoffs = app.durable_prompts.recover_handoffs(&app.state_dir, &records);
+    if let Err(error) = &recovered_handoffs {
+        tracing::warn!(%error, "could not reconcile durable prompt handoffs");
+    }
     let mut seen = std::collections::HashSet::new();
     let now = delivery_now();
     for record in records {
         if record.claimed || record.review.is_some() { continue; }
+        if recovered_handoffs.is_err() && durable_prompts::is_handoff(&record.id) { continue; }
         let session = &record.session;
         if !matches!(record.work, Work::Claude(_) | Work::Prompt { .. } | Work::Compact { .. }) { continue; }
         if !seen.insert(session.clone()) || app.hub.thread_running(session)
@@ -4417,7 +4432,7 @@ async fn replay_prompts(app: &Arc<Workspace>) {
                 let result = match with_attachments(&app.project_dir, &app.state_dir, &text, &paths) {
                     Ok((prompt, images)) => {
                         let prompt = reply_components::guide(prompt, reply_blocks, reply_interactions);
-                        start_user_prompt(app, session.clone(), settings, prompt, None, images).await
+                        start_user_prompt(app, session.clone(), settings, prompt, None, images, None).await
                     }
                     Err(error) => Err(error),
                 };
@@ -4574,12 +4589,12 @@ impl Workspace {
 async fn handle_from_client(
     app: &Arc<Workspace>, msg: ClientMsg, client: Option<(&screenshots::Connection<'_>, reply_components::Support)>,
 ) -> anyhow::Result<()> {
-    handle_prompt_admitted(app, msg, client, false).await
+    handle_prompt_admitted(app, msg, client, None).await
 }
 
 async fn handle_prompt_admitted(
     app: &Arc<Workspace>, msg: ClientMsg, client: Option<(&screenshots::Connection<'_>, reply_components::Support)>,
-    pre_admitted: bool,
+    live: Option<&mut durable_prompts::LiveClaim<'_>>,
 ) -> anyhow::Result<()> {
     use reply_components::Support;
     let support = client.map_or(Support::Markdown, |(_, support)| support);
@@ -4728,7 +4743,7 @@ async fn handle_prompt_admitted(
                 planner::goal_event(app, &session, false);
                 return Ok(());
             }
-            anyhow::ensure!(pre_admitted || !app.durable_prompts.blocks_legacy(&app.state_dir, &session),
+            anyhow::ensure!(live.is_some() || !app.durable_prompts.blocks_legacy(&app.state_dir, &session),
                 "Earlier durable input is still pending in this thread");
             if direct_text && paths.is_empty() && memory::user_confirmation(app, &session, &text).await? {
                 return Ok(());
@@ -4737,13 +4752,16 @@ async fn handle_prompt_admitted(
             if let Some(client) = client.filter(|_| !app.hub.thread_active(&session) && !app.delegates.is_running(&session)) {
                 client.bind(&session);
             }
-            let user_event = Some(if paths.is_empty() {
+            let user_event = Some(if let Some(claim) = &live {
+                ServerEvent::UserPrompt { session: session.clone(), item: durable_prompts::handoff_id(claim.id()),
+                    text, paths, to_worker: false }
+            } else if paths.is_empty() {
                 prompt_event(&session, fuzukue_proto::Actor::User, &text)
             } else {
                 ServerEvent::UserPrompt { session: session.clone(), item: user_item(), text, paths, to_worker: false }
             });
             let settings = app.prepare_partner_turn_settings(&session).await;
-            let work = if pre_admitted { Ok(None) } else { app.admit_work("User prompt") };
+            let work = if live.is_some() { Ok(None) } else { app.admit_work("User prompt") };
             let intake_turn = app.issue_threads.intake_turn(&session);
             let handoff_pending = app.hub.partner_handoff_pending(&session);
             if escalating {
@@ -4814,7 +4832,7 @@ async fn handle_prompt_admitted(
             };
             send_latency::expect_echo(user_event.as_ref().unwrap(), route);
             let prompt = reply_components::guide(prompt, reply_blocks, reply_interactions);
-            start_user_prompt(app, session, settings, prompt, user_event, images).await?;
+            start_user_prompt(app, session, settings, prompt, user_event, images, live).await?;
         }
         ClientMsg::Interrupt { session } => {
             interrupt_partner(app, &session).await?;

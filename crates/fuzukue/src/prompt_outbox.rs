@@ -1,6 +1,6 @@
 //! Messages saved locally while ordinary chat input is paused.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use fuzukue_proto::{
 use serde::{Deserialize, Serialize};
 
 const CAPACITY: usize = 256;
+const TERMINAL_CAPACITY: usize = 2 * CAPACITY;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
@@ -33,7 +34,8 @@ impl Entry {
     fn action(&self) -> Option<Action> {
         self.resolution.or(match self.receipt {
             None => Some(Action::Submit),
-            Some(Receipt::Queued | Receipt::Running | Receipt::NeedsReview) => Some(Action::Check),
+            Some(Receipt::Queued | Receipt::Running | Receipt::NeedsReview | Receipt::Missing
+                | Receipt::Full | Receipt::Rejected) => Some(Action::Check),
             _ => None,
         })
     }
@@ -60,14 +62,23 @@ impl Entry {
 }
 
 #[derive(Serialize, Deserialize)]
+struct Terminal {
+    server: String,
+    workspace: String,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Ledger {
     version: u32,
     entries: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    terminals: VecDeque<Terminal>,
 }
 
 impl Default for Ledger {
     fn default() -> Self {
-        Self { version: 1, entries: Vec::new() }
+        Self { version: 1, entries: Vec::new(), terminals: VecDeque::new() }
     }
 }
 
@@ -112,7 +123,7 @@ impl Outbox {
             Err(error) => return Err(error.into()),
         };
         let mut seen = HashSet::new();
-        ensure!(ledger.version == 1 && ledger.entries.len() <= CAPACITY
+        ensure!(ledger.version == 1 && ledger.entries.len() <= CAPACITY && ledger.terminals.len() <= TERMINAL_CAPACITY
             && ledger.entries.iter().all(|entry| durable_prompt_issued_at(&entry.id).is_some()
                 && seen.insert((&entry.server, &entry.workspace, &entry.id))),
             "Invalid local outbox");
@@ -196,24 +207,29 @@ impl Outbox {
             if entry.server != server || entry.workspace != workspace {
                 continue;
             }
-            // Cancellation of a later item can run while the head is under review.
-            if !seen.insert(entry.session.clone()) && entry.resolution != Some(Action::Discard) {
-                continue;
-            }
-            if entry.epoch.is_none() && entry.action().is_some() {
+            // Only submissions and retries must wait for the head. A check can
+            // clear a delivered entry even while an earlier one needs review.
+            let head = seen.insert(entry.session.clone());
+            let action = match entry.action() {
+                Some(action) if head || matches!(action, Action::Check | Action::Discard) => action,
+                Some(Action::Retry) => Action::Check,
+                // A live request can already have crossed the wire while an
+                // earlier local entry was awaiting its receipt.
+                Some(Action::Submit) if entry.live => Action::Check,
+                _ => continue,
+            };
+            if entry.epoch.is_none() {
                 entry.epoch = Some(epoch);
                 changed = true;
             }
-            if let Some(action) = entry.action() {
-                // Give the connection's ordered live send a chance before
-                // recovering a missed send as an ordinary queued input.
-                if entry.live && action == Action::Submit
-                    && durable_prompt_issued_at(&entry.id).is_some_and(|at| durable_prompt_now().saturating_sub(at) < 1_000)
-                {
-                    continue;
-                }
-                requests.extend(entry.request(action));
+            // Give the connection's ordered live send a chance before
+            // recovering a missed send as an ordinary queued input.
+            if entry.live && action == Action::Submit
+                && durable_prompt_issued_at(&entry.id).is_some_and(|at| durable_prompt_now().saturating_sub(at) < 1_000)
+            {
+                continue;
             }
+            requests.extend(entry.request(action));
         }
         let path = self.path();
         if changed {
@@ -245,13 +261,7 @@ impl Outbox {
                 }
             }
             Action::Retry if !foreign && entry.can_retry() => {
-                if missing {
-                    entry.id = new_id();
-                    entry.epoch = None;
-                    entry.revision = 0;
-                    entry.receipt = None;
-                    entry.live = false;
-                } else if entry.receipt == Some(Receipt::NeedsReview) {
+                if missing || entry.receipt == Some(Receipt::NeedsReview) {
                     entry.resolution = Some(Action::Retry);
                 } else {
                     // Reuse the ID: another open window may have obtained a
@@ -272,7 +282,10 @@ impl Outbox {
         let mut ledger = self.load()?;
         let mut discovered = Vec::new();
         for DurablePromptRecord { id, session, text, revision, state } in records {
-            if ledger.entries.iter().any(|entry| entry.server == server && entry.workspace == workspace && entry.id == id) {
+            if matches!(state, Receipt::Delivered | Receipt::Discarded)
+                || ledger.terminals.iter().any(|entry| entry.server == server && entry.workspace == workspace && entry.id == id)
+                || ledger.entries.iter().any(|entry| entry.server == server && entry.workspace == workspace && entry.id == id)
+            {
                 continue;
             }
             discovered.push(Entry {
@@ -312,15 +325,37 @@ impl Outbox {
         };
         let entry = &mut ledger.entries[index];
         let expected = if action == Action::Live { Action::Submit } else { action };
-        if entry.revision != requested || entry.action() != Some(expected)
-            || revision < requested || (revision == requested && entry.receipt == Some(receipt) && entry.resolution.is_none())
+        // A terminal receipt identifies the message independently of the
+        // request that obtained it. It can arrive after a check or decision.
+        let terminal = matches!(receipt, Receipt::Delivered | Receipt::Discarded);
+        let current = entry.action();
+        let check_found_live = action == Action::Check && current == Some(Action::Submit) && entry.live
+            && matches!(receipt, Receipt::Queued | Receipt::Running | Receipt::NeedsReview);
+        if revision < entry.revision || revision < requested || (!terminal && (entry.revision != requested
+            || (current != Some(expected) && !check_found_live)
+            || (revision == requested && entry.receipt == Some(receipt) && entry.resolution.is_none())
+            || (action == Action::Check && receipt == Receipt::Missing
+                && matches!(entry.receipt, Some(Receipt::Full | Receipt::Rejected)))))
         {
             return Ok(false);
         }
-        if matches!(receipt, Receipt::Delivered | Receipt::Discarded)
-            || receipt == Receipt::Missing && action == Action::Discard
-        {
+        if terminal {
+            // Another window can receive a snapshot taken before this receipt.
+            let entry = ledger.entries.remove(index);
+            if ledger.terminals.len() == TERMINAL_CAPACITY {
+                ledger.terminals.pop_front();
+            }
+            ledger.terminals.push_back(Terminal { server: entry.server, workspace: entry.workspace, id: entry.id });
+        } else if receipt == Receipt::Missing && action == Action::Discard {
             ledger.entries.remove(index);
+        } else if receipt == Receipt::Missing && action == Action::Retry && entry.receipt == Some(Receipt::Missing) {
+            // Check the old ID on the server before issuing a replacement.
+            entry.id = new_id();
+            entry.epoch = None;
+            entry.revision = 0;
+            entry.receipt = None;
+            entry.resolution = None;
+            entry.live = false;
         } else {
             // A transient lack of room for a discard tombstone does not prove
             // the original submit was rejected. Keep its cancellation intent.

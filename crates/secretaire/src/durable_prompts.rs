@@ -80,6 +80,8 @@ mod tests;
 struct Owner {
     lease: Option<File>,
     running: HashSet<String>,
+    // Keep a confirmed delivery authoritative while its terminal write is retried.
+    confirmed: HashSet<String>,
 }
 
 impl Drop for Owner {
@@ -116,8 +118,19 @@ impl Owner {
                 Ok(ledger)
             });
         match parsed {
-            Ok(ledger) => Ok(ledger),
-            Err(error) if recover && self.running.is_empty() => {
+            Ok(mut ledger) => {
+                if !self.confirmed.is_empty() {
+                    for entry in ledger.entries.iter_mut().filter(|entry| self.confirmed.contains(&entry.id)) {
+                        entry.phase = Phase::Delivered;
+                        entry.text.clear();
+                    }
+                    if crate::durable::json(&path, &ledger).is_ok() {
+                        self.confirmed.clear();
+                    }
+                }
+                Ok(ledger)
+            }
+            Err(error) if recover && self.running.is_empty() && self.confirmed.is_empty() => {
                 let epoch = rand::random::<u64>().max(1);
                 let backup = dir.join(format!("durable-prompts-corrupt-{epoch}.json"));
                 // Leave the original in place until both the backup and replacement
@@ -245,6 +258,32 @@ impl Queue {
         Ok((epoch, u32::from(discard), if discard { Receipt::Discarded } else { Receipt::Queued }))
     }
 
+    pub(crate) fn recover_handoffs(&self, dir: &Path, records: &[crate::self_update::drain::Record]) -> Result<()> {
+        use crate::self_update::drain::Work;
+        let handed_off: HashSet<_> = records.iter().filter_map(|record| {
+            let id = record.id.strip_prefix(HANDOFF_ITEM)?;
+            matches!(record.work, Work::Claude(_) | Work::Prompt { .. }).then_some((record.session.as_str(), id))
+        }).collect();
+        if handed_off.is_empty() || !dir.join(FILE).try_exists()? {
+            return Ok(());
+        }
+        let mut owner = self.0.lock().unwrap();
+        let ledger = owner.load(dir, false)?;
+        let recovered: Vec<_> = ledger.entries.into_iter().filter(|entry| {
+            // Only live revision zero can use this handoff ID. A later
+            // manual retry must obtain its own delivery confirmation.
+            entry.revision == 0 && matches!(entry.phase, Phase::Dispatching | Phase::NeedsReview)
+                && !owner.running.contains(&entry.id)
+                && handed_off.contains(&(entry.session.as_str(), entry.id.as_str()))
+        }).map(|entry| entry.id).collect();
+        if !recovered.is_empty() {
+            owner.confirmed.extend(recovered);
+            owner.load(dir, false)?;
+            self.1.send_replace(());
+        }
+        Ok(())
+    }
+
     pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
         self.1.subscribe()
     }
@@ -316,6 +355,10 @@ impl Queue {
     }
 
     fn finish(&self, dir: &Path, id: &str, delivered: bool) {
+        self.finish_with(dir, id, delivered, crate::durable::json);
+    }
+
+    fn finish_with(&self, dir: &Path, id: &str, delivered: bool, save: impl FnOnce(&Path, &Ledger) -> Result<()>) {
         let mut owner = self.0.lock().unwrap();
         if !owner.running.remove(id) {
             return;
@@ -330,13 +373,37 @@ impl Queue {
             } else {
                 entry.phase = Phase::NeedsReview;
             }
-            crate::durable::json(&dir.join(FILE), &ledger)
+            save(&dir.join(FILE), &ledger)
         })();
         if let Err(error) = result {
+            if delivered {
+                owner.confirmed.insert(id.into());
+            }
             tracing::error!(%error, %id, "could not save durable prompt outcome");
         }
         self.1.send_replace(());
     }
+}
+
+const HANDOFF_ITEM: &str = "user:durable-handoff:";
+
+pub(crate) fn handoff_id(id: &str) -> String {
+    format!("{HANDOFF_ITEM}{id}")
+}
+
+pub(crate) fn is_handoff(item: &str) -> bool {
+    item.starts_with(HANDOFF_ITEM)
+}
+
+pub(crate) fn snapshot(app: &Workspace) -> Result<(u64, Vec<DurablePromptRecord>)> {
+    // A fault in the older handoff journal must not hide the outbox itself.
+    let _ = recover_handoffs(app);
+    app.durable_prompts.snapshot(&app.state_dir)
+}
+
+fn recover_handoffs(app: &Workspace) -> Result<()> {
+    let records = app.drain.records(&app.state_dir)?;
+    app.durable_prompts.recover_handoffs(&app.state_dir, &records)
 }
 
 fn digest(text: &str) -> String {
@@ -344,33 +411,60 @@ fn digest(text: &str) -> String {
 }
 
 pub(crate) fn finish(app: &Workspace, id: &str, delivered: bool) {
-    // Terminal receipts keep only the digest, after the transcript can survive a restart.
-    let delivered = delivered && match app.hub.flush_dirty_transcripts(false) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(%error, %id, "could not flush durable prompt transcript");
-            false
-        }
-    };
+    // Delivery follows the backend acknowledgement or durable handoff.
+    // A transcript checkpoint may be busy or fail for another thread.
     app.durable_prompts.finish(&app.state_dir, id, delivered);
+}
+
+pub(crate) enum ClaudeDelivery {
+    Live(String),
+    Replay(String),
 }
 
 pub(crate) struct LiveClaim<'a> {
     app: &'a Workspace,
     id: &'a str,
+    deferred: bool,
     _admission: Option<crate::self_update::Admission>,
 }
 
 impl LiveClaim<'_> {
-    pub(crate) fn delivered(self) {
+    pub(crate) fn id(&self) -> &str {
+        self.id
+    }
+
+    pub(crate) fn defer(&mut self) {
+        self.deferred = true;
+    }
+
+    pub(crate) fn failed(self) -> Receipt {
+        let id = self.id;
+        let app = self.app;
+        drop(self);
+        let mut owner = app.durable_prompts.0.lock().unwrap();
+        if owner.confirmed.contains(id) {
+            return Receipt::Delivered;
+        }
+        owner.load(&app.state_dir, false).ok()
+            .and_then(|ledger| ledger.entries.into_iter().find(|entry| entry.id == id))
+            .map_or(Receipt::NeedsReview, |entry| owner.receipt(&entry))
+    }
+
+    pub(crate) fn delivered(self) -> Receipt {
+        if self.deferred {
+            return Receipt::Running;
+        }
         finish(self.app, self.id, true);
+        Receipt::Delivered
     }
 }
 
 impl Drop for LiveClaim<'_> {
     fn drop(&mut self) {
-        // The socket writer may close before the reader finishes handling the input.
-        self.app.durable_prompts.finish(&self.app.state_dir, self.id, false);
+        // A spawned backend turn owns the outcome after the handoff.
+        if !self.deferred {
+            self.app.durable_prompts.finish(&self.app.state_dir, self.id, false);
+        }
     }
 }
 
@@ -380,17 +474,22 @@ pub(crate) async fn receive<'a>(
     let _serial = app.prompt_start.lock().await;
     let Request { id, session, text, action, .. } = request;
     let mut new = false;
-    let save = || app.durable_prompts.apply(&app.state_dir, request, reply_support, || {
-        ensure!(!text.trim().is_empty() && text.len() <= DURABLE_PROMPT_TEXT_LIMIT);
-        ensure!(matches!(crate::commands::parse(text), crate::commands::Input::Prompt(_)));
-        ensure!(action == Action::Live || !app.issue_threads.intake_turn(session));
-        ensure!(app.hub.read_threads(|store| store.is_live(session)));
-        Ok(())
-    }, |path, ledger| {
-        crate::durable::json(path, ledger)?;
-        new = true;
-        Ok(())
-    });
+    let save = || {
+        if matches!(action, Action::Retry | Action::Discard) {
+            recover_handoffs(app)?;
+        }
+        app.durable_prompts.apply(&app.state_dir, request, reply_support, || {
+            ensure!(!text.trim().is_empty() && text.len() <= DURABLE_PROMPT_TEXT_LIMIT);
+            ensure!(matches!(crate::commands::parse(text), crate::commands::Input::Prompt(_)));
+            ensure!(action == Action::Live || !app.issue_threads.intake_turn(session));
+            ensure!(app.hub.read_threads(|store| store.is_live(session)));
+            Ok(())
+        }, |path, ledger| {
+            crate::durable::json(path, ledger)?;
+            new = true;
+            Ok(())
+        })
+    };
     let result = match app.update() {
         Some(update) => update.hold_durable_prompt(save),
         None => save(),
@@ -401,7 +500,7 @@ pub(crate) async fn receive<'a>(
         match app.admit_work("Live durable prompt") {
             Ok(admission) => {
                 app.durable_prompts.claim(&app.state_dir, id)?;
-                Some(LiveClaim { app, id, _admission: admission })
+                Some(LiveClaim { app, id, deferred: false, _admission: admission })
             }
             Err(_) => None,
         }
@@ -467,6 +566,6 @@ async fn dispatch(
         Ok(true)
     } else {
         crate::prompt_claude_turn(app, session, prompt, event, Vec::new(), crate::TurnKind::UserConversation,
-            None, None, false, crate::preferences::Inheritance::Desk, Some(entry.id.clone())).await
+            None, None, false, crate::preferences::Inheritance::Desk, Some(ClaudeDelivery::Replay(entry.id.clone()))).await
     }
 }

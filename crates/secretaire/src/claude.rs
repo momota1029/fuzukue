@@ -589,7 +589,17 @@ impl ClaudeSession {
                         }
                         {
                             // Start-turn records must precede tool calls in the replay journal.
-                            let _turns = if v["type"] == "assistant" { Some(me.state.lock().await) } else { None };
+                            let assistant = v["type"] == "assistant";
+                            let message_start = v["type"] == "stream_event" && v["event"]["type"] == "message_start";
+                            let mut turns = if assistant || message_start { Some(me.state.lock().await) } else { None };
+                            if me.process_generation.load(Ordering::Acquire) != generation {
+                                return;
+                            }
+                            if v["is_error"] != true && v["error"].is_null() && v["message"]["error"].is_null() {
+                                if let Some(turn) = turns.as_mut().and_then(|turns| turns.active.as_mut()) {
+                                    me.confirm_durable_input(turn);
+                                }
+                            }
                             let mut stream = me.stream.lock().unwrap();
                             if me.process_generation.load(Ordering::Acquire) != generation {
                                 return;
@@ -911,6 +921,14 @@ impl ClaudeSession {
         Ok(())
     }
 
+    fn confirm_durable_input(&self, turn: &mut ActiveTurn) {
+        if let Some(id) = turn.durable_id.take() {
+            if let Some(app) = self.app.upgrade() {
+                crate::durable_prompts::finish(&app, &id, true);
+            }
+        }
+    }
+
     fn record_todo_delivery(&self, turn: &mut ActiveTurn) {
         let notices = std::mem::take(&mut turn.todo_notices);
         if let Some(app) = self.app.upgrade() {
@@ -1002,8 +1020,9 @@ impl ClaudeSession {
         self: &Arc<Self>, text: &str, images: Vec<Value>, kind: TurnKind,
         github_auth: Option<crate::github_auth::mcp::Tool>, escalation: Option<ChatSettings>,
         escalation_images: Vec<PathBuf>, preference_inheritance: crate::preferences::Inheritance,
-        durable_id: Option<String>,
+        delivery: Option<crate::durable_prompts::ClaudeDelivery>,
     ) -> Result<()> {
+        use crate::durable_prompts::ClaudeDelivery;
         let mut turns = self.state.lock().await;
         // Threads recover through Workspace so a missing CLI session can use the project transcript.
         anyhow::ensure!(
@@ -1014,13 +1033,21 @@ impl ClaudeSession {
             anyhow::ensure!(turns.active.is_none() && turns.queued.is_empty() && turns.paused_until.is_none(),
                 "Wait for Claude's current turn and queued messages to finish");
         }
+        let (durable_id, live) = match delivery {
+            Some(ClaudeDelivery::Replay(id)) => (Some(id), None),
+            Some(ClaudeDelivery::Live(id)) => (None, Some(id)),
+            None => (None, None),
+        };
         let mut prompt = PendingPrompt { text: text.into(), images, force: false, kind, not_before: None,
             records: Vec::new(), durable_id, github_auth, escalation, escalation_images, automatic_resume: false,
             preference_inheritance };
         if let Some(app) = self.app.upgrade().filter(|_| prompt.durable_id.is_none()) {
-            let id = crate::mail::session_key();
+            let id = live.as_deref().map_or_else(crate::mail::session_key, crate::durable_prompts::handoff_id);
             app.drain.enqueue(&app.state_dir, &self.id, id.clone(), crate::self_update::drain::Work::Claude(prompt.clone()))?;
             prompt.records.push(id);
+            if let Some(id) = live {
+                crate::durable_prompts::finish(&app, &id, true);
+            }
         }
         turns.queued.push_back(prompt);
         if let Some(until) = turns.paused_until {
@@ -1455,7 +1482,9 @@ impl ClaudeSession {
                     None
                 };
                 if let Some(id) = turn.durable_id.as_deref() {
-                    crate::durable_prompts::finish(&app, id, !interrupted && result["is_error"] != true);
+                    let accepted = !interrupted && result["is_error"] != true
+                        && result["subtype"].as_str().is_none_or(|subtype| subtype == "success");
+                    crate::durable_prompts::finish(&app, id, accepted);
                 }
                 for id in &turn.records {
                     app.drain.finish(&app.state_dir, &self.id, id, review.map(str::to_owned));
@@ -1742,6 +1771,9 @@ impl ClaudeSession {
                 let Some(req_id) = v["request_id"].as_str().map(str::to_owned) else { return Ok(()) };
                 let mut turns = self.state.lock().await;
                 if self.process_generation.load(Ordering::Acquire) != generation { return Ok(()); }
+                if let Some(turn) = &mut turns.active {
+                    self.confirm_durable_input(turn);
+                }
                 let request = &v["request"];
                 let tool = request["tool_name"].as_str().unwrap_or("?");
                 if !tool.starts_with("mcp__fuzukue__") {

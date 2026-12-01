@@ -120,6 +120,8 @@ fn recovery_lists_server_inputs_and_never_auto_resends_unknown_text() -> Result<
     assert_eq!(next(&outbox, "original", 9)?, [(id.clone(), Action::Check)]);
     outbox.receipt("original", "workspace", &id, Action::Check, 4, 4, Receipt::Missing)?;
     outbox.resolve(&outbox.entries()?[0], Action::Retry, false)?;
+    assert_eq!(next(&outbox, "original", 9)?, [(id.clone(), Action::Retry)]);
+    outbox.receipt("original", "workspace", &id, Action::Retry, 4, 4, Receipt::Missing)?;
     let requests = next(&outbox, "original", 9)?;
     assert_eq!(requests.len(), 1);
     assert_ne!(requests[0].0, id);
@@ -143,5 +145,83 @@ fn live_request_is_bound_to_its_connection_and_cleans_up_on_receipt() -> Result<
     assert_eq!(next(&outbox, "original", 0)?, [(id.clone(), Action::Check)]);
     assert!(outbox.receipt("original", &workspace, &id, Action::Check, 0, 0, Receipt::Delivered)?);
     assert!(outbox.entries()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn delayed_delivery_wins_over_checks_and_manual_retry() -> Result<()> {
+    for receipt in [Receipt::NeedsReview, Receipt::Missing, Receipt::Rejected, Receipt::Full] {
+        let (dir, outbox) = open()?;
+        let request = outbox.insert("original".into(), "workspace".into(), "desk".into(),
+            "synthetic prompt".into(), Some(0))?.context("missing live request")?;
+        let ClientMsg::InWorkspace { request, .. } = request else { panic!("missing workspace") };
+        let ClientMsg::DurablePrompt { id, .. } = *request else { panic!("missing prompt") };
+        assert!(outbox.receipt("original", "workspace", &id, Action::Submit, 0, 0, receipt)?);
+
+        let reopened = Outbox::new(&dir.path().join("settings.toml"));
+        assert_eq!(next(&reopened, "original", 0)?, [(id.clone(), Action::Check)]);
+        assert!(!reopened.receipt("other", "workspace", &id, Action::Live, 0, 0, Receipt::Delivered)?);
+        assert!(!reopened.receipt("original", "other", &id, Action::Live, 0, 0, Receipt::Delivered)?);
+        assert_eq!(reopened.entries()?[0].text, "synthetic prompt");
+        if matches!(receipt, Receipt::Missing | Receipt::NeedsReview) {
+            reopened.resolve(&reopened.entries()?[0], Action::Retry, false)?;
+            assert_eq!(next(&reopened, "original", 0)?, [(id.clone(), Action::Retry)]);
+        }
+        assert!(reopened.receipt("original", "workspace", &id, Action::Live, 0, 0, Receipt::Delivered)?);
+        assert!(reopened.entries()?.is_empty());
+        assert!(next(&reopened, "original", 0)?.is_empty());
+        assert!(!reopened.receipt("original", "workspace", &id, Action::Check, 0, 0, Receipt::NeedsReview)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn restart_checks_confirmed_ids_behind_an_unresolved_head() -> Result<()> {
+    let (dir, outbox) = open()?;
+    let earlier = new_id();
+    let delivered = new_id();
+    outbox.merge("original", "workspace", 0, vec![
+        DurablePromptRecord { id: earlier.clone(), session: "desk".into(), text: "unconfirmed".into(),
+            revision: 0, state: Receipt::NeedsReview },
+        DurablePromptRecord { id: delivered.clone(), session: "desk".into(), text: "already delivered".into(),
+            revision: 1, state: Receipt::NeedsReview },
+    ])?;
+    save_message(&outbox, "original", "not yet sent")?;
+    outbox.insert("original".into(), "workspace".into(), "desk".into(), "lost first receipt".into(), Some(0))?;
+    let lost_receipt = outbox.entries()?[3].id.clone();
+    outbox.resolve(&outbox.entries()?[1], Action::Retry, false)?;
+    let reopened = Outbox::new(&dir.path().join("settings.toml"));
+    assert_eq!(next(&reopened, "original", 0)?, [
+        (earlier.clone(), Action::Check), (delivered.clone(), Action::Check), (lost_receipt.clone(), Action::Check),
+    ]);
+    assert!(!reopened.receipt("original", "workspace", &delivered, Action::Live, 0, 0, Receipt::Delivered)?);
+    assert!(reopened.receipt("original", "workspace", &delivered, Action::Check, 1, 1, Receipt::Delivered)?);
+    assert!(!reopened.receipt("original", "workspace", &lost_receipt, Action::Check, 0, 0, Receipt::Missing)?);
+    assert!(reopened.receipt("original", "workspace", &lost_receipt, Action::Check, 0, 0, Receipt::Running)?);
+    assert!(reopened.receipt("original", "workspace", &lost_receipt, Action::Check, 0, 0, Receipt::Delivered)?);
+    let entries = reopened.entries()?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].id, earlier);
+    assert_eq!(entries[0].text, "unconfirmed");
+    assert_eq!(entries[1].text, "not yet sent");
+    Ok(())
+}
+
+#[test]
+fn a_stale_snapshot_cannot_restore_a_confirmed_prompt_from_another_window() -> Result<()> {
+    let (dir, outbox) = open()?;
+    let record = DurablePromptRecord {
+        id: new_id(), session: "desk".into(), text: "synthetic prompt".into(),
+        revision: 0, state: Receipt::NeedsReview,
+    };
+    let id = &record.id;
+    outbox.merge("original", "workspace", 0, vec![record.clone()])?;
+    assert!(outbox.receipt("original", "workspace", id, Action::Check, 0, 0, Receipt::Delivered)?);
+    let reopened = Outbox::new(&dir.path().join("settings.toml"));
+    assert!(!reopened.merge("original", "workspace", 0, vec![record.clone()])?);
+    assert!(reopened.entries()?.is_empty());
+    assert!(next(&reopened, "original", 0)?.is_empty());
+    assert!(reopened.merge("original", "other workspace", 0, vec![record])?);
+    assert_eq!(reopened.entries()?.len(), 1);
     Ok(())
 }

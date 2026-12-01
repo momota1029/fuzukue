@@ -181,3 +181,56 @@ fn capacity_compacts_terminal_receipts_without_reenabling_an_old_input() -> Resu
     assert_eq!(queue.snapshot(dir)?.1.len(), 1);
     Ok(())
 }
+
+#[test]
+fn an_acknowledgement_survives_failed_terminal_save_and_blocks_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    let prompt = id(1);
+    let queue = Queue::default();
+    submit(&queue, dir, &prompt, "desk", "one")?;
+    queue.claim(dir, &prompt)?;
+    queue.finish_with(dir, &prompt, true, |_, _| Err(disk_full()));
+    assert!(queue.0.lock().unwrap().confirmed.contains(&prompt));
+    let retry = request(&prompt, "desk", "one", Action::Retry);
+    assert_eq!(apply(&queue, dir, retry)?.2, Receipt::Delivered);
+    assert!(queue.heads(dir)?.is_empty());
+    drop(queue);
+
+    let restarted = Queue::default();
+    let check = request(&prompt, "desk", "", Action::Check);
+    assert_eq!(apply(&restarted, dir, check)?.2, Receipt::Delivered);
+    Ok(())
+}
+
+#[test]
+fn restart_recovers_only_handoffs_with_a_matching_id_and_thread() -> Result<()> {
+    use crate::self_update::drain::{Journal, Work};
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let (accepted, ambiguous) = (id(1), id(2));
+    let queue = Queue::default();
+    for id in [&accepted, &ambiguous] {
+        submit(&queue, dir, id, "desk", "identical text")?;
+        queue.claim(dir, id)?;
+    }
+    let journal = Journal::default();
+    for (id, session) in [(&accepted, "desk"), (&ambiguous, "another desk")] {
+        journal.enqueue(dir, session, handoff_id(id), Work::Prompt {
+            text: "identical text".into(), paths: Vec::new(),
+            reply_blocks: false, reply_interactions: false,
+        })?;
+    }
+    // The process exited after accepting these inputs but before the outbox
+    // receipt could be written. Only the matching handoff proves acceptance.
+    drop(queue);
+    let restarted = Queue::default();
+    restarted.recover_handoffs(dir, &journal.records(dir)?)?;
+    assert_eq!(apply(&restarted, dir, request(&accepted, "desk", "", Action::Retry))?.2, Receipt::Delivered);
+    let (_, remaining) = restarted.snapshot(dir)?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, ambiguous);
+    assert_eq!(remaining[0].state, Receipt::NeedsReview);
+    assert_eq!(remaining[0].text, "identical text");
+    Ok(())
+}

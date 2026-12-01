@@ -5673,12 +5673,21 @@ async fn live_durable_prompt_steers_the_same_turn_as_a_legacy_prompt() -> Result
                 let request = |action| Request { id: &id, session: &session, text, epoch: 0, revision: 0, action };
                 let support = crate::reply_components::Support::Markdown;
                 let (_, claim) = receive(&app, request(Action::Live), support).await?;
-                let claim = claim.context("live prompt was not admitted")?;
-                crate::handle_prompt_admitted(&app, prompt, None, true).await?;
-                claim.delivered();
-                let ((_, _, state), duplicate) = receive(&app, request(Action::Live), support).await?;
-                assert_eq!(state, Receipt::Delivered);
-                assert!(duplicate.is_none());
+                let mut claim = claim.context("live prompt was not admitted")?;
+                crate::handle_prompt_admitted(&app, prompt, None, Some(&mut claim)).await?;
+                let immediate = claim.delivered();
+                assert_eq!(immediate, if index == 0 { Receipt::Running } else { Receipt::Delivered });
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let ((_, _, state), duplicate) = receive(&app, request(Action::Live), support).await?;
+                        assert!(duplicate.is_none());
+                        if state == Receipt::Delivered {
+                            break Ok::<_, anyhow::Error>(());
+                        }
+                        assert_eq!(state, Receipt::Running);
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }).await??;
             } else {
                 handle(&app, prompt).await?;
             }
@@ -5700,6 +5709,153 @@ async fn live_durable_prompt_steers_the_same_turn_as_a_legacy_prompt() -> Result
         assert_eq!(steers.len(), 1);
         assert!(steers[0]["params"]["input"][0]["text"].as_str().unwrap()
             .contains("Steer the current fixture turn."));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn durable_claude_live_and_replay_confirm_during_a_busy_thread() -> Result<()> {
+    use crate::durable_prompts::{receive, Request};
+    use fuzukue_proto::{DurablePromptAction as Action, DurablePromptState as Receipt};
+
+    let project = TempProject::new()?;
+    let state = project.path().join(".fuzukue");
+    let hub = Arc::new(Hub::with_timeline(&state));
+    let app = Arc::new(Workspace::new(project.path().into(), "127.0.0.1:1".into(), state, hub.clone()));
+    let session = hub.edit_threads(|threads| threads.create(None))?;
+    hub.edit_threads(|threads| threads.set_roles(&session, Some(fuzukue_proto::ChatSettings {
+        model: Some("claude-sonnet-5-5".into()), ..Default::default()
+    }), None))?;
+    for n in 0..128 {
+        hub.publish(ServerEvent::TextDelta { session: session.clone(), actor: Actor::Claude,
+            item: format!("fixture-history:{n}"), text: "Synthetic transcript. ".repeat(512) });
+    }
+    hub.publish(ServerEvent::TurnEnded { session: session.clone(), actor: Actor::Claude });
+    let mut command = tokio::process::Command::new("/usr/bin/python3");
+    command.arg("-c").arg(r#"
+import json, sys, time
+from pathlib import Path
+
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame["type"] != "user":
+        continue
+    with Path("durable-prompts.jsonl").open("a") as log:
+        log.write(line)
+    if "fixture first" in line:
+        gate = Path("finish-first")
+    elif "fixture replay" in line:
+        print(json.dumps({"type":"assistant","message":{"content":[{"type":"text","text":"Replay accepted"}]}}), flush=True)
+        gate = Path("finish-replay")
+    else:
+        gate = None
+    until = time.monotonic() + 10
+    while gate is not None and not gate.exists() and time.monotonic() < until:
+        time.sleep(0.01)
+    print(json.dumps({"type":"result","is_error":False,"result":"Accepted"}), flush=True)
+"#);
+    let desk = crate::ClaudeSession::spawn_command(command, session.clone(), app.project_dir.clone(), &app, Box::new(|_| {}))?;
+    app.sessions.lock().await.insert(session.clone(), desk);
+    let (_, mut events) = hub.subscribe(u64::MAX);
+    let support = crate::reply_components::Support::Markdown;
+    let first = format!("{:012x}{:020x}", fuzukue_proto::durable_prompt_now(), 1);
+    let second = format!("{:012x}{:020x}", fuzukue_proto::durable_prompt_now(), 2);
+    for (id, text) in [(&first, "fixture first"), (&second, "fixture queued")] {
+        let request = |action| Request { id, session: &session, text, epoch: 0, revision: 0, action };
+        let (_, claim) = receive(&app, request(Action::Live), support).await?;
+        let mut claim = claim.context("live input was not admitted")?;
+        let prompt = ClientMsg::Prompt { session: session.clone(), text: text.into() };
+        crate::handle_prompt_admitted(&app, prompt, None, Some(&mut claim)).await?;
+        // Model a journal/checkpoint holding the hub lock when the receipt is made.
+        assert_eq!(hub.read_threads(|_| {
+            assert!(hub.flush_dirty_transcripts(false).is_err());
+            claim.delivered()
+        }), Receipt::Delivered);
+        let ((_, _, state), duplicate) = receive(&app, request(Action::Retry), support).await?;
+        assert_eq!(state, Receipt::Delivered);
+        assert!(duplicate.is_none());
+        assert!(hub.thread_running(&session));
+    }
+
+    let replay = format!("{:012x}{:020x}", fuzukue_proto::durable_prompt_now(), 3);
+    let request = |action| Request { id: &replay, session: &session, text: "fixture replay",
+        epoch: 0, revision: 0, action };
+    assert_eq!(receive(&app, request(Action::Submit), support).await?.0.2, Receipt::Queued);
+    fs::write(project.path().join("finish-first"), "")?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        for _ in 0..2 {
+            loop {
+                if matches!(events.recv().await?.event, ServerEvent::TurnEnded { session: id, .. } if id == session) {
+                    break;
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+    crate::replay_prompts(&app).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let state = receive(&app, request(Action::Check), support).await?.0.2;
+            if state == Receipt::Delivered {
+                break Ok::<_, anyhow::Error>(());
+            }
+            assert_eq!(state, Receipt::Running);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    assert!(hub.thread_running(&session));
+    assert_eq!(receive(&app, request(Action::Retry), support).await?.0.2, Receipt::Delivered);
+    fs::write(project.path().join("finish-replay"), "")?;
+    let input = fs::read_to_string(project.path().join("durable-prompts.jsonl"))?;
+    assert_eq!(input.lines().count(), 3);
+    for text in ["fixture first", "fixture queued", "fixture replay"] {
+        assert_eq!(input.matches(text).count(), 1);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn durable_codex_requires_backend_ack_even_if_the_prompt_echoed() -> Result<()> {
+    use crate::durable_prompts::{receive, Request};
+    use fuzukue_proto::{DurablePromptAction as Action, DurablePromptState as Receipt};
+
+    for (text, expected) in [
+        ("report-delivery-test:reject-start", Receipt::NeedsReview),
+        ("report-delivery-test:disconnect-after-start", Receipt::Delivered),
+    ] {
+        let project = TempProject::new()?;
+        let app = planner_fixture(&project)?;
+        let session = app.hub.edit_threads(|threads| threads.create(None))?;
+        let log = project.path().join("durable-codex-rpc.jsonl");
+        stub_codex(&app, &log, None).await?;
+        app.hub.edit_threads(|threads| threads.set_roles(&session, Some(fuzukue_proto::ChatSettings {
+            model: Some("gpt-6.2-sol".into()), ..Default::default()
+        }), None))?;
+        let id = format!("{:012x}{:020x}", fuzukue_proto::durable_prompt_now(), 1);
+        let request = |action| Request { id: &id, session: &session, text, epoch: 0, revision: 0, action };
+        let support = crate::reply_components::Support::Markdown;
+        let (_, claim) = receive(&app, request(Action::Live), support).await?;
+        let mut claim = claim.context("live input was not admitted")?;
+        let prompt = ClientMsg::Prompt { session: session.clone(), text: text.into() };
+        crate::handle_prompt_admitted(&app, prompt, None, Some(&mut claim)).await?;
+        assert_eq!(claim.delivered(), Receipt::Running);
+        assert!(app.hub.read_threads(|threads| threads.has_item(&session, &crate::durable_prompts::handoff_id(&id))));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let ((_, _, state), claim) = receive(&app, request(Action::Live), support).await?;
+                assert!(claim.is_none());
+                if state != Receipt::Running {
+                    assert_eq!(state, expected);
+                    break Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await??;
+        let requests: Vec<Value> = fs::read_to_string(log)?.lines()
+            .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
+        assert_eq!(requests.iter().filter(|request| request["method"] == "turn/start").count(), 1);
     }
     Ok(())
 }
