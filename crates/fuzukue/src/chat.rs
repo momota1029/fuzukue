@@ -856,11 +856,12 @@ impl Chat {
         let previous_reply = self.transcript.current_style().and_then(|_| self.latest_reply());
         self.grouping.push(&actor, false);
         let tail = self.rows.len();
-        if actor == Actor::User && !self.busy {
+        // A visible user message ends the range where earlier delegations can
+        // anchor a new reply, even while a turn is running.
+        if actor == Actor::User {
             self.delegate_anchor = None;
         }
-        // Use the first delegation in this partner turn as the insertion point.
-        // Later user turns and worker updates stay at their original anchors.
+        // Use the first delegation since the last user message or turn ending.
         let index = if is_partner(&actor) && !is_worker_message(&actor, item.as_deref()) {
             self.delegate_anchor.unwrap_or(tail)
         } else {

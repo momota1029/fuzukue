@@ -1223,6 +1223,66 @@ mod tests {
     }
 
     #[test]
+    fn queued_prompt_stays_before_its_reply_in_live_and_compact_history() {
+        crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            crate::math::init(cx);
+            let (window, view) = gpui_kit::open_window(gpui_kit::component::TitleBar::window_options(),
+                cx, |window, cx| cx.new(|cx| Workbench::new_with_target(window, cx, Some(Err("No socket fixture"))))).unwrap();
+            window.update(cx, |_, _, cx| view.update(cx, |view, cx| {
+                let job = "delegate:running";
+                let delegate = |job: &str| ServerEvent::ToolCall {
+                    session: A.into(), item: job.into(), actor: Actor::System, name: "delegate".into(),
+                    input: serde_json::json!({"model":"fixture","started_at_ms":0}),
+                };
+                let prompt = ServerEvent::UserPrompt {
+                    session: A.into(), item: "user:queued".into(), text: "Follow-up question".into(),
+                    paths: vec![], to_worker: false,
+                };
+                let end = ServerEvent::TurnEnded { session: A.into(), actor: Actor::Claude };
+                let prior = text(A, "msg_old:0", "I started a worker.");
+                let reply = text(A, "msg_new:0", "Yes,");
+                let continuation = text(A, "msg_new:0", " here is the answer.");
+
+                for event in [prior.clone(), delegate(job), prompt.clone(), end, reply.clone(), continuation.clone()] {
+                    view.apply_event(event, false, cx);
+                }
+                let live = &view.chats[A];
+
+                // Compact history combines the two chunks. A turn ending attached
+                // to an omitted worker child is absent from older servers' tails.
+                let mut reloaded = Chat::new(cx);
+                reloaded.prepend_history(vec![
+                    prior.clone(), delegate(job), ServerEvent::TextDelta {
+                        session: A.into(), item: "user:queued".into(), actor: Actor::User,
+                        text: "Follow-up question".into(),
+                    },
+                    text(A, "msg_new:0", "Yes, here is the answer."),
+                ], true, cx);
+
+                for (label, chat) in [("live", live), ("reloaded", &reloaded)] {
+                    assert!(chat.by_item[job] < chat.by_item["user:queued"], "{label}: worker moved");
+                    assert!(chat.by_item["user:queued"] < chat.by_item["msg_new:0"], "{label}: reply moved above prompt");
+                    let Content::Message(message) = &chat.rows[chat.by_item["msg_new:0"]].content
+                        else { panic!("missing reply") };
+                    assert_eq!(message.text, "Yes, here is the answer.");
+                }
+
+                // A delegation after the prompt can still anchor the current reply.
+                let next_job = "delegate:next";
+                let mut steered = Chat::new(cx);
+                for event in [prior, delegate(job), prompt, delegate(next_job), reply, continuation] {
+                    steered.apply_history_row(event, cx);
+                }
+                assert!(steered.by_item[job] < steered.by_item["user:queued"]);
+                assert!(steered.by_item["user:queued"] < steered.by_item["msg_new:0"]);
+                assert!(steered.by_item["msg_new:0"] < steered.by_item[next_job]);
+            })).unwrap();
+            cx.spawn(async move |cx| { let _ = cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[test]
     fn automatic_approvals_join_live_tools_and_the_tools_loaded_on_an_older_page() {
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
             gpui_kit::init(cx);

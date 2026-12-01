@@ -1082,7 +1082,12 @@ impl Transcript {
         restore_tool: &impl Fn(ServerEvent) -> ServerEvent,
     ) -> Vec<ServerEvent> {
         if compact && fuzukue_proto::delegate_job_id(&entry.meta.item, &entry.meta.actor).is_some() {
-            return Vec::new();
+            // A desk turn can end while its worker owns the latest entry.
+            // Keep that boundary in the main history even when the entry is omitted.
+            return entry.meta.turn_ends.iter()
+                .filter(|actor| crate::routing::is_partner(actor))
+                .map(|actor| ServerEvent::TurnEnded { session: id.into(), actor: actor.clone() })
+                .collect();
         }
         self.events(id, std::slice::from_ref(entry)).filter_map(|event| {
             let event = restore_tool(event);
@@ -2025,6 +2030,7 @@ pub fn history_session(event: &ServerEvent) -> Option<&str> {
 }
 
 const CACHE_PAGE_BYTES: usize = 1024 * 1024;
+const TAIL_PROJECTION_VERSION: u8 = 1;
 
 type SessionStamp = [Option<(u64, u64)>; 2];
 
@@ -2090,6 +2096,7 @@ struct HistoryPage {
 
 #[derive(Serialize, Deserialize)]
 struct TailCheckpoint {
+    projection_version: u8,
     revision: HistoryRevision,
     workers: BTreeSet<String>,
     page: HistoryPage,
@@ -2753,13 +2760,16 @@ impl Store {
         let mut bytes = Vec::new();
         file.take(CACHE_PAGE_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
         let saved: TailCheckpoint = serde_json::from_slice(&bytes).ok()?;
-        (PageRevision::Tail(saved.revision) == key.revision && &saved.workers == workers).then_some(saved.page)
+        (saved.projection_version == TAIL_PROJECTION_VERSION
+            && PageRevision::Tail(saved.revision) == key.revision
+            && &saved.workers == workers).then_some(saved.page)
     }
 
     fn write_tail_checkpoint(&self, key: &PageKey, workers: &BTreeSet<String>, page: &HistoryPage) -> Result<()> {
         let path = self.checkpoint_path(&key.session);
         let PageRevision::Tail(revision) = &key.revision else { return Ok(()) };
         let encoded = serde_json::to_vec(&TailCheckpoint {
+            projection_version: TAIL_PROJECTION_VERSION,
             revision: revision.clone(), workers: workers.clone(), page: page.clone(),
         })?;
         if encoded.len() > CACHE_PAGE_BYTES { return Ok(()); }
@@ -4565,6 +4575,89 @@ mod archive_tests {
         assert!(!moved.exists());
         assert!(!store.contains(&id));
         assert_eq!(fs::read_dir(&private)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn compact_history_replays_desk_turn_end_after_omitting_worker_activity() -> anyhow::Result<()> {
+        use super::*;
+        let project = tempfile::tempdir()?;
+        let state = project.path().join("state");
+        let hub = crate::hub::Hub::with_timeline(&state);
+        hub.load_threads(project.path(), &state);
+        let session = hub.edit_threads(|threads| threads.create(None))?;
+        let text = |item: &str, actor: Actor, text: &str| ServerEvent::TextDelta {
+            session: session.clone(), item: item.into(), actor, text: text.into(),
+        };
+        let job = "delegate:running";
+        let worker_item = "delegate:running:worker-message";
+        let worker = Actor::Codex { thread_id: "worker".into(), parent_tool_use: Some(job.into()) };
+        let end = ServerEvent::TurnEnded { session: session.clone(), actor: Actor::Claude };
+        let mut journal = crate::state::TimelineWriter::open(&state)?;
+        for (offset, event) in [
+            text("msg_old:0", Actor::Claude, "I started a worker."),
+            ServerEvent::ToolCall {
+                session: session.clone(), item: job.into(), actor: Actor::System, name: "delegate".into(),
+                input: serde_json::json!({"model":"fixture","started_at_ms":0}),
+            },
+            ServerEvent::UserPrompt {
+                session: session.clone(), item: "user:queued".into(), text: "Follow-up question".into(),
+                paths: Vec::new(), to_worker: false,
+            },
+            text(worker_item, worker.clone(), "Still working."),
+            ServerEvent::TurnEnded { session: session.clone(), actor: worker },
+            end,
+            text("msg_new:0", Actor::Claude, "Yes,"),
+            text("msg_new:0", Actor::Claude, " here is the answer."),
+        ].into_iter().enumerate() {
+            journal.append(&fuzukue_proto::Envelope { seq: offset as u64 + 1, workspace: None, event });
+        }
+        drop(journal);
+        drop(hub);
+
+        let hub = crate::hub::Hub::with_timeline(&state);
+        hub.load_threads(project.path(), &state);
+        let ServerEvent::ThreadTail { events, generation, .. } = hub.thread_tail_mode(session.clone(), 1, true) else {
+            anyhow::bail!("expected a compact tail");
+        };
+        let ServerEvent::ThreadHistoryFrom { events: newer, .. } = hub.thread_history_from(session.clone(), 2, 0, generation) else {
+            anyhow::bail!("expected a forward history page");
+        };
+        let ServerEvent::ThreadHistoryPage { events: older, .. } =
+            hub.thread_history_page_mode(session.clone(), 3, 4, Some(generation), true, true)
+        else {
+            anyhow::bail!("expected an older history page");
+        };
+        let items = |events: &[ServerEvent]| -> Vec<String> {
+            events.iter().filter_map(|event| match event {
+                ServerEvent::TextDelta { item, .. } | ServerEvent::ToolCall { item, .. } => Some(item.clone()),
+                ServerEvent::TurnEnded { actor: Actor::Claude, .. } => Some("desk-end".into()),
+                ServerEvent::TurnEnded { .. } => Some("worker-end".into()),
+                _ => None,
+            }).collect()
+        };
+        let expected = ["msg_old:0", job, "user:queued", "desk-end", "msg_new:0"];
+        assert_eq!(items(&events), expected);
+        assert_eq!(items(&newer), expected);
+        assert_eq!(items(&older), expected[..4]);
+        assert!(events.iter().any(|event| matches!(event, ServerEvent::TextDelta { item, text, .. }
+            if item == "msg_new:0" && text == "Yes, here is the answer.")));
+
+        // A tail cached by the old projection has the same journal revision.
+        let path = hub.read_threads(|threads| threads.checkpoint_path(&session));
+        let mut cache: serde_json::Value = serde_json::from_reader(File::open(&path)?)?;
+        cache.as_object_mut().unwrap().remove("projection_version");
+        cache["page"]["events"].as_array_mut().unwrap().retain(|event| event["type"] != "turn_ended");
+        fs::write(&path, serde_json::to_vec(&cache)?)?;
+        drop(hub);
+        let hub = crate::hub::Hub::with_timeline(&state);
+        hub.load_threads(project.path(), &state);
+        let ServerEvent::ThreadTail { events, .. } = hub.thread_tail_mode(session, 4, true) else {
+            anyhow::bail!("expected a regenerated compact tail");
+        };
+        assert_eq!(items(&events), expected);
+        let refreshed: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
+        assert_eq!(refreshed["revision"], cache["revision"]);
         Ok(())
     }
 
