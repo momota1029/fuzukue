@@ -162,7 +162,6 @@ pub struct Workspace {
     id: String,
     registry: std::sync::Weak<App>,
     deck: std::sync::RwLock<String>,
-    deck_view: cards::browse::Cache,
     hub: Arc<Hub>,
     usage: Arc<Usage>,
     session_stats: Arc<SessionStatsStore>,
@@ -282,7 +281,6 @@ impl Workspace {
             handoff: Default::default(),
             registry: Default::default(),
             deck: Default::default(),
-            deck_view: Default::default(),
             memo_home: project_dir.clone(),
             project_dir,
             _layout_lease: None,
@@ -1154,6 +1152,7 @@ async fn ws_handler(
 #[derive(serde::Deserialize)]
 struct WorkspaceQuery {
     workspace: Option<String>,
+    folder: Option<String>,
 }
 
 async fn file_handler(
@@ -1162,16 +1161,16 @@ async fn file_handler(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
     let not_found = |e: anyhow::Error| (axum::http::StatusCode::NOT_FOUND, format!("{e:#}"));
-    let app = app.route(query.workspace).await.map_err(not_found)?;
+    let (app, folder) = app.route_folder(query.workspace, query.folder.as_deref()).await.map_err(not_found)?;
     let file = tokio::task::spawn_blocking(move || {
         if memos::home::is_virtual(&path) {
             let full = memos::home::resolve(&app.memo_home, &path)?;
             return mcp::workspace_read::open_regular_source(&full);
         }
         if fuzukue_proto::is_inbox_upload_path(Path::new(&path)) {
-            return inbox::open_attachment(&app.project_dir, &app.state_dir, &path);
+            return inbox::open_attachment(&folder.root, &app.state_dir, &path);
         }
-        let full = safe_join(&app.project_dir, &path).context("Path: resolve workspace file")?;
+        let full = safe_join(&folder.root, &path).context("Path: resolve workspace file")?;
         anyhow::ensure!(!fuzukue_proto::is_thread_save_artifact(Path::new(&path))
             && !fuzukue_proto::is_thread_save_artifact(&full), "private thread save path");
         mcp::workspace_read::open_regular_source(&full).context("Path: open workspace file")

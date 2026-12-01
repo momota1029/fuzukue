@@ -113,8 +113,8 @@ pub(crate) async fn route(
     let Some(Extension(editor)) = editor else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let app = match registry.route(query.workspace).await {
-        Ok(app) => app,
+    let (app, _) = match registry.route_folder(query.workspace, query.folder.as_deref()).await {
+        Ok(destination) => destination,
         Err(error) => {
             return (
                 StatusCode::NOT_FOUND,

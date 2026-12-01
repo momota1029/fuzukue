@@ -873,6 +873,14 @@ impl App {
         }
     }
 
+    pub(crate) async fn route_folder(
+        self: Arc<Self>, workspace: Option<String>, folder: Option<&str>,
+    ) -> Result<(Arc<Workspace>, Arc<crate::work_destination::FolderContext>)> {
+        let app = self.route(workspace).await?;
+        let folder = app.front.resolve(folder)?.clone();
+        Ok((app, folder))
+    }
+
     pub(crate) fn has_workspace(&self, id: &str) -> bool {
         self.entries.lock().unwrap().contains_key(id)
     }

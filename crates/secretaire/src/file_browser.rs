@@ -523,6 +523,7 @@ pub(crate) fn open_resolved_path(project: &Path, path: &Path) -> Result<File> {
 #[derive(serde::Deserialize)]
 pub(crate) struct DownloadQuery {
     workspace: Option<String>,
+    folder: Option<String>,
     path: String,
 }
 
@@ -530,16 +531,16 @@ pub(crate) async fn download(
     State(app): State<Arc<App>>,
     Query(query): Query<DownloadQuery>,
 ) -> Result<Response, StatusCode> {
-    let app = app
-        .route(query.workspace)
+    let (app, folder) = app
+        .route_folder(query.workspace, query.folder.as_deref())
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let is_attachment = fuzukue_proto::is_inbox_upload_path(Path::new(&query.path));
     let file = tokio::task::spawn_blocking(move || -> Result<_> {
         if is_attachment {
-            return crate::inbox::open_attachment(&app.project_dir, &app.state_dir, &query.path);
+            return crate::inbox::open_attachment(&folder.root, &app.state_dir, &query.path);
         }
-        let (_, file) = Root::new(&app.project_dir)?.open_file(&query.path)?;
+        let (_, file) = Root::new(&folder.root)?.open_file(&query.path)?;
         Ok(file)
     })
     .await

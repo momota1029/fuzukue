@@ -71,6 +71,7 @@ impl Cache {
 #[derive(serde::Deserialize)]
 pub(crate) struct DeckQuery {
     workspace: Option<String>,
+    folder: Option<String>,
     deck: String,
     revision: Option<u64>,
     #[serde(default)]
@@ -113,6 +114,7 @@ pub(crate) async fn content(State(app): State<Arc<App>>, Query(query): Query<Dec
 #[derive(serde::Deserialize)]
 pub(crate) struct ProseQuery {
     workspace: Option<String>,
+    folder: Option<String>,
     deck: String,
     path: String,
     start: u64,
@@ -121,9 +123,9 @@ pub(crate) struct ProseQuery {
 }
 
 pub(crate) async fn prose(State(app): State<Arc<App>>, Query(query): Query<ProseQuery>) -> Result<Response, ReadError> {
-    let app = app.route(query.workspace).await.map_err(read_error)?;
+    let (_, folder) = app.route_folder(query.workspace, query.folder.as_deref()).await.map_err(read_error)?;
     let text = tokio::task::spawn_blocking(move || {
-        let deck = crate::safe_join(&app.project_dir, &query.deck)?;
+        let deck = crate::safe_join(&folder.root, &query.deck)?;
         let span = fuzukue_proto::DocProseSpan {
             path: query.path,
             start: query.start,
@@ -189,14 +191,14 @@ async fn read(
     query: DeckQuery,
     f: impl FnOnce(&Path, &Path, &Deck, &DeckQuery) -> Result<Response, ReadError> + Send + 'static,
 ) -> Result<Response, ReadError> {
-    let app = registry.route(query.workspace.clone()).await.map_err(read_error)?;
+    let (_, folder) = registry.route_folder(query.workspace.clone(), query.folder.as_deref()).await.map_err(read_error)?;
     tokio::task::spawn_blocking(move || {
-        let project = &app.project_dir;
+        let project = &folder.root;
         let root = crate::safe_join(project, &query.deck).map_err(read_error)?;
         if !root.is_dir() {
             return Err((StatusCode::NOT_FOUND, "Deck directory is missing.".into()));
         }
-        let deck = app.deck_view.get(project, &root).map_err(read_error)?;
+        let deck = folder.deck_view.get(project, &root).map_err(read_error)?;
         if query.revision.is_some_and(|revision| revision != deck.revision) {
             return Err((StatusCode::CONFLICT, "Deck changed while it was being read. Reload the deck.".into()));
         }

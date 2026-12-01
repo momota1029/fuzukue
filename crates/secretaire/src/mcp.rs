@@ -1684,7 +1684,8 @@ fn take_work_folder<'a>(
     front: &'a crate::work_destination::FrontContext, args: Option<&mut Value>,
 ) -> Result<&'a crate::work_destination::FolderContext> {
     let folder = args.and_then(Value::as_object_mut).and_then(|args| args.remove("folder"));
-    front.resolve(folder.as_ref().map(|value| value.as_str().context("folder must be a string")).transpose()?)
+    let id = folder.as_ref().map(|value| value.as_str().context("folder must be a string")).transpose()?;
+    Ok(front.resolve(id)?)
 }
 
 pub(crate) fn help_tool_name(name: &str) -> &'static str {

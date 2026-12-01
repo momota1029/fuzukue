@@ -25,8 +25,8 @@ pub async fn read_handler(
     State(app): State<Arc<App>>,
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Response, (StatusCode, &'static str)> {
-    let app = app
-        .route(query.workspace)
+    let (app, folder) = app
+        .route_folder(query.workspace, query.folder.as_deref())
         .await
         .map_err(|_| preview_response_error(PreviewError::Unavailable))?;
     tokio::task::spawn_blocking(move || {
@@ -36,7 +36,7 @@ pub async fn read_handler(
             read_open(crate::mcp::workspace_read::open_regular_source(&path)
                 .map_err(|_| preview_response_error(PreviewError::Unavailable))?)
         } else {
-            read_preview(&app.project_dir, &path)
+            read_preview(&folder.root, &path)
         }.map_err(preview_response_error)?;
         if let Kind::Image(format) = kind {
             source_file::inspect_image(&bytes, format).map_err(preview_response_error)?;

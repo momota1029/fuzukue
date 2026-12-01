@@ -80,3 +80,31 @@ async fn work_folder_is_optional_and_bound_to_the_routed_workspace() -> Result<(
     assert_eq!(std::fs::read_to_string(second.front.default_folder().root.join("sample.txt"))?, "second fixture\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn http_file_routes_use_the_selected_folder() -> Result<()> {
+    use axum::{Router, body::{Body, to_bytes}, http::Request, routing::get};
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir()?;
+    let first = workspace(temp.path(), "first")?;
+    let second = workspace(temp.path(), "second")?;
+    let router = Router::new()
+        .route("/file/{*path}", get(crate::file_handler))
+        .route("/file", get(crate::file_browser::download))
+        .with_state(crate::App::fixture(first.clone()));
+    let id = first.front.default_folder().id();
+    let wrong = second.front.default_folder().id();
+    for (uri, sep) in [("/file/sample.txt", '?'), ("/file?path=sample.txt", '&')] {
+        for uri in [uri.to_owned(), format!("{uri}{sep}folder={id}")] {
+            let response = router.clone().oneshot(Request::get(uri).body(Body::empty())?).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 1024).await?;
+            assert_eq!(&bytes[..], b"first fixture\n");
+        }
+        let uri = format!("{uri}{sep}folder={wrong}");
+        let response = router.clone().oneshot(Request::get(uri).body(Body::empty())?).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}

@@ -1057,7 +1057,7 @@ pub fn watch(
             }
             let hub = &app.hub;
             if pending.cards {
-                app.deck_view.clear();
+                app.front.default_folder().deck_view.clear();
                 let p = project.clone();
                 let deck = app.current_deck();
                 if let Ok((c, d, w)) = tokio::task::spawn_blocking(move || deck_snapshot(&p, &deck)).await {

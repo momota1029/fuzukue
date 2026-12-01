@@ -137,6 +137,7 @@ pub(crate) fn collect(
 #[derive(serde::Deserialize)]
 pub(crate) struct ImageQuery {
     workspace: Option<String>,
+    folder: Option<String>,
     id: String,
 }
 
@@ -144,7 +145,7 @@ pub(crate) async fn download(
     State(app): State<Arc<App>>,
     Query(query): Query<ImageQuery>,
 ) -> Result<Response, StatusCode> {
-    let app = app.route(query.workspace).await.map_err(|_| StatusCode::NOT_FOUND)?;
+    let (app, _) = app.route_folder(query.workspace, query.folder.as_deref()).await.map_err(|_| StatusCode::NOT_FOUND)?;
     let id = query.id;
     let file = tokio::task::spawn_blocking(move || Store::new(&app.state_dir).open(&id))
         .await

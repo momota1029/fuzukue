@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
@@ -13,10 +14,11 @@ pub(crate) struct FolderContext {
     pub(crate) root: PathBuf,
     pub(crate) git_lock: Mutex<()>,
     pub(crate) lsp: crate::lsp::Manager,
+    pub(crate) deck_view: crate::cards::browse::Cache,
 }
 
 struct InProcessTransport {
-    folder: FolderContext,
+    folder: Arc<FolderContext>,
 }
 
 impl FrontContext {
@@ -26,17 +28,18 @@ impl FrontContext {
         id.update(workspace_id.as_bytes());
         Self {
             transport: InProcessTransport {
-                folder: FolderContext {
+                folder: Arc::new(FolderContext {
                     id: format!("{:x}", id.finalize()),
                     root: root.to_owned(),
                     git_lock: Mutex::new(()),
                     lsp: crate::lsp::Manager::new(root),
-                },
+                    deck_view: Default::default(),
+                }),
             },
         }
     }
 
-    pub(crate) fn resolve(&self, folder: Option<&str>) -> Result<&FolderContext> {
+    pub(crate) fn resolve(&self, folder: Option<&str>) -> Result<&Arc<FolderContext>> {
         self.transport.resolve(folder)
     }
 
@@ -46,7 +49,7 @@ impl FrontContext {
 }
 
 impl InProcessTransport {
-    fn resolve(&self, folder: Option<&str>) -> Result<&FolderContext> {
+    fn resolve(&self, folder: Option<&str>) -> Result<&Arc<FolderContext>> {
         ensure!(folder.is_none_or(|id| id == self.folder.id()), "Unknown work folder");
         Ok(&self.folder)
     }

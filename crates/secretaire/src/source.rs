@@ -33,9 +33,9 @@ pub async fn cards_for_file_handler(
     State(app): State<Arc<App>>,
     Query(query): Query<WorkspaceQuery>,
 ) -> HttpResult<Json<Vec<CardRef>>> {
-    let app = app.route(query.workspace).await.map_err(not_found)?;
+    let (app, folder) = app.route_folder(query.workspace, query.folder.as_deref()).await.map_err(not_found)?;
     let deck = app.current_deck();
-    tokio::task::spawn_blocking(move || cards_for_file(&app.project_dir, &deck, &path))
+    tokio::task::spawn_blocking(move || cards_for_file(&folder.root, &deck, &path))
         .await
         .map_err(internal_error)?
         .map(Json)
@@ -46,9 +46,9 @@ pub async fn source_handler(
     State(app): State<Arc<App>>,
     Query(query): Query<WorkspaceQuery>,
 ) -> HttpResult<Json<Source>> {
-    let app = app.route(query.workspace).await.map_err(not_found)?;
+    let (app, folder) = app.route_folder(query.workspace, query.folder.as_deref()).await.map_err(not_found)?;
     let deck = app.current_deck();
-    tokio::task::spawn_blocking(move || read_source(&app.project_dir, &deck, &path))
+    tokio::task::spawn_blocking(move || read_source(&folder.root, &deck, &path))
         .await
         .map_err(internal_error)?
         .map(Json)

@@ -19,6 +19,7 @@ pub(crate) const TREE_PATH: &str = "exploration/tree.json";
 #[derive(Deserialize)]
 pub(crate) struct TreeQuery {
     workspace: Option<String>,
+    folder: Option<String>,
     deck: String,
 }
 
@@ -26,11 +27,11 @@ pub(crate) async fn tree(
     State(app): State<Arc<App>>,
     Query(query): Query<TreeQuery>,
 ) -> Result<Json<Vec<ExplorationNode>>, (StatusCode, String)> {
-    let app = app
-        .route(query.workspace)
+    let (_, folder) = app
+        .route_folder(query.workspace, query.folder.as_deref())
         .await
         .map_err(|err| (StatusCode::NOT_FOUND, err.to_string()))?;
-    tokio::task::spawn_blocking(move || read_tree(&app.project_dir, &query.deck))
+    tokio::task::spawn_blocking(move || read_tree(&folder.root, &query.deck))
         .await
         .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
         .map(Json)
