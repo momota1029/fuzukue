@@ -16,12 +16,14 @@ use crate::{App, Workspace};
 
 const FILE: &str = "sidebar-rows.json";
 type Pending = BTreeMap<String, BTreeMap<String, i64>>;
-pub(crate) type Snapshot = Arc<BTreeMap<String, SidebarRows>>;
+pub(crate) type Snapshot = (u64, Arc<BTreeMap<String, SidebarRows>>);
 
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 struct Records {
     // A recorded open decision blocks stale marks from legacy clients.
     threads: BTreeMap<String, Option<ThreadClose>>,
+    #[serde(skip)]
+    thread_revisions: BTreeMap<String, u64>,
     memos: BTreeMap<String, bool>,
     #[serde(default)]
     memos_reopened: bool,
@@ -98,28 +100,33 @@ impl Store {
             let rows = records.visible_state();
             (rows != SidebarRows::default()).then(|| (id.clone(), rows))
         }).collect();
-        Self { records: Mutex::new(records), changed: watch::channel(Arc::new(initial)).0 }
+        Self { records: Mutex::new(records), changed: watch::channel((1, Arc::new(initial))).0 }
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<Snapshot> {
         self.changed.subscribe()
     }
 
-    fn edit(&self, id: &str, dir: &Path, change: impl FnOnce(&mut Records)) -> Result<()> {
+    fn edit(&self, id: &str, dir: &Path, change: impl FnOnce(&mut Records) -> Result<()>) -> Result<u64> {
         let mut records = self.records.lock().unwrap();
         if !records.contains_key(id) {
             records.insert(id.to_owned(), Records::read(dir)?);
         }
         let current = records.get_mut(id).unwrap();
         let mut next = current.clone();
-        change(&mut next);
+        change(&mut next)?;
         if next != *current {
             next.write(dir)?;
-            *current = next;
-            let rows = current.visible_state();
-            self.changed.send_if_modified(|snapshot| {
+            let rows = next.visible_state();
+            self.changed.send_if_modified(|(revision, snapshot)| {
                 if snapshot.get(id).cloned().unwrap_or_default() == rows {
                     return false;
+                }
+                *revision += 1;
+                let previous = snapshot.get(id).map(|previous| &previous.threads);
+                let empty = BTreeSet::new();
+                for thread in previous.unwrap_or(&empty).symmetric_difference(&rows.threads) {
+                    next.thread_revisions.insert(thread.clone(), *revision);
                 }
                 let workspaces = Arc::make_mut(snapshot);
                 if rows == SidebarRows::default() {
@@ -129,11 +136,24 @@ impl Store {
                 }
                 true
             });
+            *current = next;
         }
-        Ok(())
+        Ok(self.changed.borrow().0)
     }
 
     pub(crate) fn set(&self, id: &str, dir: &Path, rows: Vec<SidebarRow>, closed: bool, workspace: Option<&Workspace>) -> Result<()> {
+        self.set_rows(id, dir, rows, closed, workspace, None).map(|_| ())
+    }
+
+    pub(crate) fn set_thread_row(&self, id: &str, dir: &Path, thread: String, base_revision: u64, expected: bool,
+        closed: bool, workspace: Option<&Workspace>,
+    ) -> Result<u64> {
+        self.set_rows(id, dir, vec![SidebarRow::Thread(thread)], closed, workspace, Some((base_revision, expected)))
+    }
+
+    fn set_rows(&self, id: &str, dir: &Path, rows: Vec<SidebarRow>, closed: bool,
+        workspace: Option<&Workspace>, expected: Option<(u64, bool)>,
+    ) -> Result<u64> {
         for row in &rows {
             validate(row)?;
         }
@@ -147,6 +167,12 @@ impl Store {
             for row in rows {
                 match row {
                     SidebarRow::Thread(id) => {
+                        if let Some((base_revision, expected)) = expected {
+                            ensure!(records.threads.get(&id).is_some_and(Option::is_some) == expected
+                                && records.thread_revisions.get(&id).copied().unwrap_or(0) <= base_revision,
+                                "The sidebar row changed on the server. Review its current value and try again.");
+                            if expected == closed { continue; }
+                        }
                         let close = closed.then(|| ThreadClose { at, pending: pending.get(&id).cloned().unwrap_or_default() });
                         records.threads.insert(id, close);
                     }
@@ -154,6 +180,7 @@ impl Store {
                     SidebarRow::Material(key) => { records.materials.insert(key, closed); }
                 }
             }
+            Ok(())
         })
     }
 
@@ -161,7 +188,8 @@ impl Store {
         self.edit(id, dir, |records| {
             records.memos.clear();
             records.memos_reopened = true;
-        })
+            Ok(())
+        }).map(|_| ())
     }
 
     pub(crate) fn import(&self, id: &str, dir: &Path, rows: Vec<SidebarRowImport>, workspace: Option<&Workspace>) -> Result<()> {
@@ -190,15 +218,19 @@ impl Store {
                 }
             }
             records.reopen_for_attention(&current);
-        })
+            Ok(())
+        }).map(|_| ())
     }
 
     pub(crate) fn refresh_attention(&self, app: &Workspace) -> Result<()> {
-        let threads = self.changed.borrow().get(&app.id).map(|rows| rows.threads.clone()).unwrap_or_default();
+        let threads = self.changed.borrow().1.get(&app.id).map(|rows| rows.threads.clone()).unwrap_or_default();
         if !threads.is_empty() {
             let pending = pending(app, &threads);
             if !pending.is_empty() {
-                self.edit(&app.id, &app.state_dir, |records| records.reopen_for_attention(&pending))?;
+                self.edit(&app.id, &app.state_dir, |records| {
+                    records.reopen_for_attention(&pending);
+                    Ok(())
+                })?;
             }
         }
         Ok(())
@@ -238,7 +270,7 @@ fn pending(app: &Workspace, threads: &BTreeSet<String>) -> Pending {
 
 pub(crate) fn watch(registry: &Arc<App>, app: &Arc<Workspace>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
-    let (_, mut live) = app.hub.subscribe_sidebar();
+    let (_, mut live, _) = app.hub.subscribe_sidebar();
     let registry = Arc::downgrade(registry);
     let workspace = Arc::downgrade(app);
     runtime.spawn(async move {
@@ -256,7 +288,7 @@ pub(crate) fn watch(registry: &Arc<App>, app: &Arc<Workspace>) {
                 },
             }
             let (Some(registry), Some(app)) = (registry.upgrade(), workspace.upgrade()) else { break };
-            if !registry.sidebar_rows.changed.borrow().get(&app.id).is_some_and(|rows| !rows.threads.is_empty()) {
+            if !registry.sidebar_rows.changed.borrow().1.get(&app.id).is_some_and(|rows| !rows.threads.is_empty()) {
                 continue;
             }
             let result = tokio::task::spawn_blocking(move || registry.sidebar_rows.refresh_attention(&app)).await;
@@ -294,7 +326,7 @@ mod tests {
 
         let store = open();
         let mut updates = store.subscribe();
-        assert!(updates.borrow_and_update()[id].materials["material"]);
+        assert!(updates.borrow_and_update().1[id].materials["material"]);
         let other = SidebarRow::Thread("other".into());
         let import = vec![
             old_close(thread), old_close(other), old_close(material), old_close(open_material), old_close(memo),
@@ -303,10 +335,10 @@ mod tests {
         store.import(id, dir.path(), import.clone(), None)?;
         {
             let snapshot = updates.borrow_and_update();
-            assert_eq!(snapshot[id].threads, BTreeSet::from(["other".into()]));
-            assert!(snapshot[id].memos.is_empty());
-            assert!(snapshot[id].materials["material"]);
-            assert!(!snapshot[id].materials["open material"]);
+            assert_eq!(snapshot.1[id].threads, BTreeSet::from(["other".into()]));
+            assert!(snapshot.1[id].memos.is_empty());
+            assert!(snapshot.1[id].materials["material"]);
+            assert!(!snapshot.1[id].materials["open material"]);
         }
         store.import(id, dir.path(), import, None)?;
         assert!(!updates.has_changed()?);

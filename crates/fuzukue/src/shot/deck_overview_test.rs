@@ -50,7 +50,7 @@ fn deck_overview_opens_attached_cards_and_reports_issue_refresh() {
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                     view.on_event(ServerEvent::Workspace { tabs: vec![tab.clone()], deck: DECK.into() }, cx);
                     view.on_event(ServerEvent::Cards { deck: DECK.into(), cards: vec![card.clone()], diagnostics: vec![] }, cx);
-                    view.on_event(ServerEvent::Threads { threads: vec![thread] }, cx);
+                    view.on_event(ServerEvent::Threads { revision: 0, threads: vec![thread] }, cx);
                     view.on_event(ServerEvent::Issues { repo: "example/lab".into(), issues: vec![], error: None }, cx);
                 })?;
                 let click = |cx: &mut AsyncApp, id: &str| {

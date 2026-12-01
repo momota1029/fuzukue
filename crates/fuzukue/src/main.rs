@@ -71,6 +71,7 @@ mod file_browser;
 mod source_outline;
 mod style_notes;
 mod symbols;
+mod thread_edits;
 mod threads;
 mod diary;
 mod trash;
@@ -269,6 +270,7 @@ struct Workbench {
     threads: Vec<ThreadView>,
     threads_loaded: bool,
     thread_title_edit: Option<(String, Entity<InputState>)>,
+    thread_edits: thread_edits::ThreadEdits,
     auto_prompt: Option<String>,
     pending_research_origin: Option<ResearchOrigin>,
     active_tab: Option<String>,
@@ -796,6 +798,7 @@ impl Workbench {
             threads: Vec::new(),
             threads_loaded: false,
             thread_title_edit: None,
+            thread_edits: Default::default(),
             auto_prompt: fuzukue_proto::compat::env("FUZUKUE_AUTOPROMPT").ok(),
             pending_research_origin: None,
             active_tab: None,
@@ -1645,9 +1648,11 @@ impl Workbench {
                 }
             }
             ConnEvent::ApprovalQueueAvailable(available) => self.approvals.available = available,
+            ConnEvent::ThreadEditConnection(connection) => self.thread_edits.set_connection(connection),
             ConnEvent::AdvertisedTranscriptCache(cached) => self.advertised_transcript_cache(cached),
             ConnEvent::OwnedServerStopped => self.owned_server_stopped(window, cx),
             ConnEvent::Disconnected(e) => {
+                self.thread_edits.disconnected();
                 self.pending_workspace_link = None;
                 self.safe_close.packaged_peer = None;
                 self.approvals.disconnect();
@@ -1700,6 +1705,11 @@ impl Workbench {
             ConnEvent::DurableServer(epoch) => self.prompt_outbox.server_epoch = epoch,
             ConnEvent::DurableSyncError(error) => self.prompt_outbox.sync_error = error,
             ConnEvent::Reset(http) => {
+                if self.http.url() == http.url() {
+                    self.thread_edits.disconnected();
+                } else {
+                    self.thread_edits = Default::default();
+                }
                 self.pending_workspace_link = None;
                 self.notifications.reset_connection();
                 self.approvals = Default::default();
@@ -1828,14 +1838,22 @@ impl Workbench {
                             self.subscribe_workspace_sidebars();
                         }
                         ServerEvent::WorkspaceSidebarAttention { id, pending } => self.receive_sidebar_attention(id, pending),
-                        ServerEvent::SidebarRows { default_workspace, workspaces } => {
-                            self.receive_server_sidebar_rows(default_workspace, workspaces, cx);
+                        ServerEvent::SidebarRows { default_workspace, workspaces, revision } => {
+                            if self.thread_edits.accept_rows(revision) {
+                                self.receive_server_sidebar_rows(default_workspace, workspaces, cx);
+                                self.reconcile_thread_edits(cx);
+                            }
+                        }
+                        ServerEvent::ThreadEditResult { operation, result } => {
+                            self.thread_edit_result(operation, result, cx);
                         }
                         ServerEvent::SidebarRowsImported { id } => self.sidebar_rows_imported(id),
-                        ServerEvent::WorkspaceSidebar { id, threads, activity } => {
-                            if self.workspaces.active.as_ref() != Some(&id) && self.workspace_expanded(Some(&id))
-                                && !self.workspaces.closed.contains(&id)
+                        ServerEvent::WorkspaceSidebar { id, threads, activity, revision } => {
+                            if self.workspaces.active.as_ref() != Some(&id)
+                                && ((self.workspace_expanded(Some(&id)) && !self.workspaces.closed.contains(&id))
+                                    || self.thread_edits.watches(&id))
                             {
+                                let threads = threads.filter(|_| self.thread_edits.accept_threads(&id, revision));
                                 let listing = self.workspaces.sidebar_listings.entry(id).or_default();
                                 if let Some(threads) = threads {
                                     listing.threads = threads;
@@ -1843,6 +1861,7 @@ impl Workbench {
                                 }
                                 listing.activity = activity;
                                 listing.error = None;
+                                self.reconcile_thread_edits(cx);
                             }
                         }
                         ServerEvent::WorkspaceSidebarError { id, message } => {
@@ -2158,7 +2177,12 @@ impl Workbench {
             ServerEvent::ReplySuperseded { session, items } if render => {
                 self.chat(&session, cx).supersede(&items, cx);
             }
-            ServerEvent::Threads { threads } => {
+            ServerEvent::Threads { threads, revision } => {
+                if let Some(workspace) = &self.workspaces.active {
+                    if !self.thread_edits.accept_threads(workspace, revision) {
+                        return;
+                    }
+                }
                 self.load_sidebar_preferences();
                 self.update_chat_macros(&threads, cx);
                 for thread in threads.iter().filter(|thread| thread.github.unread > 0) {
@@ -2174,7 +2198,8 @@ impl Workbench {
                 if self.protocol >= 13 { self.sync_auto_attachments(&threads, cx); }
                 let previous = self.threads.iter().find(|thread| thread.id == self.active);
                 let incoming = threads.iter().find(|thread| thread.id == self.active);
-                let archived_now = incoming.is_some_and(|thread| thread.archived)
+                let archived_now = incoming.is_some_and(|thread| thread.archived
+                    && self.thread_edits.visible_thread(self.workspaces.active.as_deref(), thread).archived)
                     && if self.transcripts.scoped {
                         previous.is_some_and(|thread| !thread.archived)
                     } else {
@@ -2192,6 +2217,7 @@ impl Workbench {
                 }
                 self.threads_loaded = true;
                 self.threads = threads;
+                self.reconcile_thread_edits(cx);
                 if let Some(workspace) = &self.workspaces.active {
                     self.workspaces.sidebar_listings.remove(workspace);
                 }
@@ -2199,7 +2225,8 @@ impl Workbench {
                     let next = self
                         .threads
                         .iter()
-                        .filter(|thread| !thread.archived && !self.thread_row_closed(None, &thread.id))
+                        .filter(|thread| !self.thread_edits.visible_thread(self.workspaces.active.as_deref(), thread).archived
+                            && !self.thread_row_closed(None, &thread.id))
                         .max_by_key(|thread| (thread.updated, &thread.id))
                         .map(|thread| thread.id.clone())
                         .unwrap_or_default();
@@ -2373,6 +2400,7 @@ impl Workbench {
                 }
                 self.invalidate_paper_pdf_maps();
                 self.protocol = protocol;
+                self.thread_edit_protocol_changed();
                 self.source_lsp_connected(cx);
                 if self.right == RightPane::Library {
                     if self.ledger_open() {

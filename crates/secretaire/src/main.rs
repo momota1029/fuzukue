@@ -1268,9 +1268,10 @@ async fn client_loop(
     }
     let locale = std::sync::RwLock::new(locale);
     let mut notices = (protocol >= fuzukue_proto::NOTIFICATIONS_PROTOCOL).then(|| registry.notices.subscribe());
+    let thread_edit_connection = format!("{:032x}", rand::random::<u128>());
     let mut first = true;
     loop {
-        let Some(next) = serve_workspace(&mut tx, &mut rx, &registry, app, (protocol, resume, first, thread_history), transcripts.as_ref(), reply_blocks, &locale, manifest.take(), &mut distribution, (platform.as_deref(), build_id.as_deref()), github_report_client, &grant_principal, settings.as_ref(), &mut notices).await else { break };
+        let Some(next) = serve_workspace(&mut tx, &mut rx, &registry, app, (protocol, resume, first, thread_history, &thread_edit_connection), transcripts.as_ref(), reply_blocks, &locale, manifest.take(), &mut distribution, (platform.as_deref(), build_id.as_deref()), github_report_client, &grant_principal, settings.as_ref(), &mut notices).await else { break };
         first = false;
         app = next;
         resume = 0;
@@ -1329,7 +1330,7 @@ fn legacy_permission_event(event: &ServerEvent) -> Option<ServerEvent> {
     };
     match &mut event {
         ServerEvent::ChatSettingsChanged { settings, .. } | ServerEvent::PartnerDefaultChanged { settings } => adapt(settings),
-        ServerEvent::Threads { threads } => {
+        ServerEvent::Threads { threads, .. } => {
             for settings in threads.iter_mut().filter_map(|thread| thread.partner_settings.as_mut()) {
                 adapt(settings);
             }
@@ -1667,7 +1668,7 @@ async fn serve_workspace(
     rx: &mut futures_util::stream::SplitStream<WebSocket>,
     registry: &Arc<App>,
     app: Arc<Workspace>,
-    (protocol, resume_from, first, thread_history): (u32, u64, bool, bool),
+    (protocol, resume_from, first, thread_history, thread_edit_connection): (u32, u64, bool, bool, &str),
     transcripts: Option<&hub::TranscriptResume>,
     reply_blocks: reply_components::Support,
     locale: &std::sync::RwLock<fuzukue_i18n::Locale>,
@@ -1686,9 +1687,10 @@ async fn serve_workspace(
     let sidebar_rows_client = protocol >= fuzukue_proto::SIDEBAR_ROWS_PROTOCOL
         && !client_version.0.is_some_and(|platform| platform.starts_with("android"));
     let mut sidebar_rows = sidebar_rows_client.then(|| registry.sidebar_rows.subscribe());
-    let sidebar_rows_frame = |workspaces: &workspace_sidebar::rows::Snapshot| {
+    let sidebar_rows_frame = |(revision, workspaces): &workspace_sidebar::rows::Snapshot| {
         let event = ServerEvent::SidebarRows {
             default_workspace: registry.default_workspace().to_owned(),
+            revision: *revision,
             workspaces: workspaces.iter()
                 .filter(|(id, _)| diary_client || id.as_str() != fuzukue_proto::DIARY_WORKSPACE)
                 .map(|(id, rows)| (id.clone(), rows.clone())).collect(),
@@ -1768,8 +1770,13 @@ async fn serve_workspace(
             server_build: Some(format!("{} ({})", env!("CARGO_PKG_VERSION"), self_update::BUILD_ID)),
             selection_scoped_transcripts: scoped,
         };
-        let welcome = if approval_queue {
-            wire_welcome(&event, fuzukue_proto::WelcomeCapabilities { approval_queue })
+        let capabilities = fuzukue_proto::WelcomeCapabilities {
+            approval_queue,
+            thread_edit_connection: (sidebar_rows_client && protocol >= fuzukue_proto::THREAD_EDIT_PROTOCOL)
+                .then(|| thread_edit_connection.to_owned()),
+        };
+        let welcome = if capabilities.approval_queue || capabilities.thread_edit_connection.is_some() {
+            wire_welcome(&event, capabilities)
         } else {
             wire_event(&snapshot(event), protocol, None, locale_for_wire())
         };
@@ -2151,6 +2158,7 @@ async fn serve_workspace(
     let (sidebar_selection, mut sidebar_selections) = tokio::sync::watch::channel(Vec::new());
     let (sidebar_updates, mut sidebar_events) = tokio::sync::mpsc::channel(32);
     let (stop_writer, mut stop) = tokio::sync::oneshot::channel::<()>();
+    let (edit_reply, mut edit_replies) = tokio::sync::mpsc::channel::<(ServerEvent, tokio::sync::oneshot::Sender<()>)>(1);
     let writer = async {
         if workspace_request_client {
             let event = registry.workspace_requests.event(&app.id, request_operator, !request_recovery);
@@ -2316,6 +2324,11 @@ async fn serve_workspace(
                     if let Ok(env) = notice {
                         if tx.send(wire_event(&env, protocol, env.workspace.as_deref(), locale_for_wire())).await.is_err() { break; }
                     }
+                    continue;
+                }
+                Some((event, sent)) = edit_replies.recv() => {
+                    if tx.send(wire_event(&snapshot(event), protocol, None, locale_for_wire())).await.is_err() { break; }
+                    let _ = sent.send(());
                     continue;
                 }
                 Some(event) = replies.recv() => {
@@ -2833,6 +2846,28 @@ async fn serve_workspace(
                         .await.map_err(anyhow::Error::from).and_then(|result| result)
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(ServerEvent::WorkspaceCreated { request, result });
+                }
+                Ok(ClientMsg::EditThread { connection, operation, workspace, id, base_revision, expected, desired })
+                    if sidebar_rows_client && protocol >= fuzukue_proto::THREAD_EDIT_PROTOCOL && connection == thread_edit_connection =>
+                {
+                    let registry = registry.clone();
+                    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+                        anyhow::ensure!(if workspace == fuzukue_proto::DIARY_WORKSPACE { diary_client }
+                            else { registry.has_workspace(&workspace) }, "Unknown workspace");
+                        if let (fuzukue_proto::ThreadEdit::Closed(expected), fuzukue_proto::ThreadEdit::Closed(closed)) =
+                            (&expected, &desired)
+                        {
+                            let dir = registry.workspace_state_dir(&workspace);
+                            let loaded = registry.loaded(Some(&workspace)).ok();
+                            registry.sidebar_rows.set_thread_row(&workspace, &dir, id, base_revision, *expected, *closed, loaded.as_deref())
+                        } else {
+                            registry.load(&workspace)?.hub.edit_thread_field(&id, base_revision, expected, desired)
+                        }
+                    }).await.map_err(anyhow::Error::from).and_then(|result| result);
+                    let event = ServerEvent::ThreadEditResult { operation, result: result.map_err(|error| format!("{error:#}")) };
+                    // A subsequent workspace switch stops this writer. Flush the result first.
+                    let (sent, delivered) = tokio::sync::oneshot::channel();
+                    if edit_reply.send((event, sent)).await.is_err() || delivered.await.is_err() { break; }
                 }
                 Ok(msg @ (ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. }
                     | ClientMsg::ImportSidebarRows { .. })) if sidebar_rows_client =>
@@ -4541,7 +4576,7 @@ async fn handle_prompt_admitted(
         | ClientMsg::GetThreadToolDetails { .. } | ClientMsg::OpenSourceCards { .. } | ClientMsg::ReadSourceCards { .. } | ClientMsg::SourceCardDrafts { .. }
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
-        | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
+        | ClientMsg::EditThread { .. } | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
         | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }

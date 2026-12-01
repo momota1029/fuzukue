@@ -128,7 +128,7 @@ done
     assert_eq!(detail.session, session);
     assert_eq!(detail.tasks.len(), 2);
     assert_eq!(app.hub.thread_artifacts(&session), [PATH]);
-    let ServerEvent::Threads { threads } = app.hub.read_threads(|store| store.snapshot()) else {
+    let ServerEvent::Threads { threads, .. } = app.hub.read_threads(|store| store.snapshot()) else {
         unreachable!()
     };
     assert!(threads

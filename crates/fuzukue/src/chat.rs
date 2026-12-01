@@ -6348,7 +6348,7 @@ mod composer_draft_tests {
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                     view.repo = repo.into();
                     view.github.items = vec![wide_chip.clone()];
-                    view.on_event(ServerEvent::Threads { threads: vec![thread.clone()] }, cx);
+                    view.on_event(ServerEvent::Threads { revision: 0, threads: vec![thread.clone()] }, cx);
                     view.switch_session(session.into(), cx);
                     view.right = right_pane;
                     view.on_event(ServerEvent::ChatWaiting { waiting: ChatWaiting {
@@ -6841,7 +6841,7 @@ mod one_voice_tests {
             view.update(cx, |view, cx| {
                 view.protocol = fuzukue_proto::PLAN_PROTOCOL;
                 view.right = crate::RightPane::ThreadTool(crate::thread_info::ThreadTool::Plan);
-                view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                     id: session.clone(), title: "Citations".into(), created: 0, updated: 0,
                     github: Default::default(), untitled: false, archived: false, private: false, pinned: false,
                     attached: vec![], auto_attached: vec![], suggestions: vec![], math_macros: vec![],

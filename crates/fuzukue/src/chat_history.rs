@@ -1384,7 +1384,7 @@ mod tests {
                     client_manifest: None, server_tailnet_url: None, selection_scoped_transcripts: true,
                 });
                 deliver(view, window, cx, 0, ServerEvent::WorkspaceSelected { id: WORKSPACE.into(), replay: true });
-                deliver(view, window, cx, 0, ServerEvent::Threads {
+                deliver(view, window, cx, 0, ServerEvent::Threads { revision: 0,
                     threads: vec![serde_json::from_value(serde_json::json!({"id": A, "title": A, "updated": 1})).unwrap()],
                 });
                 deliver(view, window, cx, 0, ServerEvent::ThreadSync {
@@ -1547,7 +1547,7 @@ mod tests {
                     client_manifest: None, server_tailnet_url: None, selection_scoped_transcripts: true,
                 };
                 let select = |replay| ServerEvent::WorkspaceSelected { id: WORKSPACE.into(), replay };
-                let threads = || ServerEvent::Threads {
+                let threads = || ServerEvent::Threads { revision: 0,
                     threads: [(A, 2), (B, 1)].into_iter().map(|(id, updated)| {
                         serde_json::from_value(serde_json::json!({ "id": id, "title": id, "updated": updated })).unwrap()
                     }).collect(),

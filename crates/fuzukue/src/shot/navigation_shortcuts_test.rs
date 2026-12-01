@@ -42,7 +42,7 @@ fn desktop_navigation_shortcuts_preserve_drafts_and_find_waiting_threads() {
                         ].map(|(created, id, pinned, archived)| serde_json::from_value(json!({
                             "id": id, "title": id, "created": created, "updated": 0, "pinned": pinned, "archived": archived,
                         })).unwrap());
-                        view.on_event(ServerEvent::Threads { threads: threads.into() }, cx);
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: threads.into() }, cx);
                         view.select_thread("draft".into(), cx);
                         let question: Question = serde_json::from_value(json!({
                             "id": "question", "question": "What next?", "allow_other": true,

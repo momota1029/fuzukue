@@ -375,7 +375,7 @@ async fn todo_events_and_changes_need_a_client_that_negotiates_them() -> Result<
                 let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
                 match envelope.event {
                     ServerEvent::TodoChanged { items, .. } => lists.push(items[0].state),
-                    ServerEvent::Threads { threads }
+                    ServerEvent::Threads { threads, .. }
                         if threads.iter().any(|thread| thread.title == title) => break,
                     _ => {}
                 }

@@ -3526,7 +3526,7 @@ printf '%s\n' '{"type":"result","is_error":false}'
             }).await??;
 
             let (snapshot, _) = app.hub.subscribe_client(0, true);
-            let ServerEvent::Threads { threads } = &snapshot.last().unwrap().event else { unreachable!() };
+            let ServerEvent::Threads { threads, .. } = &snapshot.last().unwrap().event else { unreachable!() };
             let view = threads.iter().find(|thread| thread.id == id).unwrap().claude_session.as_ref().unwrap();
             let expected_id = if stale { "new-session" } else { resume_id.unwrap_or("new-session") };
             assert_eq!(view.id, expected_id);

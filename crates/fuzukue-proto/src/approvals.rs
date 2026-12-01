@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Optional fields advertised by the server in its response to Hello.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WelcomeCapabilities {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_queue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_edit_connection: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

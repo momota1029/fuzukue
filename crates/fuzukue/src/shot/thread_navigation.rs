@@ -18,7 +18,7 @@ impl Runner {
             let threads = [THREAD, OTHER].map(|id| serde_json::from_value(serde_json::json!({
                 "id": id, "title": id, "updated": 1,
             })).unwrap());
-            view.on_event(ServerEvent::Threads { threads: threads.into() }, cx);
+            view.on_event(ServerEvent::Threads { revision: 0, threads: threads.into() }, cx);
             view.select_thread(THREAD.into(), cx);
             for session in [THREAD, OTHER] {
                 for row in 0..48 {

@@ -101,7 +101,7 @@ impl Runner {
             let threads = [A, B].into_iter().map(|id| serde_json::from_value(serde_json::json!({
                 "id": id, "title": id, "updated": 1, "archived": id == A
             })).unwrap()).collect();
-            push(ServerEvent::Threads { threads });
+            push(ServerEvent::Threads { threads, revision: 0 });
             view.select_thread(B.into(), cx);
         })?;
         let requests = || -> Vec<(String, String, u64, u64)> {
@@ -248,7 +248,7 @@ impl Runner {
             let threads = [THREAD, OTHER].into_iter().map(|id| serde_json::from_value(serde_json::json!({
                 "id": id, "title": id, "updated": 1
             })).unwrap()).collect();
-            workspace_event(view, window, cx, ServerEvent::Threads { threads });
+            workspace_event(view, window, cx, ServerEvent::Threads { threads, revision: 0 });
             workspace_event(view, window, cx, sync());
             view.select_thread(THREAD.into(), cx);
         })?;
@@ -436,7 +436,7 @@ impl Runner {
                 let thread = serde_json::from_value(serde_json::json!({
                     "id": session, "title": "Replay fixture", "updated": 1
                 })).unwrap();
-                replay_event(view, window, cx, Some(workspace), ServerEvent::Threads {
+                replay_event(view, window, cx, Some(workspace), ServerEvent::Threads { revision: 0,
                     threads: vec![thread],
                 });
             })?;
@@ -760,7 +760,7 @@ impl Runner {
             for row in 20..180 {
                 replay_event(view, window, cx, Some(WORKSPACE), message(row));
             }
-            replay_event(view, window, cx, Some(WORKSPACE), ServerEvent::Threads {
+            replay_event(view, window, cx, Some(WORKSPACE), ServerEvent::Threads { revision: 0,
                 threads: vec![serde_json::from_value(serde_json::json!({
                     "id": SESSION, "title": SESSION, "updated": 1
                 })).unwrap()],

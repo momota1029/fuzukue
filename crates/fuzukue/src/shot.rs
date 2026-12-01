@@ -533,7 +533,7 @@ fn seed_workspace_sidebar(view: &mut Workbench, window: &mut Window, cx: &mut Co
         ("active-running", "Review the output of the desktop verification"),
     ]);
     threads[0].github.intake_repo = Some("fixture/workbench".into());
-    sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+    sidebar_fixture_event(view, ServerEvent::Threads { threads, revision: 0 }, window, cx);
     view.open_workspace_git(cx);
     view.show_sidebar_settings(true, cx);
     view.select_sidebar_thread("selected".into(), window, cx);
@@ -550,13 +550,13 @@ fn seed_workspace_sidebar(view: &mut Workbench, window: &mut Window, cx: &mut Co
             [("release", SidebarThreadActivity::default()), ("compile", SidebarThreadActivity { waiting: true, ..Default::default() })]),
     ] {
         view.remember_workspace_expansion(id.into(), true);
-        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
             id: id.into(), threads: Some(sidebar_fixture_threads(&rows)),
             activity: status.into_iter().map(|(id, state)| (id.into(), state)).collect(),
         }, window, cx);
     }
     view.remember_workspace_expansion("empty".into(), true);
-    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
         id: "empty".into(), threads: Some(Vec::new()), activity: Default::default(),
     }, window, cx);
 }
@@ -566,7 +566,7 @@ fn seed_archive_fixture(view: &mut Workbench, cx: &mut Context<Workbench>) {
     let mut archived = sidebar_fixture_threads(&[("archived-wait", "Archived manuscript review")]).pop().unwrap();
     archived.archived = true;
     threads.push(archived);
-    view.on_event(ServerEvent::Threads { threads }, cx);
+    view.on_event(ServerEvent::Threads { threads, revision: 0 }, cx);
     if let Some(listing) = view.workspaces.sidebar_listings.get_mut("bravo") {
         let mut archived = sidebar_fixture_threads(&[("archived-bravo", "Archived research notes")]).pop().unwrap();
         archived.archived = true;
@@ -647,7 +647,7 @@ fn seed_thread_switch(view: &mut Workbench, cx: &mut Context<Workbench>) {
     let threads = threads.map(|(id, title)| {
         serde_json::from_value(serde_json::json!({"id": id, "title": title, "updated": u64::from(id == "thread-switch-a")})).unwrap()
     }).to_vec();
-    view.on_event(ServerEvent::Threads { threads }, cx);
+    view.on_event(ServerEvent::Threads { threads, revision: 0 }, cx);
     view.select_thread("thread-switch-a".into(), cx);
 }
 
@@ -1064,7 +1064,7 @@ impl Runner {
                     let threads = listing.threads.clone();
                     let activity = listing.activity.clone();
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id, replay: true }, window, cx);
-                    sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads, revision: 0 }, window, cx);
                     let mut waiting = fuzukue_proto::ChatWaiting::default();
                     for (session, state) in activity {
                         if state.running {
@@ -1194,9 +1194,10 @@ impl Runner {
             }
             Step::RenameActiveThread { title } => {
                 ensure!(!self.read_only, "renaming needs an isolated fixture");
-                self.update(cx, |view, _, _| view.out.send(fuzukue_proto::ClientMsg::RenameThread {
-                    id: view.active.clone(), title: title.clone(),
-                }))??;
+                self.update(cx, |view, _, cx| {
+                    let id = view.active.clone();
+                    view.edit_thread(None, &id, fuzukue_proto::ThreadEdit::Title(title.clone()), cx);
+                })?;
                 self.wait_for(cx, "renamed thread", TIMEOUT_MS, |view, _| {
                     view.threads.iter().any(|thread| thread.id == view.active && thread.title == title)
                 }).await?;
@@ -2877,7 +2878,7 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                 view.status = crate::ConnectionStatus::Connected;
-                view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                     id: "descenders".into(),
                     title: "dogfoodingやっていこう · gjpqy".into(),
                     created: 0, updated: 0,
@@ -3560,8 +3561,8 @@ mod tests {
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                     view.threads = sidebar_fixture_threads(&[("first", "First"), ("second", "Second")]);
                     view.active = "first".into();
-                    view.close_thread_row(None, "first");
-                    view.close_thread_row(None, "second");
+                    view.close_thread_row(None, "first", cx);
+                    view.close_thread_row(None, "second", cx);
                     view.tabs.push(serde_json::from_value(serde_json::json!({
                         "id": "paper", "title": "Paper", "summary": "", "status": "", "next": "",
                         "deck": "paper", "kind": "paper", "papers": [], "notes": [], "lean": [], "related": [],
@@ -4768,7 +4769,7 @@ mod tests {
                                 )),
                             ],
                         }, cx);
-                        view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                             github: ThreadGitHub { intake_repo: Some(link.repo.clone()), unread: 2, ..Default::default() },
                             untitled: false, id: session.clone(), title: "GitHub activity".into(), created: 0, updated: 0,
                             archived: false, private: false, pinned: false, attached: vec![], auto_attached: vec![],
@@ -4944,7 +4945,7 @@ mod tests {
                         view.out = out.into();
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                         view.protocol = fuzukue_proto::GOAL_PAUSE_PROTOCOL;
-                        view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                             github: Default::default(),
                             untitled: false,
                             id: "planner-fixture".into(), title: "引用の確認".into(), created: 0, updated: 0,
@@ -5050,7 +5051,7 @@ mod tests {
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                         view.protocol = fuzukue_proto::PROTOCOL_VERSION;
                         view.workspace_selected("git-fixture".into(), true, window, cx);
-                        view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
@@ -6792,7 +6793,7 @@ mod tests {
                 view.update(cx, |view, cx| {
                     view.out = out.into();
                     view.on_event(
-                        ServerEvent::Threads {
+                        ServerEvent::Threads { revision: 0,
                             threads: vec![ThreadView {
                             github: Default::default(),
                             untitled: false,
@@ -6876,7 +6877,7 @@ mod tests {
                                 suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
                                 partner_settings: None, worker_settings: None, agent_overrides: Default::default(),
                             }).collect();
-                        view.on_event(ServerEvent::Threads { threads }, cx);
+                        view.on_event(ServerEvent::Threads { threads, revision: 0 }, cx);
                         view.select_thread("other".into(), cx);
                         let agent: AgentInfo = serde_json::from_value(serde_json::json!({
                             "name": "book", "description": "章構成を確認する",
@@ -7117,7 +7118,7 @@ mod tests {
                 view.on_event(ServerEvent::ChatCapabilities {
                     effort_levels: vec!["high".into()], mail_restricted: false, mcp_tools: vec![], folder_attachments: false,
                 }, cx);
-                view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
+                view.on_event(ServerEvent::Threads { revision: 0, threads: vec![ThreadView {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
@@ -8100,7 +8101,7 @@ mod tests {
                         view.appearance.isolate_shot_settings(path.clone());
                         view.workspaces.active = Some("test-workspace".into());
                         let threads = sidebar_fixture_threads(&[("a", "a"), ("b", "b"), ("c", "c")]);
-                        view.on_event(ServerEvent::Threads { threads }, cx);
+                        view.on_event(ServerEvent::Threads { threads, revision: 0 }, cx);
                         view.select_thread("b".into(), cx);
                         view.thread_info.plans.insert("a".into(), (fuzukue_proto::Plan {
                             goal: "Test goal".into(), done_condition: String::new(),
@@ -8217,7 +8218,7 @@ mod tests {
                     runner.update(cx, |view, _, cx| {
                         let mut threads = view.threads.clone();
                         threads.iter_mut().find(|thread| thread.id == "a").unwrap().archived = true;
-                        view.on_event(ServerEvent::Threads { threads }, cx);
+                        view.on_event(ServerEvent::Threads { threads, revision: 0 }, cx);
                     })?;
                     runner.frame(cx)?;
                     bounds(cx, "archived-threads-toggle")?;
@@ -8254,7 +8255,7 @@ mod tests {
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                         seed_workspace_sidebar(view, window, cx);
                         view.protocol = fuzukue_proto::SIDEBAR_ATTENTION_PROTOCOL;
-                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                             id: fuzukue_proto::DIARY_WORKSPACE.into(),
                             threads: Some(sidebar_fixture_threads(&[("diary-done", "Finished diary")])),
                             activity: [("diary-done".into(), fuzukue_proto::SidebarThreadActivity {
@@ -8349,7 +8350,7 @@ mod tests {
                         && view.active == "selected")?);
                     let rows = sidebar_fixture_threads(&[("running", "Running elsewhere")]);
                     runner.update(cx, |view, window, cx| {
-                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                             id: "bravo".into(), threads: Some(rows.clone()), activity: Default::default(),
                         }, window, cx);
                     })?;
@@ -8357,7 +8358,7 @@ mod tests {
                     assert!(visible(cx, "thread-row-title-running")?);
                     assert!(!visible(cx, "thread-busy-running")?);
                     runner.update(cx, |view, window, cx| {
-                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                             id: "bravo".into(), threads: None,
                             activity: [("running".into(), SidebarThreadActivity { running: true, ..Default::default() })].into(),
                         }, window, cx);
@@ -8396,7 +8397,7 @@ mod tests {
                         sidebar_fixture_event(view, ServerEvent::Workspaces { workspaces }, window, cx);
                         assert!(!view.workspace_expanded(Some("alpha")));
                         view.remember_workspace_expansion("alpha".into(), true);
-                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                        sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                             id: "bravo".into(), threads: Some(rows.clone()), activity: Default::default(),
                         }, window, cx);
                     })?;
@@ -8455,7 +8456,7 @@ mod tests {
                     assert!(matches!(messages.try_recv()?, ClientMsg::SwitchWorkspace { id } if id == "bravo"));
                     runner.update(cx, |view, window, cx| {
                         sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: true }, window, cx);
-                        sidebar_fixture_event(view, ServerEvent::Threads { threads: rows }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads { revision: 0, threads: rows }, window, cx);
                     })?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |view, _, _| view.workspaces.active.as_deref() == Some("bravo")
@@ -8463,7 +8464,7 @@ mod tests {
 
                     runner.update(cx, |view, window, cx| {
                         sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: true }, window, cx);
-                        sidebar_fixture_event(view, ServerEvent::Threads {
+                        sidebar_fixture_event(view, ServerEvent::Threads { revision: 0,
                             threads: sidebar_fixture_threads(&[("selected", "Draft owner")]),
                         }, window, cx);
                         view.restore_composer_draft(window, cx);
@@ -8497,7 +8498,7 @@ mod tests {
         use fuzukue_proto::{Envelope, WorkspaceInfo};
 
         fn threads(ids: &[&str]) -> ServerEvent {
-            ServerEvent::Threads { threads: ids.iter().enumerate().map(|(index, id)| ThreadView {
+            ServerEvent::Threads { revision: 0, threads: ids.iter().enumerate().map(|(index, id)| ThreadView {
                             github: Default::default(),
                             untitled: false,
                             auto_attached: Vec::new(), suggestions: Vec::new(),
@@ -8552,7 +8553,7 @@ mod tests {
                         let mut rows = view.threads.clone();
                         rows.reverse();
                         rows[0].updated += 1000;
-                        view.on_event(ServerEvent::Threads { threads: rows }, cx);
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: rows }, cx);
                     })?;
                     runner.frame(cx)?;
                     assert!(before(cx, "thread-row-title-older", "thread-row-title-latest")?);

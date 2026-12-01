@@ -180,7 +180,7 @@ async fn local_commands_keep_history_and_settings_and_never_start_a_model() -> R
     assert_ne!(new, id);
     send(&app, &id, "/pin").await?;
     send(&app, &id, "/archive").await?;
-    let ServerEvent::Threads { threads } = app.hub.read_threads(|store| store.snapshot()) else {
+    let ServerEvent::Threads { threads, .. } = app.hub.read_threads(|store| store.snapshot()) else {
         unreachable!()
     };
     let view = threads.iter().find(|view| view.id == id).unwrap();

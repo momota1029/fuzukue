@@ -503,7 +503,7 @@ mod tests {
                                         id: "second".into(),
                                         replay: true,
                                     });
-                                    send(ServerEvent::Threads {
+                                    send(ServerEvent::Threads { revision: 0,
                                         threads: serde_json::from_value(serde_json::json!([
                                             {"id": "latest", "title": "Latest", "updated": 2},
                                             {"id": "requested", "title": "Requested", "updated": 1}

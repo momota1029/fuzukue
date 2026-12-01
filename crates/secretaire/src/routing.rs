@@ -84,7 +84,7 @@ mod tests {
             .into_iter()
             .rev()
             .find_map(|env| match env.event {
-                ServerEvent::Threads { threads } => {
+                ServerEvent::Threads { threads, .. } => {
                     threads.into_iter().find(|thread| thread.id == id)
                 }
                 _ => None,

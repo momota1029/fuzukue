@@ -1498,7 +1498,27 @@ impl FileVersion {
     }
 }
 
+struct EditRevisions {
+    title: u64,
+    pinned: u64,
+    archived: u64,
+}
+
+impl EditRevisions {
+    fn new() -> Self {
+        let revision = next_edit_revision();
+        Self { title: revision, pinned: revision, archived: revision }
+    }
+}
+
+fn next_edit_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static REVISION: AtomicU64 = AtomicU64::new(1);
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Thread {
+    edit_revisions: EditRevisions,
     path: PathBuf,
     file_version: RefCell<Option<FileVersion>>,
     front: Front,
@@ -1560,6 +1580,7 @@ impl Thread {
         measure.markdown_read(file_version.length);
         measure.succeeded(transcript.items.len());
         Ok(Self {
+            edit_revisions: EditRevisions::new(),
             path,
             file_version: RefCell::new(Some(file_version)),
             front,
@@ -1589,6 +1610,7 @@ impl Thread {
         });
         Ok(Self {
             path, file_version: RefCell::new(Some(file_version)), front, transcript,
+            edit_revisions: EditRevisions::new(),
             page_revision: 0, library_revision: 0, library_updated: 0, active: false,
             suggestions: Vec::new(), segmented: layout.is_some(),
         })
@@ -1776,6 +1798,9 @@ impl Thread {
         if let Err(error) = self.save("rename") {
             self.front = old;
             return Err(error);
+        }
+        if self.front.title != old.title || self.front.titled != old.titled {
+            self.edit_revisions.title = next_edit_revision();
         }
         Ok(())
     }
@@ -2652,7 +2677,9 @@ impl Store {
             view
         }).collect();
         threads.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
-        ServerEvent::Threads { threads }
+        // Snapshots are built under the hub lock, including for background sidebars.
+        let revision = next_edit_revision();
+        ServerEvent::Threads { threads, revision }
     }
 
     pub(crate) fn replay_tails<'a>(
@@ -3421,6 +3448,7 @@ impl Store {
         let path = dir.join(format!("{date}-{id}.md"));
         let titled = title.is_some();
         Ok(Thread {
+            edit_revisions: EditRevisions::new(),
             path,
             file_version: RefCell::new(None),
             front: Front {
@@ -3785,6 +3813,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn check_edit(&self, id: &str, base_revision: u64, expected: &fuzukue_proto::ThreadEdit) -> Result<()> {
+        use fuzukue_proto::ThreadEdit;
+        let thread = self.threads.get(id).context("Thread not found")?;
+        let unchanged = match expected {
+            ThreadEdit::Title(title) => thread.front.title == *title && thread.edit_revisions.title <= base_revision,
+            ThreadEdit::Pinned(pinned) => {
+                ensure!(!thread.front.archived, "An archived thread cannot be pinned or unpinned");
+                thread.front.pinned == *pinned && thread.edit_revisions.pinned <= base_revision
+            }
+            ThreadEdit::Archived(archived) => thread.front.archived == *archived && thread.edit_revisions.archived <= base_revision,
+            ThreadEdit::Closed(_) => false,
+        };
+        ensure!(unchanged, "The thread changed on the server. Review its current value and try again.");
+        Ok(())
+    }
+
     pub fn rename(&mut self, id: &str, title: &str) -> Result<()> {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         ensure!(!title.is_empty(), "スレッド名を入力する");
@@ -3972,6 +4016,7 @@ impl Store {
                 thread.front.archived = previous;
                 return Err(error);
             }
+            thread.edit_revisions.archived = next_edit_revision();
         }
         Ok(())
     }
@@ -3985,6 +4030,7 @@ impl Store {
                 thread.front.pinned = previous;
                 return Err(error);
             }
+            thread.edit_revisions.pinned = next_edit_revision();
         }
         Ok(())
     }
@@ -4220,6 +4266,7 @@ impl Store {
                         thread.front.title = title;
                         thread.front.titled = true;
                         thread.front.title_auto = Some(true);
+                        thread.edit_revisions.title = next_edit_revision();
                     }
                 }
             }
@@ -5013,7 +5060,7 @@ mod archive_tests {
         store.set_pinned(&id, true)?;
 
         let mut store = load();
-        let ServerEvent::Threads { threads } = store.snapshot() else { unreachable!() };
+        let ServerEvent::Threads { threads, .. } = store.snapshot() else { unreachable!() };
         let thread = threads.iter().find(|thread| thread.id == id).unwrap();
         assert!(thread.pinned);
         assert_eq!(thread.updated, updated);
@@ -5083,7 +5130,7 @@ mod archive_tests {
         assert!(std::fs::read_to_string(&path)?.contains("\narchived: true\n"));
 
         let mut store = load();
-        let ServerEvent::Threads { threads } = store.snapshot() else {
+        let ServerEvent::Threads { threads, .. } = store.snapshot() else {
             unreachable!();
         };
         assert_eq!(threads.len(), 2);

@@ -26,6 +26,7 @@ pub enum ConnEvent {
     PackagedPeer(Option<u64>),
     AdvertisedTranscriptCache(Vec<CachedSession>),
     ApprovalQueueAvailable(bool),
+    ThreadEditConnection(Option<String>),
     Disconnected(String),
     OwnedServerStopped,
     Status(String),
@@ -790,7 +791,7 @@ impl Sender {
         let request = match id {
             Some(id) if !matches!(request, ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. }
                 | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. }
-                | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
+                | ClientMsg::EditThread { .. } | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
                 | ClientMsg::BrowseWorkspace { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::ListWorkspaceFiles { .. }
                 | ClientMsg::RequestDrain { .. } | ClientMsg::CancelDrain { .. } | ClientMsg::ForceShutdown { .. }) =>
             {
@@ -1242,6 +1243,7 @@ impl Worker {
         let mut prompt_poll = Instant::now();
         let mut last_prompt_error = None;
         let mut approval_queue = false;
+        let mut thread_edit_connection = None;
         let mut approvals_armed = false;
         let mut approval_snapshot = None;
         let mut approval_workspace_seen = false;
@@ -1295,6 +1297,8 @@ impl Worker {
                         let selected_workspace = matches!(&msg,
                             ClientMsg::InWorkspace { id, .. } if Some(id) == cursor.workspace.as_ref());
                         match request {
+                            ClientMsg::EditThread { connection, .. }
+                                if thread_edit_connection.as_ref() != Some(connection) => continue,
                             ClientMsg::ListPendingApprovals { request }
                                 if approval_queue && approval_workspace_seen && selected_workspace =>
                             {
@@ -1393,8 +1397,12 @@ impl Worker {
                                 cursor.seq = None;
                                 return Ok(Transfer::RetryLegacy);
                             }
-                            approval_queue = welcome_capabilities(text)?.approval_queue;
-                            if !self.emit(ConnEvent::ApprovalQueueAvailable(approval_queue)) {
+                            let capabilities = welcome_capabilities(text)?;
+                            approval_queue = capabilities.approval_queue;
+                            thread_edit_connection = capabilities.thread_edit_connection;
+                            if !self.emit(ConnEvent::ApprovalQueueAvailable(approval_queue))
+                                || !self.emit(ConnEvent::ThreadEditConnection(thread_edit_connection.clone()))
+                            {
                                 return Ok(Transfer::Control(Control::Stop));
                             }
                             welcomed = true;
@@ -1644,7 +1652,7 @@ mod tests {
                     send(view, 2, edit.clone(), window, cx);
                     assert_eq!(view.right, RightPane::None);
 
-                    send(view, 2, ServerEvent::Threads { threads: Vec::new() }, window, cx);
+                    send(view, 2, ServerEvent::Threads { revision: 0, threads: Vec::new() }, window, cx);
                     view.switch_session(session.clone(), cx);
                     send(view, 3, ServerEvent::ThreadRestored {
                         session, events: vec![open_file.clone(), edit.clone()],

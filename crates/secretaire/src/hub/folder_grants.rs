@@ -399,14 +399,47 @@ impl Hub {
         {
             return Ok(());
         }
-        self.set_thread_archived_locked(&mut inner, session, true)
+        self.set_thread_archived_locked(&mut inner, session, true).map(|_| ())
     }
 
     pub(crate) fn set_thread_archived(&self, session: &str, archived: bool) -> Result<()> {
-        self.set_thread_archived_locked(&mut self.inner.lock().unwrap(), session, archived)
+        self.set_thread_archived_locked(&mut self.inner.lock().unwrap(), session, archived).map(|_| ())
     }
 
-    fn set_thread_archived_locked(&self, inner: &mut Inner, session: &str, archived: bool) -> Result<()> {
+    pub(crate) fn edit_thread_field(&self, session: &str, base_revision: u64, expected: fuzukue_proto::ThreadEdit,
+        desired: fuzukue_proto::ThreadEdit,
+    ) -> Result<u64> {
+        use fuzukue_proto::ThreadEdit;
+        let mut inner = self.inner.lock().unwrap();
+        let store = inner.threads.as_mut().expect("Workspace initializes the thread store");
+        store.check_edit(session, base_revision, &expected)?;
+        match (expected, desired) {
+            (ThreadEdit::Title(_), ThreadEdit::Title(title)) => store.rename(session, &title)?,
+            (ThreadEdit::Pinned(_), ThreadEdit::Pinned(pinned)) => store.set_pinned(session, pinned)?,
+            (ThreadEdit::Archived(was_archived), ThreadEdit::Archived(archived)) => {
+                if archived == was_archived {
+                    return Ok(self.publish_thread_list(store));
+                }
+                if archived {
+                    let awaiting_input = inner.approvals.values().any(|approval| {
+                        approval.live() && matches!(&approval.envelope.event,
+                            ServerEvent::ApprovalRequested { session: owner, .. } if owner == session)
+                    }) || inner.questions.values().any(|question| {
+                        question.live() && matches!(&question.envelope.event,
+                            ServerEvent::QuestionAsked { session: owner, .. } if owner == session)
+                    });
+                    anyhow::ensure!(inner.payload_busy(session).is_none()
+                        && !inner.chat_pauses.contains_key(session) && !awaiting_input,
+                        "An active thread cannot be archived");
+                }
+                return self.set_thread_archived_locked(&mut inner, session, archived);
+            }
+            _ => anyhow::bail!("Invalid thread edit"),
+        }
+        Ok(self.publish_thread_list(store))
+    }
+
+    fn set_thread_archived_locked(&self, inner: &mut Inner, session: &str, archived: bool) -> Result<u64> {
         if archived {
             self.withdraw_approvals_for(session, None, "thread archived")?;
             self.end_folder_grants(inner, session, false)?;
@@ -416,7 +449,6 @@ impl Hub {
             .as_mut()
             .expect("Workspace initializes the thread store");
         store.set_archived(session, archived)?;
-        let _ = self.tx.send(crate::snapshot(store.snapshot()));
-        Ok(())
+        Ok(self.publish_thread_list(store))
     }
 }

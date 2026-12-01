@@ -78,7 +78,7 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, attention: bool,
         }
     };
 
-    let (threads, mut live) = app.hub.subscribe_sidebar();
+    let (threads, mut live, mut revision) = app.hub.subscribe_sidebar();
     let mut threads = Some(threads);
     let (mut plans, mut plan_attention) = sidebar_plans(app.clone(), attention).await;
     let mut queue = if attention { approval_queue(app.clone()).await } else { None };
@@ -116,7 +116,7 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, attention: bool,
         }
         if threads.is_some() || activity != previous {
             previous = activity.clone();
-            if send(ServerEvent::WorkspaceSidebar { id: id.clone(), threads: threads.take(), activity }).await.is_err() {
+            if send(ServerEvent::WorkspaceSidebar { id: id.clone(), threads: threads.take(), activity, revision }).await.is_err() {
                 return;
             }
         }
@@ -124,7 +124,8 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, attention: bool,
             tokio::select! {
                 event = live.recv() => match event {
                     Ok(envelope) => match envelope.event {
-                        ServerEvent::Threads { threads: list } => {
+                        ServerEvent::Threads { threads: list, revision: next } => {
+                            revision = next;
                             threads = Some(list);
                             break;
                         }
@@ -142,7 +143,8 @@ async fn watch(registry: Arc<App>, id: String, generation: u64, attention: bool,
                         _ => {}
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let (list, current) = app.hub.subscribe_sidebar();
+                        let (list, current, next) = app.hub.subscribe_sidebar();
+                        revision = next;
                         threads = Some(list);
                         live = current;
                         (plans, plan_attention) = sidebar_plans(app.clone(), attention).await;

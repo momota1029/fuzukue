@@ -92,7 +92,7 @@ fn seed(runner: &Runner, address: SocketAddr, settings: &Path, cx: &mut AsyncApp
         view.appearance.isolate_shot_settings(settings.to_owned());
         view.composer_markdown.drafts = None;
         view.workspaces.active = Some("book-workspace".into());
-        view.on_event(ServerEvent::Threads {
+        view.on_event(ServerEvent::Threads { revision: 0,
             threads: [("observations", 2), ("planning", 1)].into_iter().map(|(id, updated)| {
                 serde_json::from_value(serde_json::json!({"id": id, "title": id, "updated": updated})).unwrap()
             }).collect(),

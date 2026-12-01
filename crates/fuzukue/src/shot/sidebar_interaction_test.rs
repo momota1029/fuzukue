@@ -142,7 +142,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                 let rows = || {
                     let mut rows = sidebar_fixture_threads(&[("visible", "Visible"), ("closed", "Closed")]);
                     rows[1].updated = rows[0].updated + 1;
-                    ServerEvent::Threads { threads: rows }
+                    ServerEvent::Threads { revision: 0, threads: rows }
                 };
                 let old_action = || ServerEvent::WorkspaceSidebarAttention {
                     id: "alpha".into(),
@@ -185,7 +185,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                 restarted.frame(cx)?;
                 restarted.update(cx, |view, window, cx| {
                     // An empty snapshot can come from a temporarily unreadable thread store.
-                    sidebar_fixture_event(view, ServerEvent::Threads { threads: vec![] }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::Threads { revision: 0, threads: vec![] }, window, cx);
                     assert!(view.thread_row_closed(None, "closed"));
                     attach(view, server.clone(), "alpha", window, cx);
                     sidebar_fixture_event(view, rows(), window, cx);
@@ -229,7 +229,7 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                     view.select_workspace_thread(Some("alpha".into()), "closed".into(), window, cx);
                     assert!(!view.thread_row_closed(None, "closed"));
                     assert_eq!(view.active, "closed");
-                    view.close_thread_row(None, "closed");
+                    view.close_thread_row(None, "closed", cx);
 
                     sidebar_fixture_event(view, ServerEvent::QuestionAsked {
                         session: "closed".into(), request_id: "question".into(), actor: Actor::Claude,
@@ -249,8 +249,8 @@ fn closed_threads_survive_workbench_restart_and_reconnect() {
                     }, window, cx);
                     assert!(!view.thread_row_closed(None, "closed"));
 
-                    view.close_thread_row(None, "deleted");
-                    view.close_thread_row(None, "unavailable");
+                    view.close_thread_row(None, "deleted", cx);
+                    view.close_thread_row(None, "unavailable", cx);
                     sidebar_fixture_event(view, ServerEvent::TrashItems { items: vec![TrashItem {
                         id: "trash-entry".into(), kind: TrashKind::Thread, label: "Deleted".into(),
                         title: Some("Deleted".into()), source_id: Some("deleted".into()), expires_at: i64::MAX,
@@ -293,7 +293,7 @@ fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
                     title: "Example memo".into(), location: LibraryLocation::Memo { card: "example".into(), path: memo.into() },
                     deck: None, snippet: String::new(), highlights: vec![], score: 0., updated: 0,
                 };
-                let diary_rows = || ServerEvent::WorkspaceSidebar {
+                let diary_rows = || ServerEvent::WorkspaceSidebar { revision: 0,
                     id: DIARY_WORKSPACE.into(),
                     threads: Some(sidebar_fixture_threads(&[("diary-entry", "Diary entry")])),
                     activity: Default::default(),
@@ -334,7 +334,7 @@ fn diary_threads_and_memo_rows_stay_closed_after_workbench_restart() {
                 assert!(restarted.update(cx, |view, window, _| view.thread_row_closed(Some(DIARY_WORKSPACE), "diary-entry")
                     && window.shot_element_bounds("thread-row-all-diary-entry").is_none())?);
                 restarted.update(cx, |view, window, cx| {
-                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                         id: DIARY_WORKSPACE.into(), threads: None,
                         activity: [("diary-entry".into(), SidebarThreadActivity { waiting: true, needs_input: true, ..Default::default() })].into(),
                     }, window, cx);
@@ -455,7 +455,7 @@ fn removed_row_button_hides_its_tooltip() {
                 runner.hover_element(cx, "thread-close-button-idle")?;
                 runner.step(Step::WaitElement { id: "tooltip-popup".into() }, cx).await?;
                 runner.update(cx, |view, _, cx| {
-                    view.close_thread_row(None, "idle");
+                    view.close_thread_row(None, "idle", cx);
                     cx.notify();
                 })?;
                 runner.frame(cx)?;
@@ -495,7 +495,7 @@ fn workspace_switch_keeps_sidebar_thread_rows() {
                         last_opened: Some(0), running: false,
                     }).into();
                     sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: "alpha".into(), replay: false }, window, cx);
-                    sidebar_fixture_event(view, ServerEvent::Threads {
+                    sidebar_fixture_event(view, ServerEvent::Threads { revision: 0,
                         threads: sidebar_fixture_threads(&[("idle", "Current thread")]),
                     }, window, cx);
                     view.open_workspace_git(cx);
@@ -510,7 +510,7 @@ fn workspace_switch_keeps_sidebar_thread_rows() {
                     view.open_material_file("draft.md".into(), None, window, cx);
                     view.select_sidebar_thread("idle".into(), window, cx);
                     view.remember_workspace_expansion("bravo".into(), true);
-                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar {
+                    sidebar_fixture_event(view, ServerEvent::WorkspaceSidebar { revision: 0,
                         id: "bravo".into(),
                         threads: Some(sidebar_fixture_threads(&[("release", "Release"), ("compile", "Compile")])),
                         activity: Default::default(),
@@ -553,7 +553,7 @@ fn workspace_switch_keeps_sidebar_thread_rows() {
                 select(cx, "release")?;
                 assert!(messages.try_iter().any(|msg| matches!(msg, ClientMsg::SwitchWorkspace { id } if id == "bravo")));
                 record(cx, "awaiting workspace acknowledgement", release, true)?;
-                event(cx, None, ServerEvent::WorkspaceSidebar {
+                event(cx, None, ServerEvent::WorkspaceSidebar { revision: 0,
                     id: "bravo".into(), threads: None, activity: Default::default(),
                 })?;
                 record(cx, "activity-only update", release, true)?;
@@ -565,7 +565,7 @@ fn workspace_switch_keeps_sidebar_thread_rows() {
                 record(cx, "retry requested", release, true)?;
                 event(cx, None, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false })?;
                 record(cx, "awaiting thread snapshot", release, true)?;
-                event(cx, Some("bravo"), ServerEvent::Threads {
+                event(cx, Some("bravo"), ServerEvent::Threads { revision: 0,
                     threads: sidebar_fixture_threads(&[("release", "Release"), ("compile", "Compile")]),
                 })?;
                 record(cx, "thread snapshot buffered", release, true)?;
@@ -581,9 +581,9 @@ fn workspace_switch_keeps_sidebar_thread_rows() {
                 record(cx, "return acknowledged before snapshot", "thread-row-selection-compile", true)?;
                 event(cx, None, ServerEvent::WorkspaceSelected { id: "bravo".into(), replay: false })?;
                 record(cx, "latest switch acknowledged", "thread-row-selection-compile", true)?;
-                event(cx, Some("alpha"), ServerEvent::Threads { threads: Vec::new() })?;
+                event(cx, Some("alpha"), ServerEvent::Threads { revision: 0, threads: Vec::new() })?;
                 record(cx, "stale empty snapshot", "thread-row-selection-compile", true)?;
-                event(cx, Some("bravo"), ServerEvent::Threads { threads: Vec::new() })?;
+                event(cx, Some("bravo"), ServerEvent::Threads { revision: 0, threads: Vec::new() })?;
                 record(cx, "empty snapshot buffered", "thread-row-selection-compile", true)?;
                 event(cx, Some("bravo"), sync())?;
                 record(cx, "authoritative empty snapshot", "", false)?;
@@ -719,7 +719,7 @@ fn row_tooltips_have_the_same_height_and_offset() {
             let outcome: Result<()> = async {
                 runner.update(cx, |view, window, cx| {
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
-                    view.on_event(ServerEvent::Threads { threads: sidebar_fixture_threads(&[("tips", "Sidebar")]) }, cx);
+                    view.on_event(ServerEvent::Threads { revision: 0, threads: sidebar_fixture_threads(&[("tips", "Sidebar")]) }, cx);
                     view.select_sidebar_thread("tips".into(), window, cx);
                 })?;
                 let mut measurements = Vec::new();
@@ -829,7 +829,7 @@ fn background_row_popups_do_not_select_a_workspace_or_thread() {
                 let select_workspace = |cx: &mut AsyncApp, id: &str| -> Result<()> {
                     runner.update(cx, |view, window, cx| {
                         sidebar_fixture_event(view, ServerEvent::WorkspaceSelected { id: id.into(), replay: false }, window, cx);
-                        sidebar_fixture_event(view, ServerEvent::Threads { threads: vec![] }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads { revision: 0, threads: vec![] }, window, cx);
                     })?;
                     runner.frame(cx)
                 };
@@ -918,7 +918,7 @@ fn each_thread_wait_has_a_stop_and_releases_the_close_button() {
                 runner.update(cx, |view, window, cx| {
                     view.out = out.into();
                     view.protocol = fuzukue_proto::PROTOCOL_VERSION;
-                    view.on_event(ServerEvent::Threads { threads: sidebar_fixture_threads(&[("wait", "Waiting")]) }, cx);
+                    view.on_event(ServerEvent::Threads { revision: 0, threads: sidebar_fixture_threads(&[("wait", "Waiting")]) }, cx);
                     view.select_sidebar_thread("wait".into(), window, cx);
                 })?;
                 for reason in [Some(ChatWaitReason::UsagePaused { resume_at: None }), Some(ChatWaitReason::QueuedTurn),
@@ -1352,7 +1352,7 @@ fn painted_sidebar_glyphs_and_names_align_across_sibling_rows() {
                             ("archived", "Archived thread"),
                         ]);
                         threads[2].archived = true;
-                        sidebar_fixture_event(view, ServerEvent::Threads { threads }, window, cx);
+                        sidebar_fixture_event(view, ServerEvent::Threads { threads, revision: 0 }, window, cx);
                         view.open_workspace_git(cx);
                         view.sidebar.destinations.insert(crate::sidebar::ViewDestination::Library);
                         view.show_sidebar_settings(true, cx);
@@ -1674,7 +1674,7 @@ fn server_sidebar_rows_replace_legacy_marks_and_follow_updates() {
                 let runner = cx.update(open_sidebar_preferences_fixture)?;
                 let (out, messages) = std::sync::mpsc::channel();
                 let material = serde_json::to_string(&crate::materials::Material::File { path: "overview.md".into() })?;
-                let fixture_rows = |closed: bool| ServerEvent::SidebarRows {
+                let fixture_rows = |closed: bool| ServerEvent::SidebarRows { revision: 0,
                     default_workspace: "alpha".into(),
                     workspaces: [("alpha".into(), SidebarRows {
                         threads: closed.then(|| "idle".into()).into_iter().collect(),
@@ -1691,7 +1691,7 @@ fn server_sidebar_rows_replace_legacy_marks_and_follow_updates() {
                 runner.frame(cx)?;
                 let legacy_file = crate::materials::Material::File { path: "old.md".into() };
                 runner.update(cx, |view, window, cx| {
-                    view.close_thread_row(None, "idle");
+                    view.close_thread_row(None, "idle", cx);
                     view.close_memo_row("memo.md");
                     view.remember_source_material("old.md", false, cx);
                     view.close_material(legacy_file.clone(), window, cx);
@@ -1739,7 +1739,7 @@ fn server_sidebar_rows_replace_legacy_marks_and_follow_updates() {
                     view.sidebar = Default::default();
                     sidebar_fixture_event(view, fixture_rows(false), window, cx);
                     view.subscribe_workspace_sidebars();
-                    view.close_thread_row(None, "idle");
+                    view.close_thread_row(None, "idle", cx);
                     view.close_material(crate::materials::Material::File { path: "overview.md".into() }, window, cx);
                 })?;
                 runner.frame(cx)?;
@@ -1750,6 +1750,269 @@ fn server_sidebar_rows_replace_legacy_marks_and_follow_updates() {
                     if id == "alpha" && rows == &[SidebarRow::Thread("idle".into())])));
                 assert!(sent.iter().any(|msg| matches!(msg, ClientMsg::SetSidebarRows { id, rows, closed: true }
                     if id == "alpha" && rows == &[SidebarRow::Material(material.clone())])));
+                Ok(())
+            })();
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn thread_edits_render_before_a_150_ms_reply_and_reconcile() {
+    use crate::conn::ConnEvent;
+    use fuzukue_proto::{ClientMsg, SidebarRows, ThreadEdit};
+    use std::time::Instant;
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1480., 900.).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner {
+                handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+            };
+            let outcome: Result<()> = async {
+                let temp = tempfile::tempdir()?;
+                let (out, messages) = std::sync::mpsc::channel();
+                let rows = |revision, closed| ServerEvent::SidebarRows {
+                    default_workspace: "alpha".into(),
+                    revision,
+                    workspaces: [("alpha".into(), SidebarRows {
+                        threads: if closed { ["idle".into()].into() } else { Default::default() },
+                        ..Default::default()
+                    })].into(),
+                };
+                let operation = |edit: ThreadEdit| -> Result<u64> {
+                    for message in messages.try_iter() {
+                        if let ClientMsg::EditThread { operation, id, workspace, desired, .. } = message {
+                            assert_eq!(id, "idle");
+                            assert_eq!(workspace, "alpha");
+                            assert_eq!(desired, edit);
+                            return Ok(operation);
+                        }
+                    }
+                    anyhow::bail!("No request for {edit:?}")
+                };
+                let draw_has = |cx: &mut AsyncApp, id: &str| {
+                    runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some())
+                };
+                runner.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    view.out = out.into();
+                    seed_workspace_sidebar(view, window, cx);
+                    view.protocol = fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL;
+                    sidebar_fixture_event(view, rows(0, false), window, cx);
+                })?;
+                runner.frame(cx)?;
+                assert!(draw_has(cx, "thread-row-all-idle")?);
+                runner.hover_element(cx, "thread-row-title-idle")?;
+                runner.frame(cx)?;
+
+                let old_start = Instant::now();
+                runner.click(cx, ClickTarget::Element { id: "thread-close-button-idle".into() })?;
+                runner.frame(cx)?;
+                assert!(draw_has(cx, "thread-row-all-idle")?);
+                assert!(messages.try_iter().any(|message| matches!(message, ClientMsg::SetSidebarRows { closed: true, .. })));
+                let remaining = Duration::from_millis(150).saturating_sub(old_start.elapsed());
+                cx.background_executor().timer(remaining).await;
+                runner.update(cx, |view, window, cx| sidebar_fixture_event(view, rows(0, true), window, cx))?;
+                runner.frame(cx)?;
+                assert!(!draw_has(cx, "thread-row-all-idle")?);
+                let old_reaction = old_start.elapsed();
+
+                runner.update(cx, |view, window, cx| {
+                    view.protocol = fuzukue_proto::THREAD_EDIT_PROTOCOL;
+                    view.on_conn(ConnEvent::ThreadEditConnection(Some("one".into())), window, cx);
+                    sidebar_fixture_event(view, rows(10, false), window, cx);
+                })?;
+                runner.frame(cx)?;
+                runner.hover_element(cx, "thread-row-title-idle")?;
+                runner.frame(cx)?;
+                let start = Instant::now();
+                runner.click(cx, ClickTarget::Element { id: "thread-close-button-idle".into() })?;
+                runner.frame(cx)?;
+                assert!(!draw_has(cx, "thread-row-all-idle")?);
+                let reaction = start.elapsed();
+                assert!(!draw_has(cx, "sidebar-thread-edit-pending")?);
+                let close = operation(ThreadEdit::Closed(true))?;
+
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, rows(10, false), window, cx);
+                    assert!(view.thread_row_closed(None, "idle"));
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                })?;
+                assert!(!messages.try_iter().any(|message| matches!(message, ClientMsg::EditThread { .. })));
+                pause(cx, 150).await;
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, rows(11, true), window, cx);
+                    sidebar_fixture_event(view, rows(10, false), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: close, result: Ok(11) }, window, cx);
+                })?;
+                let reopen = operation(ThreadEdit::Closed(false))?;
+
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: reopen, result: Ok(12) }, window, cx);
+                    sidebar_fixture_event(view, rows(11, true), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                    sidebar_fixture_event(view, rows(12, false), window, cx);
+                    sidebar_fixture_event(view, rows(11, true), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                    view.close_thread_row(None, "idle", cx);
+                })?;
+                let close = operation(ThreadEdit::Closed(true))?;
+                pause(cx, 360).await;
+                runner.frame(cx)?;
+                assert!(draw_has(cx, "sidebar-thread-edit-pending")?);
+                runner.update(cx, |view, window, cx| {
+                    view.on_conn(ConnEvent::Disconnected("fixture".into()), window, cx);
+                    assert!(view.thread_row_closed(None, "idle"));
+                    view.on_conn(ConnEvent::ThreadEditConnection(Some("two".into())), window, cx);
+                    sidebar_fixture_event(view, rows(1, true), window, cx);
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: close, result: Err("late".into()) }, window, cx);
+                    assert!(view.thread_row_closed(None, "idle"));
+                    assert!(view.thread_edits.slow().is_none());
+                })?;
+                runner.frame(cx)?;
+                assert!(!draw_has(cx, "thread-edit-retry")?);
+                assert!(!messages.try_iter().any(|message| matches!(message, ClientMsg::EditThread { .. })));
+
+                runner.update(cx, |view, window, cx| {
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                })?;
+                let rejected = operation(ThreadEdit::Closed(false))?;
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult {
+                        operation: rejected, result: Err("Fixture reopen rejected".into()),
+                    }, window, cx);
+                    assert!(view.thread_row_closed(None, "idle"));
+                    assert!(!view.thread_row_closed(None, "active-running"));
+                })?;
+                runner.frame(cx)?;
+                assert!(draw_has(cx, "thread-edit-retry")?);
+
+                runner.update(cx, |view, window, cx| {
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                })?;
+                operation(ThreadEdit::Closed(false))?;
+                runner.update(cx, |view, window, cx| {
+                    view.on_conn(ConnEvent::Disconnected("fixture".into()), window, cx);
+                    assert!(!view.thread_row_closed(None, "idle"));
+                    view.on_conn(ConnEvent::ThreadEditConnection(Some("three".into())), window, cx);
+                    sidebar_fixture_event(view, rows(1, true), window, cx);
+                    assert!(view.thread_row_closed(None, "idle"));
+                })?;
+                assert!(!messages.try_iter().any(|message| matches!(message, ClientMsg::EditThread { .. })));
+                eprintln!("150 ms simulated RTT, close click to rendered row removal: legacy={} us optimistic={} us",
+                    old_reaction.as_micros(), reaction.as_micros());
+                Ok(())
+            }.await;
+            result.send(outcome).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    completed.recv().unwrap().unwrap();
+}
+
+#[test]
+fn thread_edit_rejection_preserves_other_fields_and_the_exact_rename_input() {
+    use crate::conn::ConnEvent;
+    use fuzukue_proto::{ClientMsg, ThreadEdit};
+
+    let (result, completed) = std::sync::mpsc::channel();
+    crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        math::init(cx);
+        let (handle, view) = open_workbench_at_size(cx, 1480., 900.).unwrap();
+        cx.spawn(async move |cx| {
+            let runner = Runner {
+                handle, view, target: None, output: PathBuf::new(), read_only: false, seen: HashMap::new(),
+            };
+            let outcome: Result<()> = (|| {
+                let temp = tempfile::tempdir()?;
+                let (out, messages) = std::sync::mpsc::channel();
+                let raw = "  My   exact title  ";
+                runner.update(cx, |view, window, cx| {
+                    view.appearance.isolate_shot_settings(temp.path().join("settings.toml"));
+                    view.out = out.into();
+                    seed_workspace_sidebar(view, window, cx);
+                    view.on_conn(ConnEvent::ThreadEditConnection(Some("one".into())), window, cx);
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads: view.threads.clone(), revision: 10 }, window, cx);
+                    view.edit_thread(None, "idle", ThreadEdit::Title(raw.into()), cx);
+                    view.edit_thread(None, "active-running", ThreadEdit::Pinned(true), cx);
+                    view.edit_thread(None, "idle", ThreadEdit::Archived(true), cx);
+                    let idle = view.threads.iter().find(|thread| thread.id == "idle").unwrap();
+                    let visible = view.thread_edits.visible_thread(Some("alpha"), idle);
+                    assert_eq!(visible.title, "My exact title");
+                    assert!(visible.archived);
+                    assert!(!idle.archived);
+                })?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-idle").is_none())?);
+                let edits: Vec<_> = messages.try_iter().filter_map(|message| match message {
+                    ClientMsg::EditThread { operation, desired, .. } => Some((operation, desired)),
+                    _ => None,
+                }).collect();
+                let [(rename, ThreadEdit::Title(_)), (pin, ThreadEdit::Pinned(true)), (archive, ThreadEdit::Archived(true))] =
+                    edits.as_slice() else { anyhow::bail!("Unexpected operations: {edits:?}") };
+
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult {
+                        operation: *archive, result: Err("An active thread cannot be archived".into()),
+                    }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult {
+                        operation: *rename, result: Err("Concurrent rename".into()),
+                    }, window, cx);
+                    let mut threads = view.threads.clone();
+                    threads.iter_mut().find(|thread| thread.id == "idle").unwrap().title = "Other client's title".into();
+                    threads.iter_mut().find(|thread| thread.id == "active-running").unwrap().pinned = true;
+                    sidebar_fixture_event(view, ServerEvent::Threads { revision: 11, threads }, window, cx);
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: *pin, result: Ok(11) }, window, cx);
+                    assert_eq!(view.thread_edits.draft("alpha", "idle"), Some(raw));
+                    let idle = view.threads.iter().find(|thread| thread.id == "idle").unwrap();
+                    let visible = view.thread_edits.visible_thread(Some("alpha"), idle);
+                    assert_eq!(visible.title, "Other client's title");
+                    assert!(!visible.archived);
+                    assert!(view.threads.iter().any(|thread| thread.id == "active-running" && thread.pinned));
+                })?;
+                runner.frame(cx)?;
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-row-all-idle").is_some())?);
+                assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("thread-edit-retry").is_some())?);
+
+                runner.update(cx, |view, window, cx| {
+                    view.select_sidebar_thread("idle".into(), window, cx);
+                    view.edit_thread(None, "idle", ThreadEdit::Archived(true), cx);
+                    view.edit_thread(None, "idle", ThreadEdit::Archived(false), cx);
+                })?;
+                let archive = messages.try_iter().find_map(|msg| match msg {
+                    ClientMsg::EditThread { operation, desired: ThreadEdit::Archived(true), .. } => Some(operation),
+                    _ => None,
+                }).context("archive was not sent")?;
+                runner.update(cx, |view, window, cx| {
+                    let mut threads = view.threads.clone();
+                    threads.iter_mut().find(|thread| thread.id == "idle").unwrap().archived = true;
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads, revision: 12 }, window, cx);
+                    assert_eq!(view.active, "idle");
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: archive, result: Ok(12) }, window, cx);
+                })?;
+                let unarchive = messages.try_iter().find_map(|msg| match msg {
+                    ClientMsg::EditThread { operation, expected: ThreadEdit::Archived(true),
+                        desired: ThreadEdit::Archived(false), base_revision: 12, .. } => Some(operation),
+                    _ => None,
+                }).context("queued unarchive was not sent")?;
+                runner.update(cx, |view, window, cx| {
+                    sidebar_fixture_event(view, ServerEvent::ThreadEditResult { operation: unarchive, result: Ok(13) }, window, cx);
+                    let mut threads = view.threads.clone();
+                    threads.iter_mut().find(|thread| thread.id == "idle").unwrap().archived = false;
+                    sidebar_fixture_event(view, ServerEvent::Threads { threads, revision: 13 }, window, cx);
+                    assert_eq!(view.active, "idle");
+                })?;
                 Ok(())
             })();
             result.send(outcome).unwrap();

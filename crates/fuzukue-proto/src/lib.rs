@@ -97,7 +97,8 @@ pub const SOURCE_CARDS_BOOKMARK_PROTOCOL: u32 = 90;
 pub const ISSUE_RESPOND_STATUS_PROTOCOL: u32 = 91;
 pub const DURABLE_PROMPT_PROTOCOL: u32 = 92;
 pub const DURABLE_PROMPT_TEXT_LIMIT: usize = 256 * 1024;
-pub const PROTOCOL_VERSION: u32 = DURABLE_PROMPT_PROTOCOL;
+pub const THREAD_EDIT_PROTOCOL: u32 = 94;
+pub const PROTOCOL_VERSION: u32 = THREAD_EDIT_PROTOCOL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +149,19 @@ pub fn durable_prompt_now() -> u64 {
 
 mod source_cards;
 pub use source_cards::*;
+fn is_zero(revision: &u64) -> bool { *revision == 0 }
+
+/// The value of one editable thread field. Requests compare the observed value
+/// with the current value before applying the desired value under the same lock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case")]
+pub enum ThreadEdit {
+    Closed(bool),
+    Title(String),
+    Pinned(bool),
+    Archived(bool),
+}
+
 /// A stable identity for a row within a workspace.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "key", rename_all = "snake_case")]
@@ -1426,6 +1440,15 @@ pub enum ClientMsg {
     NewAttachedThread { deck: String },
     AttachThread { id: String, decks: Vec<String> },
     DetachThread { id: String, deck: String },
+    EditThread {
+        connection: String,
+        operation: u64,
+        workspace: String,
+        id: String,
+        base_revision: u64,
+        expected: ThreadEdit,
+        desired: ThreadEdit,
+    },
     RenameThread { id: String, title: String },
     ArchiveThread { id: String, archived: bool },
     PinThread { id: String, pinned: bool },
@@ -3031,11 +3054,18 @@ pub enum ServerEvent {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         threads: Option<Vec<ThreadView>>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        revision: u64,
         activity: BTreeMap<String, SidebarThreadActivity>,
     },
     /// Pending actions by thread and action ID, with their original Unix millisecond timestamps.
     WorkspaceSidebarAttention { id: String, pending: BTreeMap<String, BTreeMap<String, i64>> },
-    SidebarRows { default_workspace: String, workspaces: BTreeMap<String, SidebarRows> },
+    SidebarRows {
+        default_workspace: String,
+        workspaces: BTreeMap<String, SidebarRows>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        revision: u64,
+    },
     SidebarRowsImported { id: String },
     WorkspaceSidebarError { id: String, message: String },
     WorkspaceError { message: String },
@@ -3046,7 +3076,13 @@ pub enum ServerEvent {
     FileResolved { request: u64, result: Result<ResolvedFile, String> },
     DocumentCreated { request: u64, result: Result<String, String> },
     WorkspaceCreated { request: u64, result: Result<String, String> },
-    Threads { threads: Vec<ThreadView> },
+    Threads {
+        threads: Vec<ThreadView>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        revision: u64,
+    },
+    /// Success names a revision in the appropriate snapshot stream.
+    ThreadEditResult { operation: u64, result: Result<u64, String> },
     OpenPaper { session: String, deck: String, card: Option<String> },
     OpenDocument { session: String, deck: String, title: String },
     /// The partner asked to show a project file in the user's editor; `lines` is 1-based and inclusive.

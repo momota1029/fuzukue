@@ -2324,7 +2324,7 @@ IFS= read -r prompt && touch queued-ran
         let workspace = app.select(None)?;
         let (events, _) = workspace.hub.subscribe_client(0, true);
         assert!(events.iter().any(|event| matches!(&event.event,
-            fuzukue_proto::ServerEvent::Threads { threads }
+            fuzukue_proto::ServerEvent::Threads { threads, .. }
             if threads.iter().any(|thread| thread.id == id && thread.title == "Before restart")
         )));
         assert!(workspace.session_records.lock().unwrap()[&id].last_partner_codex);

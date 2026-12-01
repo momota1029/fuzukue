@@ -1,6 +1,15 @@
 sidebar-back-to-chat = Back to chat
 sidebar-close-right-pane = Close right pane
 sidebar-connected = Connected
+sidebar-thread-edit-saving = Saving thread changes…
+sidebar-thread-edit-checking = Checking thread changes…
+sidebar-thread-edit-unknown = The server snapshot differs from your edit. Review the current value before trying again.
+sidebar-thread-edit-conflict = The thread changed on the server. Review its current value before trying again.
+sidebar-thread-edit-unavailable = The current thread state is unavailable. Try again once the sidebar is up to date.
+sidebar-thread-edit-values = Current: { $current } · Your edit: { $desired }
+sidebar-thread-edit-reopen = Reopen row
+sidebar-thread-edit-retry = Retry
+sidebar-thread-edit-dismiss = Discard edit
 sidebar-edit-paper = Edit paper
 sidebar-edit-collection = Edit card collection
 sidebar-navigation = Workspace navigation

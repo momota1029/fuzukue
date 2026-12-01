@@ -107,7 +107,7 @@ fn sidebar_flyouts_stay_open_under_pointer_movement_and_accept_taps() {
             let current = serde_json::from_value(serde_json::json!({
                 "id": "current-thread", "title": "Current conversation", "updated": 2
             })).unwrap();
-            view.on_event(ServerEvent::Threads { threads: vec![current, thread] }, cx);
+            view.on_event(ServerEvent::Threads { revision: 0, threads: vec![current, thread] }, cx);
             view.select_thread("current-thread".into(), cx);
         });
         cx.spawn(async move |cx| {

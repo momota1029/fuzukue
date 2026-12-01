@@ -66,7 +66,7 @@ async fn directory_registry_history_and_memos_survive_upgrade_and_restart() -> R
     drop(new);
 
     let diary = registry()?.select(Some(DIARY_WORKSPACE))?;
-    let (threads, _) = diary.hub.subscribe_sidebar();
+    let (threads, _, _) = diary.hub.subscribe_sidebar();
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].id, id);
     assert!(threads[0].archived && threads[0].private);

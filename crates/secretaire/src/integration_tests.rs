@@ -678,7 +678,7 @@ Measure = ['\nu_{#2}', 2]
     let id = hub.edit_threads(|store| store.create(Some(paper)))?;
     let macros = || {
         let (snapshot, _) = hub.subscribe_client(0, true);
-        let ServerEvent::Threads { threads } = &snapshot.last().unwrap().event else { unreachable!() };
+        let ServerEvent::Threads { threads, .. } = &snapshot.last().unwrap().event else { unreachable!() };
         threads.iter().find(|thread| thread.id == id).unwrap().math_macros.clone()
     };
     hub.edit_threads(|store| store.attach(&id, &[other.into()]))?;
@@ -714,7 +714,7 @@ fn thread_transcript_restores_from_journal_and_project_markdown() -> Result<()> 
     });
     hub.publish(ServerEvent::TurnActivity { session: id.clone(), running: true });
     let (initial, _) = hub.subscribe_client(0, true);
-    assert!(initial.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads }
+    assert!(initial.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads, .. }
         if threads[0].title == "質問から題を作る")));
     hub.set_thread_session(&id, Some(("claude-uuid", fuzukue_proto::ClaudeSessionStart::New)));
     hub.publish(text("assistant:1", Actor::Claude, "回答\n"));
@@ -748,7 +748,7 @@ fn thread_transcript_restores_from_journal_and_project_markdown() -> Result<()> 
         let hub = Hub::with_timeline(&state_dir);
         hub.load_threads(project.path(), &state_dir);
         let (replayed, _) = hub.subscribe_client(0, true);
-        assert!(replayed.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads }
+        assert!(replayed.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads, .. }
             if threads.len() == 1 && threads[0].id == id && threads[0].title == "続きの研究")));
         let messages: Vec<_> = replayed.iter().filter_map(|e| match &e.event {
             ServerEvent::TextDelta { text, .. } | ServerEvent::UserPrompt { text, .. } => Some(text.as_str()),
@@ -1003,7 +1003,7 @@ fn legacy_chats_migrate_once_without_changing_the_state_backups() -> Result<()> 
     let main = "thread-雑談の題-0d6e4079".to_owned();
     let tab = "thread-研究の題-0b5f19ea".to_owned();
     let (initial, _) = app.hub.subscribe_client(0, true);
-    assert!(initial.iter().any(|env| matches!(&env.event, ServerEvent::Threads { threads }
+    assert!(initial.iter().any(|env| matches!(&env.event, ServerEvent::Threads { threads, .. }
         if threads.len() == 2 && threads[0].id == tab && threads[1].id == main && threads[1].title == "雑談の題")));
     assert_eq!(app.hub.thread_attachments(&tab), [old_research]);
     assert!(app.hub.thread_attachments(&main).is_empty());
@@ -1040,7 +1040,7 @@ fn legacy_chats_migrate_once_without_changing_the_state_backups() -> Result<()> 
 
     let restarted = start();
     let (initial, _) = restarted.hub.subscribe_client(0, true);
-    assert!(initial.iter().any(|env| matches!(&env.event, ServerEvent::Threads { threads }
+    assert!(initial.iter().any(|env| matches!(&env.event, ServerEvent::Threads { threads, .. }
         if threads.len() == 2 && threads.iter().any(|thread| thread.id == main && thread.title == "新しい題"))));
     assert!(restarted.hub.thread_attachments(&tab).is_empty());
     assert_eq!(restarted.session_records.lock().unwrap()[&main].claude_session_id.as_deref(), Some("new-cli-id"));
@@ -1119,7 +1119,7 @@ async fn open_paper_attaches_and_emits_a_live_event_for_the_calling_thread() -> 
     let card = "thm-sphere-concentration";
     assert_eq!(mcp_data(&call(json!({"deck": PAPER, "card": card})).await),
         &json!({"deck": PAPER, "card": card}));
-    assert!(matches!(live.try_recv()?.event, ServerEvent::Threads { threads }
+    assert!(matches!(live.try_recv()?.event, ServerEvent::Threads { threads, .. }
         if threads.iter().any(|thread| thread.id == id && thread.attached == [PAPER])));
     assert!(matches!(live.try_recv()?.event, ServerEvent::OpenPaper { session, deck, card: Some(target) }
         if session == id && deck == PAPER && target == card));
@@ -1277,7 +1277,7 @@ async fn create_research_mcp_attaches_a_thread_with_drafts_and_provenance() -> R
     let hub = Hub::new();
     hub.load_threads(project.path(), &project.path().join("unused-state"));
     let (events, _) = hub.subscribe_client(0, true);
-    assert!(events.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads }
+    assert!(events.iter().any(|e| matches!(&e.event, ServerEvent::Threads { threads, .. }
         if threads[0].id == id && threads[0].attached == ["papers/prior", deck])));
     Ok(())
 }
@@ -2621,7 +2621,7 @@ async fn client_commands_reach_only_clients_that_negotiate_support() -> Result<(
             app.hub.publish_snapshot(ServerEvent::ClientCommand {
                 command: ClientCommand::SetGroupState { group: ThreadGroup::Current, open: false },
             });
-            app.hub.publish_snapshot(ServerEvent::Threads { threads: Vec::new() });
+            app.hub.publish_snapshot(ServerEvent::Threads { threads: Vec::new(), revision: 0 });
             let mut received = false;
             loop {
                 let frame = socket.next().await.context("Socket closed before the next snapshot")??;
@@ -3174,7 +3174,7 @@ async fn thread_replay_and_settings_are_compatible_with_v4_and_v5() -> Result<()
                         assert_eq!(paths, [attachment]);
                         attached = true;
                     }
-                    ServerEvent::Threads { threads } => listed = threads.iter().any(|t| t.id == thread),
+                    ServerEvent::Threads { threads, .. } => listed = threads.iter().any(|t| t.id == thread),
                     ServerEvent::ChatCapabilities { .. } => capabilities = true,
                     ServerEvent::ChatSettingsChanged { session, settings: saved } if session == thread => {
                         assert_eq!(saved, settings);
@@ -3199,7 +3199,7 @@ async fn thread_replay_and_settings_are_compatible_with_v4_and_v5() -> Result<()
                 socket.send(Message::Text(serde_json::to_string(&message)?.into())).await?;
                 loop {
                     let Envelope { event, .. } = serde_json::from_str(socket.next().await.unwrap()?.to_text()?)?;
-                    if matches!(event, ServerEvent::Threads { threads } if threads.iter().any(|t| t.id == id && t.attached.is_empty())) {
+                    if matches!(event, ServerEvent::Threads { threads, .. } if threads.iter().any(|t| t.id == id && t.attached.is_empty())) {
                         break;
                     }
                 }
@@ -3207,7 +3207,7 @@ async fn thread_replay_and_settings_are_compatible_with_v4_and_v5() -> Result<()
                 socket.send(Message::Text(serde_json::to_string(&message)?.into())).await?;
                 loop {
                     let Envelope { event, .. } = serde_json::from_str(socket.next().await.unwrap()?.to_text()?)?;
-                    if matches!(event, ServerEvent::Threads { threads } if threads.iter().any(|t| t.id == id && t.attached == [deck])) {
+                    if matches!(event, ServerEvent::Threads { threads, .. } if threads.iter().any(|t| t.id == id && t.attached == [deck])) {
                         break;
                     }
                 }
@@ -6226,7 +6226,7 @@ async fn codex_partner_can_attach_and_open_a_paper() -> Result<()> {
         let result: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await?)?;
         assert_eq!(result["result"]["isError"], false, "{result}");
     }
-    assert!(matches!(live.try_recv()?.event, ServerEvent::Threads { threads }
+    assert!(matches!(live.try_recv()?.event, ServerEvent::Threads { threads, .. }
         if threads.iter().any(|thread| thread.id == session && thread.attached == [PAPER])));
     assert!(matches!(live.try_recv()?.event, ServerEvent::Threads { .. }));
     assert!(matches!(live.try_recv()?.event, ServerEvent::OpenPaper { session: id, deck, .. }
@@ -6826,7 +6826,7 @@ async fn expanded_workspace_sidebar_is_read_only_and_live() -> Result<()> {
             let envelope: Envelope = serde_json::from_str(raw?.to_text()?)?;
             match envelope.event {
                 ServerEvent::WorkspaceSelected { id, .. } => selected.push(id),
-                ServerEvent::Threads { threads } if stage == 0 => {
+                ServerEvent::Threads { threads, .. } if stage == 0 => {
                     assert_eq!(threads[0].id, first_thread);
                     assert_eq!(envelope.workspace.as_deref(), Some(first.id.as_str()));
                     assert!(registry.loaded(Some(&second)).is_err());
@@ -6843,7 +6843,7 @@ async fn expanded_workspace_sidebar_is_read_only_and_live() -> Result<()> {
                     app.hub.publish(ServerEvent::TurnActivity { session: thread, running: true });
                     stage = 2;
                 }
-                ServerEvent::WorkspaceSidebar { id, threads, activity } if stage == 2 => {
+                ServerEvent::WorkspaceSidebar { id, threads, activity, .. } if stage == 2 => {
                     assert_eq!(id, second);
                     if let Some(threads) = threads {
                         assert_eq!(threads.len(), 1);
@@ -6966,13 +6966,13 @@ async fn switching_workspaces_scopes_chat_builds_and_pdf_maps() -> Result<()> {
                 ServerEvent::WorkspaceSelected { id, replay: true } => {
                     assert_eq!(id, if stage == 0 { &first.id } else { &second_id }.as_str());
                 }
-                ServerEvent::Threads { threads } if stage == 0 => {
+                ServerEvent::Threads { threads, .. } if stage == 0 => {
                     assert_eq!(envelope.workspace.as_deref(), Some(first.id.as_str()));
                     assert_eq!(threads.iter().map(|t| &t.id).collect::<Vec<_>>(), [&first_thread]);
                     stage = 1;
                     send.send(Message::Text(serde_json::to_string(&ClientMsg::SwitchWorkspace { id: second_id.clone() })?.into())).await?;
                 }
-                ServerEvent::Threads { threads } if envelope.workspace.as_deref() == Some(&second_id) && stage == 1 => {
+                ServerEvent::Threads { threads, .. } if envelope.workspace.as_deref() == Some(&second_id) && stage == 1 => {
                     assert_eq!(threads.iter().map(|t| &t.id).collect::<Vec<_>>(), [&second_thread]);
                     stage = 2;
                     send.send(Message::Text(serde_json::to_string(&ClientMsg::InWorkspace {
@@ -7769,7 +7769,7 @@ done
     let create = || app.hub.edit_threads(|store| store.create(None));
     let title = |id: &str| {
         app.hub.subscribe_client(0, true).0.into_iter().rev().find_map(|env| match env.event {
-            ServerEvent::Threads { threads } => threads.into_iter().find(|thread| thread.id == id).map(|thread| thread.title),
+            ServerEvent::Threads { threads, .. } => threads.into_iter().find(|thread| thread.id == id).map(|thread| thread.title),
             _ => None,
         }).unwrap()
     };
@@ -7809,7 +7809,7 @@ done
         "partner_reply": "集中現象の仮定を整理した",
     }));
     let titles: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).filter_map(|env| match env.event {
-        ServerEvent::Threads { threads } => threads.into_iter().find(|thread| thread.id == automatic).map(|thread| thread.title),
+        ServerEvent::Threads { threads, .. } => threads.into_iter().find(|thread| thread.id == automatic).map(|thread| thread.title),
         _ => None,
     }).collect();
     assert_eq!(titles.last().map(String::as_str), Some("球面上の集中現象について"));
@@ -11538,7 +11538,7 @@ async fn sidebar_close_state_reaches_other_workspaces_and_new_connections() -> R
             loop {
                 match event(&mut old).await? {
                     ServerEvent::SidebarRows { .. } => panic!("unsupported sidebar state was sent to {platform}"),
-                    ServerEvent::Threads { threads } => {
+                    ServerEvent::Threads { threads, .. } => {
                         assert!(threads.iter().any(|entry| entry.id == thread));
                         break;
                     }
@@ -11553,6 +11553,127 @@ async fn sidebar_close_state_reaches_other_workspaces_and_new_connections() -> R
             assert!(!updated.threads.contains(&thread));
             assert_eq!(updated.memos, closed.memos);
             assert_eq!(updated.materials, closed.materials);
+        }
+
+        use fuzukue_proto::ThreadEdit;
+
+        async fn new_editor(incoming: &mpsc::Sender<DuplexStream>, workspace: &str, protocol: u32)
+            -> Result<(Socket, Option<String>, u64)>
+        {
+            let mut socket = connect(incoming, protocol, workspace, "linux").await?;
+            let welcome = socket.next().await.context("missing welcome")??;
+            let envelope: Value = serde_json::from_str(welcome.to_text()?)?;
+            assert_eq!(envelope["event"]["protocol"], protocol);
+            let capabilities: fuzukue_proto::WelcomeCapabilities = serde_json::from_value(envelope["event"].clone())?;
+            loop {
+                if let ServerEvent::SidebarRows { revision, .. } = event(&mut socket).await? {
+                    return Ok((socket, capabilities.thread_edit_connection, revision));
+                }
+            }
+        }
+
+        async fn snapshot(socket: &mut Socket, id: &str) -> Result<(fuzukue_proto::ThreadView, u64)> {
+            loop {
+                if let ServerEvent::Threads { threads, revision } = event(socket).await? {
+                    let thread = threads.into_iter().find(|thread| thread.id == id).context("missing fixture thread")?;
+                    return Ok((thread, revision));
+                }
+            }
+        }
+
+        async fn round_trip(socket: &mut Socket, request: ClientMsg, id: u64)
+            -> Result<std::result::Result<u64, String>>
+        {
+            use std::time::Duration;
+            // A fixed 75 ms transit in each direction over the in-memory WebSocket.
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            socket.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+            loop {
+                if let ServerEvent::ThreadEditResult { operation, result } = event(socket).await? {
+                    assert_eq!(operation, id);
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                    return Ok(result);
+                }
+            }
+        }
+
+        let (mut a, connection_a, a_rows) = new_editor(&incoming, id, PROTOCOL_VERSION).await?;
+        let (mut b, connection_b, b_rows) = new_editor(&incoming, id, PROTOCOL_VERSION).await?;
+        let connection_a = connection_a.context("desktop edit capability")?;
+        let connection_b = connection_b.context("desktop edit capability")?;
+        assert_ne!(connection_a, connection_b);
+        for version in [fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL, fuzukue_proto::DURABLE_PROMPT_PROTOCOL, 93] {
+            let (_legacy, connection_old, _) = new_editor(&incoming, id, version).await?;
+            assert!(connection_old.is_none(), "unexpected edit capability at protocol {version}");
+        }
+
+        let edit = |connection: &str, operation, base_revision, expected, desired| ClientMsg::EditThread {
+            connection: connection.into(), operation,
+            workspace: id.clone(), id: thread.clone(), base_revision, expected, desired,
+        };
+        let (original, a_base) = snapshot(&mut a, &thread).await?;
+        let (_, b_base) = snapshot(&mut b, &thread).await?;
+        let title = ThreadEdit::Title(original.title);
+        let alpha = ThreadEdit::Title("Alpha".into());
+        let revision = round_trip(&mut a, edit(&connection_a, 1, a_base, title.clone(), alpha.clone()), 1)
+            .await?.map_err(anyhow::Error::msg)?;
+        let (observed, b_current) = snapshot(&mut b, &thread).await?;
+        assert_eq!(observed.title, "Alpha");
+        assert!(b_current >= revision);
+        assert!(round_trip(&mut b, edit(&connection_b, 1, b_base, title.clone(), ThreadEdit::Title("Beta".into())), 1)
+            .await?.unwrap_err().contains("changed on the server"));
+        let revision = round_trip(&mut b, edit(&connection_b, 2, b_current, alpha, title.clone()), 2)
+            .await?.map_err(anyhow::Error::msg)?;
+        assert!(round_trip(&mut a, edit(&connection_a, 2, a_base, title, ThreadEdit::Title("Stale".into())), 2)
+            .await?.unwrap_err().contains("changed on the server"));
+        // A title change does not invalidate an independently observed pin field.
+        assert!(round_trip(&mut a, edit(&connection_a, 3, a_base, ThreadEdit::Pinned(false), ThreadEdit::Pinned(true)), 3)
+            .await?.map_err(anyhow::Error::msg)? > revision);
+        let pinned_revision = loop {
+            let (observed, revision) = snapshot(&mut b, &thread).await?;
+            if observed.pinned { break revision; }
+        };
+        assert!(round_trip(&mut b, edit(&connection_b, 3, pinned_revision,
+            ThreadEdit::Archived(false), ThreadEdit::Archived(true)), 3)
+            .await?.unwrap_err().contains("cannot be archived"));
+
+        let closed_revision = round_trip(&mut a, edit(&connection_a, 4, a_rows,
+            ThreadEdit::Closed(false), ThreadEdit::Closed(true)), 4).await?.map_err(anyhow::Error::msg)?;
+        let current_rows = loop {
+            if let ServerEvent::SidebarRows { revision, workspaces, .. } = event(&mut b).await? {
+                assert!(workspaces[id].threads.contains(&thread));
+                assert!(revision >= closed_revision);
+                break revision;
+            }
+        };
+        assert!(round_trip(&mut b, edit(&connection_b, 4, b_rows,
+            ThreadEdit::Closed(false), ThreadEdit::Closed(true)), 4).await?.is_err());
+        round_trip(&mut b, edit(&connection_b, 5, current_rows,
+            ThreadEdit::Closed(true), ThreadEdit::Closed(false)), 5).await?.map_err(anyhow::Error::msg)?;
+
+        // A fresh connection must deliver both the outbox snapshot and an edit reply.
+        let (mut reconnected_editor, connection, rows_revision) = new_editor(&incoming, id, PROTOCOL_VERSION).await?;
+        let connection = connection.context("reconnected edit capability")?;
+        let list = ClientMsg::InWorkspace { id: id.clone(), request: Box::new(ClientMsg::ListDurablePrompts) };
+        reconnected_editor.send(Message::Text(serde_json::to_string(&list)?.into())).await?;
+        let request = edit(&connection, 6, rows_revision, ThreadEdit::Closed(false), ThreadEdit::Closed(true));
+        reconnected_editor.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+        let (mut got_snapshot, mut got_edit) = (false, false);
+        while !got_snapshot || !got_edit {
+            let frame = timeout(std::time::Duration::from_secs(5), reconnected_editor.next()).await?
+                .context("connection closed")??;
+            let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+            match envelope.event {
+                ServerEvent::DurablePromptSnapshot { .. } => {
+                    assert_eq!(envelope.workspace.as_deref(), Some(id.as_str()));
+                    got_snapshot = true;
+                }
+                ServerEvent::ThreadEditResult { operation: 6, result } => {
+                    result.map_err(anyhow::Error::msg)?;
+                    got_edit = true;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }).await;

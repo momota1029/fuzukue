@@ -1,6 +1,15 @@
 sidebar-back-to-chat = チャットに戻る
 sidebar-close-right-pane = 右を閉じる
 sidebar-connected = 接続済み
+sidebar-thread-edit-saving = スレッドの変更を保存中…
+sidebar-thread-edit-checking = スレッドの変更を確認中…
+sidebar-thread-edit-unknown = サーバーの現在値が変更内容と異なります。現在値を確認してからやり直してください。
+sidebar-thread-edit-conflict = サーバーでスレッドが変更されました。現在値を確認してからやり直してください。
+sidebar-thread-edit-unavailable = スレッドの現在値を取得できません。サイドバーが更新されたら、もう一度試してください。
+sidebar-thread-edit-values = 現在：{ $current } ／ 変更内容：{ $desired }
+sidebar-thread-edit-reopen = 行を再表示
+sidebar-thread-edit-retry = 再試行
+sidebar-thread-edit-dismiss = 変更を破棄
 sidebar-edit-paper = 論文編集
 sidebar-edit-collection = カード集を編集
 sidebar-navigation = 仕事場のナビゲーション作成

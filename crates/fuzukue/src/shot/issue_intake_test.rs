@@ -27,7 +27,7 @@ fn intake_title_menu_remains_available_while_sidebar_mark_is_hidden() {
                         view.protocol = ISSUE_INTAKE_PROTOCOL;
                         view.receiving_backlog = false;
                         view.on_event(ServerEvent::IssueIntakeRepos { repos: vec![repo.into()] }, cx);
-                        view.on_event(ServerEvent::Threads { threads: vec![thread.clone()] }, cx);
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: vec![thread.clone()] }, cx);
                         view.select_thread(id.into(), cx);
                     })?;
                     let menu_action = |runner: &Runner, cx: &mut AsyncApp| -> Result<()> {
@@ -60,7 +60,7 @@ fn intake_title_menu_remains_available_while_sidebar_mark_is_hidden() {
                         if session == id && target == repo && from == "thread-previous"));
                     thread.github.intake_repo = Some(repo.into());
                     runner.update(cx, |view, _, cx| {
-                        view.on_event(ServerEvent::Threads { threads: vec![thread] }, cx);
+                        view.on_event(ServerEvent::Threads { revision: 0, threads: vec![thread] }, cx);
                     })?;
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |_, window, _| {

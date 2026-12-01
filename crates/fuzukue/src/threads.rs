@@ -12,7 +12,7 @@ use gpui_kit::{
     div, prelude::*, px, relative, transparent_black, Anchor, AnyElement, Context,
     Focusable, InputPreference, KeystrokeEvent, MouseButton, Pixels, Point, SharedString, Window,
 };
-use fuzukue_proto::{ClientCommand, ClientMsg, TabView, ThreadGroup as ThreadSection, ThreadView};
+use fuzukue_proto::{ClientCommand, ClientMsg, TabView, ThreadEdit, ThreadGroup as ThreadSection, ThreadView};
 
 use gpui_kit::component::WindowExt as _;
 
@@ -244,7 +244,7 @@ impl Workbench {
 
     pub(super) fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
         if !id.is_empty() {
-            self.reopen_selected_thread(&id);
+            self.reopen_selected_thread(None, &id, cx);
         }
         self.show_thread(id, cx);
     }
@@ -376,6 +376,8 @@ impl Workbench {
     pub(super) fn thread_menu_items(
         &self, thread: &ThreadView, row_menu: bool, cx: &gpui_kit::App,
     ) -> Vec<MenuEntry> {
+        let thread = self.thread_edits.visible_thread(self.workspaces.active.as_deref(), thread);
+        let thread = thread.as_ref();
         let id = thread.id.clone();
         let title = thread.title.clone();
         let rename_id = id.clone();
@@ -391,8 +393,8 @@ impl Workbench {
             let id = id.clone();
             let pinned = thread.pinned;
             let label = if pinned { tr!("threads-unpin") } else { tr!("threads-pinned") };
-            items.push(MenuEntry::command(label, move |this, _, _| {
-                let _ = this.out.send(ClientMsg::PinThread { id: id.clone(), pinned: !pinned });
+            items.push(MenuEntry::command(label, move |this, _, cx| {
+                this.edit_thread(None, &id, ThreadEdit::Pinned(!pinned), cx);
             }).icon(Symbol::Pin.icon()));
         }
         if row_menu && self.protocol >= fuzukue_proto::CLOSE_TRASH_PROTOCOL {
@@ -436,7 +438,7 @@ impl Workbench {
                 blocked && self.sidebar_background_wait_only(None, &id, cx));
             items.push(menu_item("thread-archive", label, None, move |this, _, cx| {
                 if archived || !this.sidebar_thread_busy(None, &id, cx) {
-                    let _ = this.out.send(ClientMsg::ArchiveThread { id: id.clone(), archived: !archived });
+                    this.edit_thread(None, &id, ThreadEdit::Archived(!archived), cx);
                 }
             }).disabled(blocked));
         }
@@ -491,10 +493,19 @@ impl Workbench {
                         if archive && this.sidebar_thread_busy(Some(&workspace), &session, cx) {
                             return;
                         }
-                        let command = command.clone();
-                        this.navigate_workspace(Some(workspace.clone()), move |this, _, _| {
-                            let _ = this.out.send(command);
-                        }, window, cx);
+                        if this.negotiated_thread_edits() {
+                            let desired = match &command {
+                                ClientMsg::PinThread { pinned, .. } => ThreadEdit::Pinned(*pinned),
+                                ClientMsg::ArchiveThread { archived, .. } => ThreadEdit::Archived(*archived),
+                                _ => unreachable!(),
+                            };
+                            this.edit_thread(Some(&workspace), &session, desired, cx);
+                        } else {
+                            let command = command.clone();
+                            this.navigate_workspace(Some(workspace.clone()), move |this, _, _| {
+                                let _ = this.out.send(command);
+                            }, window, cx);
+                        }
                     });
                 }
             }));
@@ -510,7 +521,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.threads.iter().find(|thread| thread.id == id) else { return };
-        self.set_thread_group_open(ThreadSection::of(thread), true, cx);
+        let section = ThreadSection::of(&self.thread_edits.visible_thread(self.workspaces.active.as_deref(), thread));
+        let title = self.thread_edits.draft(self.workspaces.active.as_deref().unwrap_or_default(), &id)
+            .map(str::to_owned).unwrap_or(title);
+        self.set_thread_group_open(section, true, cx);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
         input.read(cx).focus_handle(cx).focus(window, cx);
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
@@ -527,13 +541,11 @@ impl Workbench {
         let Some((id, input)) = &self.thread_title_edit else {
             return;
         };
-        let title = input.read(cx).value().trim().to_string();
-        if !title.is_empty() {
-            let _ = self.out.send(ClientMsg::RenameThread {
-                id: id.clone(),
-                title,
-            });
+        let title = input.read(cx).value().to_string();
+        if !title.trim().is_empty() {
+            let id = id.clone();
             self.thread_title_edit = None;
+            self.edit_thread(None, &id, ThreadEdit::Title(title), cx);
             cx.notify();
         }
     }
@@ -575,9 +587,11 @@ impl Workbench {
                 (drag.workspace == self.workspaces.active).then(|| drag.clone())
             });
         let is_dragged = |thread: &ThreadView| active_drag.as_ref().is_some_and(|drag| drag.id == thread.id);
-        let visible = threads.iter().copied().filter(|thread| {
-            !self.thread_row_closed(background, &thread.id)
-        });
+        let threads: Vec<_> = threads.into_iter()
+            .filter(|thread| !self.thread_row_closed(background, &thread.id))
+            .map(|thread| self.thread_edits.visible_thread(workspace, thread))
+            .collect();
+        let visible = threads.iter().map(|thread| thread.as_ref());
         let current = visible.clone().filter(|thread| !thread.archived);
         let archived = visible.filter(|thread| thread.archived);
         let mut list = v_flex()
@@ -629,7 +643,7 @@ impl Workbench {
                         && !this.sidebar_thread_busy(None, &drag.id, cx)
                         && this.threads.iter().any(|thread| thread.id == drag.id && !thread.archived)
                     {
-                        let _ = this.out.send(ClientMsg::ArchiveThread { id: drag.id.clone(), archived: true });
+                        this.edit_thread(None, &drag.id, ThreadEdit::Archived(true), cx);
                     }
                 }));
             list = list.child(target).when(open, |list| {
@@ -723,7 +737,7 @@ impl Workbench {
         }
     }
 
-    fn sidebar_thread_busy(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
+    pub(super) fn sidebar_thread_busy(&self, workspace: Option<&str>, id: &str, cx: &gpui_kit::App) -> bool {
         let (running, waiting) = self.sidebar_thread_status(workspace, id, cx);
         running || waiting
     }
@@ -984,7 +998,7 @@ impl Workbench {
                 {
                     this.select_sidebar_thread(String::new(), window, cx);
                 }
-                this.close_thread_row(close_workspace.as_deref(), &close_id);
+                this.close_thread_row(close_workspace.as_deref(), &close_id, cx);
                 cx.notify();
             }));
         let right = h_flex().id(format!("thread-row-controls-{id}"))

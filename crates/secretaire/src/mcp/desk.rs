@@ -444,7 +444,7 @@ struct Block {
 }
 
 fn threads(snapshot: ServerEvent) -> Vec<ThreadView> {
-    let ServerEvent::Threads { threads } = snapshot else {
+    let ServerEvent::Threads { threads, .. } = snapshot else {
         unreachable!("thread store snapshot")
     };
     threads

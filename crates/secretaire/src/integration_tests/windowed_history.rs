@@ -418,7 +418,7 @@ async fn selection_scoped_startup_and_reconnect() -> Result<()> {
                 match env.event {
                     ServerEvent::ChatActivity { .. } => activity = true,
                     ServerEvent::ChatWaiting { .. } => waiting = true,
-                    ServerEvent::Threads { threads } => {
+                    ServerEvent::Threads { threads, .. } => {
                         assert_eq!(threads.len(), THREADS);
                         threads_seen = true;
                         if !scoped {

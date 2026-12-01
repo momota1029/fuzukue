@@ -176,7 +176,7 @@ mod tests {
         )?;
 
         let current_title = |store: &Store| {
-            let ServerEvent::Threads { threads } = store.snapshot() else {
+            let ServerEvent::Threads { threads, .. } = store.snapshot() else {
                 unreachable!()
             };
             threads

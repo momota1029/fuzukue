@@ -621,7 +621,7 @@ impl Workbench {
         }
     }
 
-    fn server_sidebar_rows(&self, workspace: Option<&str>) -> Option<&fuzukue_proto::SidebarRows> {
+    pub(super) fn server_sidebar_rows(&self, workspace: Option<&str>) -> Option<&fuzukue_proto::SidebarRows> {
         self.sidebar.server_rows.get(workspace.or(self.workspaces.active.as_deref())?)
     }
 
@@ -710,13 +710,14 @@ impl Workbench {
 
     pub(super) fn thread_row_closed(&self, workspace: Option<&str>, id: &str) -> bool {
         if self.syncs_sidebar_rows() {
-            self.server_sidebar_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
+            workspace.or(self.workspaces.active.as_deref()).and_then(|workspace| self.thread_edits.closed(workspace, id))
+                .unwrap_or_else(|| self.server_sidebar_rows(workspace).is_some_and(|rows| rows.threads.contains(id)))
         } else {
             self.closed_rows(workspace).is_some_and(|rows| rows.threads.contains(id))
         }
     }
 
-    pub(super) fn close_thread_row(&mut self, workspace: Option<&str>, id: &str) {
+    pub(super) fn close_thread_row(&mut self, workspace: Option<&str>, id: &str, cx: &mut Context<Self>) {
         let target_workspace = workspace.or(self.workspaces.active.as_deref());
         if self.workspaces.pending_thread.as_ref().is_some_and(|(workspace, thread)| {
             target_workspace == Some(workspace.as_str()) && thread == id
@@ -724,7 +725,7 @@ impl Workbench {
             self.workspaces.pending_thread = None;
         }
         if self.syncs_sidebar_rows() {
-            self.set_server_sidebar_rows(workspace, vec![fuzukue_proto::SidebarRow::Thread(id.into())], true);
+            self.edit_thread(workspace, id, fuzukue_proto::ThreadEdit::Closed(true), cx);
             return;
         }
         let pending = workspace.or(self.workspaces.active.as_deref())
@@ -738,13 +739,13 @@ impl Workbench {
         });
     }
 
-    pub(super) fn reopen_selected_thread(&mut self, id: &str) {
+    pub(super) fn reopen_selected_thread(&mut self, workspace: Option<&str>, id: &str, cx: &mut Context<Self>) {
         self.load_sidebar_preferences();
-        if self.thread_row_closed(None, id) {
+        if self.thread_row_closed(workspace, id) {
             if self.syncs_sidebar_rows() {
-                self.set_server_sidebar_rows(None, vec![fuzukue_proto::SidebarRow::Thread(id.into())], false);
+                self.edit_thread(workspace, id, fuzukue_proto::ThreadEdit::Closed(false), cx);
             } else {
-                self.update_closed_rows(None, |rows| rows.reopen_thread(id));
+                self.update_closed_rows(workspace, |rows| rows.reopen_thread(id));
             }
         }
     }
@@ -923,6 +924,11 @@ impl Workbench {
                 || id == fuzukue_proto::DIARY_WORKSPACE
                 || self.workspaces.entries.iter().any(|entry| &entry.id == id)
         });
+        for id in self.thread_edits.watched_workspaces() {
+            if self.workspaces.active.as_deref() != Some(id) && !ids.iter().any(|entry| entry == id) {
+                ids.push(id.to_owned());
+            }
+        }
         for id in &ids {
             if id != fuzukue_proto::DIARY_WORKSPACE && !self.workspaces.saved.contains_key(id) {
                 let mut materials = self.load_background_materials(id);
@@ -1209,15 +1215,24 @@ impl Workbench {
                     }
                 })));
         }
-        tree = tree.children(self.workspace_navigation_error().map(|error| {
+        let tree = tree.children(self.workspace_navigation_error().map(|error| {
             div().px_2().text_xs().text_color(theme.danger).child(error)
         }));
+        let edit_failures = self.thread_edit_failures(cx);
         v_flex()
             .id("workspace-sidebar")
             .size_full()
             .min_w_0()
             .bg(theme.sidebar)
             .p_2().pr_0()
+            .children(self.thread_edits.slow().map(|status| {
+                div().id("sidebar-thread-edit-pending").px_2().text_xs()
+                    .text_color(theme.muted_foreground).child(status)
+            }))
+            .children((!edit_failures.is_empty()).then(|| {
+                div().id("sidebar-thread-edit-failures").max_h(px(160.)).overflow_y_scrollbar()
+                    .child(v_flex().children(edit_failures))
+            }))
             .child(div().id("workspace-navigation").flex_1().min_h_0().w_full().overflow_y_scrollbar()
                 // A long tree can scroll without the scrollbar covering row actions.
                 .child(tree.pr(SIDEBAR_SCROLLBAR_GUTTER)))
