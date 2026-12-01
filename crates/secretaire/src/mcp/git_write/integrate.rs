@@ -970,7 +970,8 @@ pub(crate) async fn execute_snapshot(
 ) -> Result<Execution> {
     let snapshot: Snapshot = serde_json::from_value(payload.clone())
         .context("The saved patch snapshot is unreadable. Nothing was changed")?;
-    let root = app.project_dir.canonicalize()?;
+    let folder = app.front.default_folder();
+    let root = folder.root.canonicalize()?;
     ensure!(snapshot.root == root, "The workspace moved after the approval was requested. Nothing was changed.");
     ensure!(
         format!("{:x}", Sha256::digest(snapshot.patch.as_bytes())) == snapshot.patch_sha256,
@@ -978,13 +979,13 @@ pub(crate) async fn execute_snapshot(
     );
     let allow_paths = globs(snapshot.allow_paths.as_deref())?;
     mutation.prepare(async {
-        let _guard = app.git_lock.lock().await;
+        let _guard = folder.git_lock.lock().await;
         snapshot.checkout.verify(&root).await
     }).await?;
     #[cfg(test)]
     tests::interrupt_at("preparing", mutation);
     let prepared = mutation.prepare(async {
-        let _guard = app.git_lock.lock().await;
+        let _guard = folder.git_lock.lock().await;
         prepare_bytes(&root, &app.state_dir, snapshot.patch.clone().into_bytes(), snapshot.message.clone(),
             allow_paths.as_ref(), false).await
     }).await.context("The approved patch cannot be applied to the current HEAD and index. Nothing was changed")?;
@@ -1004,7 +1005,7 @@ pub(crate) async fn execute_snapshot(
     let progress = Progress::default();
     let session = mutation.session();
     let committed = Box::pin(commit(
-        app, session, mutation, &root, &prepared, snapshot.restore_worktree, claim, &progress, None,
+        app, folder, session, mutation, &root, &prepared, snapshot.restore_worktree, claim, &progress, None,
     )).await;
     let mut result = match committed {
         Ok(result) => result,
@@ -1029,14 +1030,14 @@ pub(crate) async fn execute_snapshot(
 
 #[allow(clippy::too_many_arguments)]
 async fn commit(
-    app: &Workspace, session: &str, mutation: &Mutation<'_>, root: &Path, prepared: &Prepared, restore_worktree: bool,
+    app: &Workspace, folder: &crate::work_destination::FolderContext, session: &str, mutation: &Mutation<'_>, root: &Path, prepared: &Prepared, restore_worktree: bool,
     claim: impl FnOnce() -> Result<()>, progress: &Progress,
     reserved: Option<&crate::privacy_findings::Reservation>,
 ) -> Result<Value> {
     // Staging can be cancelled without leaving anything to review.
     let staged = mutation
         .prepare(async {
-            let guard = app.git_lock.lock().await;
+            let guard = folder.git_lock.lock().await;
             Ok((prepared.stage(&app.state_dir).await?, guard))
         })
         .await;
@@ -1094,6 +1095,7 @@ async fn commit(
 
 pub(in crate::mcp) async fn call(
     app: &Arc<Workspace>,
+    folder: &crate::work_destination::FolderContext,
     session: &str,
     args: Args,
     local_approval: Option<Actor>,
@@ -1102,10 +1104,10 @@ pub(in crate::mcp) async fn call(
     recheck: impl Future<Output = Result<()>>,
 ) -> Result<Value> {
     let mutation = Mutation::new(app, session, "Git patch integration".into())?;
-    let root = app.project_dir.canonicalize()?;
+    let root = folder.root.canonicalize()?;
     let prepared = match mutation
         .prepare(async {
-            let _guard = app.git_lock.lock().await;
+            let _guard = folder.git_lock.lock().await;
             prepare(&root, &app.state_dir, &args).await
         })
         .await
@@ -1197,7 +1199,7 @@ pub(in crate::mcp) async fn call(
     }
 
     let mutation = Mutation::new(app, session, "Git patch integration".into())?;
-    let committed = commit(app, session, &mutation, &root, &prepared, args.restore_worktree, || Ok(()), &Progress::default(),
+    let committed = commit(app, folder, session, &mutation, &root, &prepared, args.restore_worktree, || Ok(()), &Progress::default(),
         reserved.as_ref()).await;
     drop(mutation);
     let mut result = match committed {
@@ -1208,7 +1210,7 @@ pub(in crate::mcp) async fn call(
         let actor = push_actor.context("Push requires front desk approval")?;
         let commit = result["commit_sha"].as_str().unwrap_or_default().to_owned();
         if allow_all {
-            result["push"] = match crate::git::defer_push(app, session, Some((&prepared.reference, &commit))).await {
+            result["push"] = match crate::git::defer_push(app, folder, session, Some((&prepared.reference, &commit))).await {
                 Ok(pending) => pending,
                 Err(error) => json!({"status": "failed", "message": format!("{error:#}")}),
             };

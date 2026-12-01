@@ -157,7 +157,7 @@ async fn switching_workspaces_opens_the_destination_manuscript_while_history_and
     let registry = crate::App::new(home.path().into(), first, state.clone(), String::new(), None)?;
     let second_id = registry.register("~/second")?;
     let destination = registry.load(&second_id)?;
-    let git_locked = destination.git_lock.lock().await;
+    let git_locked = destination.front.default_folder().git_lock.lock().await;
     let (held, wait_for_history_lock) = tokio::sync::oneshot::channel();
     let (release_history, release) = tokio::sync::oneshot::channel::<()>();
     let history = destination.history.clone();

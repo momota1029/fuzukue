@@ -2337,9 +2337,14 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["required"], json!(required));
         assert_eq!(schema["additionalProperties"], false);
+        let folder = schema["properties"].get("folder");
+        if let Some(folder) = folder {
+            assert_eq!(folder["type"], "string");
+            assert_eq!(folder["enum"], json!([app.front.default_folder().id()]));
+        }
         assert_eq!(
             schema["properties"].as_object().unwrap().len(),
-            properties.len(),
+            properties.len() + usize::from(folder.is_some()),
             "unexpected properties for {name}"
         );
         for &(key, kind) in properties {

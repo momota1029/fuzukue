@@ -2,7 +2,7 @@
 
 use super::{GUIDANCE, ReadScope, Tool};
 use crate::{Workspace, delegate::WorkerLaunch};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     Json,
     http::StatusCode,
@@ -119,7 +119,7 @@ pub(in crate::mcp) async fn dispatch(
     let Some(scope) = scope else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let params = &req["params"];
+    let mut params = req["params"].clone();
     let result = match req["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
@@ -127,20 +127,25 @@ pub(in crate::mcp) async fn dispatch(
             "serverInfo": {"name": super::super::SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools": TOOLS.map(Tool::definition)}),
+        Some("tools/list") => json!({"tools": TOOLS.map(|tool| {
+            let mut definition = tool.definition();
+            super::super::add_work_folder(&mut definition, app.front.default_folder());
+            definition
+        })}),
         Some("tools/call") => {
             let tool = params["name"].as_str().and_then(review_tool);
-            let result = match tool {
-                Some(tool) => {
-                    tool.call(scope, params.get("arguments").unwrap_or(&json!({})))
-                        .await
-                        .map(|data| super::super::read_result(tool, data))
-                }
-                None => Err(anyhow::anyhow!("Tool is not allowed for workspace review")),
-            };
+            let result = async {
+                let tool = tool.context("Tool is not allowed for workspace review")?;
+                let folder = super::super::take_work_folder(&app.front, params.get_mut("arguments"))?;
+                let empty = json!({});
+                let args = params.get("arguments").unwrap_or(&empty);
+                let data = tool.call(scope, args).await?;
+                let response = super::super::read_result(tool, data);
+                Ok::<_, anyhow::Error>((folder, response))
+            }.await;
             match result {
-                Ok(response) => crate::mcp::result_spill::limit(
-                    &app.project_dir,
+                Ok((folder, response)) => crate::mcp::result_spill::limit(
+                    &folder.root,
                     crate::mcp::result_spill::Owner::review(session, job),
                     response,
                 ).await,

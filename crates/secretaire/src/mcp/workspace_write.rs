@@ -110,9 +110,10 @@ impl Tool {
     }
 
     pub(super) async fn call_desk(
-        self, app: &Workspace, session: &str, cancel: Arc<Cancellation>, args: &Value,
+        self, app: &Workspace, folder: &crate::work_destination::FolderContext,
+        session: &str, cancel: Arc<Cancellation>, args: &Value,
     ) -> Result<Value> {
-        let root = app.project_dir.canonicalize()?;
+        let root = folder.root.canonicalize()?;
         let writes = Arc::new(WriteSet::new(&root, None, "", || None)?);
         let scope = Scope::new_with_recovery(root, writes, &app.state_dir,
             app.state_dir.join("desk-write-recovery").join(digest(session.as_bytes())))?;

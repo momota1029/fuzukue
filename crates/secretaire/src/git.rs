@@ -640,13 +640,14 @@ impl PushSnapshot {
 }
 
 pub(crate) async fn defer_push(
-    app: &Arc<Workspace>, session: &str, expected: Option<(&str, &str)>,
+    app: &Arc<Workspace>, folder: &crate::work_destination::FolderContext,
+    session: &str, expected: Option<(&str, &str)>,
 ) -> Result<Value> {
     use crate::deferred_approvals::{Registered, Request, owner, register};
 
-    let root = app.project_dir.canonicalize()?;
+    let root = folder.root.canonicalize()?;
     let upstream = {
-        let _guard = app.git_lock.lock().await;
+        let _guard = folder.git_lock.lock().await;
         Repo::open(&root).await?.upstream(RemoteOperation::Push).await?
     };
     if let Some((branch, commit)) = expected {
@@ -691,9 +692,10 @@ pub(crate) async fn execute_push_snapshot(
     use crate::deferred_approvals::Execution;
 
     let snapshot: PushSnapshot = serde_json::from_value(payload.clone())?;
-    ensure!(app.project_dir.canonicalize()? == snapshot.root, "The workspace moved after push approval");
+    let folder = app.front.default_folder();
+    ensure!(folder.root.canonicalize()? == snapshot.root, "The workspace moved after push approval");
     let result = mutation.run_from_write(async {
-        let _guard = app.git_lock.lock().await;
+        let _guard = folder.git_lock.lock().await;
         let repo = Repo::open(&snapshot.root).await?;
         let upstream = repo.upstream(RemoteOperation::Push).await?;
         ensure!(crate::full_approval::fingerprint(&serde_json::to_value(&upstream)?) == snapshot.upstream_hash,
@@ -766,14 +768,14 @@ impl Workspace {
         self.hub.publish_snapshot(ServerEvent::GitChanged);
     }
 
-    pub(crate) async fn git_status(&self) -> Result<GitStatus> {
-        let _guard = self.git_lock.lock().await;
-        Repo::open(&self.project_dir).await?.status().await
+    pub(crate) async fn git_status(&self, folder: &crate::work_destination::FolderContext) -> Result<GitStatus> {
+        let _guard = folder.git_lock.lock().await;
+        Repo::open(&folder.root).await?.status().await
     }
 
-    pub(crate) async fn git_diff(&self, args: DiffArgs) -> Result<String> {
-        let _guard = self.git_lock.lock().await;
-        let repo = Repo::open(&self.project_dir).await?;
+    pub(crate) async fn git_diff(&self, folder: &crate::work_destination::FolderContext, args: DiffArgs) -> Result<String> {
+        let _guard = folder.git_lock.lock().await;
+        let repo = Repo::open(&folder.root).await?;
         tokio::time::timeout(
             Duration::from_secs(45),
             repo.diff(args.path.as_deref(), args.staged),
@@ -782,24 +784,24 @@ impl Workspace {
         .context("Git の差分取得がタイムアウトした")?
     }
 
-    pub(crate) async fn git_log(&self, args: LogArgs) -> Result<Vec<GitCommit>> {
-        let _guard = self.git_lock.lock().await;
-        Repo::open(&self.project_dir).await?.log(args.limit).await
+    pub(crate) async fn git_log(&self, folder: &crate::work_destination::FolderContext, args: LogArgs) -> Result<Vec<GitCommit>> {
+        let _guard = folder.git_lock.lock().await;
+        Repo::open(&folder.root).await?.log(args.limit).await
     }
 
-    pub(crate) async fn git_commit(&self, args: CommitArgs) -> Result<String> {
-        let _guard = self.git_lock.lock().await;
-        let mut repo = Repo::open(&self.project_dir).await?;
-        repo.state_inbox = self.state_dir.strip_prefix(&self.project_dir).ok()
+    pub(crate) async fn git_commit(&self, folder: &crate::work_destination::FolderContext, args: CommitArgs) -> Result<String> {
+        let _guard = folder.git_lock.lock().await;
+        let mut repo = Repo::open(&folder.root).await?;
+        repo.state_inbox = self.state_dir.strip_prefix(&folder.root).ok()
             .map(|path| path.join("inbox"));
         let result = repo.commit(args.paths.as_deref(), &args.message).await;
         self.git_changed();
         result
     }
 
-    pub(crate) async fn git_branch(&self, args: BranchArgs) -> Result<Value> {
-        let _guard = self.git_lock.lock().await;
-        let result = Repo::open(&self.project_dir)
+    pub(crate) async fn git_branch(&self, folder: &crate::work_destination::FolderContext, args: BranchArgs) -> Result<Value> {
+        let _guard = folder.git_lock.lock().await;
+        let result = Repo::open(&folder.root)
             .await?
             .branch(args.action, args.name.as_deref())
             .await;
@@ -815,18 +817,19 @@ impl Workspace {
         actor: Actor,
         operation: RemoteOperation,
     ) -> Result<String> {
-        self.git_remote_with_approval(session, actor, operation, None).await
+        self.git_remote_with_approval(self.front.default_folder(), session, actor, operation, None).await
     }
 
     pub(crate) async fn git_remote_with_approval(
-        &self, session: &str, actor: Actor, operation: RemoteOperation,
+        &self, folder: &crate::work_destination::FolderContext,
+        session: &str, actor: Actor, operation: RemoteOperation,
         full: Option<crate::hub::approval_store::Registration>,
     ) -> Result<String> {
-        self.git_remote_inner(session, operation, None, Some((actor, full))).await
+        self.git_remote_inner(folder, session, operation, None, Some((actor, full))).await
     }
 
-    pub(crate) async fn git_pull_allow_all(&self, session: &str) -> Result<String> {
-        self.git_remote_inner(session, RemoteOperation::Pull, None, None).await
+    pub(crate) async fn git_pull_allow_all(&self, folder: &crate::work_destination::FolderContext, session: &str) -> Result<String> {
+        self.git_remote_inner(folder, session, RemoteOperation::Pull, None, None).await
     }
 
     pub(crate) async fn git_remote_expected(
@@ -836,11 +839,12 @@ impl Workspace {
         operation: RemoteOperation,
         expected: Option<(&str, &str)>,
     ) -> Result<String> {
-        self.git_remote_inner(session, operation, expected, Some((actor, None))).await
+        self.git_remote_inner(self.front.default_folder(), session, operation, expected, Some((actor, None))).await
     }
 
     async fn git_remote_inner(
-        &self, session: &str, operation: RemoteOperation, expected: Option<(&str, &str)>,
+        &self, folder: &crate::work_destination::FolderContext,
+        session: &str, operation: RemoteOperation, expected: Option<(&str, &str)>,
         approval: Option<(Actor, Option<crate::hub::approval_store::Registration>)>,
     ) -> Result<String> {
         let (key, label, message) = match operation {
@@ -849,8 +853,8 @@ impl Workspace {
         };
         let mutation = Mutation::new(self, session, label.into())?;
         let upstream = mutation.prepare(async {
-            let _guard = self.git_lock.lock().await;
-            let repo = Repo::open(&self.project_dir).await?;
+            let _guard = folder.git_lock.lock().await;
+            let repo = Repo::open(&folder.root).await?;
             let upstream = repo.upstream(operation).await?;
             if let Some((branch, commit)) = expected {
                 ensure!(
@@ -868,7 +872,7 @@ impl Workspace {
         };
         let urls = display_urls(&upstream.urls);
         let findings = match operation {
-            RemoteOperation::Push => crate::privacy_findings::unpublished(&self.project_dir, &self.state_dir).await,
+            RemoteOperation::Push => crate::privacy_findings::unpublished(&folder.root, &self.state_dir).await,
             RemoteOperation::Pull => None,
         };
         let mut args = vec![("source", source), ("destination", destination), ("urls", urls)];
@@ -885,8 +889,8 @@ impl Workspace {
             mutation.approve_with_full(fuzukue_proto::GIT_APPROVAL, actor, summary, full).await?;
         }
         let result = mutation.run(async {
-            let _guard = self.git_lock.lock().await;
-            let repo = Repo::open(&self.project_dir).await?;
+            let _guard = folder.git_lock.lock().await;
+            let repo = Repo::open(&folder.root).await?;
             ensure!(
                 repo.upstream(operation).await? == upstream,
                 "承認待ちの間にブランチまたは追跡先が変わった"
@@ -900,12 +904,13 @@ impl Workspace {
     }
 
     async fn git_ui(&self, request: GitRequest) -> Result<GitOutcome> {
+        let folder = self.front.default_folder();
         match request {
             GitRequest::Status => {
                 let started = std::time::Instant::now();
-                let _guard = self.git_lock.lock().await;
+                let _guard = folder.git_lock.lock().await;
                 crate::workspace_switch::phase("git_lock", started);
-                let repo = Repo::open(&self.project_dir).await?;
+                let repo = Repo::open(&folder.root).await?;
                 Ok(GitOutcome::Status {
                     status: repo.status().await?,
                     commits: repo.log(5).await?,
@@ -913,7 +918,7 @@ impl Workspace {
             }
             GitRequest::Diff { path, staged } => {
                 let text = self
-                    .git_diff(DiffArgs {
+                    .git_diff(folder, DiffArgs {
                         path: Some(path),
                         staged,
                     })
@@ -922,7 +927,7 @@ impl Workspace {
             }
             GitRequest::Commit { message } => {
                 let hash = self
-                    .git_commit(CommitArgs {
+                    .git_commit(folder, CommitArgs {
                         paths: None,
                         message,
                     })

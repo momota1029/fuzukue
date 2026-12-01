@@ -588,14 +588,14 @@ fn read_confirmation(app: &Workspace, base: &str, tip: &str) -> Result<Option<fu
     }
 }
 
-pub(crate) async fn revisions(app: &Workspace, branch: &str) -> Result<(String, String)> {
-    let _git = app.git_lock.lock().await;
-    let review = Review::load(&app.project_dir).await?;
+pub(crate) async fn revisions(folder: &crate::work_destination::FolderContext, branch: &str) -> Result<(String, String)> {
+    let _git = folder.git_lock.lock().await;
+    let review = Review::load(&folder.root).await?;
     Ok((review.branch(branch)?.tip.clone(), review.base_tip))
 }
 
 pub(crate) async fn request(app: Arc<Workspace>, id: u64, request: Request) -> ServerEvent {
-    let outcome = execute(&app, request)
+    let outcome = execute(&app, app.front.default_folder(), request)
         .await
         .unwrap_or_else(|error| Outcome::Error {
             message: format!("{error:#}"),
@@ -603,7 +603,7 @@ pub(crate) async fn request(app: Arc<Workspace>, id: u64, request: Request) -> S
     ServerEvent::BranchReviewResult { id, outcome }
 }
 
-pub(crate) async fn execute(app: &Workspace, request: Request) -> Result<Outcome> {
+pub(crate) async fn execute(app: &Workspace, folder: &crate::work_destination::FolderContext, request: Request) -> Result<Outcome> {
     let _action = if matches!(request, Request::List | Request::Diff { .. }) {
         None
     } else {
@@ -613,8 +613,8 @@ pub(crate) async fn execute(app: &Workspace, request: Request) -> Result<Outcome
                 .context("ブランチの操作が進行中")?,
         )
     };
-    let git = app.git_lock.lock().await;
-    let review = Review::load(&app.project_dir).await?;
+    let git = folder.git_lock.lock().await;
+    let review = Review::load(&folder.root).await?;
     let override_lean = matches!(request, Request::MergeWithUnconfirmedLean { .. });
     match request {
         Request::List => review.list().await,

@@ -93,6 +93,7 @@ fn modification(path: &str, first_line: &str) -> String {
 async fn integrate(app: &Arc<Workspace>, session: &str, args: Value) -> Result<Value> {
     call(
         app,
+        app.front.default_folder(),
         session,
         crate::mcp::parse_args(&args)?,
         None,
@@ -471,7 +472,7 @@ mod deferred {
     async fn request(app: &Arc<Workspace>, session: &str, args: Value, actor: Option<Actor>, trusted: bool) -> Result<Value> {
         // The call must return without waiting for anyone.
         tokio::time::timeout(Duration::from_secs(20), Box::pin(call(
-            app, session, crate::mcp::parse_args(&args)?, actor, None, trusted, async { Ok(()) },
+            app, app.front.default_folder(), session, crate::mcp::parse_args(&args)?, actor, None, trusted, async { Ok(()) },
         ))).await?
     }
 
@@ -527,7 +528,7 @@ mod deferred {
 
         // Nothing waits: no live approval, no Git lock, no change.
         assert!(app.hub.live_approval_threads().is_empty());
-        assert!(app.git_lock.try_lock().is_ok());
+        assert!(app.front.default_folder().git_lock.try_lock().is_ok());
         assert_eq!(head(&fixture)?, fixture.head);
         let (queue, _) = app.hub.pending_approvals()?;
         let [summary] = queue.as_slice() else { panic!("one pending card: {}", queue.len()) };

@@ -116,6 +116,7 @@ mod workspace;
 mod workspace_layout;
 mod workspace_requests;
 mod workspaces;
+mod work_destination;
 mod workspace_sidebar;
 mod workspace_switch;
 mod watch;
@@ -166,6 +167,7 @@ pub struct Workspace {
     usage: Arc<Usage>,
     session_stats: Arc<SessionStatsStore>,
     project_dir: PathBuf,
+    front: work_destination::FrontContext,
     _layout_lease: Option<workspace_layout::Lease>,
     memo_home: PathBuf,
     addr: String,
@@ -212,7 +214,6 @@ pub struct Workspace {
     reviews: reviewers::RunningReviews,
     review_settings: std::sync::Mutex<fuzukue_proto::ReviewSettings>,
     file_save: Arc<Mutex<()>>,
-    git_lock: Mutex<()>,
     branch_review_lock: Mutex<()>,
     reference_lock: Arc<Mutex<()>>,
     reading_page_export: Arc<Mutex<()>>,
@@ -270,6 +271,7 @@ impl Workspace {
             session_stats: Arc::default(),
             history: history::History::new(&project_dir, &state_dir, hub.clone()),
             hub,
+            front: work_destination::FrontContext::new(&id, &project_dir),
             id,
             research_issues,
             issue_threads: Default::default(),
@@ -310,7 +312,6 @@ impl Workspace {
             reviews: Default::default(),
             review_settings: std::sync::Mutex::new(state::load_review_settings(&state_dir)),
             file_save: Arc::default(),
-            git_lock: Mutex::new(()),
             branch_review_lock: Mutex::new(()),
             reference_lock: Arc::default(),
             reading_page_export: Arc::default(),

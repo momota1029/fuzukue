@@ -398,6 +398,15 @@ impl Tool {
             | Self::Exec | Self::SaveAttachment | Self::AddMemo | Self::DraftMail | Self::GitCommit | Self::GitCommitScoped | Self::GitIntegratePatch | Self::GitPush | Self::GitPull | Self::MergeBranch)
     }
 
+    fn uses_work_folder(self) -> bool {
+        matches!(self, Self::WorkspaceRead(tool) if !matches!(tool, workspace_read::Tool::PlanStatus))
+            || matches!(self, Self::WorkspaceWrite(_)
+            | Self::GitStatus | Self::GitDiff | Self::GitLog | Self::GitRead
+            | Self::GitCommit | Self::GitCommitScoped | Self::GitIntegratePatch
+            | Self::GitBranch | Self::GitPush | Self::GitPull
+            | Self::ListBranches | Self::BranchDiff | Self::MergeBranch)
+    }
+
     fn git_remote(self) -> Option<git::RemoteOperation> {
         match self {
             Self::GitPush => Some(git::RemoteOperation::Push),
@@ -1203,7 +1212,7 @@ pub async fn handler(
     dispatch(app, q, headers, req, false).await
 }
 
-async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Value, require_auth: bool) -> Response {
+async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, mut req: Value, require_auth: bool) -> Response {
     let Some(id) = req.get("id").cloned() else {
         // 通知（notifications/initialized など）
         return StatusCode::ACCEPTED.into_response();
@@ -1254,6 +1263,18 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         && exec::trusted_session(&app, &q.session) && app.chat_settings(&q.session).permission_mode.host_access();
     let desk_codex = codex.as_ref().map(|(codex, key)| (codex.as_ref(), *key));
     let spill_owner = result_spill::Owner::thread(&q.session);
+    let folder = if req["method"] == "tools/call"
+        && req["params"]["name"].as_str().is_some_and(|name| uses_work_folder(name, app.mail.is_some()))
+    {
+        match take_work_folder(&app.front, req.pointer_mut("/params/arguments")) {
+            Ok(folder) => folder,
+            Err(error) => return Json(json!({"jsonrpc": "2.0", "id": id,
+                "result": text_result(format!("{error:#}"), true),
+            })).into_response(),
+        }
+    } else {
+        app.front.default_folder()
+    };
     let method = req["method"].as_str().unwrap_or("");
     let params = &req["params"];
     let owner = crate::app_help::Owner { session: &q.session, job: q.job.as_deref() };
@@ -1444,7 +1465,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 ensure!(desk_host && !planner, "Front-desk file writes require a trusted Allow All turn");
                 let (_, cancel) = exec_front_turn(&q.session, claude.as_deref(), desk_codex, false).await
                     .context("Front-desk file writes require a trusted, active user turn")?;
-                Ok::<_, anyhow::Error>(data_result(tool.call_desk(&app, &q.session, cancel, &params["arguments"]).await?, false))
+                Ok::<_, anyhow::Error>(data_result(tool.call_desk(&app, folder, &q.session, cancel, &params["arguments"]).await?, false))
             }).await;
             Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
         }
@@ -1520,11 +1541,16 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             list.extend(crate::extensions::tools(app.clone()).await.into_iter().filter(|tool| {
                 worker.as_ref().is_none_or(|(_, allow)| allow.iter().any(|name| tool["name"] == *name))
             }));
+            for definition in &mut list {
+                if definition["name"].as_str().is_some_and(|name| uses_work_folder(name, app.mail.is_some())) {
+                    add_work_folder(definition, folder);
+                }
+            }
             Ok(json!({"tools": list}))
         }
         "tools/call" if consult => {
             let result = if params["name"] == Tool::SearchLibrary.name() {
-                Box::pin(call_tool(&app, &q.session, None, None, None, params)).await
+                Box::pin(call_tool(&app, folder, &q.session, None, None, None, params)).await
             } else {
                 Err(anyhow::anyhow!("Tool is not allowed for consultation"))
             };
@@ -1563,7 +1589,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                 Box::pin(tool.call(&app, &q.session, job, &params["arguments"])).await
                     .map(|result| data_result(result, false))
             } else if name == git_write::NAME {
-                Box::pin(git_write::call(&app, &q.session, job, &params["arguments"])).await
+                Box::pin(git_write::call(&app, folder, &q.session, job, &params["arguments"])).await
                     .map(|result| data_result(result, false))
             } else if name == Tool::ListTests.name() {
                 worker_tests::list(&app, &q.session, job, &params["arguments"]).await.map(|result| data_result(result, false))
@@ -1599,14 +1625,14 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
                     Ok(text_result(crate::delegate::ask(&app, &q.session, job, args.question).await?, false))
                 }.await
             } else {
-                call_tool(&app, &q.session, None, None, None, params).await
+                call_tool(&app, folder, &q.session, None, None, None, params).await
             };
             Ok(result.unwrap_or_else(|error| text_result(format!("{error:#}"), true)))
         }
         "tools/call" if params["name"] == Tool::Delegate.name() && !authenticated_desk
             && params["arguments"]["memory_items"].as_array().is_some_and(|items| !items.is_empty()) =>
             Ok(text_result("Selecting worker memory requires an authenticated front desk".into(), true)),
-        "tools/call" => Ok(call_tool(&app, &q.session, claude.as_deref(), desk_codex, requester, &req["params"])
+        "tools/call" => Ok(call_tool(&app, folder, &q.session, claude.as_deref(), desk_codex, requester, params)
             .await
             .unwrap_or_else(|e| text_result(format!("{e:#}"), true))),
         _ => Err(json!({ "code": -32601, "message": format!("method not found: {method}") })),
@@ -1624,7 +1650,7 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         Ok(result) if method == "tools/call"
             && params["name"] != crate::workspace_requests::Tool::List.name()
             && !home_memo_result(params, &result) =>
-            Ok(result_spill::limit(&app.project_dir, spill_owner, result).await),
+            Ok(result_spill::limit(&folder.root, spill_owner, result).await),
         result => result,
     };
     if method == "tools/call" && params["name"] == Tool::BuildPapers.name() {
@@ -1639,6 +1665,26 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
     Json(body).into_response()
+}
+
+fn uses_work_folder(name: &str, mail: bool) -> bool {
+    Tool::available(mail).chain(worker_tools()).any(|tool| tool.name() == name && tool.uses_work_folder())
+        || workspace_write::Tool::named(name).is_some()
+}
+
+fn add_work_folder(definition: &mut Value, folder: &crate::work_destination::FolderContext) {
+    definition["inputSchema"]["properties"]["folder"] = json!({
+        "type": "string",
+        "enum": [folder.id()],
+        "description": "Work folder ID. Omit to use the default folder.",
+    });
+}
+
+fn take_work_folder<'a>(
+    front: &'a crate::work_destination::FrontContext, args: Option<&mut Value>,
+) -> Result<&'a crate::work_destination::FolderContext> {
+    let folder = args.and_then(Value::as_object_mut).and_then(|args| args.remove("folder"));
+    front.resolve(folder.as_ref().map(|value| value.as_str().context("folder must be a string")).transpose()?)
 }
 
 pub(crate) fn help_tool_name(name: &str) -> &'static str {
@@ -2216,7 +2262,7 @@ async fn trusted_exec_front_turn(
 
 const PROTOCOL_PUBLISH_WRITE_TURN: &str = "work protocol publication requires an active front desk turn with write access";
 
-async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>, requester: Option<crate::self_update::RequestingTurn>, params: &Value) -> Result<Value> {
+async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::FolderContext, session: &str, claude: Option<&crate::ClaudeSession>, codex: Option<(&crate::codex::Codex, &str)>, requester: Option<crate::self_update::RequestingTurn>, params: &Value) -> Result<Value> {
     let name = params["name"].as_str().context("ツール名を指定する")?;
     let trusted = exec::trusted_session(app, session)
         && if let Some(claude) = claude {
@@ -2258,7 +2304,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         let actor = if claude.is_some() { Actor::Claude } else { Actor::System };
         return Ok(data_result(Box::pin(crate::watch::publish_protocol(app, session, actor, args, authorize)).await?, false));
     }
-    let project = &app.project_dir;
+    let project = &folder.root;
     if matches!(tool, Tool::GitIntegratePatch) {
         use git_write::integrate;
         ensure!(claude.is_some() || codex.is_some(), "Git patch integration requires a front desk session");
@@ -2273,7 +2319,7 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
             let push_actor = if args.push { codex.check_mcp(session, key, true, true)? } else { None };
             (approval, push_actor)
         };
-        return Box::pin(integrate::call(app, session, args, approval, push_actor, trusted, async {
+        return Box::pin(integrate::call(app, folder, session, args, approval, push_actor, trusted, async {
             if let Some(claude) = claude {
                 claude.check_mcp(false, true).await?;
             }
@@ -2343,14 +2389,14 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         let _: NoArgs = parse_args(args)?;
         if allow_all {
             let result = match operation {
-                crate::git::RemoteOperation::Push => Box::pin(crate::git::defer_push(app, session, None)).await?,
-                crate::git::RemoteOperation::Pull => json!({"message": Box::pin(app.git_pull_allow_all(session)).await?}),
+                crate::git::RemoteOperation::Push => Box::pin(crate::git::defer_push(app, folder, session, None)).await?,
+                crate::git::RemoteOperation::Pull => json!({"message": Box::pin(app.git_pull_allow_all(folder, session)).await?}),
             };
             return Ok(data_result(result, false));
         }
         let actor = approval.context("Git の承認を表示するパートナーがいない")?;
         let full = auto_eligible.then(automatic_approval);
-        let message = Box::pin(app.git_remote_with_approval(session, actor, operation, full)).await?;
+        let message = Box::pin(app.git_remote_with_approval(folder, session, actor, operation, full)).await?;
         return Ok(data_result(json!({ "message": message }), false));
     }
     if let Tool::Handoff(handoff) = tool {
@@ -2431,10 +2477,10 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         Tool::Lsp(tool) => json!({ "result": tool.call(&app.lsp, args).await? }),
         Tool::GitStatus => {
             let _: NoArgs = parse_args(args)?;
-            serde_json::to_value(Box::pin(app.git_status()).await?)?
+            serde_json::to_value(Box::pin(app.git_status(folder)).await?)?
         }
-        Tool::GitDiff => json!({"diff": Box::pin(app.git_diff(parse_args(args)?)).await?}),
-        Tool::GitLog => json!({"commits": Box::pin(app.git_log(parse_args(args)?)).await?}),
+        Tool::GitDiff => json!({"diff": Box::pin(app.git_diff(folder, parse_args(args)?)).await?}),
+        Tool::GitLog => json!({"commits": Box::pin(app.git_log(folder, parse_args(args)?)).await?}),
         Tool::GitCommitScoped => unreachable!("worker-only Git tool"),
         Tool::GitIntegratePatch => unreachable!("handled by the patch integration approval flow"),
         Tool::GitRead => {
@@ -2478,8 +2524,8 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                 }
             }
         }
-        Tool::GitCommit => json!({"hash": Box::pin(app.git_commit(parse_args(args)?)).await?}),
-        Tool::GitBranch => Box::pin(app.git_branch(branch.context("ブランチ操作がない")?)).await?,
+        Tool::GitCommit => json!({"hash": Box::pin(app.git_commit(folder, parse_args(args)?)).await?}),
+        Tool::GitBranch => Box::pin(app.git_branch(folder, branch.context("ブランチ操作がない")?)).await?,
         Tool::GitPush | Tool::GitPull => unreachable!("handled by the Git approval flow"),
         Tool::FileInbox => {
             let args = parse_args(args)?;
@@ -2706,13 +2752,13 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
                     }
                     let (tip, base_tip) = match (tip, base_tip) {
                         (Some(tip), Some(base_tip)) => (tip, base_tip),
-                        (None, None) => Box::pin(crate::branch_review::revisions(app, &branch)).await?,
+                        (None, None) => Box::pin(crate::branch_review::revisions(folder, &branch)).await?,
                         _ => anyhow::bail!("tip と base_tip は両方指定する"),
                     };
                     Request::Merge { branch, tip, base_tip, cleanup: cleanup.unwrap_or(true), confirm }
                 }
             };
-            let outcome = Box::pin(crate::branch_review::execute(app, request)).await?;
+            let outcome = Box::pin(crate::branch_review::execute(app, folder, request)).await?;
             let conflicts = matches!(outcome, Outcome::Conflicts { .. });
             return Ok(data_result(serde_json::to_value(outcome)?, conflicts));
         }
@@ -3250,7 +3296,7 @@ fn mcp_dispatch_fits_default_worker_stack() -> Result<()> {
                     ("add_memo", json!({"text": "Dispatch test"}), "path"),
                 ] {
                     let params = json!({"name": name, "arguments": arguments});
-                    let tool_bytes = std::mem::size_of_val(&call_tool(&app, "test", None, None, None, &params));
+                    let tool_bytes = std::mem::size_of_val(&call_tool(&app, app.front.default_folder(), "test", None, None, None, &params));
                     assert!(tool_bytes < MAX_FUTURE_BYTES, "call_tool for {name}: {tool_bytes} bytes");
                     let request = dispatch(
                         app.clone(),
@@ -3274,6 +3320,9 @@ fn mcp_dispatch_fits_default_worker_stack() -> Result<()> {
         .join()
         .expect("MCP dispatch thread panicked")
 }
+
+#[cfg(test)]
+mod work_folder_tests;
 
 #[cfg(test)]
 #[test]

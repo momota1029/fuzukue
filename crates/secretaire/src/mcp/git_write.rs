@@ -83,13 +83,13 @@ impl Args {
     }
 }
 
-pub(super) async fn call(app: &Workspace, session: &str, job: &str, args: &Value) -> Result<Value> {
+pub(super) async fn call(app: &Workspace, folder: &crate::work_destination::FolderContext, session: &str, job: &str, args: &Value) -> Result<Value> {
     let args = super::parse_args(args)?;
     let (scope, cancel) = app.delegates.workspace_write_scope(session, job)?;
     let host_access = super::exec::worker_allow_all(app, session, job);
     let cancel = if host_access { app.delegates.exec_scope(job).ok().map_or(cancel, |worker| worker.cancel) } else { cancel };
-    let _git_lock = if host_access { Some(app.git_lock.lock().await) } else { None };
-    let workspace = app.project_dir.canonicalize()?;
+    let _git_lock = if host_access { Some(folder.git_lock.lock().await) } else { None };
+    let workspace = folder.root.canonicalize()?;
     let state = app.state_dir.clone();
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
