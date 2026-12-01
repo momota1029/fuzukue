@@ -774,15 +774,23 @@ impl Workbench {
 
     pub(super) fn render_paper_pdf(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         let path = self.paper_pdf_path();
+        let root = path.as_deref().and_then(|path| self.tex_root_for_pdf(path));
+        let failure = root.and_then(|root| self.render_tex_failure(root, path.as_deref(), window, cx));
+        let outdated = path.as_deref().is_some_and(|path| {
+            self.tex_pdf_outdated(path)
+                || (root.is_none() && self.paper_pdf_build_error().is_some())
+        }).then(|| self.render_outdated_pdf(cx));
         let pane = v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .bg(cx.theme().muted)
-            .children(self.paper_pdf_build_error().map(|error| {
+            .children(outdated)
+            .children(self.paper_pdf_build_error().filter(|_| failure.is_none()).map(|error| {
                 let message = format!("{}\n{error}", tr!("pdf-build-failed"));
                 self.pdf_diagnostic_panel(&message, &format!("Build: {error}"), path.as_deref(), false, window, cx)
-            }));
+            }))
+            .children(failure);
         let entry = path.as_ref().and_then(|pdf| {
             let target = self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
                 .find(|target| target.deck == self.deck && target.pdf == *pdf)?;
@@ -838,8 +846,7 @@ impl Workbench {
         candidates.dedup();
         candidates.sort_by_key(|path| (Reverse(self.paper_pdf.modified.get(*path).copied()), *path));
         if candidates.is_empty() {
-            return pane.child(body.child(tr!("paper-no-pdf-has-been-built",
-                deck = (if self.deck.is_empty() { "." } else { &self.deck }).to_string())));
+            return pane.child(body.child(tr!("paper-no-pdf-has-been-built")));
         }
         pane.child(body.child(tr!("paper-output-pdfs")).child(
             v_flex().flex_1().min_h_0().gap_1().pr_4()

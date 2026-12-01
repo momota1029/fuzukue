@@ -7580,6 +7580,11 @@ mod tests {
                         assert_eq!(view.pdf.as_ref().unwrap().1, previous);
                     })?;
                     runner.frame(cx)?;
+                    runner.update(cx, |_, window, _| {
+                        assert!(window.shot_element_bounds("tex-pdf-outdated").is_some());
+                        assert!(window.shot_element_bounds("tex-error-0").is_some());
+                        assert!(window.shot_element_bounds("tex-build-log").is_none());
+                    })?;
                     runner.step(Step::Click { id: Some("tex-build-details".into()), x: None, y: None }, cx).await?;
                     runner.frame(cx)?;
                     runner.update(cx, |_, window, _| {

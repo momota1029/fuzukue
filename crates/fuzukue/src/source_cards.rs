@@ -1442,7 +1442,7 @@ impl Workbench {
         });
         let issue = book.issue.as_ref();
         let message = if issue.is_some() {
-            if book.rows.is_empty() { tr!("source-card-load-error") } else { tr!("source-card-stale") }
+            if book.rows.is_empty() { tr!("source-card-view-unavailable") } else { tr!("source-card-stale") }
         } else if matches!(book.disk_preview, Some(DiskPreview::Changed | DiskPreview::Replacing)) {
             tr!("source-card-stale")
         } else if book.disk_preview.is_some() {
@@ -1607,7 +1607,17 @@ impl Workbench {
             }))
             .child(scroll)
             .vertical_scrollbar(&book.list)
-            .when(book.ready && book.rows.is_empty(), |pane| pane.child(div().absolute().inset_0()
+            .children(book.issue.as_ref().filter(|_| book.rows.is_empty()).map(|issue| {
+                let reason = issue.message.lines().find(|line| !line.trim().is_empty())
+                    .unwrap_or_else(|| tr!("source-card-view-unavailable"));
+                v_flex().id("source-card-error-empty").absolute().inset_0()
+                    .p_4().gap_2().text_sm().text_color(theme.muted_foreground)
+                    .child(div().child(reason.to_owned()))
+                    .when(self.tex_document().is_some(), |notice| {
+                        notice.child(div().child(tr!("source-card-open-source-hint")))
+                    })
+            }))
+            .when(book.ready && book.rows.is_empty() && book.issue.is_none(), |pane| pane.child(div().absolute().inset_0()
                 .p_4().text_color(theme.muted_foreground).child(tr!("source-card-empty"))))
             .children(book.details.as_ref().filter(|_| !book.failure_details)
                 .map(|details| self.render_source_card_details(details, cx)))

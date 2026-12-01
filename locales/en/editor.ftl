@@ -53,9 +53,11 @@ editor-view-diff = View diff
 editor-hide-diff = Hide diff
 editor-overwrite = Overwrite
 
-source-card-view = Edit
-source-card-source-and-pdf = Source
+source-card-view = Cards
+source-card-source-and-pdf = TeX source
 source-card-load-error = Could not load the manuscript
+source-card-view-unavailable = Card view unavailable
+source-card-open-source-hint = Switch to the TeX source above to read and edit the manuscript.
 source-card-loading = Loading manuscript
 source-card-stale = Showing the last loaded manuscript
 source-card-empty = No manuscript content to display

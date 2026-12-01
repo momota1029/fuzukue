@@ -50,9 +50,11 @@ editor-view-diff = 差分を見る
 editor-hide-diff = 差分を閉じる
 editor-overwrite = 上書き
 
-source-card-view = 編集
-source-card-source-and-pdf = ソース
+source-card-view = カード表示
+source-card-source-and-pdf = TeX 原稿
 source-card-load-error = 原稿を読み込めません
+source-card-view-unavailable = カード表示を利用できません
+source-card-open-source-hint = 上部の表示切り替えから、TeX 原稿を閲覧・編集できます。
 source-card-loading = 原稿を読み込み中
 source-card-stale = 前回読み込んだ原稿を表示中
 source-card-empty = 表示できる本文がありません

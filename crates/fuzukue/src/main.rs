@@ -1174,6 +1174,7 @@ impl Workbench {
         self.active_tab = self.tabs.iter()
             .find(|tab| tab.deck.as_deref() == Some(&deck)).map(|tab| tab.id.clone());
         self.right = RightPane::Read;
+        self.materials.narrow_chat = true;
         if self.deck != deck {
             let _ = self.out.send(ClientMsg::SelectDeck { deck });
         }
@@ -3315,31 +3316,35 @@ impl Workbench {
         let pane = v_flex().size_full().min_w_0().overflow_hidden().bg(theme.muted)
             .when(manuscript, |pane| pane.relative())
             .children(self.pdf_path.as_deref().filter(|_| peek).map(|path| self.file_peek_header(path, cx)));
+        let outdated = self.pdf_path.as_deref()
+            .filter(|path| !empty && self.tex_pdf_outdated(path))
+            .map(|_| self.render_outdated_pdf(cx));
         let tex_status = if tex_editor {
-            let path = self.tex_document().map(|doc| doc.pdf.as_str());
+            let doc = self.tex_document();
+            let path = doc.map(|doc| doc.pdf.as_str());
             let message = match self.tex_build_status() {
-                Some(fuzukue_proto::TexBuildStatus::Failed { message, log, .. }) => {
-                    let log_label = log.as_deref().map_or_else(
-                        || tr!("pdf-build-log-unavailable").to_owned(),
-                        |path| tr!("pdf-build-log", path = path),
-                    );
-                    let log = log.as_deref().unwrap_or("(unavailable)");
-                    Some((format!("{}\n{log_label}\n{message}", tr!("pdf-build-failed")), format!("Build: failed\nLog: {log}\n{message}")))
-                }
+                Some(fuzukue_proto::TexBuildStatus::Failed { .. }) => None,
                 Some(fuzukue_proto::TexBuildStatus::Building) if empty => {
                     let pending = tr!("tex-editor-building");
                     Some((pending.to_owned(), format!("Build · {pending}")))
                 }
-                _ if empty && path.is_some() => Some((
-                    tr!("pdf-build-output-missing").to_owned(), format!("Build · {}", tr!("material-no-pdf")),
-                )),
                 _ => None,
             };
-            message.map(|(message, stage)| self.pdf_diagnostic_panel(&message, &stage, path, false, window, cx))
+            if let Some((message, stage)) = message {
+                Some(self.pdf_diagnostic_panel(&message, &stage, path, false, window, cx))
+            } else if empty && path.is_some() && !matches!(self.tex_build_status(), Some(fuzukue_proto::TexBuildStatus::Failed { .. })) {
+                Some(v_flex().gap_1().p_4().text_sm().text_color(theme.muted_foreground)
+                    .child(div().child(tr!("pdf-build-output-missing")))
+                    .children(self.tex_build_entry().is_some().then(|| div().child(tr!("pdf-build-from-view-menu")))))
+            } else {
+                None
+            }
         } else {
             None
         };
-        let pane = pane.children(tex_status);
+        let failure = tex_editor.then(|| self.tex_document()).flatten()
+            .and_then(|doc| self.render_tex_failure(&doc.root, Some(&doc.pdf), window, cx));
+        let pane = pane.children(outdated).children(failure).children(tex_status);
         let file_header = self.pdf_path.as_deref().filter(|_| !peek && !empty).map(|path| {
             let name = materials::Material::pdf(path).name().to_owned();
             h_flex().min_w_0().gap_1()

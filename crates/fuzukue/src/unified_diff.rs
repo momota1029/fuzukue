@@ -4,6 +4,14 @@ use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, App, HighlightStyle, IntoElement, StyledText};
 
 pub(super) fn render(text: &str, cx: &App) -> impl IntoElement {
+    render_diff(text, false, cx)
+}
+
+pub(super) fn render_wrapped(text: &str, cx: &App) -> impl IntoElement {
+    render_diff(text, true, cx)
+}
+
+fn render_diff(text: &str, wrap: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let mut hunk = false;
     let mut offset = 0;
@@ -32,13 +40,13 @@ pub(super) fn render(text: &str, cx: &App) -> impl IntoElement {
         ))
     });
     v_flex()
-        .items_start()
         .w_full()
+        .min_w_0()
+        .when(!wrap, |diff| diff.items_start().whitespace_nowrap())
         .p_2()
         .bg(theme.secondary)
         .rounded_md()
         .font(crate::appearance::code_font(cx))
         .text_xs()
-        .whitespace_nowrap()
         .child(StyledText::new(text.to_owned()).with_highlights(highlights))
 }

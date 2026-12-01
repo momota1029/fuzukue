@@ -1,5 +1,6 @@
 history-title = History
 history-turn = Changes from this turn
+history-view-turn-changes = View changes
 history-recent = Recent project changes
 history-human = Human
 history-external = External edit
@@ -11,7 +12,7 @@ history-reverted = Reverted change
 history-loading = Loading history…
 history-empty = No changes recorded.
 history-close = Close
-history-revert = Revert record
+history-revert = Revert these changes
 history-restore = Restore card to this point
 history-conflict = These parts overlap later edits or can no longer be applied.
 history-clean-only = Revert only clean parts

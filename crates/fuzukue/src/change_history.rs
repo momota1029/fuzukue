@@ -109,12 +109,10 @@ fn time(record: &HistoryRecord) -> String {
 }
 
 fn record_button(id: impl Into<SharedString>, record: &HistoryRecord) -> Button {
-    Button::new(id.into()).ghost().small().label(format!(
-        "{} · {} · {}",
-        actor(&record.actor),
-        time(record),
-        title(record)
-    ))
+    let summary = format!("{} · {} · {}", actor(&record.actor), time(record), title(record));
+    Button::new(id.into()).ghost().small().w_full().min_h(px(28.)).h_auto()
+        .accessibility_label(summary.clone())
+        .child(div().w_full().min_w_0().whitespace_normal().py_1().child(summary))
 }
 
 impl Workbench {
@@ -265,7 +263,8 @@ impl Workbench {
             let button = Button::new(id.into()).small().ghost();
             let button = if matches!(scope, HistoryScope::Turn { .. }) {
                 let label = tr!("history-turn");
-                button.icon(crate::icons::Symbol::FileDiff.icon()).accessibility_label(label).tooltip(label)
+                button.icon(crate::icons::Symbol::FileDiff.icon())
+                    .label(tr!("history-view-turn-changes")).accessibility_label(label).tooltip(label)
             } else {
                 button.label(tr!("history-title"))
             };
@@ -450,14 +449,14 @@ impl Workbench {
                                     })),
                             ),
                     )
-                    .children(hunks.iter().map(|hunk| crate::unified_diff::render(hunk, cx)));
+                    .children(hunks.iter().map(|hunk| crate::unified_diff::render_wrapped(hunk, cx)));
             } else if let Some((text, truncated)) = &detail.diff {
                 body = body.child(
                     div()
                         .w_full()
                         .pb_4()
-                        .child(crate::unified_diff::render(text, cx))
-                        .overflow_x_scrollbar()
+                        .min_w_0()
+                        .child(crate::unified_diff::render_wrapped(text, cx))
                         .id("history-diff"),
                 );
                 if *truncated {

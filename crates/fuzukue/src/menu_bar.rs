@@ -635,6 +635,13 @@ impl Workbench {
                 move |this, window, cx| this.open_extension(id.clone(), window, cx),
             ));
         }
+        if !self.settings_open && matches!(self.right, RightPane::Read | RightPane::Card) {
+            if let Some(path) = self.current_paper_tex().map(str::to_owned) {
+                items.push(menu_item("menu-open-paper-tex", tr!("paper-open-tex-source"), None, move |this, window, cx| {
+                    this.open_source_file(path.clone(), None, window, cx);
+                }));
+            }
+        }
         if self.tex_screen() {
             items.extend([
                 menu_item("menu-save-tex", tr!("editor-save"), None, |this, _, cx| {

@@ -750,7 +750,7 @@ impl Workbench {
         self.schedule_material_save(cx);
     }
 
-    fn manuscript_entries(&self) -> impl Iterator<Item = &PaperTexEntry> {
+    pub(super) fn manuscript_entries(&self) -> impl Iterator<Item = &PaperTexEntry> {
         self.tabs.iter().flat_map(|tab| &tab.papers).flat_map(|paper| &paper.tex_entries)
     }
 

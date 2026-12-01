@@ -247,8 +247,11 @@ impl Workbench {
             } else {
                 self.render_tex_source_document(true, cx)
             };
+            let failure = self.tex_document().filter(|_| !self.materials.narrow_tex)
+                .and_then(|doc| self.render_tex_failure(&doc.root, Some(&doc.pdf), window, cx));
             let document = v_flex().size_full().min_h_0().relative()
                 .children((!manuscript).then(|| self.render_tex_switch(cx)))
+                .children(failure)
                 .child(div().flex_1().min_h_0().child(document))
                 .children(self.render_tex_status_overlay(cx));
             return row.child(self.render_editor_column(document.into_any_element(), true, window, cx));

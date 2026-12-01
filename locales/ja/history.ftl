@@ -1,5 +1,6 @@
 history-title = 履歴
 history-turn = この仕事の変更
+history-view-turn-changes = 変更を確認
 history-recent = 最近の変更
 history-human = 人
 history-external = 外部の編集
@@ -11,7 +12,7 @@ history-reverted = 変更を取り消し
 history-loading = 履歴を読み込み中…
 history-empty = 記録された変更はありません。
 history-close = 閉じる
-history-revert = 戻す
+history-revert = この変更を取り消す
 history-restore = カードをこの時点に戻す
 history-conflict = 後の編集と重なっているか、現在は適用できない箇所があります。
 history-clean-only = 戻せる箇所だけ戻す

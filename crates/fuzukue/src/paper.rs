@@ -969,49 +969,46 @@ impl Workbench {
                         .group("paper-statement")
                         .when(boxed, |d| theorem_frame(d, cx))
                         .child(
+                            div()
+                                .id(SharedString::from(format!("read-head-{id}")))
+                                .w_full()
+                                .min_w_0()
+                                .when(boxed, |d| this.appearance.style_paper(d).font_bold())
+                                .when(!boxed, |d| d.text_xs().text_color(theme.muted_foreground))
+                                .cursor_pointer()
+                                .hover(|d| d.text_color(theme.link))
+                                .child(heading)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    link.update(cx, |this, cx| {
+                                        this.open_card_material(this.deck.clone(), target.clone(), false, None, cx);
+                                        this.select(target.clone(), cx);
+                                    });
+                                }),
+                        )
+                        .children(card.map(|card| {
                             h_flex()
-                                .items_start()
+                                .min_w_0()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("read-head-{id}")))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .when(boxed, |d| this.appearance.style_paper(d).font_bold())
-                                        .when(!boxed, |d| {
-                                            d.text_xs().text_color(theme.muted_foreground)
-                                        })
-                                        .cursor_pointer()
-                                        .hover(|d| d.text_color(theme.link))
-                                        .child(heading)
-                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                            link.update(cx, |this, cx| {
-                                                this.open_card_material(this.deck.clone(), target.clone(), false, None, cx);
-                                                this.select(target.clone(), cx);
-                                            });
-                                        }),
-                                )
                                 .children(
-                                    card.filter(|card| boxed && !card.status.is_empty()).map(
-                                        |card| {
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(card.status.clone())
-                                        },
-                                    ),
+                                    (boxed && !card.status.is_empty()).then(|| {
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(card.status.clone())
+                                    }),
                                 )
-                                .children(card.and_then(|card| card.edit_body.as_ref())
+                                .children(card.edit_body.as_ref()
                                     .filter(|_| this.protocol >= 9 && this.card_editor(id, false).is_none())
                                     .map(|source| Self::card_edit_button(id, false, source, &entity)))
-                                .children(card.and_then(|card| card.edit_body.as_ref())
+                                .children(card.edit_body.as_ref()
                                     .filter(|_| this.card_editor(id, false).is_none())
                                     .and_then(|source| Self::card_tex_button(id, false, source, &entity)))
-                                .children(card.filter(|card| !card.external && this.card_editor(id, false).is_none() && this.card_editor(id, true).is_none())
-                                    .and_then(|_| this.card_history_button(format!("paper-history-{id}"), id, entity.downgrade())))
-                                .children(card.into_iter().flat_map(|card| this.render_card_tex_locations(card, &entity))),
-                        );
+                                .children((!card.external && this.card_editor(id, false).is_none() && this.card_editor(id, true).is_none())
+                                    .then(|| this.card_history_button(format!("paper-history-{id}"), id, entity.downgrade())).flatten())
+                                .children(this.render_card_tex_locations(card, &entity))
+                        }));
                     if let Some(origin) = card.and_then(|card| card.research_origin.as_ref()) {
                         statement = statement.child(this.research_origin_link(origin, format!("read-origin-{id}"), entity.clone(), cx));
                     }
@@ -1064,7 +1061,7 @@ impl Workbench {
                         let target = id.clone();
                         let link = entity.clone();
                         col = col.child(
-                            h_flex().group("paper-proof").gap_2().child(
+                            h_flex().group("paper-proof").min_w_0().flex_wrap().gap_2().child(
                                 icon_pill(
                                     format!("proof-{id}"),
                                     if open { Symbol::ChevronDown } else { Symbol::ChevronRight },
@@ -1264,6 +1261,19 @@ impl Workbench {
         });
         let breadcrumb = self.files.paper_file.as_ref()
             .filter(|(deck, _)| deck == &self.deck && self.file_browser_supported());
+        let card_title = breadcrumb.and_then(|(_, path)| {
+            self.cards.iter().find(|card| &card.path == path)
+                .map(|card| card.title.trim()).filter(|title| !title.is_empty())
+        });
+        let paper_title = self.paper_info.as_ref().map(|info| info.title.trim())
+            .filter(|title| !title.is_empty()).unwrap_or(&self.doc_title);
+        let breadcrumb_title = card_title.map(|title| {
+            if paper_title.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{} · {title}", crate::materials::plain_document_title(paper_title))
+            }
+        });
         let close = self.pane_close_id()
             .filter(|id| matches!(*id, "close-paper" | "close-paper-pdf" | "close-review"))
             .map(|id| self.pane_close_button(id, cx));
@@ -1279,7 +1289,12 @@ impl Workbench {
         } else if let Some((_, path)) = breadcrumb {
             pane.child(
                 h_flex().id("paper-pane-header").px(PANE_INSET).pt_1().gap_2()
-                    .child(div().flex_1().min_w_0().child(self.render_file_header(path, "paper-file-breadcrumb", cx)))
+                    .child(v_flex().flex_1().min_w_0().gap_1()
+                        .children(breadcrumb_title.as_ref().map(|title| {
+                            div().id("paper-card-title").font_bold().text_sm().child(title.clone())
+                        }))
+                        .child(div().text_color(theme.muted_foreground)
+                            .child(self.render_file_header(path, "paper-file-breadcrumb", cx))))
                     .children(close),
             ).child(toolbar_row)
         } else {
@@ -1288,7 +1303,8 @@ impl Workbench {
         let info = self.paper_info.as_ref().and_then(|info| {
             let title = info.title.trim();
             let status = info.status.trim();
-            let show_title = !title.is_empty() && (reviews || pdf || title != self.doc_title);
+            let show_title = !title.is_empty() && (reviews || pdf || title != self.doc_title)
+                && (self.document_cards_selected() || breadcrumb_title.is_none());
             (show_title || !status.is_empty()).then(|| {
                 h_flex().id("paper-metadata").min_w_0().gap_3().flex_wrap()
                     .px(PANE_INSET).py_2().border_b_1().border_color(theme.sidebar_border)
@@ -1692,6 +1708,19 @@ impl Workbench {
                             }))
                     }))
             }))
+    }
+
+    pub(super) fn current_paper_tex(&self) -> Option<&str> {
+        let selected_pdf = self.paper_pdf_path();
+        let mut entries = self.manuscript_entries().filter(|entry| entry.deck == self.deck);
+        let first = entries.next()?;
+        if selected_pdf.as_deref() == Some(first.pdf.as_str()) {
+            return Some(&first.tex);
+        }
+        let Some(second) = entries.next() else { return Some(&first.tex) };
+        std::iter::once(second).chain(entries)
+            .find(|entry| selected_pdf.as_deref() == Some(entry.pdf.as_str()))
+            .map(|entry| entry.tex.as_str())
     }
 
     pub(super) fn open_paper_from_chat(
