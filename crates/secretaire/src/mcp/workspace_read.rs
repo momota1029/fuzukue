@@ -220,8 +220,19 @@ fn read(scope: &ReadScope, args: ReadArgs) -> Result<Value> {
     let mut reader = BufReader::new(file);
     use image::ImageFormat::{Gif, Jpeg, Png, WebP};
     if let Ok(format @ (Png | Jpeg | Gif | WebP)) = image::guess_format(reader.fill_buf()?) {
+        // 3 MiB stays under the 5 MB base64 image limit on Claude's
+        // supported platforms. Bound the read in case the file grows.
+        const MAX_IMAGE_BYTES: u64 = 3 * 1024 * 1024;
+        ensure!(
+            reader.get_ref().metadata()?.len() <= MAX_IMAGE_BYTES,
+            "Image exceeds the 3 MiB fs_read limit"
+        );
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
+        reader.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_IMAGE_BYTES,
+            "Image exceeds the 3 MiB fs_read limit"
+        );
         return Ok(json!({"_image": {
             "type": "image",
             "mimeType": format.to_mime_type(),

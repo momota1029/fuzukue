@@ -568,6 +568,13 @@ async fn image_reads_use_the_same_scope_for_desk_and_worker() -> Result<()> {
         assert_eq!(BASE64_STANDARD.decode(result["content"][0]["data"].as_str().unwrap())?, image);
         assert!(Tool::Read.call(scope, &json!({"path": f.outside.join("image.png")})).await.is_err());
     }
+    let oversized = f.worktree.join("oversized.png");
+    fs::write(&oversized, &image)?;
+    fs::OpenOptions::new().write(true).open(&oversized)?.set_len(3 * 1024 * 1024 + 1)?;
+    let error = Tool::Read.call(f.worker()?, &json!({"path": "oversized.png"})).await.unwrap_err();
+    assert!(format!("{error:#}").contains("Image exceeds the 3 MiB fs_read limit"));
+    fs::OpenOptions::new().write(true).open(&oversized)?.set_len(3 * 1024 * 1024)?;
+    assert!(Tool::Read.call(f.worker()?, &json!({"path": "oversized.png"})).await.is_ok());
     for (format, mime) in [
         (image::ImageFormat::Png, "image/png"),
         (image::ImageFormat::Jpeg, "image/jpeg"),

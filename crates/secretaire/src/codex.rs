@@ -1567,13 +1567,18 @@ impl Codex {
                 && mode.is_some_and(PermissionMode::host_access);
             (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all)
         });
-        if plan {
+        let thread = self.thread_context(thread_id);
+        let attachment_inspection = if let ("item/commandExecution/requestApproval", Some((session, _, false))) = (method, &thread) {
+            crate::attachment_approval::codex(&self.hub, session, p).await
+        } else {
+            false
+        };
+        if plan && !attachment_inspection {
             let permissions = (method == "item/permissions/requestApproval").then(|| p["permissions"].clone());
             let result = approval_result(permissions, "decline");
             let _ = self.write(json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
             return;
         }
-        let thread = self.thread_context(thread_id);
         if matches!(thread, Some((_, _, true))) {
             tracing::debug!(thread_id, method, params = %p, "Codex reviewer request");
         }
@@ -1631,6 +1636,11 @@ impl Codex {
                 let _ = self.write(json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "decline"}})).await;
                 return;
             }
+        }
+        if attachment_inspection {
+            let result = approval_result(None, "accept");
+            let _ = self.write(json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
+            return;
         }
         let mut full = None;
         if let (Some(_), Some((session, Actor::Codex { parent_tool_use: Some(job), .. }, false))) = (&summary, &thread) {
@@ -2587,6 +2597,94 @@ mod tests {
         // The swept command, then the ordinary patch's start and its approval request.
         assert_eq!(audit.iter().filter(|entry| entry.granted_by == "full_mode").count(), 3);
         assert_eq!(audit.iter().filter(|entry| entry.granted_by == "thread_mode").count(), 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_accepts_only_owned_image_inspections_without_an_approval_card() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let hub = Arc::new(Hub::with_timeline(state.path()));
+        hub.init_approval_queue("fixture".into(), state.path());
+        hub.load_threads(project.path(), state.path());
+        let session = hub.edit_threads(|store| store.create(None))?;
+        let other = hub.edit_threads(|store| store.create(None))?;
+        let path = "inbox/2026-12-01/clipboard synthetic.png";
+        let attachment = state.path().join(path);
+        std::fs::create_dir_all(attachment.parent().unwrap())?;
+        image::DynamicImage::new_rgba8(1, 1).save(&attachment)?;
+        hub.publish(ServerEvent::UserPrompt {
+            session: session.clone(), item: "user:attachment".into(), text: "Inspect this image".into(),
+            paths: vec![path.into()], to_worker: false,
+        });
+        let log = project.path().join("rpc.jsonl");
+        let mut fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        fixture.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
+        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
+            Arc::new(Usage::new(hub.clone())), Default::default()).await?;
+        let options = || PartnerOptions {
+            settings: ChatSettings::default(), context: String::new(), mcp_url: "http://127.0.0.1/mcp".into(),
+            mcp_key: "key".into(), agent_settings: Default::default(), mail_enabled: false,
+        };
+        let (desk, _) = codex.open_partner(&session, None, options()).await?;
+        let (foreign, _) = codex.open_partner(&other, None, options()).await?;
+        let launch = crate::delegate::WorkerLaunch {
+            execution: None, scope: Some(crate::worker_scope::Scope::open(project.path(), project.path(), project.path())?),
+            instructions: String::new(), mcp_url: None, key: String::new(), tools: Vec::new(),
+        };
+        let worker = codex.start_thread(&session, Some("delegate:image".into()), &launch, "", PermissionMode::Default).await?;
+        let method = "item/commandExecution/requestApproval";
+        let command = format!("file -- {}", shlex::try_quote(attachment.to_str().unwrap())?);
+        let wrapped = shlex::try_join(["/bin/bash", "-lc", &command])?;
+        let mut events = hub.subscribe(u64::MAX).1;
+        let mut next_id = 900;
+        let set_mode = |mode| -> Result<()> {
+            hub.edit_threads(|store| store.set_partner_permission(&session, mode))?;
+            let mut threads = codex.threads.lock().unwrap();
+            threads.get_mut(&desk).unwrap().partner.as_mut().unwrap().settings.permission_mode = mode;
+            threads.get_mut(&worker).unwrap().worker_mode = Some(mode);
+            Ok(())
+        };
+        let mut expected = Vec::new();
+        for mode in PermissionMode::LEVELS.into_iter().chain([PermissionMode::BypassPermissions]) {
+            set_mode(mode)?;
+            for (thread, command) in [(&desk, &command), (&worker, &wrapped)] {
+                next_id += 1;
+                codex.on_server_request(method, json!(next_id), &json!({
+                    "threadId": thread, "command": command, "cwd": project.path(),
+                })).await;
+                expected.push(next_id);
+            }
+        }
+        assert!(!std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event.event, ServerEvent::ApprovalRequested { .. })));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let replies = std::fs::read_to_string(&log)?
+                    .lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|row| row["result"]["decision"] == "accept")
+                    .filter_map(|row| row["id"].as_i64()).collect::<Vec<_>>();
+                if expected.iter().all(|id| replies.contains(id)) {
+                    return anyhow::Ok(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await??;
+
+        set_mode(PermissionMode::Default)?;
+        for (thread, command) in [(&foreign, command.clone()), (&worker, format!("{command} | stat -- /tmp"))] {
+            next_id += 1;
+            codex.on_server_request(method, json!(next_id), &json!({
+                "threadId": thread, "command": command, "cwd": project.path(),
+            })).await;
+            let request_id = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event.event {
+                ServerEvent::ApprovalRequested { request_id, .. } => Some(request_id),
+                _ => None,
+            }).context("Expected an approval card")?;
+            assert!(codex.resolve(&request_id, "decline", false).await?);
+        }
+        codex.close_worker(&worker).await;
         Ok(())
     }
 

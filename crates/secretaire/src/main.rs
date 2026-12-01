@@ -108,6 +108,7 @@ mod usage;
 mod planner;
 mod privacy_findings;
 mod background_commands;
+mod attachment_approval;
 mod chat_waiting;
 mod project_tests;
 mod lsp;

@@ -3535,6 +3535,10 @@ impl Store {
         Ok(thread.front.attached.clone())
     }
 
+    pub(crate) fn inbox_context(&self, id: &str) -> (PathBuf, PathBuf, Vec<String>) {
+        (self.project.clone(), self.state_dir.clone(), self.inbox_paths(id))
+    }
+
     pub(crate) fn inbox_paths(&self, id: &str) -> Vec<String> {
         let Some(thread) = self.threads.get(id).filter(|thread| !thread.front.archived) else {
             return Vec::new();

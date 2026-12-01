@@ -339,7 +339,15 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
 pub(crate) fn claude_hook() -> Result<()> {
     let scope: Scope = serde_json::from_str(&fuzukue_proto::compat::env("FUZUKUE_WORKER_SCOPE")?)?;
     let input = serde_json::from_reader(std::io::stdin().lock())?;
-    println!("{}", scope.claude_decision(&input));
+    let result = scope.claude_decision(&input);
+    // The server can check this worker's conversation attachments before
+    // applying the same scope denial to other reads.
+    let result = if input["tool_name"] == "Read" && result["hookSpecificOutput"]["permissionDecision"] == "deny" {
+        decision("ask", "The workspace checks whether this file is a conversation attachment.")
+    } else {
+        result
+    };
+    println!("{result}");
     Ok(())
 }
 

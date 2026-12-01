@@ -1749,6 +1749,13 @@ impl ClaudeSession {
                 if self.approvals.lock().unwrap().values().any(|pending| pending.request_id == req_id) {
                     return Ok(());
                 }
+                if let Some(approved) = crate::attachment_approval::claude_input(&self.hub, &self.id, &self.project, tool, &input).await {
+                    return self.write(json!({ "type": "control_response", "response": {
+                        "subtype": "success", "request_id": req_id, "response": {
+                            "behavior": "allow", "updatedInput": approved,
+                        },
+                    } })).await;
+                }
                 let id = format!("claude-{}-{}", self.id, crate::mail::session_key());
                 let launch_mode = self.process.lock().await.settings.permission_mode;
                 let mode = crate::full_approval::request_mode(launch_mode,
@@ -2283,6 +2290,10 @@ pub(crate) async fn run_worker(
                                 object.entry("cwd").or_insert_with(|| json!(cwd));
                             }
                         }
+                        let guard = scope.claude_decision(&json!({
+                            "tool_name": tool, "tool_input": request["input"], "cwd": cwd,
+                        }));
+                        let outside_scope = guard["hookSpecificOutput"]["permissionDecision"] == "deny";
                         let guarded = app.hub.guarded_for_mode(tool, &input, allow_all);
                         if request["subtype"] == "can_use_tool" {
                             if !tool.starts_with("mcp__fuzukue__") {
@@ -2291,6 +2302,14 @@ pub(crate) async fn run_worker(
                                         json!({"behavior": "deny", "message": refusal.message()})).await?;
                                     continue;
                                 }
+                            }
+                            if let Some(approved) = crate::attachment_approval::claude_input(&app.hub, session, cwd, tool, &request["input"]).await {
+                                write_worker_approval(stdin, backend_id, Some(approved)).await?;
+                                continue;
+                            }
+                            if tool == "Read" && execution.is_none() && outside_scope {
+                                write_worker_approval(stdin, backend_id, None).await?;
+                                continue;
                             }
                             use crate::hub::approval_store::FullAuthorization::*;
                             let automatic = trusted && (allow_all || !human_only(request, tool))
@@ -2317,11 +2336,8 @@ pub(crate) async fn run_worker(
                                 }
                             }
                         }
-                        let guard = scope.claude_decision(&json!({
-                            "tool_name": tool, "tool_input": request["input"], "cwd": cwd,
-                        }));
                         if request["subtype"] != "can_use_tool" || (
-                            !allow_all && execution.is_none() && guard["hookSpecificOutput"]["permissionDecision"] == "deny"
+                            !allow_all && execution.is_none() && outside_scope
                             && matches!(tool, "Read" | "Grep" | "Glob" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
                         ) {
                             write_worker_approval(stdin, backend_id, None).await?;

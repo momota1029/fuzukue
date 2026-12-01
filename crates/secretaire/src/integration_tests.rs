@@ -4911,9 +4911,9 @@ async fn front_desk_hands_off_asks_only_for_guarded_requests_and_redirects_unver
     use fuzukue_proto::{ChatSettings, PermissionMode};
     use std::os::unix::fs::PermissionsExt;
 
-    for (mode, script, cards) in [
-        (PermissionMode::BypassPermissions, r#"
-ask("Read", {"file_path": attachment}, "deny")
+    for mode in PermissionMode::LEVELS.into_iter().chain([PermissionMode::BypassPermissions]) {
+        let (script, cards) = match mode {
+        PermissionMode::BypassPermissions => (r#"
 ask("WebFetch", {"url": "https://example.test"}, "allow")
 ask("Bash", {"command": "cargo build && git commit -m x"}, "allow")
 ask("Bash", {"command": "git push"}, "deny")
@@ -4921,26 +4921,32 @@ ask("Monitor", {"command": "tail -f log"}, "allow")
 ask("Monitor", {"command": "true # it's\ngit push"}, "deny")
 ask("SendMessage", {"to": "x", "message": "y"}, "deny")
 ask("mcp__outside__send", {"text": "x"}, "deny")
-"#, vec!["Read: ", "Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
-        (PermissionMode::Default, r#"
-ask("Read", {"file_path": attachment}, "deny")
+"#, vec!["Bash: git push", "git push", "SendMessage:", "mcp__outside__send"]),
+        PermissionMode::Default => (r#"
+ask("Read", {"file_path": unattached}, "deny")
 for _ in range(2):
     assert "fs_search" in ask("Bash", {"command": "rg -n 'a|b' . ; rg c ."}, "deny")
 ask("Bash", {"command": "rg -n 'a|b' . ; rg c ."}, "deny")
 ask("Bash", {"command": "rg -n x . > out"}, "deny")
 "#, vec!["Read: ", "rg -n 'a|b' . ; rg c .", "rg -n x . > out"]),
-    ] {
+        _ => ("", vec![]),
+        };
         let project = TempProject::new()?;
         let state = tempfile::tempdir()?;
         let attachment = state.path().join("inbox/2026-12-01/clipboard-synthetic.png");
         fs::create_dir_all(attachment.parent().unwrap())?;
         image::DynamicImage::new_rgba8(1, 1).save(&attachment)?;
+        let unattached = attachment.with_file_name("unattached.png");
+        fs::copy(&attachment, &unattached)?;
         let attachment = serde_json::to_string(&attachment)?;
+        let unattached = serde_json::to_string(&unattached)?;
         let launcher = project.path().join("claude-fixture");
         fs::write(&launcher, format!(r#"#!/usr/bin/python3
 import json, sys
+from pathlib import Path
 json.loads(sys.stdin.readline())
 attachment = {attachment}
+unattached = {unattached}
 count = 0
 def ask(tool, input, expected):
     global count
@@ -4950,7 +4956,10 @@ def ask(tool, input, expected):
     response = json.loads(sys.stdin.readline())["response"]["response"]
     assert response["behavior"] == expected, (tool, input, response)
     return response.get("message", "")
+ask("Read", {{"file_path": attachment}}, "allow")
+ask("Bash", {{"command": f"file -- '{{attachment}}'"}}, "allow")
 {script}
+Path(attachment).with_name("checks-complete").touch()
 print(json.dumps({{"type":"result","is_error":False}}), flush=True)
 sys.stdin.readline()
 "#))?;
@@ -4960,6 +4969,10 @@ sys.stdin.readline()
         app.claude_program = Some(launcher);
         let app = Arc::new(app);
         let id = app.hub.edit_threads(|threads| threads.create(None))?;
+        app.hub.publish(ServerEvent::UserPrompt {
+            session: id.clone(), item: "user:attachment".into(), text: "Inspect this image".into(),
+            paths: vec!["inbox/2026-12-01/clipboard-synthetic.png".into()], to_worker: false,
+        });
         let settings = ChatSettings { permission_mode: mode, ..Default::default() };
         app.hub.edit_threads(|store| store.set_partner_permission(&id, mode))?;
         let session = crate::ClaudeSession::spawn(id.clone(), project.path().into(), "http://127.0.0.1:1",
@@ -4980,6 +4993,7 @@ sys.stdin.readline()
                 }
             }
         }).await??;
+        assert!(state.path().join("inbox/2026-12-01/checks-complete").is_file(), "{mode:?}: {seen:?}");
         assert_eq!(seen.len(), cards.len(), "{seen:?}");
         for (summary, expected) in seen.iter().zip(cards) {
             assert!(summary.contains(expected), "{summary}");
@@ -11187,6 +11201,9 @@ async fn delegated_backends_receive_issue_worktree_scope() -> Result<()> {
     }
     fs::write(project.join("fuzukue.toml"), "[agents]\nread_roots = ['../references']")?;
     fs::write(project.join("private.txt"), "main checkout")?;
+    let attachment = state.join("inbox/2026-12-01/worker-image.png");
+    fs::create_dir_all(attachment.parent().unwrap())?;
+    image::DynamicImage::new_rgba8(1, 1).save(&attachment)?;
     fs::create_dir(project.join(".fuzukue"))?;
     let project_note = "Project-specific worker environment note.";
     fs::write(project.join(".fuzukue/worker-notes.md"), project_note)?;
@@ -11232,6 +11249,15 @@ print(json.dumps({"type": "control_request", "request_id": "outside", "request":
 }}), flush=True)
 reply = json.loads(sys.stdin.readline())
 assert reply["response"]["response"]["behavior"] == "deny"
+for tool, input in [
+    ("Read", {"file_path": "../state/inbox/2026-12-01/worker-image.png"}),
+    ("Bash", {"command": f"file -- '{Path.cwd().parent / 'state/inbox/2026-12-01/worker-image.png'}'"}),
+]:
+    print(json.dumps({"type": "control_request", "request_id": tool, "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "input": input
+    }}), flush=True)
+    reply = json.loads(sys.stdin.readline())
+    assert reply["response"]["response"]["behavior"] == "allow", reply
 print(json.dumps({"type": "result", "result": "worker completed"}), flush=True)
 "#)?;
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
@@ -11241,12 +11267,19 @@ print(json.dumps({"type": "result", "result": "worker completed"}), flush=True)
     let log = state.join("codex.jsonl");
     stub_codex(&app, &log, None).await?;
     let session = app.hub.edit_threads(|threads| threads.create(Some("papers/worker")))?;
+    app.hub.publish(ServerEvent::UserPrompt {
+        session: session.clone(), item: "user:worker-image".into(), text: "Inspect this image".into(),
+        paths: vec!["inbox/2026-12-01/worker-image.png".into()], to_worker: false,
+    });
 
     for backend in [AgentBackend::Claude, AgentBackend::Codex] {
         let selection = fuzukue_proto::AgentSelection { backend, model: None, effort: None };
-        tokio::time::timeout(std::time::Duration::from_secs(8), crate::delegate::run_in(
+        let report = tokio::time::timeout(std::time::Duration::from_secs(8), crate::delegate::run_in(
             &app, &session, "Check the scope.".into(), Some(issue.clone()), Some(selection),
         )).await??;
+        if backend == AgentBackend::Claude {
+            assert_eq!(report.lines().next(), Some("worker completed"));
+        }
     }
 
     let requests: Vec<Value> = fs::read_to_string(&log)?.lines()

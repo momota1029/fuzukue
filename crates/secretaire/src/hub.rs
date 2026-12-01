@@ -1,6 +1,7 @@
 //! イベントに seq を振り、直近のログを保持しつつ全クライアントへ配る。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -1439,6 +1440,10 @@ impl Hub {
     pub fn thread_artifacts(&self, id: &str) -> Vec<String> {
         self.recover_thread_metadata(Some(id));
         self.inner.lock().unwrap().threads.as_ref().map(|store| store.artifacts(id)).unwrap_or_default()
+    }
+
+    pub(crate) fn thread_inbox_context(&self, id: &str) -> Option<(PathBuf, PathBuf, Vec<String>)> {
+        Some(self.inner.lock().unwrap().threads.as_ref()?.inbox_context(id))
     }
 
     pub(crate) fn thread_inbox_paths(&self, id: &str) -> Vec<String> {
