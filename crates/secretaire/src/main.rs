@@ -1318,6 +1318,16 @@ fn legacy_permission_event(event: &ServerEvent) -> Option<ServerEvent> {
     Some(event)
 }
 
+fn legacy_github_response_key(status: fuzukue_proto::GitHubRespondStatus) -> Option<&'static str> {
+    use fuzukue_proto::GitHubRespondStatus::*;
+    match status {
+        Failed => Some("github-respond-failed"),
+        IntakeChanged => Some("github-respond-intake-changed"),
+        Rejected => Some("github-respond-rejected"),
+        _ => None,
+    }
+}
+
 fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fuzukue_i18n::Locale) -> Message {
     #[derive(serde::Serialize)]
     struct Wire<'a> {
@@ -1331,6 +1341,19 @@ fn wire_event(env: &Envelope, protocol: u32, workspace: Option<&str>, locale: fu
         .then(|| legacy_permission_event(localized.as_ref().unwrap_or(&env.event))).flatten();
     let converted;
     let event = match legacy.as_ref().or(localized.as_ref()).unwrap_or(&env.event) {
+        ServerEvent::GitHubRespond { session, events, status }
+            if protocol < fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL
+                && legacy_github_response_key(*status).is_some() =>
+        {
+            let key = legacy_github_response_key(*status).unwrap();
+            converted = ServerEvent::LocalNotice {
+                session: session.clone(),
+                item: format!("github-respond:{}", events.first().map_or("", String::as_str)),
+                text: locale.text(key).into(),
+                localized: None,
+            };
+            &converted
+        }
         ServerEvent::SelfUpdateStatus { status } if status.wait.is_some() || status.cancelled => {
             let mut status = status.clone();
             if protocol >= fuzukue_proto::SELF_UPDATE_WAIT_PROTOCOL {
@@ -1817,6 +1840,8 @@ async fn serve_workspace(
                 protocol >= fuzukue_proto::ISSUE_THREADS_PROTOCOL,
             ServerEvent::IssueIntakeMove { .. } | ServerEvent::IssueIntakeRepos { .. } =>
                 protocol >= fuzukue_proto::ISSUE_INTAKE_PROTOCOL,
+            ServerEvent::GitHubRespond { status, .. } => protocol >= fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL
+                || (protocol >= fuzukue_proto::ISSUE_RESPOND_PROTOCOL && legacy_github_response_key(status).is_some()),
             ServerEvent::GitHubAccountChanged { .. } | ServerEvent::GitHubConnectCard { .. }
             | ServerEvent::GitHubAvatar { .. } => protocol >= fuzukue_proto::GITHUB_CONNECT_PROTOCOL,
             ServerEvent::GitHubReportResult { .. } => protocol >= fuzukue_proto::GITHUB_REPORT_PROTOCOL,
@@ -2483,6 +2508,13 @@ async fn serve_workspace(
                         }
                     }
                 }
+                Ok(ClientMsg::IssueThreads {
+                    action: fuzukue_proto::IssueThreadAction::Respond { session, events },
+                }) if canary() && protocol >= fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL => {
+                    let _ = reply.send(ServerEvent::GitHubRespond {
+                        session, events, status: fuzukue_proto::GitHubRespondStatus::Unavailable,
+                    });
+                }
                 Ok(ref msg) if canary() && canary_disables(msg) => {
                     let _ = reply.send(ServerEvent::Error { message: crate::l10n::cli_text("server-canary-action-unavailable").into() });
                 }
@@ -2573,10 +2605,26 @@ async fn serve_workspace(
                         let _ = Box::pin(issue_threads::handle(&app, action)).await;
                     } else {
                         tokio::spawn(async move {
+                            let response = match &action {
+                                IssueThreadAction::Respond { session, events }
+                                    if protocol >= fuzukue_proto::ISSUE_RESPOND_STATUS_PROTOCOL =>
+                                        Some((session.clone(), events.clone())),
+                                _ => None,
+                            };
                             match Box::pin(issue_threads::handle(&app, action)).await {
                                 Ok(Some(event)) => { let _ = reply.send(event); }
                                 Ok(None) => {}
-                                Err(error) => { let _ = reply.send(ServerEvent::Error { message: format!("{error:#}") }); }
+                                Err(error) => {
+                                    let event = if let Some((session, events)) = response {
+                                        tracing::debug!(event_count = events.len(), "GitHub Respond request rejected");
+                                        ServerEvent::GitHubRespond {
+                                            session, events, status: fuzukue_proto::GitHubRespondStatus::Rejected,
+                                        }
+                                    } else {
+                                        ServerEvent::Error { message: format!("{error:#}") }
+                                    };
+                                    let _ = reply.send(event);
+                                }
                             }
                         });
                     }

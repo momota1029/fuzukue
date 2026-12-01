@@ -12,6 +12,7 @@ struct Reply {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: String,
+    anonymous: bool,
 }
 
 impl Reply {
@@ -21,7 +22,13 @@ impl Reply {
             status: 200,
             headers: Vec::new(),
             body: value.to_string(),
+            anonymous: false,
         }
+    }
+
+    fn anonymous(mut self) -> Self {
+        self.anonymous = true;
+        self
     }
 
     fn header(mut self, key: &'static str, value: impl Into<String>) -> Self {
@@ -50,7 +57,7 @@ impl MockGitHub {
                     .expect("unexpected HTTP request");
                 assert_eq!(request.method(), "GET");
                 assert_eq!(request.url(), reply.url);
-                if reply.url.starts_with("https://api.github.com/") {
+                if !reply.anonymous && reply.url.starts_with("https://api.github.com/") {
                     assert!(
                         request.header("Authorization") == Some(&format!("Bearer {TOKEN}"))
                             || request.header("Authorization")
@@ -95,7 +102,7 @@ impl MockGitHub {
         token: &str,
     ) -> Result<Value> {
         let (repo, page, request) =
-            tool.prepare(&GitHubConfig::default(), Some(WORKSPACE_REPO), &args)?;
+            tool.prepare(Some(WORKSPACE_REPO), &args)?;
         let result = cache
             .execute(&self.agent, token, &repo, page, request)
             .await;
@@ -180,6 +187,7 @@ async fn actions_runs_jobs_and_log_excerpts_use_scoped_gets() -> Result<()> {
             status: 200,
             headers: Vec::new(),
             body: format!("{TOKEN}\n{}", "x".repeat(MAX_BYTES as usize * 2)),
+            anonymous: true,
         },
     ]);
     let mut cache = CacheState::default();
@@ -397,31 +405,14 @@ async fn contents_caps_utf8_and_redacts_binary_before_encoding() -> Result<()> {
 }
 
 #[test]
-fn repository_and_url_input_validation_rejects_outside_repositories() -> Result<()> {
-    let config: GitHubConfig = serde_json::from_value(json!({
-        "issue_repos":["example-owner/explicit-repo"],
-        "report_repo":"example-owner/report-only",
-    }))?;
+fn repository_and_url_input_validation() -> Result<()> {
     for tool in Tool::ALL {
-        for repo in [
-            "example-owner/other-repo",
-            "example-owner/report-only",
-            "example-owner/../example-project",
-        ] {
-            assert!(
-                tool.prepare(&config, Some(WORKSPACE_REPO), &json!({"repo":repo}))
-                    .is_err()
-            );
-        }
+        assert!(tool.prepare(Some(WORKSPACE_REPO), &json!({"repo":"example-owner/../example-project"})).is_err());
     }
-    let (repo, _, _) = Tool::Repo.prepare(&config, Some(WORKSPACE_REPO), &json!({}))?;
+    let (repo, _, _) = Tool::Repo.prepare(Some(WORKSPACE_REPO), &json!({}))?;
     assert_eq!(repo, WORKSPACE_REPO);
-    let (repo, _, _) = Tool::Repo.prepare(
-        &config,
-        None,
-        &json!({"repo":"Example-Owner/Explicit-Repo"}),
-    )?;
-    assert_eq!(repo, "example-owner/explicit-repo");
+    let (repo, _, _) = Tool::Repo.prepare(None, &json!({"repo":"Example-Owner/Other-Repo"}))?;
+    assert_eq!(repo, "example-owner/other-repo");
     for (tool, args) in [
         (Tool::Contents, json!({"path":"../../private"})),
         (Tool::Contents, json!({"path":"dir/%2e%2e/file"})),
@@ -433,7 +424,7 @@ fn repository_and_url_input_validation_rejects_outside_repositories() -> Result<
         (Tool::Runs, json!({"action":"job_log","job_id":0})),
         (Tool::Releases, json!({"action":"get","tag":"../elsewhere"})),
     ] {
-        assert!(tool.prepare(&config, Some(WORKSPACE_REPO), &args).is_err());
+        assert!(tool.prepare(Some(WORKSPACE_REPO), &args).is_err());
     }
     Ok(())
 }
@@ -509,6 +500,7 @@ async fn signed_log_401_is_not_an_oauth_credential_failure() {
             status: 401,
             headers: Vec::new(),
             body: String::new(),
+            anonymous: true,
         },
     ]);
     let error = mock
@@ -570,4 +562,73 @@ fn mcp_policy_preapproves_reads_for_both_roles() {
         assert!(!names.iter().any(|tool| tool == name));
         assert!(desk[name].is_null());
     }
+}
+
+#[tokio::test]
+async fn public_issues_are_read_anonymously_and_private_issues_use_a_repository_card() -> Result<()> {
+    use fuzukue_proto::{Actor, ServerEvent};
+    use std::time::Duration;
+
+    let fixture = crate::test_support::TestDir::new();
+    fixture.write("project/fuzukue.toml", r#"
+[github]
+oauth_client_id = "fixture-client"
+oauth_scope = "repo"
+issue_repos = ["example-owner/another"]
+"#);
+    let app = crate::Workspace::new(fixture.path().join("project"), "127.0.0.1:1".into(),
+        fixture.path().join("state"), Arc::new(crate::Hub::new()));
+    let repo = "example-owner/example-project";
+    let mut public = Reply::json("", json!({"visibility":"public"})).anonymous();
+    public.url = "https://api.github.com/repos/somewhere/public".into();
+    let mut public_issues = Reply::json("", json!([])).anonymous();
+    public_issues.url = format!("{}/issues?state=open&per_page=10&page=1", public.url);
+    let mut own_issues = Reply::json("", json!([])).anonymous();
+    own_issues.url = format!("https://api.github.com/repos/{}/issues?state=open&per_page=10&page=1",
+        crate::issue_threads::REPORT_REPO);
+    let mut hidden = Reply::json("", json!({})).anonymous();
+    hidden.status = 404;
+    let hidden_again = Reply::json("", json!({})).anonymous();
+    let hidden_again = Reply { status: 404, ..hidden_again };
+    let mock = MockGitHub::new([
+        public, public_issues, own_issues, hidden, hidden_again,
+        Reply::json("/issues?state=open&per_page=10&page=1", json!([])),
+    ]);
+    app.github_auth.read_agent.set(mock.agent.clone()).ok().unwrap();
+
+    let args = json!({"repo":"somewhere/public"});
+    assert!(Tool::Issues.call(&app, None, &args).await.is_ok());
+    let args = json!({"repo":crate::issue_threads::REPORT_REPO});
+    assert!(Tool::Issues.call(&app, None, &args).await.is_ok());
+    let args = json!({"repo":repo});
+    let error = Tool::Issues.call(&app, None, &args).await.unwrap_err().to_string();
+    assert!(error.contains("GitHub is disconnected"), "{error}");
+    assert!(error.contains("Connect to GitHub"), "{error}");
+
+    let credential = super::super::Credential {
+        client_id: "fixture-client".into(),
+        scope: super::super::Scope::Repo,
+        token: TOKEN.into(),
+        login: "fixture".into(),
+        connected_at: None,
+        avatar_url: None,
+    };
+    app.github_auth.token.save(&credential, &app.project_dir).map_err(super::super::mcp::tool_error)?;
+    let session = app.hub.edit_threads(|store| store.create(None))?;
+    let mut live = app.hub.subscribe(u64::MAX).1;
+    let approve = async {
+        loop {
+            if let ServerEvent::ApprovalRequested { request_id, localized, .. } = live.recv().await?.event {
+                let summary = localized.unwrap();
+                assert_eq!(summary.args["repo"], repo);
+                assert!(!mock.replies.lock().unwrap().is_empty());
+                assert!(app.delegates.resolve_approval(&request_id, "accept", false)?);
+                break Ok::<_, anyhow::Error>(());
+            }
+        }
+    };
+    let read = Tool::Issues.call(&app, Some((&session, Actor::Claude)), &args);
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::try_join!(approve, read) }).await??;
+    mock.done();
+    Ok(())
 }

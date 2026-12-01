@@ -273,8 +273,9 @@ fn report_destination_is_constrained_by_configuration() {
     let tmp = tempfile::tempdir().unwrap();
     let config = fuzukue_proto::compat::workspace_config(tmp.path());
     for (settings, origin, expected) in [
-        ("[github]", Some("Owner/Origin"), Some("owner/origin")),
-        ("[github]", None, None),
+        ("[github]", Some("Owner/Origin"), Some(crate::issue_threads::REPORT_REPO)),
+        ("[github]", None, Some(crate::issue_threads::REPORT_REPO)),
+        ("[github]\nissue_repos = ['owner/origin']", None, Some(crate::issue_threads::REPORT_REPO)),
         (
             "[github]\nreport_repo = 'Owner/Reports'",
             Some("Owner/Origin"),

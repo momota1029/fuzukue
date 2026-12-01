@@ -23,8 +23,8 @@ const MAX_TIMEOUT_MS: u64 = 120_000;
 const MAX_COMMAND_BYTES: usize = 16 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 const INLINE_STREAM_BYTES: usize = 1024;
-const FULL_REQUIRED: &str = "exec requires active workspace full approval. It is off or expired.";
-pub(super) const TRUST_REQUIRED: &str = "exec requires a user-initiated turn or its trusted worker assignment. It is unavailable during automatic or external-input turns.";
+const FULL_REQUIRED: &str = "exec requires active workspace full approval. It is off or expired. Use github_issues_read for GitHub issues or github_issue_create from the front desk. For other commands, use the backend's native shell and ask the user to press Allow if an approval card appears.";
+pub(super) const TRUST_REQUIRED: &str = "exec requires a user-initiated turn or its trusted worker assignment. It is unavailable during automatic or external-input turns. Use github_issues_read or github_pr_read for GitHub, fs_read for local files, or ask the user to start a chat turn for the command.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,8 +71,7 @@ pub(super) fn lease(app: &Workspace, session: &str, _front_desk: bool) -> Result
 }
 
 pub(crate) fn trusted_session(app: &Workspace, session: &str) -> bool {
-    !app.issue_threads.intake_turn(session) && app.issue_threads.automatic_policy(session).is_none()
-        && !app.hub.external_approval_input(session)
+    app.issue_threads.automatic_policy(session).is_none() && !app.hub.external_approval_input(session)
 }
 
 pub(super) fn worker_allow_all(app: &Workspace, session: &str, job: &str) -> bool {

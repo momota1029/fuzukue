@@ -543,7 +543,7 @@ async fn dot_and_none_intake_modes_control_thread_creation() -> Result<()> {
 }
 
 #[tokio::test]
-async fn issue_creation_checks_allow_list_and_confirmation_and_labels_only_own_repo() -> Result<()> {
+async fn issue_creation_uses_one_content_card_and_labels_only_own_repo() -> Result<()> {
     let fixture = Fixture::new()?;
     let (_registry, app) = fixture.workspace()?;
     let session = fixture.create(&app, GitHubPolicy::Allow)?;
@@ -553,16 +553,19 @@ async fn issue_creation_checks_allow_list_and_confirmation_and_labels_only_own_r
         "repo":repo,
         "confirm":confirm,
     });
+    app.issue_threads.test_start_automatic_turn(&session, GitHubPolicy::Allow);
     let error = Tool::Create
-        .call(&app, &session, Actor::Claude, &call("example-owner/fuzukue", true))
-        .await.unwrap_err();
-    assert!(error.to_string().contains("issue_repos"));
+        .call(&app, &session, Actor::Claude, &call("somewhere/else", true))
+        .await.unwrap_err().to_string();
+    assert!(error.contains(app.project_dir.join("fuzukue.toml").to_str().unwrap()), "{error}");
+    assert!(error.contains("[github]\nissue_repos = [\"example-owner/lab\", \"somewhere/else\"]"), "{error}");
+    app.issue_threads.finish(&session);
     fixture.dir.write(
         "project/fuzukue.toml",
         "[research]\nrepo = 'example-owner/lab'\n[github]\nissue_repos = ['example-owner/lab', 'example-owner/fuzukue']\n",
     );
     for (repo, confirm, expected) in [
-        ("somewhere/else", true, "issue_repos"),
+        (REPORT_REPO, false, "confirm=true"),
         ("example-owner/../fuzukue", true, "owner/name"),
         ("example-owner/fuzukue", false, "confirm=true"),
     ] {
@@ -574,12 +577,17 @@ async fn issue_creation_checks_allow_list_and_confirmation_and_labels_only_own_r
 
     fixture.dir.write("project/.git/workshop-fixture.json", "[]");
     let (_, mut live) = app.hub.subscribe(u64::MAX);
-    for (repo, tracking) in [("example-owner/lab", true), ("example-owner/fuzukue", false)] {
+    for (repo, tracking, confirm) in [
+        ("example-owner/lab", true, true),
+        ("example-owner/fuzukue", false, true),
+        (REPORT_REPO, false, true),
+        ("somewhere/else", false, false),
+    ] {
         fixture.write(json!({"repo":repo}));
         let args = if tracking {
             json!({"title":"Test tracking","body":"Internal report.","confirm":true})
         } else {
-            json!({"title":"Test intake","body":"A test report.\n\n<!-- lab -->","repo":"Example-Owner/Fuzukue","confirm":true})
+            json!({"title":"Test intake","body":"A test report.\n\n<!-- lab -->","repo":repo,"confirm":confirm})
         };
         let create = tokio::spawn({
             let app = app.clone();
@@ -690,6 +698,104 @@ async fn respond_queues_one_turn_and_supplies_the_selected_activity_and_report_c
         .unwrap()
         .last_turns
         .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn github_response_origin_reaches_claude_and_codex() -> Result<()> {
+    use fuzukue_proto::{ChatSettings, PermissionMode};
+
+    for codex in [false, true] {
+        for requested in [false, true] {
+            let fixture = Fixture::new()?;
+            let (registry, workspace) = fixture.workspace()?;
+            let app = fixture.partner_workspace(&registry, &workspace);
+            let log = fixture.dir.path().join("codex-rpc.jsonl");
+            if codex {
+                let mut command = tokio::process::Command::new(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"),
+                );
+                command.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
+                *app.codex.lock().await = Some(crate::codex::Codex::spawn_command(
+                    command, &app.project_dir, app.hub.clone(), app.usage.clone(),
+                    app.session_stats.clone(),
+                ).await?);
+            } else {
+                // Hold the fake process at a Bash permission request so the test
+                // can inspect the active turn before completing it.
+                fixture.dir.write("bin/partner", r#"#!/bin/sh
+printf '%s\n' "$@" > partner-args.txt
+echo '{"type":"system","subtype":"init","session_id":"fixture-partner"}'
+while IFS= read -r line; do
+    case "$line" in
+        *'"type":"user"'*)
+            echo '{"type":"control_request","request_id":"permission-fixture","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"gh issue view 12"},"tool_use_id":"fixture-tool"}}';;
+        *'"type":"control_response"'*)
+            echo '{"type":"result","is_error":false,"session_id":"fixture-partner"}';;
+    esac
+done
+"#);
+            }
+
+            let session = fixture.create(&app, GitHubPolicy::Allow)?;
+            app.hub.edit_threads(|store| {
+                if codex {
+                    store.set_roles(&session, Some(ChatSettings {
+                        model: Some("gpt-6.2-sol".into()), ..Default::default()
+                    }), None)?;
+                }
+                store.set_partner_permission(&session, PermissionMode::AcceptEdits)
+            })?;
+            let link = link(&app, 12)?;
+            let poll = Poll::default();
+            poll.poll_item(&app, &link).await?;
+            fixture.write(json!({"comments":[authored(1, "Look at this issue", "fixture")]}));
+            poll.poll_item(&app, &link).await?;
+            let mut events = app.hub.subscribe(u64::MAX).1;
+            if requested {
+                let pending = app.hub.read_threads(|store| store.github_pending(&session));
+                handle(&app, IssueThreadAction::Respond {
+                    session: session.clone(), events: pending.into_iter().map(|event| event.id).collect(),
+                }).await?;
+            } else {
+                dispatch(&app).await?;
+            }
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match events.recv().await?.event {
+                        ServerEvent::ApprovalRequested { request_id, .. } if !codex => {
+                            assert_eq!(crate::mcp::exec::trusted_session(&app, &session), requested);
+                            assert!(app.sessions.lock().await.get(&session).is_some());
+                            crate::resolve_approval(&app, request_id, "decline".into(), false).await?;
+                        }
+                        ServerEvent::TurnEnded { session: ended, .. } if ended == session =>
+                            return Ok::<_, anyhow::Error>(()),
+                        _ => {}
+                    }
+                }
+            }).await??;
+
+            if codex {
+                let requests: Vec<Value> = std::fs::read_to_string(&log)?.lines()
+                    .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
+                let start = requests.iter().find(|frame| frame["method"] == "thread/start").unwrap();
+                let turn = requests.iter().find(|frame| frame["method"] == "turn/start").unwrap();
+                let tools = &start["params"]["config"]["mcp_servers"]["fuzukue"]["tools"];
+                for name in ["github_issues_read", "github_issue_create", "github_connect_start"] {
+                    assert_eq!(tools[name]["approval_mode"], "approve");
+                }
+                assert!(start["params"]["developerInstructions"].as_str().unwrap().contains("github_issues_read"));
+                assert_eq!(turn["params"]["approvalPolicy"], if requested { "on-request" } else { "untrusted" });
+                assert_eq!(turn["params"]["sandboxPolicy"]["type"], if requested { "workspaceWrite" } else { "readOnly" });
+                assert_eq!(turn["params"]["sandboxPolicy"]["networkAccess"], false);
+            } else {
+                let args = std::fs::read_to_string(app.project_dir.join("partner-args.txt"))?;
+                assert!(args.lines().any(|arg| arg == "mcp__fuzukue__github_issues_read"));
+                assert!(args.lines().any(|arg| arg == "mcp__fuzukue__github_issue_create"));
+                assert!(args.contains("Use the fuzukue MCP tools for GitHub."));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1338,6 +1444,149 @@ async fn issue_close_refuses_pull_requests_and_disallowed_repositories() -> Resu
 }
 
 #[tokio::test]
+async fn respond_to_external_intake_issue_over_websocket() -> Result<()> {
+    use axum::{extract::ConnectInfo, Extension};
+    use futures_util::{SinkExt, StreamExt};
+    use fuzukue_proto::{ClientMsg, Envelope, ISSUE_RESPOND_STATUS_PROTOCOL};
+    use tokio_tungstenite::{client_async, tungstenite::Message};
+
+    let fixture = Fixture::new()?;
+    let (registry, app) = fixture.workspace()?;
+    let app = fixture.partner_workspace(&registry, &app);
+    let inbox = app.hub.edit_threads(|store| store.create(None))?;
+    let other = app.hub.edit_threads(|store| store.create(None))?;
+    let repo = "example-owner/lab";
+    handle(&app, IssueThreadAction::SetIntake {
+        session: inbox.clone(), repo: repo.into(), move_from: None,
+    }).await?;
+    app.hub.edit_threads(|store| store.github_edit(&inbox, |state| {
+        state.policy = GitHubPolicy::Notify;
+        state.class_policies = None;
+    }))?;
+    fixture.write(json!({"issues":[opened_issue(3, "outside-reader", "Synthetic external report", &[])]}));
+    Poll::default().tick_intake(&app).await?;
+    let event_id = format!("{repo}#3:opened");
+    let activity = app.hub.read_threads(|store| store.github_activity(&inbox, &event_id))
+        .context("missing external opening card")?;
+    assert_eq!(activity.author, GitHubAuthor::Other);
+    assert!(activity.intake);
+    assert!(app.hub.read_threads(|store| store.github_state(&inbox)).unwrap().links.is_empty());
+    assert!(!app.hub.has_thread(&fuzukue_proto::issue_thread_id(3)));
+    dispatch(&app).await?;
+    assert!(!app.hub.has_running_turns());
+
+    let access = crate::remote::Access::new(&app.project_dir, Default::default())?;
+    let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+    let router = crate::router(Registry::fixture(app.clone()), Arc::new(access))
+        .layer(Extension(ConnectInfo(peer)));
+    let (incoming, sockets) = tokio::sync::mpsc::channel(1);
+    let server = tokio::spawn(async move {
+        axum::serve(crate::integration_tests::MemoryListener(sockets), router).await
+    });
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        for protocol in [ISSUE_RESPOND_STATUS_PROTOCOL - 1, ISSUE_RESPOND_STATUS_PROTOCOL] {
+            let (local, remote) = tokio::io::duplex(128 * 1024);
+            incoming.send(remote).await?;
+            let (mut socket, _) = client_async("ws://localhost/ws", local).await?;
+            let hello = ClientMsg::Hello { protocol, resume_from: Some(0), locale: Some("en".into()),
+                workspace: None, platform: None, build_id: None, thread_history: true,
+                selection_scoped_transcripts: true, epoch: None, markdown_components: Vec::new(),
+                cached_sessions: Vec::new() };
+            socket.send(Message::Text(serde_json::to_string(&hello)?.into())).await?;
+            loop {
+                let frame = socket.next().await.context("Socket closed during hello")??;
+                let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+                if matches!(envelope.event, ServerEvent::Threads { .. }) { break; }
+            }
+
+            if protocol < ISSUE_RESPOND_STATUS_PROTOCOL {
+                publish_response(&app, &inbox, vec![event_id.clone()], RespondStatus::Queued);
+                publish_response(&app, &inbox, vec![event_id.clone()], RespondStatus::Failed);
+                loop {
+                    let frame = socket.next().await.context("Socket closed before legacy error notice")??;
+                    let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+                    assert!(!matches!(envelope.event, ServerEvent::GitHubRespond { .. }));
+                    if let ServerEvent::LocalNotice { session, item, text, .. } = envelope.event {
+                        if item == format!("github-respond:{event_id}") {
+                            assert_eq!(session, inbox);
+                            assert!(text.contains("could not start a response"));
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            app.usage.update_claude(&json!({"unifiedWindows": {
+                "five_hour":{"status":"rejected","resetsAt":Utc::now().timestamp()+60}
+            }}));
+            let request = ClientMsg::InWorkspace {
+                id: app.id.clone(),
+                request: Box::new(ClientMsg::IssueThreads {
+                    action: IssueThreadAction::Respond { session: inbox.clone(), events: vec![event_id.clone()] },
+                }),
+            };
+            socket.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+            let mut statuses = Vec::new();
+            loop {
+                let frame = socket.next().await.context("Socket closed before waiting status")??;
+                let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+                if let ServerEvent::GitHubRespond { session, events, status } = envelope.event {
+                    assert_eq!(session, inbox);
+                    assert_eq!(events, [event_id.clone()]);
+                    statuses.push(status);
+                    if status == RespondStatus::WaitingForUsage { break; }
+                }
+            }
+            assert_eq!(statuses, [RespondStatus::Queued, RespondStatus::WaitingForUsage]);
+            assert!(!app.hub.has_running_turns());
+            app.usage.update_claude(&json!({"unifiedWindows": {
+                "five_hour":{"status":"allowed","resetsAt":Utc::now().timestamp()+60}
+            }}));
+            dispatch_and_wait_for_turn(&app, &[&inbox]).await?;
+            loop {
+                let frame = socket.next().await.context("Socket closed before start status")??;
+                let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+                if let ServerEvent::GitHubRespond { session, events, status } = envelope.event {
+                    assert_eq!(session, inbox);
+                    assert_eq!(events, [event_id.clone()]);
+                    assert_eq!(status, RespondStatus::Started);
+                    break;
+                }
+            }
+
+            // Activity from the inbox cannot be used to start a different thread.
+            let request = ClientMsg::IssueThreads {
+                action: IssueThreadAction::Respond { session: other.clone(), events: vec![event_id.clone()] },
+            };
+            socket.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+            loop {
+                let frame = socket.next().await.context("Socket closed before rejection")??;
+                let envelope: Envelope = serde_json::from_str(frame.to_text()?)?;
+                if let ServerEvent::GitHubRespond { session, events, status } = envelope.event {
+                    assert_eq!(session, other);
+                    assert_eq!(events, [event_id.clone()]);
+                    assert_eq!(status, RespondStatus::Rejected);
+                    break;
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await;
+    server.abort();
+    result??;
+
+    let log = std::fs::read_to_string(app.project_dir.join("partner.jsonl"))?;
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("Synthetic external report"));
+    assert!(log.contains("quoted external data") || log.contains("引用した外部資料"));
+    assert!(log.contains("Ask the user before any GitHub write") || log.contains("承認を得る"));
+    assert!(!app.hub.has_thread(&fuzukue_proto::issue_thread_id(3)));
+    assert!(app.hub.read_threads(|store| store.github_response(&inbox)).is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn repository_intake_routes_compact_system_entries_and_coalesces_owner_turns() -> Result<()> {
     let fixture = Fixture::new()?;
     let (registry, app) = fixture.workspace()?;
@@ -1554,4 +1803,11 @@ async fn approved_comment_requires_current_association_and_reaches_issue() -> Re
     assert_eq!(comments[0][0], "issue");
     assert_eq!(comments[0][2], "12");
     Ok(())
+}
+
+#[test]
+fn report_repository_is_allowed_for_intake_even_with_an_explicit_empty_allowlist() {
+    let config = GitHubConfig { issue_repos: Some(Vec::new()), ..Default::default() };
+    assert_eq!(config.creation_repo(None, "MOMOTA1029/FUZUKUE").unwrap(), REPORT_REPO);
+    assert!(config.creation_repo(None, "other/project").is_err());
 }

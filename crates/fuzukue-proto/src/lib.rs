@@ -93,7 +93,8 @@ pub const SIDEBAR_ROWS_PROTOCOL: u32 = 87;
 pub const SOURCE_CARD_SPAN_COMMENTS_PROTOCOL: u32 = 88;
 pub const OPEN_DOCUMENT_PROTOCOL: u32 = 89;
 pub const SOURCE_CARDS_BOOKMARK_PROTOCOL: u32 = 90;
-pub const PROTOCOL_VERSION: u32 = SOURCE_CARDS_BOOKMARK_PROTOCOL;
+pub const ISSUE_RESPOND_STATUS_PROTOCOL: u32 = 91;
+pub const PROTOCOL_VERSION: u32 = ISSUE_RESPOND_STATUS_PROTOCOL;
 
 mod source_cards;
 pub use source_cards::*;
@@ -1882,6 +1883,21 @@ pub enum IssueThreadAction {
     Reply { session: String, event: String, body: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHubRespondStatus {
+    Queued,
+    WaitingForThread,
+    WaitingForPlanner,
+    WaitingForUsage,
+    WaitingForServer,
+    Started,
+    Rejected,
+    IntakeChanged,
+    Unavailable,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckRoute {
     pub deck: String,
@@ -3157,6 +3173,7 @@ pub enum ServerEvent {
     IssueIntakeMove { session: String, repo: String, from: String, title: String },
     IssueIntakeRepos { repos: Vec<String> },
     GitHubReply { session: String, event: String, error: Option<String> },
+    GitHubRespond { session: String, events: Vec<String>, status: GitHubRespondStatus },
     /// `LocatePdf` の答え。`card` は見つかったカードの id。
     Located { pdf: String, file: String, line: u64, card: Option<String> },
     /// `SaveFile` が済んだ。

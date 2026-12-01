@@ -29,9 +29,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn new(agent: ureq::Agent, repo: &str, token: &str) -> Result<Self> {
         ensure!(
-            !token.is_empty()
-                && token
-                    .bytes()
+            token.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
             "The server's GitHub credential is invalid. Reconnect GitHub."
         );
@@ -57,12 +55,13 @@ impl Client {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let request = self
-            .agent
-            .get(url.as_str())
+        let request = self.agent.get(url.as_str())
             .set("Accept", "application/vnd.github+json")
-            .set("X-GitHub-Api-Version", "2022-11-28")
-            .set("Authorization", &format!("Bearer {}", self.token));
+            .set("X-GitHub-Api-Version", "2022-11-28");
+        if self.token.is_empty() {
+            return response(request, None, None);
+        }
+        let request = request.set("Authorization", &format!("Bearer {}", self.token));
         response(request, Some(api_endpoint(path)), Some((&self.repo_name, api_endpoint(path))))
     }
 
@@ -116,7 +115,7 @@ impl Client {
         );
         let url = redirect
             .header("Location")
-            .filter(|location| !location.contains(&self.token))
+            .filter(|location| self.token.is_empty() || !location.contains(&self.token))
             .and_then(log_url)
             .context("GitHub job log download is outside the allowed HTTPS hosts.")?;
         // GitHub's short-lived download URL is used once, without an OAuth
@@ -128,7 +127,8 @@ impl Client {
         );
         let read_limit = limit + self.token.len() + 1;
         let data = read_bytes(download, read_limit)?;
-        let text = String::from_utf8_lossy(&data).replace(&self.token, "[REDACTED]");
+        let text = String::from_utf8_lossy(&data);
+        let text = if self.token.is_empty() { text.into_owned() } else { text.replace(&self.token, "[REDACTED]") };
         let excerpt = prefix(&text, limit);
         let truncated = data.len() == read_limit || excerpt.len() < text.len();
         Ok(json!({"job_id":job, "log":excerpt, "truncated":truncated}))
@@ -137,7 +137,7 @@ impl Client {
     fn redact_values(&self, value: &mut Value) {
         match value {
             Value::String(text) => {
-                if text.contains(&self.token) {
+                if !self.token.is_empty() && text.contains(&self.token) {
                     *text = text.replace(&self.token, "[REDACTED]");
                 }
             }
@@ -156,7 +156,7 @@ impl Client {
     ) -> (&'static str, String, bool) {
         // Redact raw bytes before encoding a binary file or clipping an excerpt.
         let token = self.token.as_bytes();
-        if let Some(start) = data.windows(token.len()).position(|window| window == token) {
+        if let Some(start) = (!token.is_empty()).then(|| data.windows(token.len()).position(|window| window == token)).flatten() {
             let mut redacted = data[..start].to_vec();
             let mut remaining = &data[start..];
             while let Some(offset) = remaining
@@ -263,6 +263,17 @@ impl std::fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
+#[derive(Debug)]
+pub(super) struct NotFound;
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub resource not found (HTTP 404). Check the repository access, ref, path, or ID.")
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 fn response(
     request: ureq::Request,
     oauth_endpoint: Option<&'static str>,
@@ -305,9 +316,7 @@ fn response(
                 403 => bail!(
                     "GitHub denied access (HTTP 403). Check the connected account's repository access and OAuth scope."
                 ),
-                404 => bail!(
-                    "GitHub resource not found (HTTP 404). Check the repository access, ref, path, or ID."
-                ),
+                404 => return Err(NotFound.into()),
                 _ => bail!("GitHub request failed (HTTP {code})."),
             }
         }

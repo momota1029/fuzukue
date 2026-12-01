@@ -15,7 +15,7 @@ pub(crate) const PATH: &str = "/self-update/wait";
 pub(crate) const PACKAGE_SHUTDOWN: &str = "/self-update/package-shutdown";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn package_marker() -> Option<std::path::PathBuf> {
+pub(crate) fn package_marker() -> Option<std::path::PathBuf> {
     if crate::linux_package() {
         std::env::var_os("FUZUKUE_LINUX_PACKAGE_TRIAL")
     } else if crate::macos_package() {

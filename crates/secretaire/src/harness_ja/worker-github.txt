@@ -1,0 +1,2 @@
+
+GitHub の Issue は github_issues_read で読む。承認・アカウントの接続・書き込みが必要なら ask_front_desk を使う。ツールの拒否が代わりの手段を示したらそれに従う。

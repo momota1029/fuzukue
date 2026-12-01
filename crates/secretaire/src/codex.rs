@@ -488,6 +488,7 @@ impl Codex {
             policy.push_str(&crate::agents::directory(&crate::agents::load(&project, &rules)?, &agent_settings, fuzukue_proto::AgentCaller::FrontDesk));
             policy.push_str(&crate::rules::conversation_voice());
             policy.push_str(crate::mcp::front_desk_instructions());
+            policy.push_str(crate::issue_threads::prompt());
             policy.push_str(crate::preferences::desk_guidance());
             policy.push_str(crate::memory::guidance());
             policy.push_str(crate::worker_scope::SHELL_READ_GUIDANCE);
@@ -820,6 +821,9 @@ impl Codex {
         }
         if parent_tool_use.is_some() {
             instructions.push_str(&crate::rules::worker_voice());
+            if let Some(launch) = launch {
+                instructions.push_str(crate::mcp::worker_github_guidance(&launch.tools));
+            }
         }
         let (sandbox, initial_approval_policy) = if read_only {
             instructions.push_str(harness_text!("\n\nReview is read-only. Do not change the project or comment drafts, write to external services (including via MCP), or delegate edits.", "\n\n査読は読み取り専用。プロジェクトやコメントの下書きを変更しない。MCP を含む外部サービスへの書き込みや、変更作業の委任も行わない。"));
@@ -1473,6 +1477,15 @@ impl Codex {
             self.request_user_input(id, thread_id, p).await;
             return;
         }
+        if !matches!(method,
+            "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+        ) {
+            tracing::warn!(method, thread_id, "Unhandled Codex server request");
+            let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("fuzukue does not handle {method}") } })).await;
+            return;
+        }
         let (plan, allow_all) = self.threads.lock().unwrap().get(thread_id).map_or((false, false), |thread| {
             let fallback = thread.partner.as_ref().map(PartnerOptions::mode).or(thread.worker_mode);
             let mode = fallback.map(|launch| crate::full_approval::request_mode(launch,
@@ -1607,7 +1620,7 @@ impl Codex {
                 let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
             }
             _ => {
-                // 扱えない要求は断る（放っておくと Codex が止まったままになる）。
+                tracing::warn!(method, thread_id, "Unhandled Codex server request");
                 let _ = self
                     .write(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("fuzukue does not handle {method}") } }))
                     .await;
@@ -2176,7 +2189,8 @@ mod tests {
         for mode in PermissionMode::LEVELS {
             let launch = crate::delegate::WorkerLaunch {
                 execution: crate::worker_execution::for_mode(mode), scope: Some(scope.clone()),
-                instructions: String::new(), mcp_url: None, key: String::new(), tools: Vec::new(),
+                instructions: String::new(), mcp_url: Some("http://127.0.0.1:1/mcp".into()),
+                key: "fixture-worker-key".into(), tools: crate::mcp::worker_tool_names(&[]),
             };
             let partner = PartnerOptions {
                 settings: ChatSettings { permission_mode: mode, ..Default::default() },
@@ -2206,6 +2220,11 @@ mod tests {
             assert_eq!(desk["params"]["approvalPolicy"], policy);
             let worker_policy = if mode == PermissionMode::AllowAll { "untrusted" } else { policy };
             assert_eq!(worker["params"]["approvalPolicy"], worker_policy);
+            let mcp = &worker["params"]["config"]["mcp_servers"]["fuzukue"];
+            assert!(mcp["enabled_tools"].as_array().unwrap().contains(&json!("github_issues_read")));
+            assert!(!mcp["enabled_tools"].as_array().unwrap().contains(&json!("github_issue_create")));
+            assert_eq!(mcp["tools"]["github_issues_read"]["approval_mode"], "approve");
+            assert!(mcp["tools"]["github_issue_create"].is_null());
             assert_eq!(desk_turn["params"]["approvalsReviewer"], "user");
             assert_eq!(desk_turn["params"]["approvalPolicy"], policy);
             let desk_sandbox = match mode {

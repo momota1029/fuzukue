@@ -18,7 +18,7 @@ oauth_scope = "public_repo"
 
 既定スコープの `public_repo` は公開リポジトリ向けです。非公開リポジトリへのアクセスには `repo` スコープと対象リポジトリへの権限が必要です。権限が不足していると、GitHub は HTTP 404 を返すことがあります。必要に応じて `oauth_scope = "repo"` を設定し、再起動後に接続し直します。GitHub App の Client ID（`Iv23li…`）では OAuth スコープを指定できません。
 
-報告先の `report_repo` と許可リポジトリの `issue_repos` は引き続きワークスペースの `fuzukue.toml` で設定します。`report_repo` の省略時は GitHub 上の `origin` が宛先です。`issue_repos` を設定している場合は報告先もリストに含めます。
+「不具合を報告」の既定の宛先は `momota1029/fuzukue` です。独自の宛先はワークスペースの `fuzukue.toml` の `[github].report_repo` で指定できます。`issue_repos` を設定している場合は、独自の宛先をそのリストに追加してください。
 
 ## 連携・送信・解除
 
@@ -44,9 +44,11 @@ oauth_scope = "public_repo"
 
 ## MCP で GitHub を読む
 
-GitHub 連携が有効なワークスペースでは、受付と通常の作業役が以下の読み取りを個別承認なしで使えます。制限付きの作業役には、割り当てで許可されたツールだけが届きます。サーバーは連携済み OAuth トークンで GitHub REST API を呼び出します。作業側で `gh auth login` を行う必要はありません。非公開リポジトリの閲覧には、トークンの `repo` スコープと連携したアカウントの閲覧権限が必要です。
+受付と通常の作業役は、公開リポジトリを GitHub 連携なしで読めます。`repo` を省略すると、ワークスペースの `[research].repo` または GitHub の `origin` を読みます。別のリポジトリを読むには `repo` に `owner/repo` を渡します。非公開リポジトリには、連携したアカウントの閲覧権限と `repo` スコープが必要です。
 
-既定の対象は、ワークスペースの `[research].repo` または GitHub の `origin` です。他のリポジトリは、サーバーが読む `fuzukue.toml` の `[github].issue_repos` に `owner/repo` 形式で明示し、ツールの `repo` に同じ名前を渡します。たとえば `issue_repos = ["example-owner/second-project"]` です。この設定は既存の起票・受付の宛先にも使われます。リポジトリの名前変更などで API が別の宛先を返した場合は、設定から対象を確認して入れ直します。
+ワークスペース外の非公開リポジトリを連携アカウントで読む場合は、受付でリポジトリ名の入った承認カードの「許可」を押します。以後も使う宛先はワークスペースの `fuzukue.toml` の `[github].issue_repos` に追加できます。たとえば `issue_repos = ["example-owner/second-project"]` です。チャットで追加を依頼することもできます。
+
+起票には `github_issue_create` を使います。別のリポジトリにも、宛先・題名・本文が入った承認カードの「許可」で起票できます。ワークスペースのリポジトリと `momota1029/fuzukue` は `issue_repos` の設定にかかわらず使えます。
 
 | MCP ツール | 利用例 |
 | --- | --- |

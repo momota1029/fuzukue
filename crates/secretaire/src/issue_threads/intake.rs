@@ -88,7 +88,10 @@ fn repository(app: &Workspace, repo: &str) -> Result<Option<Repository>> {
 }
 
 pub(super) fn allowed(app: &Workspace, config: &GitHubConfig, repo: &str) -> Result<String> {
-    config.creation_repo(app.research_issues.repo().ok(), repo)
+    let workspace_repo = app.research_issues.repo().ok();
+    config.creation_repo(workspace_repo, repo).with_context(|| {
+        config.issue_repo_settings(&app.project_dir, workspace_repo, repo)
+    })
 }
 
 pub(crate) fn repositories(app: &Workspace) -> Vec<String> {

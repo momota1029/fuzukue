@@ -1,0 +1,3 @@
+{repo} へのアクセスを保存する場合は、利用者の同意を得て fs_read とバックエンドのファイル編集ツール（Edit または apply_patch）を使う。{path} の [github] 節に次のキーを追加または更新する。
+[github]
+issue_repos = {repos}

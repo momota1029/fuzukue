@@ -126,8 +126,8 @@ impl Tool {
             ),
         };
         properties["repo"] = json!({"type":"string","description":harness_text!(
-            "owner/repo. Omit for the current workspace repository. Other repositories must be explicitly configured in github.issue_repos.",
-            "owner/repo 形式。省略時はこのワークスペースのリポジトリ。別のリポジトリは github.issue_repos で明示したものに限る。"
+            "owner/repo. Omit for the workspace repository. Public repositories can be read without signing in. Private repositories outside the workspace and github.issue_repos require front desk approval.",
+            include_str!("../harness_ja/github-repo-schema.txt")
         )});
         if self.has_page() {
             properties["limit"] =
@@ -144,16 +144,63 @@ impl Tool {
         !matches!(self, Self::Repo | Self::Contents)
     }
 
-    pub(crate) async fn call(self, app: &Workspace, args: &Value) -> Result<Value> {
-        let config = super::config(app)
-            .map_err(|_| anyhow::anyhow!("Cannot read the workspace GitHub configuration."))?;
-        let (repo, page, request) = self.prepare(&config, app.research_issues.repo().ok(), args)?;
-        app.github_auth.read(app, config, repo, page, request).await
+    pub(crate) async fn call(
+        self, app: &Workspace, desk: Option<(&str, fuzukue_proto::Actor)>, args: &Value,
+    ) -> Result<Value> {
+        ensure!(!super::isolated(), "GitHub is unavailable on this trial server.");
+        let config = GitHubConfig::from_workspace(&app.project_dir)?;
+        let workspace_repo = app.research_issues.repo().ok();
+        let (repo, page, request) = self.prepare(workspace_repo, args)?;
+        let known = config.issue_repo_allowed(workspace_repo, &repo);
+        let auth = &app.github_auth;
+        static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| http::agent_builder().build());
+        #[cfg(test)]
+        let agent = auth.read_agent.get().unwrap_or(&AGENT);
+        #[cfg(not(test))]
+        let agent = &AGENT;
+
+        if !known {
+            // Check visibility anonymously before deciding whether to use the account.
+            let result = auth.public_reads.0.lock().await
+                .execute(agent, "", &repo, Page::default(), Query::Repo).await;
+            match result {
+                Ok(_) => return auth.public_reads.0.lock().await.execute(agent, "", &repo, page, request).await,
+                Err(error) if error.is::<http::NotFound>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let credential = auth.read_credential(app, &config).await?;
+        let Some(credential) = credential else {
+            if known {
+                let result = auth.public_reads.0.lock().await.execute(agent, "", &repo, page, request).await;
+                if !matches!(&result, Err(error) if error.is::<http::NotFound>()) {
+                    return result;
+                }
+            }
+            anyhow::bail!("GitHub could not find {repo} or the requested item without an account. {}",
+                super::connect_guidance());
+        };
+        if !known {
+            let settings = || config.issue_repo_settings(&app.project_dir, workspace_repo, &repo);
+            let (session, actor) = desk.filter(|(session, _)| crate::mcp::exec::trusted_session(app, session))
+                .with_context(|| format!(
+                    "Reading {repo} with the connected account requires approval in a user-started front desk turn. Workers can use ask_front_desk. {}",
+                    settings(),
+                ))?;
+            let choice = crate::delegate::request_approval(
+                app, session, crate::issue_threads::APPROVAL, actor,
+                fuzukue_proto::LocalizedMessage::new("github-approve-read-repo", [("repo", repo.clone())]),
+            ).await?;
+            ensure!(choice == "accept", "The user declined access to {repo}.");
+            let current = auth.read_credential(app, &config).await?;
+            ensure!(current.is_some_and(|current| current.token == credential.token),
+                "The GitHub account changed while waiting. Review the account and retry.");
+        }
+        auth.read_authenticated(app, &config, agent, credential, &repo, page, request).await
     }
 
     fn prepare(
         self,
-        config: &GitHubConfig,
         workspace_repo: Option<&str>,
         args: &Value,
     ) -> Result<(String, Page, Query)> {
@@ -166,7 +213,11 @@ impl Tool {
             .context("GitHub arguments must be an object.")?
             .clone();
         let repo = take::<String>(&mut options, "repo")?;
-        let repo = config.read_repo(workspace_repo, repo.as_deref())?;
+        let repo = repo.as_deref().or(workspace_repo)
+            .context("This workspace has no GitHub repository. Specify owner/repo.")?;
+        ensure!(repo.len() <= 150 && crate::workshop::valid_repo(repo),
+            "Use a GitHub repository in owner/repo format.");
+        let repo = repo.to_ascii_lowercase();
         let page = if self.has_page() {
             Page::take(&mut options)?
         } else {
@@ -470,31 +521,26 @@ struct CacheState {
 }
 
 impl Auth {
-    async fn read(
+    async fn read_credential(&self, app: &Workspace, config: &GitHubConfig) -> Result<Option<super::Credential>> {
+        let _operation = self.operation.lock().await;
+        self.credential_for(app, config).map_err(super::mcp::tool_error)
+    }
+
+    async fn read_authenticated(
         &self,
         app: &Workspace,
-        config: GitHubConfig,
-        repo: String,
+        config: &GitHubConfig,
+        agent: &ureq::Agent,
+        credential: super::Credential,
+        repo: &str,
         page: Page,
         query: Query,
     ) -> Result<Value> {
-        static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| http::agent_builder().build());
-        ensure!(
-            self.oauth(app).map_err(super::mcp::tool_error)?.enabled() && !config.oauth.disabled(),
-            "GitHub OAuth is disabled. See docs/github-auth.md."
-        );
-        let mut cache = self.reads.0.lock().await;
-        let credential = {
-            let _operation = self.operation.lock().await;
-            self.credential_for(app, &config).map_err(super::mcp::tool_error)?
-                .context("GitHub is disconnected. Connect GitHub in the front desk chat or settings.")?
-        };
-        let result = cache
-            .execute(&AGENT, &credential.token, &repo, page, query)
-            .await;
+        let result = self.reads.0.lock().await
+            .execute(agent, &credential.token, repo, page, query).await;
         if matches!(&result, Err(error) if error.is::<http::Unauthorized>()) {
             let _operation = self.operation.lock().await;
-            let current = self.credential_for(app, &config).map_err(super::mcp::tool_error)?;
+            let current = self.credential_for(app, config).map_err(super::mcp::tool_error)?;
             if current.is_some_and(|current| current.token == credential.token)
                 && super::verify_rejected_token(&*self.http, &credential).await
             {

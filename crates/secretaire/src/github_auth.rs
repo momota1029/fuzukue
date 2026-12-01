@@ -563,12 +563,22 @@ impl Operation {
     }
 }
 
+pub(crate) fn connect_guidance() -> &'static str {
+    harness_text!(
+        "GitHub is disconnected. In Settings → GitHub integration, choose Connect to GitHub and finish authorization in your browser, then retry. You can also ask the front desk to connect GitHub.",
+        include_str!("harness_ja/github-disconnected.txt"),
+    )
+}
+
 pub(crate) struct Auth {
     http: Box<dyn Http>,
     token: TokenFile,
     oauth: Option<OAuth>,
     operation: Mutex<Operation>,
     reads: read::Cache,
+    public_reads: read::Cache,
+    #[cfg(test)]
+    pub(crate) read_agent: std::sync::OnceLock<ureq::Agent>,
 }
 
 impl Auth {
@@ -613,6 +623,9 @@ impl Auth {
             oauth,
             operation: Mutex::default(),
             reads: read::Cache::default(),
+            public_reads: read::Cache::default(),
+            #[cfg(test)]
+            read_agent: std::sync::OnceLock::new(),
         }
     }
 

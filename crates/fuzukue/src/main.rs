@@ -2443,6 +2443,8 @@ impl Workbench {
                 self.github.retry_at = retry_at;
             }
             ServerEvent::GitHubReply { session, event, error } => self.github_reply_result(&session, event, error, cx),
+            ServerEvent::GitHubRespond { session, events, status } =>
+                self.github_respond_result(&session, &events, status, cx),
             ServerEvent::IssueIntakeRepos { repos } => self.github.intake_repos = repos,
             ServerEvent::ResearchIssues { repo, issues, error } => {
                 self.workshop.loaded = true;

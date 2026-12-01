@@ -1405,7 +1405,7 @@ impl ClaudeSession {
             }
         }
         let route = active.is_some() && !interrupted && result["is_error"] != true;
-        let from_github = self.app.upgrade().is_some_and(|app| app.issue_threads.automatic_policy(&self.id).is_some());
+        let from_github = self.app.upgrade().is_some_and(|app| app.issue_threads.responding(&self.id));
         let needs_nudge = !from_github && !self.hub.external_approval_input(&self.id)
             && route && active.as_ref().is_some_and(|turn| {
             let text = result["result"].as_str().filter(|text| !text.is_empty()).unwrap_or(&turn.last_text);
@@ -2091,7 +2091,8 @@ pub(crate) async fn run_worker(
         });
     }
     let scope_settings = scope_settings.to_string();
-    let instructions = format!("{}{}", launch.instructions, crate::rules::worker_voice());
+    let instructions = format!("{}{}{}", launch.instructions, crate::rules::worker_voice(),
+        crate::mcp::worker_github_guidance(&launch.tools));
     let mut cmd = if let Some(policy) = execution {
         let mut command = policy.command(&program, scope).await?;
         policy.backend_home(&mut command, &scope.scratch, "CLAUDE_CONFIG_DIR", ".claude", &[".credentials.json"])?;

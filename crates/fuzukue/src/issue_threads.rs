@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use fuzukue_proto::{
     ClientMsg, GitHubActivity, GitHubActivityKind as Kind, GitHubAuthor, GitHubItem, GitHubPolicy,
-    IssueThreadAction as Action, ThreadView, ISSUE_RESPOND_PROTOCOL, ISSUE_THREADS_PROTOCOL,
+    GitHubRespondStatus as RespondStatus, IssueThreadAction as Action, ThreadView,
+    ISSUE_RESPOND_PROTOCOL, ISSUE_RESPOND_STATUS_PROTOCOL, ISSUE_THREADS_PROTOCOL,
 };
 use gpui_kit::base::text::TextView;
 use gpui_kit::base::Disableable as _;
@@ -28,15 +30,66 @@ pub(super) struct GitHub {
     pub retry_at: Option<i64>,
     link: Option<(String, Entity<InputState>)>,
     replies: HashMap<(String, String), Reply>,
+    responses: HashMap<String, HashMap<String, ResponseFeedback>>,
+    bulk_responses: HashMap<String, Vec<String>>,
     expanded: HashSet<(String, String)>,
     reply_open: HashSet<(String, String)>,
     pub(super) unread: HashMap<String, Vec<String>>,
+}
+
+impl GitHub {
+    fn response_feedback(&self, session: &str, event: &str) -> Option<ResponseFeedback> {
+        self.responses.get(session)?.get(event).copied()
+    }
 }
 
 struct Reply {
     input: Entity<TextareaState>,
     pending: bool,
     result: Option<Result<(), String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResponseFeedback {
+    Sending(Instant),
+    LegacyServer,
+    Disconnected,
+    Unconfirmed,
+    Server(RespondStatus),
+}
+
+impl ResponseFeedback {
+    fn pending(self) -> bool {
+        matches!(self, Self::Sending(_) | Self::Server(
+            RespondStatus::Queued | RespondStatus::WaitingForThread | RespondStatus::WaitingForPlanner
+            | RespondStatus::WaitingForUsage | RespondStatus::WaitingForServer))
+    }
+
+    fn failed(self) -> bool {
+        matches!(self, Self::Disconnected | Self::Unconfirmed | Self::Server(
+            RespondStatus::Rejected | RespondStatus::IntakeChanged | RespondStatus::Unavailable | RespondStatus::Failed))
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sending(_) => tr!("github-respond-sending"),
+            Self::LegacyServer => tr!("github-respond-legacy"),
+            Self::Disconnected => tr!("workbench-action-disconnected"),
+            Self::Unconfirmed => tr!("github-respond-unconfirmed"),
+            Self::Server(status) => match status {
+                RespondStatus::Queued => tr!("github-respond-queued"),
+                RespondStatus::WaitingForThread => tr!("github-respond-thread-busy"),
+                RespondStatus::WaitingForPlanner => tr!("github-respond-waiting-planner"),
+                RespondStatus::WaitingForUsage => tr!("github-respond-usage"),
+                RespondStatus::WaitingForServer => tr!("github-respond-waiting-server"),
+                RespondStatus::Started => tr!("github-respond-started"),
+                RespondStatus::Rejected => tr!("github-respond-rejected"),
+                RespondStatus::IntakeChanged => tr!("github-respond-intake-changed"),
+                RespondStatus::Unavailable => tr!("github-respond-unavailable"),
+                RespondStatus::Failed => tr!("github-respond-failed"),
+            },
+        }
+    }
 }
 
 fn policy_label(policy: GitHubPolicy) -> &'static str {
@@ -150,12 +203,17 @@ impl Workbench {
         let unread = self.github.unread.get(&thread.id).filter(|events| {
             self.protocol >= ISSUE_RESPOND_PROTOCOL && events.len() > 1
         });
+        let feedback = self.github.bulk_responses.get(&thread.id).and_then(|events| {
+            events.iter().filter_map(|event| self.github.response_feedback(&thread.id, event))
+                .min_by_key(|status| (!status.failed(), !status.pending()))
+        });
         let intake = thread.github.intake_from.as_ref().filter(|id| {
             self.protocol >= fuzukue_proto::ISSUE_INTAKE_PROTOCOL
                 && self.threads.iter().any(|thread| &thread.id == *id)
         });
         if self.protocol < ISSUE_THREADS_PROTOCOL
-            || (thread.github.links.is_empty() && linking.is_none() && unread.is_none() && intake.is_none())
+            || (thread.github.links.is_empty() && linking.is_none() && unread.is_none()
+                && intake.is_none() && feedback.is_none())
         {
             return None;
         }
@@ -172,10 +230,18 @@ impl Workbench {
                     .small()
                     .primary()
                     .label(tr!("github-respond-all"))
+                    .disabled(events.iter().all(|id| {
+                        self.github.response_feedback(&session, id).is_some_and(ResponseFeedback::pending)
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.github_respond(&session, &events, cx);
                     })),
             );
+        }
+        if let Some(status) = feedback {
+            row = row.child(div().id("github-respond-all-status").text_xs()
+                .text_color(if status.failed() { theme.danger } else { theme.muted_foreground })
+                .child(status.label()));
         }
         for link in &thread.github.links {
             let number = link.number;
@@ -401,21 +467,67 @@ impl Workbench {
     }
 
     fn github_respond(&mut self, session: &str, events: &[String], cx: &mut Context<Self>) {
-        if self
-            .out
-            .send(ClientMsg::IssueThreads {
-                action: Action::Respond {
-                    session: session.into(),
-                    events: events.to_vec(),
-                },
-            })
-            .is_ok()
-        {
+        let bulk = events.len() > 1;
+        let events: Vec<_> = events.iter().filter(|event| {
+            !self.github.response_feedback(session, event).is_some_and(ResponseFeedback::pending)
+        }).cloned().collect();
+        if events.is_empty() {
+            return;
+        }
+        if bulk {
+            self.github.bulk_responses.insert(session.to_owned(), events.clone());
+        }
+        let sent = self.out.send(ClientMsg::IssueThreads {
+            action: Action::Respond { session: session.to_owned(), events: events.clone() },
+        });
+        let feedback = if sent.is_err() {
+            ResponseFeedback::Disconnected
+        } else if self.protocol < ISSUE_RESPOND_STATUS_PROTOCOL {
+            ResponseFeedback::LegacyServer
+        } else {
+            ResponseFeedback::Sending(Instant::now())
+        };
+        self.set_github_response_feedback(session, &events, feedback, cx);
+        if matches!(feedback, ResponseFeedback::Sending(_)) {
+            let session = session.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(12)).await;
+                let _ = this.update(cx, |this, cx| {
+                    let unconfirmed: Vec<_> = events.into_iter().filter(|event| {
+                        this.github.response_feedback(&session, event) == Some(feedback)
+                    }).collect();
+                    this.set_github_response_feedback(&session, &unconfirmed, ResponseFeedback::Unconfirmed, cx);
+                });
+            }).detach();
+        }
+    }
+
+    pub(super) fn github_respond_result(
+        &mut self, session: &str, events: &[String], status: RespondStatus, cx: &mut Context<Self>,
+    ) {
+        if status == RespondStatus::Started {
             if let Some(unread) = self.github.unread.get_mut(session) {
                 unread.retain(|id| !events.contains(id));
             }
-            cx.notify();
         }
+        self.set_github_response_feedback(session, events, ResponseFeedback::Server(status), cx);
+    }
+
+    fn set_github_response_feedback(
+        &mut self, session: &str, events: &[String], feedback: ResponseFeedback, cx: &mut Context<Self>,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let responses = self.github.responses.entry(session.to_owned()).or_default();
+        for event in events {
+            if responses.insert(event.clone(), feedback) != Some(feedback) {
+                if let Some(chat) = self.chats.get(session) {
+                    chat.remeasure_github(event);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn github_linked_threads(
@@ -610,6 +722,7 @@ impl Workbench {
         let reply_view = entity.clone();
         let modern = self.protocol >= ISSUE_RESPOND_PROTOCOL;
         let reply_open = self.github.reply_open.contains(&key);
+        let feedback = self.github.response_feedback(session, &event.id);
         card = card.child(
             h_flex()
                 .gap_2()
@@ -620,6 +733,7 @@ impl Workbench {
                         .primary()
                         .small()
                         .label(tr!("github-respond"))
+                        .disabled(feedback.is_some_and(ResponseFeedback::pending))
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| {
                                 this.github_respond(
@@ -670,6 +784,13 @@ impl Workbench {
                         })
                 })),
         );
+        if let Some(status) = feedback {
+            card = card.child(div()
+                .id(SharedString::from(format!("github-respond-status-{}", event.id)))
+                .text_xs()
+                .text_color(if status.failed() { theme.danger } else { theme.muted_foreground })
+                .child(status.label()));
+        }
         if !can_reply || (modern && !reply_open) {
             return card;
         }
@@ -763,6 +884,16 @@ impl Workbench {
     }
 
     pub(super) fn github_disconnected(&mut self, cx: &mut Context<Self>) {
+        for (session, responses) in &mut self.github.responses {
+            for (event, feedback) in responses {
+                if feedback.pending() {
+                    *feedback = ResponseFeedback::Unconfirmed;
+                    if let Some(chat) = self.chats.get(session) {
+                        chat.remeasure_github(event);
+                    }
+                }
+            }
+        }
         for ((session, event), reply) in &mut self.github.replies {
             if reply.pending {
                 reply.pending = false;

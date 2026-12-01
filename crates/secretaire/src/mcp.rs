@@ -1031,11 +1031,22 @@ pub(crate) fn claude_tool_names(mail: bool, confirm_writes: bool) -> impl Iterat
     Tool::available(mail)
         // These tools remain available via tools/list and go through CLI permission checks.
         .filter(move |tool| {
-            !(matches!(tool, Tool::FileInbox | Tool::CreateResearch | Tool::CreateWorkspace) || confirm_writes && tool.writes() && !matches!(tool, Tool::GitCommit | Tool::GitIntegratePatch | Tool::GitPush | Tool::GitPull | Tool::Desk(desk::Tool::CancelJob) | Tool::Exec))
+            !(matches!(tool, Tool::FileInbox | Tool::CreateResearch | Tool::CreateWorkspace) || confirm_writes && tool.writes() && !matches!(tool, Tool::GitHub(crate::issue_threads::Tool::Create) | Tool::GitCommit | Tool::GitIntegratePatch | Tool::GitPush | Tool::GitPull | Tool::Desk(desk::Tool::CancelJob) | Tool::Exec))
         })
         .map(Tool::claude_name)
         .chain(crate::memory::Tool::ALL.into_iter()
             .map(|tool| format!("mcp__{SERVER_NAME}__{}", tool.name())))
+}
+
+pub(crate) fn worker_github_guidance(tools: &[String]) -> &'static str {
+    if tools.iter().any(|name| name == "github_issues_read") {
+        harness_text!(
+            "\nRead GitHub issues with github_issues_read. Use ask_front_desk when GitHub needs approval, account setup, or a write. Follow the alternative named in any tool refusal.",
+            include_str!("harness_ja/worker-github.txt"),
+        )
+    } else {
+        ""
+    }
 }
 
 // Default worker tools provide internal communication, scoped reads, and paper builds.
@@ -1111,7 +1122,8 @@ pub(crate) fn codex_desk_tool_policy(allow_all: bool) -> Value {
     let mut policy = codex_tool_policy(None);
     let approved = policy.as_object_mut().unwrap();
     // The office server issues and audits approvals for its own tools.
-    for tool in Tool::available(true).filter(|tool| allow_all || desk_tool_auto_eligible(tool.name())) {
+    for tool in Tool::available(true).filter(|tool| allow_all || desk_tool_auto_eligible(tool.name())
+        || matches!(tool, Tool::GitHub(_) | Tool::GitHubAuth(_))) {
         approved.insert(tool.name().into(), json!({"approval_mode": "approve"}));
     }
     for tool in workspace_write::Tool::ALL {
@@ -1473,7 +1485,15 @@ async fn dispatch(app: Arc<Workspace>, q: McpQuery, headers: HeaderMap, req: Val
             let params = &req["params"];
             let name = params["name"].as_str().unwrap_or_default();
             let result = if name == Tool::FolderGrants.name() || !allow.iter().any(|tool| tool == name) {
-                Err(anyhow::anyhow!("作業役にツール {name} は許可されていない"))
+                if crate::issue_threads::Tool::ALL.iter().any(|tool| tool.name() == name)
+                    || crate::github_auth::mcp::Tool::ALL.iter().any(|tool| tool.name() == name)
+                {
+                    Err(anyhow::anyhow!("Use ask_front_desk to request {name}. Workers can read issues with github_issues_read."))
+                } else {
+                    let template = include_str!("harness_ja/worker-tool-denied.txt");
+                    let (before, after) = template.split_once("{name}").expect("name placeholder");
+                    Err(anyhow::anyhow!("{before}{name}{after}"))
+                }
             } else if let Some(tool) = workspace_write::Tool::named(name) {
                 Box::pin(tool.call(&app, &q.session, job, &params["arguments"])).await
                     .map(|result| data_result(result, false))
@@ -1995,7 +2015,7 @@ enum FolderGrantAction {
 
 /// A turn GitHub started on its own, including issue intake.
 fn automatic_github_turn(app: &Workspace, session: &str) -> bool {
-    app.issue_threads.intake_turn(session) || app.issue_threads.automatic_policy(session).is_some()
+    app.issue_threads.automatic_policy(session).is_some()
 }
 
 async fn memory_turn(
@@ -2174,7 +2194,9 @@ async fn call_tool(app: &Arc<Workspace>, session: &str, claude: Option<&crate::C
         return Ok(data_result(Box::pin(tool.call(app, session, actor)).await?, false));
     }
     if let Tool::GitHubRead(tool) = tool {
-        return Ok(data_result(Box::pin(tool.call(app, args)).await?, false));
+        let desk = (claude.is_some() || codex.is_some())
+            .then(|| (session, approval.unwrap_or(if claude.is_some() { Actor::Claude } else { Actor::System })));
+        return Ok(data_result(Box::pin(tool.call(app, desk, args)).await?, false));
     }
     let automatic = app.issue_threads.automatic_policy(session);
     if matches!(tool, Tool::MergeBranch | Tool::Research(crate::workshop::mcp::Tool::Accept)) {

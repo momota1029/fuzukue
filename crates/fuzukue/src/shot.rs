@@ -4720,8 +4720,9 @@ mod tests {
     }
 
     #[test]
-    fn github_cards_disclose_markdown_and_send_one_bulk_request() {
-        use fuzukue_proto::{GitHubActivity, GitHubActivityKind, GitHubAuthor, GitHubLink, IssueThreadAction, ThreadGitHub, ThreadView};
+    fn github_cards_show_response_feedback_and_send_one_bulk_request() {
+        use fuzukue_proto::{GitHubActivity, GitHubActivityKind, GitHubAuthor, GitHubLink,
+            GitHubRespondStatus, IssueThreadAction, ThreadGitHub, ThreadView, ISSUE_RESPOND_STATUS_PROTOCOL};
 
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -4739,23 +4740,23 @@ mod tests {
                         kind: GitHubActivityKind::Comment, excerpt: String::new(), body: Some(body),
                         url: "https://github.com/fixture/repo/issues/13".into(), at: String::new(),
                         review_comment: None,
-                        intake: false,
+                        intake: author == GitHubAuthor::Other,
                     };
                     runner.update(cx, |view, _, cx| {
                         view.out = out.into();
-                        view.protocol = fuzukue_proto::ISSUE_RESPOND_PROTOCOL;
+                        view.protocol = ISSUE_RESPOND_STATUS_PROTOCOL;
                         view.github.repo = link.repo.clone();
                         view.on_event(ServerEvent::GitHubActivity {
                             session: session.clone(), item: "activity".into(),
                             events: vec![
-                                activity("owner", GitHubAuthor::Owner, "Try a different example.".into()),
+                                activity("external", GitHubAuthor::Other, "Try a different example.".into()),
                                 activity("report", GitHubAuthor::Agent, format!(
                                     "### Findings\n\n[Example](https://example.com)\n\n### Verified\n\n{}", "A test passed.\n\n".repeat(3)
                                 )),
                             ],
                         }, cx);
                         view.on_event(ServerEvent::Threads { threads: vec![ThreadView {
-                            github: ThreadGitHub { links: vec![link.clone()], unread: 2, ..Default::default() },
+                            github: ThreadGitHub { intake_repo: Some(link.repo.clone()), unread: 2, ..Default::default() },
                             untitled: false, id: session.clone(), title: "GitHub activity".into(), created: 0, updated: 0,
                             archived: false, private: false, pinned: false, attached: vec![], auto_attached: vec![],
                             suggestions: vec![], math_macros: vec![], artifacts: vec![], claude_session: None,
@@ -4765,7 +4766,27 @@ mod tests {
                     })?;
                     runner.frame(cx)?;
                     let has_element = |cx: &mut AsyncApp, id| runner.update(cx, |_, window, _| window.shot_element_bounds(id).is_some());
-                    assert!(has_element(cx, "github-respond-owner")?);
+                    assert!(has_element(cx, "github-respond-external")?);
+                    runner.click(cx, ClickTarget::Element { id: "github-respond-external".into() })?;
+                    let sent = messages.try_iter().find_map(|msg| match msg {
+                        ClientMsg::IssueThreads { action: IssueThreadAction::Respond { session, events } } =>
+                            Some((session, events)),
+                        _ => None,
+                    });
+                    assert_eq!(sent, Some((session.clone(), vec!["external".into()])));
+                    runner.frame(cx)?;
+                    assert!(has_element(cx, "github-respond-status-external")?);
+                    for status in [GitHubRespondStatus::WaitingForUsage, GitHubRespondStatus::Failed] {
+                        runner.update(cx, |view, _, cx| {
+                            view.on_event(ServerEvent::GitHubRespond {
+                                session: session.clone(), events: vec!["external".into()], status,
+                            }, cx);
+                            assert!(view.github.unread[&session].contains(&"external".to_owned()));
+                        })?;
+                        runner.frame(cx)?;
+                        assert!(has_element(cx, "github-respond-status-external")?);
+                        assert!(!has_element(cx, "github-respond-status-report")?);
+                    }
                     assert!(!has_element(cx, "github-open-reply")?);
                     let report_height = |cx: &mut AsyncApp| runner.update(cx, |_, window, _| {
                         window.shot_element_bounds("github-body-report").unwrap().size.height
@@ -4783,7 +4804,16 @@ mod tests {
                         }
                         _ => None,
                     }).collect();
-                    assert_eq!(requests, [(session, vec!["owner".into(), "report".into()])]);
+                    assert_eq!(requests, [(session.clone(), vec!["external".into(), "report".into()])]);
+                    runner.update(cx, |view, _, cx| {
+                        view.on_event(ServerEvent::GitHubRespond {
+                            session: session.clone(), events: vec!["external".into(), "report".into()],
+                            status: GitHubRespondStatus::Started,
+                        }, cx);
+                        assert!(view.github.unread[&session].is_empty());
+                    })?;
+                    runner.frame(cx)?;
+                    assert!(has_element(cx, "github-respond-all-status")?);
                     Ok(())
                 })();
                 let _ = result.send(outcome);
