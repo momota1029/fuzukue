@@ -1051,13 +1051,14 @@ async fn shutdown_restart_waits_for_trial_and_usage_then_replays_input_and_goal_
         .store(true, std::sync::atomic::Ordering::Release);
     assert!(new_app.self_update.set(next.clone()).is_ok());
     let new_workspace = new_app.select(None)?;
-    assert_eq!(
-        new_workspace
-            .usage
-            .blocked("claude")
-            .map(|(until, _)| until),
-        Some(reset)
-    );
+    let fuzukue_proto::ServerEvent::Usage { windows, .. } = new_workspace.usage.snapshot() else {
+        unreachable!();
+    };
+    assert!(windows.is_empty());
+    assert!(!new_workspace.usage.context_line().contains("99%"));
+    let (resume_at, reason) = new_workspace.usage.blocked("claude").context("missing restored pause")?;
+    assert_eq!(resume_at, reset);
+    assert!(!reason.contains("99%"));
     let held = new_workspace.drain.records(&new_workspace.state_dir)?;
     assert_eq!(
         held.iter()

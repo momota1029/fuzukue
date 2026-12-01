@@ -815,7 +815,7 @@ done
 "#]);
     let claude = crate::ClaudeSession::spawn_command(command, thread.clone(), project.clone(), &app, Box::new(|_| {}))?;
     app.sessions.lock().await.insert(thread.clone(), claude);
-    let mut window = fuzukue_proto::UsageWindow {
+    let window = fuzukue_proto::UsageWindow {
         agent: "claude".into(),
         name: "test quota".into(),
         used: 1.0,
@@ -823,15 +823,16 @@ done
         rejected: true,
         recent_pace: None,
     };
-    app.usage.restore(vec![window.clone()]);
+    app.usage.restore(vec![window]);
     super::schedule(&app)?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!project.join("watch-prompts").exists());
     assert!(!app.watches.lock()?.runtime(&watch).wake_digest.is_empty());
-    window.used = 0.0;
-    window.rejected = false;
-    window.resets_at = Some(crate::usage::now() + 1200);
-    app.usage.restore(vec![window]);
+    app.usage.update_claude(&serde_json::json!({
+        "unifiedWindows": {"test quota": {
+            "utilization": 0.0, "resetsAt": crate::usage::now() + 1200, "status": "allowed",
+        }},
+    }));
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             super::schedule(&app)?;

@@ -782,9 +782,7 @@ impl App {
     pub(crate) fn retry_drain_saves(&self) {
         for workspace in self.loaded_workspaces() {
             workspace.drain.retry(&workspace.state_dir);
-            let windows = workspace.usage.current().into_iter()
-                .filter(|window| window.resets_at.is_some()).collect();
-            workspace.drain.save_usage(&workspace.state_dir, windows);
+            workspace.drain.save_usage(&workspace.state_dir, workspace.usage.drain_windows());
             workspace.retry_test_saves();
         }
     }

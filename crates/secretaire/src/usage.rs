@@ -35,6 +35,8 @@ const RUNWAY_MARGIN_SECS: i64 = 5 * 60;
 
 struct UsageEntry {
     window: UsageWindow,
+    // A drain snapshot preserves pause deadlines until a provider reports again.
+    restored: bool,
     samples: VecDeque<(i64, f32)>,
     threshold_checks: Vec<ThresholdCheck>,
     /// When the window was last projected to run out before its reset.
@@ -46,14 +48,23 @@ struct ThresholdCheck {
     paused: bool,
 }
 
+pub(crate) struct UsagePause {
+    pub(crate) resets_at: Option<i64>,
+    agent: String,
+    name: String,
+    used: f32,
+    restored: bool,
+}
+
 impl UsageEntry {
     fn record(&mut self, mut window: UsageWindow, at: i64, measured: bool) {
         window.recent_pace = None;
         let same_reset = self.window.resets_at == window.resets_at;
-        if !same_reset {
+        if self.restored || !same_reset {
             self.threshold_checks.clear();
             self.tight_at = None;
         }
+        self.restored = false;
         self.window = window;
         self.record_sample(at, same_reset, measured);
         // Latch the first failing reading even if several updates reach a watcher together.
@@ -306,16 +317,15 @@ impl Usage {
         {
             let mut local = self.windows.lock().unwrap();
             let mut shared = self.codex.windows.lock().unwrap();
-            for window in windows.into_iter().filter(|w| w.resets_at.is_some_and(|until| until > t)) {
+            for mut window in windows.into_iter().filter(|w| w.resets_at.is_some_and(|until| until > t)) {
                 let key = (window.agent.clone(), window.name.clone());
-                let entry = Self::entry(window);
-                if key.0 == "codex" {
-                    if let std::collections::btree_map::Entry::Vacant(slot) = shared.entry(key) {
-                        slot.insert(entry);
-                        codex_restored = true;
-                    }
-                } else {
-                    local.insert(key, entry);
+                let is_codex = key.0 == "codex";
+                let target = if is_codex { &mut shared } else { &mut local };
+                // A workspace may open after another one has already read the Codex account.
+                if let std::collections::btree_map::Entry::Vacant(slot) = target.entry(key) {
+                    window.recent_pace = None;
+                    slot.insert(Self::entry(window, true));
+                    codex_restored |= is_codex;
                 }
             }
         }
@@ -326,8 +336,8 @@ impl Usage {
         }
     }
 
-    fn entry(window: UsageWindow) -> UsageEntry {
-        UsageEntry { window, samples: VecDeque::new(), threshold_checks: Vec::new(), tight_at: None }
+    fn entry(window: UsageWindow, restored: bool) -> UsageEntry {
+        UsageEntry { window, restored, samples: VecDeque::new(), threshold_checks: Vec::new(), tight_at: None }
     }
 
     #[cfg(test)]
@@ -343,12 +353,13 @@ impl Usage {
     }
 
     pub(crate) fn known(&self, agent: &str) -> bool {
-        self.windows_for(agent).lock().unwrap().keys().any(|(name, _)| name == agent)
+        self.windows_for(agent).lock().unwrap().values()
+            .any(|entry| entry.window.agent == agent && !entry.restored)
     }
 
     fn record_reading(windows: &mut Windows, at: i64, window: UsageWindow, measured: bool) {
         windows.entry((window.agent.clone(), window.name.clone()))
-            .or_insert_with(|| Self::entry(window.clone()))
+            .or_insert_with(|| Self::entry(window.clone(), false))
             .record(window, at, measured);
     }
 
@@ -431,10 +442,20 @@ impl Usage {
         self.windows_at(now(), false)
     }
 
+    pub(crate) fn drain_windows(&self) -> Vec<UsageWindow> {
+        let t = now();
+        let local = self.windows.lock().unwrap();
+        let codex = self.codex.windows.lock().unwrap();
+        local.values().chain(codex.values())
+            .filter(|entry| entry.window.resets_at.is_some_and(|reset| reset > t))
+            .map(|entry| entry.window.clone())
+            .collect()
+    }
+
     fn windows_at(&self, t: i64, display: bool) -> Vec<UsageWindow> {
         let local = self.windows.lock().unwrap();
         let codex = self.codex.windows.lock().unwrap();
-        local.values().chain(codex.values()).map(|entry| {
+        local.values().chain(codex.values()).filter(|entry| !entry.restored).map(|entry| {
                 let mut w = entry.window.clone();
                 if w.resets_at.is_some_and(|r| r <= t) {
                     w.used = 0.0;
@@ -480,16 +501,20 @@ impl Usage {
     }
 
     fn blocked_at(&self, agent: &str, t: i64, allow_projection: bool) -> Option<(i64, String)> {
-        self.pause_windows(t, self.pause_at, allow_projection, |w| w.agent == agent)
-        .into_iter()
+        let paused = self.pause_windows(t, self.pause_at, allow_projection, |w| w.agent == agent);
+        let restored = paused.iter().filter(|w| w.restored).filter_map(|w| {
+            w.resets_at.map(|r| (r, format!("{} / {} (restored pause)", w.agent, w.name)))
+        });
+        paused.iter().filter(|w| !w.restored)
         .filter_map(|w| w.resets_at.map(|r| (r, format!("{} の {} 枠が {:.0}%", w.agent, w.name, w.used * 100.0))))
+        .chain(restored)
         .max_by_key(|(r, _)| *r)
     }
 
     pub(crate) fn pause_windows(
         &self, t: i64, threshold: f32, allow_projection: bool,
         matches: impl Fn(&UsageWindow) -> bool,
-    ) -> Vec<UsageWindow> {
+    ) -> Vec<UsagePause> {
         let mut local = self.windows.lock().unwrap();
         let mut codex = self.codex.windows.lock().unwrap();
         // A window without a reset cannot qualify. Retain any known pause deadlines
@@ -502,7 +527,13 @@ impl Usage {
         local.values_mut().chain(codex.values_mut())
             .filter_map(|entry| {
                 (matches(&entry.window) && entry.should_pause(t, threshold, allow_projection))
-                    .then(|| entry.window.clone())
+                    .then(|| UsagePause {
+                        resets_at: entry.window.resets_at,
+                        agent: entry.window.agent.clone(),
+                        name: entry.window.name.clone(),
+                        used: entry.window.used,
+                        restored: entry.restored,
+                    })
             })
             .collect()
     }
@@ -601,6 +632,49 @@ mod tests {
         assert!(!other.known("claude"));
         let ServerEvent::Usage { status, .. } = other.snapshot() else { unreachable!() };
         assert!(!status.iter().any(|status| status.backend == AgentBackend::Codex));
+    }
+
+    #[test]
+    fn tier_usage_regression_hides_restored_windows_until_each_provider_reports() {
+        let account = Arc::default();
+        let first = Usage::with_codex(Arc::new(Hub::new()), Arc::clone(&account));
+        let other = Usage::with_codex(Arc::new(Hub::new()), account);
+        let reset = now() + 3600;
+        let name = UsagePeriod::SevenDays.wire_name();
+        let claude = window(name, 0.6, Some(reset));
+        let codex = UsageWindow { agent: "codex".into(), ..claude.clone() };
+        first.started(AgentBackend::Codex);
+        first.restore(vec![claude.clone(), codex.clone()]);
+        assert!(other.needs_codex_probe());
+        assert_eq!(first.drain_windows(), [claude.clone(), codex.clone()]);
+
+        for usage in [&first, &other] {
+            let ServerEvent::Usage { windows, .. } = usage.snapshot() else { unreachable!() };
+            assert!(windows.is_empty());
+            assert!(usage.current().is_empty());
+            assert!(!usage.context_line().contains("60%"));
+            assert!(!usage.known("codex"));
+            assert!(!usage.known("claude"));
+        }
+
+        first.update_codex(&serde_json::json!({
+            "secondary": {"usedPercent": 90, "windowDurationMins": 10080, "resetsAt": reset},
+        }));
+        other.restore(vec![codex]);
+        for usage in [&first, &other] {
+            let ServerEvent::Usage { windows, .. } = usage.snapshot() else { unreachable!() };
+            assert_eq!(windows.len(), 1);
+            assert_eq!(windows[0].used, 0.9);
+            assert!(usage.context_line().contains("90%"));
+            assert!(!usage.context_line().contains("60%"));
+        }
+
+        first.update_claude(&serde_json::json!({
+            "unifiedWindows": {"seven_day": {"utilization": 0.92, "resetsAt": reset}},
+        }));
+        first.restore(vec![claude]);
+        assert!(first.context_line().contains("92%"));
+        assert!(!first.context_line().contains("60%"));
     }
 
     fn window(name: &str, used: f32, reset: Option<i64>) -> UsageWindow {

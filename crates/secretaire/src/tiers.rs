@@ -78,31 +78,82 @@ pub(crate) fn sensitive(text: &str, request: &TierRequest) -> bool {
         .any(|term| text.contains(term))
 }
 
-/// Whether the assignment mentions an irreversible or destructive operation.
+/// Whether the assignment requests an irreversible or destructive operation.
 fn high_risk(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    const OPERATIONS: &str = r#"(?:
+        \b(?:irreversible|destructive|delet(?:e[sd]?|ing|ions?)|remove\s+files?|
+            force[-\s]+push(?:es|ed|ing)?|hard\s+reset|git\s+reset\s+--hard|
+            history\s+rewrit(?:es?|ing)|rewrit(?:es?|ing)\s+(?:(?:the|git|branch)\s+)*history|
+            rm\s+-rf|drop\s+table)\b
+        | \bgit\s+push\b[^\x60]*?[\x20\t](?:-f|--force(?:-with-lease(?:=[^\s\x60'")]+)?)?)
+            (?:$|[\s\x60'"),.])
+    )"#;
+    const OPERATION_NOUNS: &str = r"(?:operations?|actions?|commands?|changes?|steps?|files?)";
+    const CONJUNCTION: &str = r"(?:[,/]\s*(?:(?:and|or)\b)?|\b(?:and|or)\b)";
+    static CLAUSE_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"[;\r\n!?]|\.(?:\s|$)|[\u{3002}\u{FF01}\u{FF1F}]|,\s*then\b|\b(?:but|however|instead|and\s+then)\b"
+    ).unwrap());
+    static OPERATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        &format!("(?x){OPERATIONS}")
+    ).unwrap());
+    static NEGATED_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r#"(?x)
+        \b(?:no|not|never|without|avoid(?:ing)?|forbid|prohibit|[a-z]+n['\u{2019}]t|cannot|
+            (?:do|does|did|must|should|may|can|will)\s+not)\b
+        (?:\s+(?:any|all|the|a|an|ever|even|potentially|actually|to|run|use|attempt|
+            perform|execute|make|do|need|allow|require|files?|data|of|strictly)\b)*
+        [\s\x60'"(:]*$
+        "#
+    ).unwrap());
+    static NEGATED_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        &format!(r#"(?x)
+        ^[\s\x60'"()]*(?:{OPERATION_NOUNS}\b\s*)?
+        (?:{CONJUNCTION}\s*(?:files?\s+)?{OPERATIONS}[\s\x60'"()]*
+            (?:{OPERATION_NOUNS}\b\s*)?)*
+        (?: (?:is|are|must\s+be|should\s+be)\s+)?
+        (?:prohibited|forbidden|disallowed|out\s+of\s+scope|
+            not\s+(?:allowed|permitted|required|needed|in\s+scope)|:\s*none)\b
+        "#)
+    ).unwrap());
+    static LIST_JOIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        &format!(r#"(?x)
+        ^[\s\x60'"()]*(?:{OPERATION_NOUNS}\s*)?
+        (?: / | ,\s*(?:and|or)\b | \b(?:and|or)\b | (?P<comma>,) )\s*
+        (?:(?:run|execute|perform|use|files?|any)\s+)?[\s\x60'"(]*$
+        "#)
+    ).unwrap());
+    static SERIAL_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",\s*(?:and|or)\b").unwrap());
+    static JAPANESE: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
+        let (operations, constraint) = include_str!("../prompts/ja/tier-risk.regex").split_once('\n').unwrap();
+        (Regex::new(operations).unwrap(), Regex::new(constraint).unwrap())
+    });
+
     let text = text.to_lowercase();
-    let english = [
-        "irreversible", "destructive", "deletion", "delete", "deletes", "deleted", "deleting",
-        "remove file", "remove files", "force push", "force-push", "hard reset",
-        "git reset --hard", "history rewrite", "rewrite history", "rm -rf", "drop table",
-    ];
-    let contains_words = |text: &str, term: &str| {
-        text.match_indices(term).any(|(start, matched)| {
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            !text[..start].chars().next_back().is_some_and(word)
-                && !text[start + matched.len()..].chars().next().is_some_and(word)
-        })
-    };
-    english.iter().any(|term| contains_words(&text, term))
-        || text.lines().any(|line| {
-            contains_words(line, "git push")
-                && line.split_whitespace().any(|part| {
-                    let part = part.trim_matches(['`', '"', '\'', '.', ',', ')', ';']);
-                    matches!(part, "-f" | "--force" | "--force-with-lease")
-                        || part.starts_with("--force-with-lease=")
-                })
-        })
-        || [harness_text!("不可逆", "不可逆"), harness_text!("破壊的", "破壊的"), harness_text!("削除", "削除")].iter().any(|term| text.contains(term))
+    CLAUSE_BREAK.split(&text).any(|clause| {
+        let mut last_negated = None;
+        let english = OPERATION.find_iter(clause).any(|operation| {
+            let matched = operation.as_str().trim_end_matches([' ', '\t', '\x60', '\'', '"', ')', ',', '.']);
+            let end = operation.start() + matched.len();
+            let after = &clause[end..];
+            let negated = NEGATED_PREFIX.is_match(&clause[..operation.start()])
+                || NEGATED_SUFFIX.is_match(after)
+                || last_negated.is_some_and(|previous| {
+                    LIST_JOIN.captures(&clause[previous..operation.start()]).is_some_and(|join| {
+                        // A bare comma can introduce a separate instruction.
+                        join.name("comma").is_none() || SERIAL_COMMA.is_match(after)
+                    })
+                });
+            if negated {
+                last_negated = Some(end);
+            }
+            !negated
+        });
+        let (operations, constraint) = &*JAPANESE;
+        english || operations.find_iter(clause).any(|operation| !constraint.is_match(&clause[operation.end()..]))
+    })
 }
 
 pub(crate) fn classify(
@@ -590,6 +641,45 @@ mod tests {
         let decision = classify_in_english("notes", None, &request).0;
         assert_eq!(decision.tier, Tier::Heavy);
         assert!(decision.reason.contains("specific reason"));
+    }
+
+    #[test]
+    fn tier_usage_regression_distinguishes_destructive_requests_from_constraints() {
+        let constraints = [
+            "Review the docs. No history rewriting / no destructive operations.",
+            "Update the notes (do not force-push, delete files, or run git reset --hard).",
+            "Do not run `git push origin main -f`, delete files, or rewrite history.",
+            "Keep the existing branch history without rewriting history.",
+            "Constraints: force pushes and file deletion are prohibited.",
+            "Avoid any potentially destructive operation.",
+            "Destructive operations: none.",
+            "Read only: absolutely no `git push origin main --force-with-lease`.",
+            "文書を確認。履歴の書き換え・破壊的操作・ファイルの削除は禁止。",
+            "カードは削除しないで、表記だけ直す。",
+        ];
+        let destructive = [
+            "Delete the obsolete draft.",
+            "A history rewrite is required.",
+            "Rewrite git history to remove credentials.",
+            "Do not rewrite history, but delete the obsolete draft.",
+            "No history rewriting, delete the generated archive.",
+            "Delete the temporary log, history rewriting is prohibited.",
+            "Keep the source files. Then run `git push origin main --force-with-lease`.",
+            "No destructive operations on source files. Delete the generated archive.",
+            "履歴は変更しない。古いカードを削除する。",
+        ];
+        for tier in [Tier::Light, Tier::Standard] {
+            let request = TierRequest { tier: Some(tier), ..Default::default() };
+            for prompt in constraints {
+                let (decision, min) = classify_in_english(prompt, None, &request);
+                assert_eq!((decision.tier, min), (tier, Tier::Light), "{prompt}");
+            }
+            for prompt in destructive {
+                let (decision, min) = classify_in_english(prompt, None, &request);
+                assert_eq!((decision.tier, min), (Tier::Heavy, Tier::Heavy), "{prompt}");
+                assert_eq!(decision.reason, "Irreversible or destructive operation");
+            }
+        }
     }
 
     #[test]
