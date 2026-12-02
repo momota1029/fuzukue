@@ -1,62 +1,72 @@
-# Sudare の Fuzukue 組み込み試作
+# Fuzukue の Sudare 組み込み 第 4 段階
 
-`target/sudare-embed` の作業ブランチ `sudare-embed` に第 2 段階を追加した。第 1 段階ではチャットの数式に構造選択を追加し、第 2 段階では原稿とカードの編集画面で数式とソースを切り替えられるようにした。フラグは共通の `FUZUKUE_SUDARE_MATH=1` で、既定はオフ。
+作業ブランチは `sudare-embed`。同梱スナップショットは `da4f7ce`、第 4 段階の実装は `6891568`。原稿・カード・チャット入力の Markdown 表示と数式編集は常時有効。リンク内の太字や強調内のインライン数式を含め、Markdown の装飾を保ったまま、キャレットが接する記号だけ原文で表示する。コピー・カット・undo/redo は元の Markdown を使う。
 
-## 編集時の動作
+閉じた数式へのクリック、検索、履歴移動、選択の拡張では、式を閉じたままソース上の選択が移る。次のキャレット移動か、入力・IME 変換の開始で開く。数式が開くとエディター下端に組版と構造選択を表示する。
 
-- 原稿のファイル／アウトライン範囲エディター、論文カードの本文・証明エディター、カード詳細のファイルエディターで、キャレットが離れた数式を Sudare で組版する。対象は `$…$`、`\(…\)`、`\[…\]`、`$$…$$`、`equation`・`align` とその星付き環境。未定義のマクロや組版・字形のエラーがあれば、その式はソース表示に戻る。
-- 閉じた式をクリックすると区切り記号を含むソース範囲が選ばれる。検索、undo/redo、選択拡張で飛び込んだ式も閉じたまま。続く矢印移動で区切り記号の直前・直後に触れると開く。左右の矢印移動は既存エディターと同じくソースの書記素単位。入力・IME の変換開始でも対象を開き、変換中は行高を固定する。
-- 開閉の前後でソースの折り返しを共有し、通常のソース行高と式に必要な高さの大きい方を予約する。長いマクロ呼び出しの跡に横方向の空きが残る場合がある。コピー・カット・検索・履歴・保存には既存エディターのソースを使う。
-- `resolve_preamble` は開いている TeX バッファを優先し、ワークスペースの既存ファイル取得経路で原稿のプレアンブルや読み込み先を読む。原稿内の `\newcommand` と、ワークスペースの別ファイルにある `\LevyMeasure` の描画を確認した。外部定義はエディターを開くときと原稿ルートが確定したときに取得する。
+512 KiB の文書上限には計測記録がなかったため撤去した。表示範囲の周囲だけを描画し、長い文書のソース索引はバックグラウンドで作る。数式のキャッシュは原文範囲、式、プレアンブル、フォントと色を照合する。組版ができない式や式単位の予算を超えた式はソースで読める。チャットの閲覧側では既存の RaTeX とソース表示にも戻れる。
 
-式内の構造編集は第 3 段階、Markdown の強調・リンクなどのマークは第 4 段階に残した。外部プレアンブルの自動再読込と `HostText` の組版も未実装。エディターの応答を優先する試作上の上限として、512 KiB を超える文書はソース表示になる。設計と残件は [DESIGN.md](DESIGN.md) にまとめた。
+## Sudare の統合とコーパス
 
-## Linux での検証
+統合コミットは `31b7acd23067fcab8d6f0bd873933db7c33b8160`。その後、ソース編集 API を `sudare-math` から再公開する `81f82c30d7bbc3871088420daba037b0b2fb8b17` を追加した。後者の全ワークスペーステストは 143 件成功した。
 
-- デスクトップテストは 409 件成功、失敗 0 件、ignored 1 件。ファイル記述子のソフト上限を 4,096、`TMPDIR` を `/var/tmp` 配下にして実行した。
-- キャレットの境界、飛び込みと次の移動、編集・変換中の開閉、閉じた式に対するソース選択の投影を単体テストで確認した。開閉・投影の単体テストは 4 件、Sudare の `sudare-core` と `sudare-math` のテストは合計 108 件が成功した。
-- Xvfb のシナリオで、クリック時のソース選択、検索、コピー・カットの内容、undo/redo、最初の確定入力と日本語の変換開始・更新、候補ウィンドウに渡る座標と行高を確認した。フラグを外した別実行では、同じ原稿とカードがソースのまま表示された。Windows と macOS の実機 IME の候補ウィンドウは未検証。
+| プレアンブル | 対象 | Sudare | RaTeX | 原文表示 | 出現回数で重み付けした Sudare |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 全量 | 20,844 | 20,534 (98.5%) | 7 | 303 | 99.3% |
+| 整理済み | 20,844 | 18,837 (90.4%) | 261 | 1,746 | 92.6% |
+| 定義なし | 20,844 | 15,549 (74.6%) | 261 | 5,034 | 82.8% |
 
-| 画面 | PNG |
-| --- | --- |
-| 原稿 | [閉じた状態](screenshots/sudare-editor-closed.png) · [クリック選択](screenshots/sudare-editor-selected.png) · [キャレット接触](screenshots/sudare-editor-open.png) · [開いたディスプレイ環境](screenshots/sudare-editor-display-open.png) |
-| プレアンブル | [別ファイルのマクロを展開](screenshots/sudare-editor-preamble.png) |
-| カード | [閉じた状態](screenshots/sudare-card-editor-closed.png) · [キャレット接触](screenshots/sudare-card-editor-open.png) · [フラグなし](screenshots/sudare-card-editor-flag-off.png) |
-| 第 1 段階のチャット | [式内の単位選択](screenshots/sudare-chat-unit.png) · [Space で拡張](screenshots/sudare-chat-grown.png) · [ディスプレイ式の分子を選択](screenshots/sudare-chat-display.png) |
+## 合成文書の計測
 
-## 再現コマンド
+Linux の実デスクトップクライアントを Xvfb と Mesa Lavapipe 上で動かした。各ケースは新しいクライアントプロセスを使い、合成した原稿を通常のエディター読込完了経路に渡す。文書は段落ごとにインライン数式 2 個、8 段落ごとにディスプレイ数式 1 個を含む。文書の生成とサーバー起動は計測から除く。
 
-Sudare の依存はローカルの Git URL とリビジョンで固定しているため、ビルド環境に `/home/momota1029/rust/sudare` と下記のコミットが必要。この Linux 環境では XCB と xkbcommon の版付き共有ライブラリに対するリンカー名を一時ディレクトリに用意し、Fontconfig は実行時読み込みを指定した。
+`scripts/benchmark-sudare-editor.sh` で再実行できる。ソースを渡して最初の描画を終える時間、最初の数式と正確な索引がそろう時間、離れた 32 箇所へのスクロール、ASCII と日本語を交互に 24 回入力したときの時間を測る。各操作の計測は画面の描画を含む。メモリは Linux のプロセス RSS とその最高値で、UI とソフトウェア描画も含む。
 
-```sh
-cd /home/momota1029/fuzukue/target/sudare-embed
-export TMPDIR=/var/tmp/fuzukue-sudare
-export CARGO_TARGET_DIR=/home/momota1029/fuzukue/target/sudare-embed-build
-mkdir -p "$TMPDIR/link"
-ln -sfn /lib/x86_64-linux-gnu/libxcb.so.1 "$TMPDIR/link/libxcb.so"
-ln -sfn /lib/x86_64-linux-gnu/libxkbcommon.so.0 "$TMPDIR/link/libxkbcommon.so"
-ln -sfn /lib/x86_64-linux-gnu/libxkbcommon-x11.so.0 "$TMPDIR/link/libxkbcommon-x11.so"
-export RUST_FONTCONFIG_DLOPEN=1
-export LIBRARY_PATH="$TMPDIR/link${LIBRARY_PATH:+:$LIBRARY_PATH}"
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-ulimit -n 4096
+環境は WSL2 Linux 6.18、Intel Core i7-12700、Rust 1.98.1 の最適化なしの開発ビルド。各条件につき新規プロセス 1 回。読込前の RSS は約 307〜319 MiB。
 
-cargo test --locked --manifest-path crates/fuzukue/Cargo.toml --workspace --features headless-shot -j 8 -q -- --test-threads=4
-rustc --edition 2024 --test vendor/gpui-base/src/input/base/source_caret_motion.rs -o "$CARGO_TARGET_DIR/source-caret-motion-tests"
-"$CARGO_TARGET_DIR/source-caret-motion-tests"
-cargo +1.98.1 test --offline --locked --manifest-path /home/momota1029/rust/sudare/Cargo.toml --target-dir "$CARGO_TARGET_DIR/sudare" -p sudare-core -p sudare-math
+| 形式 | サイズ | 数式数 | 初回描画 (秒) | 初回数式 (秒) | 索引確定 (秒) | スクロール p95 (ms) | 入力 p95 (ms) | 索引確定時 / ピーク RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Markdown | 100 KiB | 978 | 1.50 | 1.50 | 1.78 | 163 | 68 | 332 / 386 |
+| Markdown | 500 KiB | 4,845 | 3.82 | 3.82 | 4.54 | 214 | 119 | 400 / 459 |
+| Markdown | 2 MiB | 19,757 | 19.02 | 19.02 | 21.72 | 531 | 195 | 624 / 732 |
+| Markdown | 10 MiB | 97,646 | 87.25 | 87.25 | 100.83 | 1,330 | 1,326 | 1,877 / 2,369 |
+| LaTeX | 100 KiB | 952 | 1.20 | 1.39 | 1.39 | 102 | 80 | 337 / 388 |
+| LaTeX | 500 KiB | 4,722 | 4.87 | 5.00 | 5.00 | 113 | 91 | 387 / 469 |
+| LaTeX | 2 MiB | 19,255 | 27.01 | 27.60 | 27.60 | 306 | 124 | 548 / 766 |
+| LaTeX | 10 MiB | 95,203 | 92.08 | 93.38 | 93.38 | 177 | 186 | 1,668 / 2,540 |
 
-FUZUKUE_SUDARE_MATH=1 bash scripts/shot.sh examples/lab tests/shots/sudare-editor.json "$PWD/screenshots"
-env -u FUZUKUE_SUDARE_MATH bash scripts/shot.sh examples/lab tests/shots/sudare-editor-off.json "$PWD/screenshots"
-FUZUKUE_SUDARE_MATH=1 bash scripts/shot.sh examples/lab tests/shots/sudare-chat.json "$PWD/screenshots"
-```
+初回の 10 MiB Markdown 試行では、120 秒で索引が確定しなかった。描画範囲の縮小、同じ式の組版共有、折り返し再計算のまとめ処理、独立した段落の分割索引で再計測した。100 KiB Markdown の p95 はスクロール 415 → 163 ms、入力 152 → 68 ms。10 MiB は両形式で離れた表示範囲にも数式が出ることを確認した。10 MiB の初回描画は引き続き約 1 分半かかり、Markdown のスクロール・入力は p95 が約 1.33 秒。読み込み処理の完了後から初回フレームまでが両形式とも約 80 秒を占めた。大きな原稿の初回表示とプレーンテキストの折り返しを含む描画経路は、引き続き短縮の余地がある。
 
-手動で試すには `FUZUKUE_SUDARE_MATH=1 "$CARGO_TARGET_DIR/debug/fuzukue"` で起動してサーバーに接続し、数式のある原稿かカードを編集する。閉じた式をクリックし、左右矢印で区切りへ移動して開く。
+### 式ごとの予算
 
-## コミット
+- **ソース 1,024 バイト**（区切りを含む）。分数を繰り返す式を上限なしで 7 回ずつ測ると、525 バイトで中央値 20.15 ms、1,029 バイトで 33.55 ms、4,107 バイトで 134.88 ms。約 1 KiB を超える式は組版に入る前にソース表示へ戻す。上の合成文書の式はすべてこの上限内。
+- **組版 4 ms**。39 バイトの分数では中央値 1.38 ms、最大 3.21 ms。147 バイトから中央値 5.60 ms になった。解析・レイアウト・描画データ生成の各段階が終わった時点で経過時間を確認し、超えた式の表示をソースに戻す。実行中の段階は中断しない。
+- 近傍の同期解析は最大 32 KiB とし、それより大きい文脈はバックグラウンドの索引を待つ。安全に分割できる段落は約 64 KiB を目安に索引を作る。索引が確定すると、文書サイズに関わらず近傍を組版する。表示範囲の前後は 8 行ずつを含む単位で更新する。
 
-- Fuzukue 第 1 段階 `4f741345ac2919bc724b81d57c20ed6092b642ec`
-- Fuzukue 第 2 段階 `65fc49d2f3d85222c089f4f58c9210ef03ae5917`
-- Sudare `ccd24e55aef884672438a26fbdbdfef39b4e323c`。第 1 段階の参照先は `b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38`。
+[計測ログ](../sudare-embed-build/screenshots/step4/benchmark-tuned)
 
-Fuzukue の `main` への変更と push は行っていない。
+## 画面と編集の検証
+
+Linux の `scripts/shot.sh` で 7 シナリオが成功した。原稿、カード、チャット、構造編集、日本語の選択、組版できない数式と、サイズ予算を超える数式を確認した。Markdown のショットでは、原文のコピー・カットと undo、日本語の IME マークの開始・更新と undo も確認した。
+
+- [キャレットが離れた状態](../sudare-embed-build/screenshots/step4/markdown-caret-away.png)
+- [太字記号に接した状態](../sudare-embed-build/screenshots/step4/markdown-touching-strong.png)
+- [太字本文の内部](../sudare-embed-build/screenshots/step4/markdown-inside-strong.png)
+- [リンクの角括弧に接した状態](../sudare-embed-build/screenshots/step4/markdown-touching-link-bracket.png)
+- [閉じた数式を選択した状態](../sudare-embed-build/screenshots/step4/markdown-math-closed.png)
+- [数式のソースと構造プレビュー](../sudare-embed-build/screenshots/step4/markdown-math-open.png)
+- [長い数式だけがソースになった状態](../sudare-embed-build/screenshots/step4/sudare-oversized-formula-source.png)
+
+デスクトップの全テストは 405 件成功、1 件は既定の対象外。再実行コマンドは `cargo test --locked --manifest-path crates/fuzukue/Cargo.toml --workspace --features headless-shot`。キャレットの境界と数式の飛び込み・IME の単体テスト 5 件も成功した。
+
+## main に取り込む前の手順
+
+1. 公開担当が Sudare の互換リリースを `sudare-core`、`sudare-math` の順に公開する。公開版には `81f82c3` のソース編集 API と数式処理が必要。
+2. `crates/fuzukue/Cargo.toml` の `sudare-math` の一行を公開版のバージョンに差し替える。公開版が `0.1.0` なら `sudare-math = "=0.1.0"`。`cargo update --manifest-path crates/fuzukue/Cargo.toml -p sudare-math` でロックファイルを更新する。
+3. クリーンなチェックアウトでデスクトップテストと Xvfb シナリオを再実行する。その後は `vendor/sudare` の同梱を外せる。main への取り込みは試用後にフロントデスクが判断する。
+
+現ブランチは Sudare のソースを同梱している。別ディレクトリへ展開した Git アーカイブに対し、オフラインの `cargo metadata --locked` が両クレートをそのアーカイブ内の相対依存として解決することを確認した。
+
+## 未確認
+
+Windows と macOS の実機 IME。Linux ではエディターのマーク済みテキスト API を使って日本語の変換開始と更新を検証する。外部プレアンブルの自動再読込は引き続き未実装。編集画面の表は原文の行幅を使い、列幅の自動調整は未実装。
