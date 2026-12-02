@@ -86,8 +86,8 @@ impl Hub {
         self.approval_queue()?.withdraw_pending(id, owner, reason)
     }
 
-    pub(crate) fn approval_ids_for_tool(&self, tool: &str) -> Result<Vec<String>> {
-        self.approval_queue()?.ids_for_tool(tool)
+    pub(crate) fn deferred_recovery_ids(&self, tools: &[&str]) -> Result<Vec<String>> {
+        self.approval_queue()?.deferred_recovery_ids(tools)
     }
 
     pub(crate) fn subscribe_approval_changes(&self) -> Result<broadcast::Receiver<ApprovalSummary>> {
