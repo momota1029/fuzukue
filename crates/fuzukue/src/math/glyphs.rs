@@ -280,6 +280,34 @@ impl Formula {
         (!formula.draw.is_empty()).then_some(formula)
     }
 
+    /// Paint a Sudare formula into its reserved source footprint.
+    pub(super) fn paint_sudare(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if bounds.size == self.size {
+            self.paint(bounds.origin, window, cx);
+            return;
+        }
+        let scale = f32::from(bounds.size.width) / f32::from(self.size.width);
+        for command in &self.draw {
+            match command {
+                Draw::Path(path, color) => {
+                    let mut path = path.clone();
+                    path.bounds = Bounds::new(path.bounds.origin.map(|coordinate| coordinate * scale), path.bounds.size.map(|dimension| dimension * scale));
+                    for vertex in &mut path.vertices {
+                        vertex.xy_position = vertex.xy_position.map(|coordinate| coordinate * scale) + bounds.origin;
+                    }
+                    path.bounds.origin += bounds.origin;
+                    window.paint_path(path, *color);
+                }
+                Draw::Rule { bounds: rule, color, .. } => {
+                    let mut rule = Bounds::new(bounds.origin + rule.origin.map(|coordinate| coordinate * scale), rule.size.map(|dimension| dimension * scale));
+                    rule.size.height = rule.size.height.max(px(1. / window.scale_factor()));
+                    window.paint_quad(fill(rule, *color));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn element(self: Rc<Self>) -> impl IntoElement {
         let size = self.size;
         canvas(

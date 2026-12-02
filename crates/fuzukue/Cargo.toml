@@ -74,7 +74,8 @@ ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 ratex-types = "0.1.16"
-sudare-math = { git = "file:///home/momota1029/rust/sudare", rev = "b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38" }
+sudare-core = { git = "file:///home/momota1029/rust/sudare", rev = "ccd24e55aef884672438a26fbdbdfef39b4e323c" }
+sudare-math = { git = "file:///home/momota1029/rust/sudare", rev = "ccd24e55aef884672438a26fbdbdfef39b4e323c" }
 ttf-parser = "0.25"
 markdown = "1.0.0"
 serde = { version = "1", features = ["derive"] }

@@ -5,6 +5,7 @@ mod glyphs;
 mod parse;
 mod spacing;
 mod sudare;
+pub(crate) mod editor;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

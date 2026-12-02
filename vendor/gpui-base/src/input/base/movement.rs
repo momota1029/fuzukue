@@ -226,6 +226,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect();
         self.selections.replace_all(new_selections);
         self.selections.merge_overlapping();
+        self.source_motion(crate::input::source_presentation::CaretMotion::Step);
 
         self.cursor_line_end_affinity = active_affinity;
         self.scroll_to(self.cursor(), direction, cx);

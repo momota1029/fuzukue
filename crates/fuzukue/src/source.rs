@@ -146,6 +146,13 @@ struct Conflict {
 }
 
 impl SourcePane {
+    pub(crate) fn math_buffers(&self, cx: &gpui_kit::App) -> std::collections::HashMap<String, String> {
+        self.tabs.iter().chain(&self.parked)
+            .filter(|tab| crate::tex_editor::is_tex_input(&tab.path))
+            .filter_map(|tab| Some((tab.path.clone(), tab.document.as_ref()?.local_file(cx))))
+            .collect()
+    }
+
     pub(super) fn id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -315,6 +322,15 @@ impl SourceDocument {
 }
 
 impl Workbench {
+    pub(super) fn refresh_source_math(&self, path: &str, cx: &mut Context<Self>) {
+        let doc = self.source.tabs.iter().chain(&self.source.parked)
+            .find(|tab| tab.path == path).and_then(|tab| tab.document.as_ref());
+        let Some(doc) = doc.filter(|doc| crate::math::editor::enabled(doc.language)) else { return };
+        let document = doc.local_file(cx);
+        let prefix = doc.focus.as_ref().map_or("", |(range, _)| &document[..range.start]);
+        self.install_editor_math(&doc.editor, doc.language, path, &document, prefix, false, cx);
+    }
+
     pub(super) fn release_source_peek(&mut self, except: Option<&str>, window: &mut Window) {
         let active = &mut self.source.active;
         for tab in self.source.tabs.extract_if(.., |tab| tab.peek_only && Some(tab.path.as_str()) != except) {
@@ -732,8 +748,10 @@ impl Workbench {
         let manuscript = active && self.source_cards_visible();
         let Some(tab) = self.source.tab_mut(id) else { return };
         let focus = tab.focus_on_load.take() == Some((window.focus_revision(), window.is_window_active()));
+        let path = tab.path.clone();
         let remote = Rc::new(lsp::Remote::new(id, language, self.out.clone(), self.source.lsp_requests.clone()));
         let (editor, subscription, observe) = Self::make_source_editor(id, language, &base, &remote, window, cx);
+        self.install_editor_math(&editor, language, &path, &base, "", false, cx);
         let mut line_mark = None;
         if let Some(lines) = lines {
             if active {
@@ -1313,9 +1331,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.source.document_mut(id) else {
-            return;
-        };
+        let Some(tab) = self.source.tab_mut(id) else { return };
+        let path = tab.path.clone();
+        let Some(doc) = &mut tab.document else { return };
         if self.protocol < EDITOR_PROTOCOL
             || doc.focus.is_some()
             || doc.outline_task.is_some()
@@ -1343,21 +1361,26 @@ impl Workbench {
         // Keep the enclosing workbench from taking focus on the same mouse press.
         window.prevent_default();
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        doc.editor = editor;
+        doc.editor = editor.clone();
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
+        let math_context = crate::math::editor::enabled(doc.language)
+            .then(|| (doc.language, doc.base.clone(), range.start));
         doc.focus = Some((range, entry.name.clone()));
         doc.lsp_gutter = None;
         if !doc.lsp_diagnostics.is_empty() { doc.paint_lsp_diagnostics(cx); }
         doc.outline_task = None;
+        if let Some((language, base, start)) = math_context {
+            self.install_editor_math(&editor, language, &path, &base, &base[..start], false, cx);
+        }
         cx.notify();
     }
 
     fn leave_source_node(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.source.document_mut(id) else {
-            return;
-        };
+        let Some(tab) = self.source.tab_mut(id) else { return };
+        let path = tab.path.clone();
+        let Some(doc) = &mut tab.document else { return };
         if doc.dirty || doc.pending.is_some() || doc.conflict.is_some() {
             return;
         }
@@ -1370,13 +1393,18 @@ impl Workbench {
         jump_offset(&editor, range.start, window, cx);
         window.prevent_default();
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        doc.editor = editor;
+        doc.editor = editor.clone();
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
+        let math_context = crate::math::editor::enabled(doc.language)
+            .then(|| (doc.language, doc.base.clone()));
         doc.outline = source_outline::extract(doc.language, &doc.base);
         doc.lsp_gutter = None;
         if !doc.lsp_diagnostics.is_empty() { doc.paint_lsp_diagnostics(cx); }
+        if let Some((language, base)) = math_context {
+            self.install_editor_math(&editor, language, &path, &base, "", false, cx);
+        }
         cx.notify();
     }
 

@@ -30,7 +30,7 @@ fn manuscript_card_editors_keep_text_keys_and_ime() {
                 let list = runner.update(cx, |view, window, cx| {
                     view.on_tex_resolved(request, vec![TexDocument {
                         root: path.into(), pdf: "keyboard.pdf".into(), existing_pdf: None, deck: None,
-                    }], None, vec![]);
+                    }], None, vec![], cx);
                     view.prepare_source_card_key_test(path, window, cx)
                 })?;
                 runner.frame(cx)?;

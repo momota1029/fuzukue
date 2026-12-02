@@ -1,0 +1,236 @@
+//! A visual projection over source byte ranges. Editing stays in the input buffer.
+use std::{ops::Range, rc::Rc};
+
+use gpui::{App, Bounds, Context, Pixels, Point, Size, Window};
+
+use crate::input::{InputBaseState, InputModeKind, Rope, RopeExt as _};
+
+pub type SourceSpanPainter = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+pub type SourceSpanProvider = Rc<dyn Fn(&Rope, &Window, &mut App) -> Vec<SourceSpan>>;
+
+/// A paintable replacement for a source range. The original glyphs still
+/// determine wrapping and all buffer coordinates.
+pub struct SourceSpan {
+    pub range: Range<usize>,
+    pub size: Size<Pixels>,
+    pub display: bool,
+    pub paint: SourceSpanPainter,
+}
+
+#[path = "source_caret_motion.rs"]
+mod source_caret_motion;
+pub(super) use source_caret_motion::{CaretMotion, selection_fraction};
+
+pub(super) struct SourcePresentation {
+    provider: SourceSpanProvider,
+    pub(super) motion: CaretMotion,
+    cache: Option<PresentationCache>,
+    jump_from_open: Vec<Range<usize>>,
+    motion_revision: u64,
+    hitboxes: Vec<(Bounds<Pixels>, Range<usize>)>,
+    hitbox_revision: Option<u64>,
+}
+
+struct PresentationCache {
+    key: (u64, Pixels, gpui::Hsla),
+    spans: Rc<[SourceSpan]>,
+    minimum_row_height: Pixels,
+}
+
+impl<M: InputModeKind> InputBaseState<M> {
+    pub fn set_source_span_provider(
+        &mut self,
+        provider: SourceSpanProvider,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(presentation) = &mut self.source_presentation {
+            presentation.provider = provider;
+            presentation.cache = None;
+            cx.notify();
+            return;
+        }
+        self.source_presentation = Some(Box::new(SourcePresentation {
+            provider,
+            motion: CaretMotion::default(),
+            cache: None,
+            jump_from_open: Vec::new(),
+            motion_revision: self.document_revision,
+            hitboxes: Vec::new(),
+            hitbox_revision: None,
+        }));
+        cx.notify();
+    }
+
+    /// Invalidate presentation metrics when the installed provider's inputs change.
+    pub fn refresh_source_span_provider(
+        &mut self,
+        provider: &SourceSpanProvider,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(presentation) = &mut self.source_presentation
+            && Rc::ptr_eq(&presentation.provider, provider)
+        {
+            presentation.cache = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn source_motion(&mut self, motion: CaretMotion) {
+        if let Some(presentation) = self.source_presentation.as_mut() {
+            if motion == CaretMotion::Jump {
+                if self.document_revision != presentation.motion_revision {
+                    presentation.jump_from_open.clear();
+                } else if presentation.motion != CaretMotion::Jump {
+                    presentation.jump_from_open = presentation
+                        .cache
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|cache| cache.spans.iter())
+                        .filter(|span| {
+                            presentation.motion.opens(
+                                &span.range,
+                                self.selections
+                                    .iter()
+                                    .map(|selection| selection.cursor_offset()),
+                                None,
+                                false,
+                            )
+                        })
+                        .map(|span| span.range.clone())
+                        .collect();
+                }
+            }
+            presentation.motion = motion;
+            presentation.motion_revision = self.document_revision;
+            presentation.hitbox_revision = None;
+        }
+    }
+
+    pub(super) fn source_span_at(&self, point: Point<Pixels>) -> Option<Range<usize>> {
+        self.visible_source_span_bounds()
+            .iter()
+            .find_map(|(bounds, range)| bounds.contains(&point).then(|| range.clone()))
+    }
+
+    /// Bounds of rendered source replacements in the last laid-out viewport.
+    pub fn visible_source_span_bounds(&self) -> &[(Bounds<Pixels>, Range<usize>)] {
+        self.source_presentation
+            .as_ref()
+            .filter(|presentation| presentation.hitbox_revision == Some(self.document_revision))
+            .map_or(&[], |presentation| &presentation.hitboxes)
+    }
+
+    pub(super) fn set_source_span_hitboxes(
+        &mut self,
+        hitboxes: Vec<(Bounds<Pixels>, Range<usize>)>,
+    ) {
+        if let Some(presentation) = &mut self.source_presentation {
+            presentation.hitboxes = hitboxes;
+            presentation.hitbox_revision = Some(self.document_revision);
+        }
+    }
+
+    pub(super) fn source_span_request(
+        &self,
+        window: &Window,
+    ) -> Option<(SourceSpanProvider, Rope)> {
+        let presentation = self.source_presentation.as_ref()?;
+        let key = self.source_span_key(window);
+        presentation
+            .cache
+            .as_ref()
+            .is_none_or(|cache| cache.key != key)
+            .then(|| (presentation.provider.clone(), self.text.clone()))
+    }
+
+    fn source_span_key(&self, window: &Window) -> (u64, Pixels, gpui::Hsla) {
+        let style = window.text_style();
+        (
+            self.document_revision,
+            style.font_size.to_pixels(window.rem_size()),
+            style.color,
+        )
+    }
+
+    pub(super) fn cache_source_spans(&mut self, mut spans: Vec<SourceSpan>, window: &Window) {
+        let key = self.source_span_key(window);
+        spans.retain(|span| {
+            let range = &span.range;
+            !range.is_empty()
+                && range.end <= self.text.len()
+                && [range.start, range.end]
+                    .into_iter()
+                    .all(|offset| self.text.clip_offset(offset, sum_tree::Bias::Left) == offset)
+        });
+        spans.sort_by_key(|span| span.range.start);
+        let mut end = 0;
+        spans.retain(|span| {
+            if span.range.start < end {
+                return false;
+            }
+            end = span.range.end;
+            true
+        });
+        let minimum_row_height = spans
+            .iter()
+            .map(|span| {
+                let rows = self.text.offset_to_point(span.range.end).row
+                    - self.text.offset_to_point(span.range.start).row
+                    + 1;
+                span.size.height / rows as f32
+            })
+            .max()
+            .unwrap_or_default();
+        if let Some(presentation) = &mut self.source_presentation {
+            presentation.cache = Some(PresentationCache {
+                key,
+                spans: spans.into(),
+                minimum_row_height,
+            });
+        }
+    }
+
+    pub(super) fn source_row_height(&self, default: Pixels) -> Pixels {
+        let Some(presentation) = &self.source_presentation else {
+            return default;
+        };
+        if self.ime_marked_range.is_some() {
+            return self
+                .last_layout
+                .as_ref()
+                .map_or(default, |layout| layout.line_height);
+        }
+        default.max(
+            presentation
+                .cache
+                .as_ref()
+                .map_or(Pixels::default(), |cache| cache.minimum_row_height),
+        )
+    }
+
+    pub(super) fn closed_source_spans(&self, focused: bool) -> Vec<&SourceSpan> {
+        let Some(presentation) = &self.source_presentation else {
+            return Vec::new();
+        };
+        let Some(cache) = &presentation.cache else {
+            return Vec::new();
+        };
+        let marked = self.ime_marked_range.map(|range| range.start..range.end);
+        cache
+            .spans
+            .iter()
+            .filter(|span| {
+                !focused
+                    || !presentation.motion.opens(
+                        &span.range,
+                        self.selections
+                            .iter()
+                            .map(|selection| selection.cursor_offset()),
+                        marked.as_ref(),
+                        presentation.motion_revision == self.document_revision
+                            && presentation.jump_from_open.contains(&span.range),
+                    )
+            })
+            .collect()
+    }
+}

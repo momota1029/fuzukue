@@ -162,6 +162,17 @@ enum Step {
         current_thread: bool,
     },
     SeedPromptOutbox,
+    SeedMathEditor { text: String, #[serde(default)] card: bool },
+    AssertEditorMath {
+        closed: Vec<String>,
+        source: Option<String>,
+        selection: Option<String>,
+        caret: Option<usize>,
+        timeout_ms: Option<u64>,
+    },
+    ClickEditorMath { source: String },
+    MarkEditorText { text: String },
+    FinishEditorComposition,
     AssertThreadSwitch {
         session: String,
         restore: bool,
@@ -320,6 +331,14 @@ enum Pane {
     Paper,
     Chat,
     ApprovalDock,
+}
+
+fn math_editor(view: &Workbench) -> Option<&Entity<gpui_kit::component::input::EditorState>> {
+    match view.right {
+        RightPane::Card => view.editing.as_ref().map(|editor| &editor.input),
+        RightPane::Source => view.source.active_editor(),
+        _ => None,
+    }
 }
 
 enum ClickTarget {
@@ -1784,6 +1803,107 @@ impl Runner {
                     );
                     Ok::<_, anyhow::Error>(())
                 })??;
+            }
+            Step::SeedMathEditor { text, card } => {
+                self.update(cx, |view, window, cx| {
+                    if card {
+                        let path = "sudare-card.md";
+                        view.cards = vec![serde_json::from_value(serde_json::json!({
+                            "id":"sudare","kind":"note","title":"Sudare","status":"","path":path,
+                            "links":[],"backlinks":[],"files":[],"body":text,"external":false
+                        })).unwrap()];
+                        view.select("sudare".into(), cx);
+                        view.install_card_file_editor(path.into(), text, window, cx);
+                    } else {
+                        // The draft is injected below, so skip asking the server to resolve its PDF.
+                        let protocol = view.protocol;
+                        view.protocol = protocol.min(fuzukue_proto::TEX_EDITOR_PROTOCOL - 1);
+                        view.open_source_file("sudare-manuscript.tex".into(), None, window, cx);
+                        view.protocol = protocol;
+                        let id = view.source.active_id().expect("opened source tab");
+                        view.complete_source_load_for_shot(id, &text, window, cx);
+                        view.source.tex.line_open = true;
+                    }
+                })?;
+                self.frame(cx)?;
+            }
+            Step::AssertEditorMath { closed, source, selection, caret, timeout_ms } => {
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or_default());
+                loop {
+                    self.frame(cx)?;
+                    let result = self.update(cx, |view, _, cx| {
+                        let input = math_editor(view).context("no source or card editor")?.read(cx);
+                        let text = input.text().to_string();
+                        if let Some(source) = &source {
+                            ensure!(*source == text, "expected source {source:?}, got {text:?}");
+                        }
+                        let actual: Vec<_> = input.visible_source_span_bounds().iter()
+                            .map(|(_, range)| &text[range.clone()])
+                            .collect();
+                        ensure!(actual == closed, "expected closed math {closed:?}, got {actual:?}");
+                        if let Some(selection) = &selection {
+                            let actual = input.selected_text().to_string();
+                            ensure!(*selection == actual, "expected selection {selection:?}, got {actual:?}");
+                        }
+                        if let Some(caret) = caret {
+                            let range = input.selected_range();
+                            ensure!(range == (caret..caret), "expected caret {caret}, got {range:?}");
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })?;
+                    if result.is_ok() || Instant::now() >= deadline {
+                        result?;
+                        break;
+                    }
+                    pause(cx, 40).await;
+                }
+            }
+            Step::ClickEditorMath { source } => {
+                let bounds = self.update(cx, |view, _, cx| {
+                    let input = math_editor(view)?.read(cx);
+                    input.visible_source_span_bounds().iter()
+                        .find(|(_, range)| input.text().slice(range.clone()).to_string() == source)
+                        .map(|(bounds, _)| *bounds)
+                })?.with_context(|| format!("no rendered formula for {source:?}"))?;
+                self.click(cx, ClickTarget::Coordinates {
+                    x: bounds.center().x.into(),
+                    y: bounds.center().y.into(),
+                })?;
+            }
+            Step::MarkEditorText { text } => {
+                use gpui_kit::EntityInputHandler as _;
+                let before = self.update(cx, |view, window, cx| {
+                    let input = math_editor(view).context("no source or card editor")?;
+                    let geometry = input.read(cx).prepaint_caret_geometry().context("no preedit anchor")?;
+                    input.update(cx, |input, cx| {
+                        let end = text.encode_utf16().count();
+                        input.replace_and_mark_text_in_range(None, &text, Some(end..end), window, cx);
+                    });
+                    Ok::<_, anyhow::Error>(geometry.line_height())
+                })??;
+                self.frame(cx)?;
+                self.update(cx, |view, window, cx| {
+                    let input = math_editor(view).unwrap();
+                    input.update(cx, |input, cx| {
+                        let geometry = input.prepaint_caret_geometry().context("no composition anchor")?;
+                        ensure!(geometry.line_height() == before, "composition changed the row height");
+                        let range = input.selected_text_range(false, window, cx).context("no IME caret")?.range;
+                        let bounds = input.bounds_for_range(range, input.input_bounds(), window, cx)
+                            .context("no IME candidate bounds")?;
+                        ensure!(geometry.input_bounds().intersects(&bounds), "candidate anchor is outside the editor");
+                        ensure!((bounds.top() - (geometry.cursor_bounds().top() + geometry.scroll_offset().y)).abs() <= before,
+                            "candidate anchor is on the wrong source row");
+                        Ok::<_, anyhow::Error>(())
+                    })
+                })??;
+            }
+            Step::FinishEditorComposition => {
+                use gpui_kit::EntityInputHandler as _;
+                self.update(cx, |view, window, cx| {
+                    if let Some(input) = math_editor(view) {
+                        input.update(cx, |input, cx| input.unmark_text(window, cx));
+                    }
+                })?;
             }
             Step::Type { text } => self.type_text(cx, &text)?,
             Step::AssertComposerText { text } => {

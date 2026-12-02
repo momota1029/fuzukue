@@ -1214,6 +1214,110 @@ impl<M: InputModeKind> TextElement<M> {
         )
     }
 
+    fn prepaint_source_spans(
+        &self,
+        layout: &mut LastLayout,
+        bounds: Bounds<Pixels>,
+        input_bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Vec<SourceSpanRender> {
+        let state = self.state.read(cx);
+        let spans = state.closed_source_spans(state.focus_handle.is_focused(window));
+        if spans.is_empty() {
+            self.state.update(cx, |state, _| state.set_source_span_hitboxes(Vec::new()));
+            return Vec::new();
+        }
+        let map = &state.display_map;
+        let visible = &layout.visible_range_offset;
+        let origin = bounds.origin + point(layout.line_number_width, px(0.));
+        let content_width = layout.content_width - layout.line_number_width - RIGHT_MARGIN;
+        let mut shapes = Vec::new();
+        let mut hitboxes = Vec::new();
+        let mut hidden = Vec::new();
+        for span in spans {
+            let range = &span.range;
+            if range.end <= visible.start || range.start >= visible.end {
+                continue;
+            }
+
+            let start = map.offset_to_wrap_display_point_with_affinity(range.start, false);
+            let end = map.offset_to_wrap_display_point_with_affinity(range.end, true);
+            let Some(first_row) = map.wrap_row_to_display_row(start.row) else { continue };
+            let Some(last_row) = map.wrap_row_to_display_row(end.row) else { continue };
+            if last_row - first_row != end.row - start.row {
+                continue;
+            }
+            let Some(corners) = Self::layout_range_corners(range, layout) else { continue };
+            let first = &corners[0];
+            let start_in_view = range.start >= visible.start;
+            let end_in_view = range.end <= visible.end;
+            let visible_first = layout.visible_buffer_lines[0];
+            let visible_first_row = map.buffer_line_to_display_row(visible_first);
+            let top = if start_in_view {
+                first.top_left.y
+            } else {
+                layout.visible_top - layout.line_height * visible_first_row.saturating_sub(first_row)
+            };
+            let height = layout.line_height * (last_row - first_row + 1);
+            let (left, width) = if first_row == last_row {
+                (first.top_left.x, first.top_right.x - first.top_left.x)
+            } else if span.display {
+                // Keep the rectangular formula between any source outside
+                // its delimiters on the first and last rows.
+                let left = if start_in_view { first.top_left.x } else { px(0.) };
+                let right = if end_in_view
+                    && range.end < state.text.line_end_offset(state.text.offset_to_point(range.end).row)
+                {
+                    corners.last().unwrap().top_right.x
+                } else {
+                    content_width
+                };
+                (left, right - left)
+            } else {
+                let widest = corners.iter().max_by_key(|row| row.top_right.x - row.top_left.x).unwrap();
+                (widest.top_left.x, widest.top_right.x - widest.top_left.x)
+            };
+            let scale = (f32::from(width) / f32::from(span.size.width))
+                .min(f32::from(height) / f32::from(span.size.height))
+                .min(1.);
+            if !scale.is_finite() || scale <= 0. {
+                continue;
+            }
+            let size = span.size.map(|dimension| dimension * scale);
+            let dx = if span.display { (width - size.width) / 2. } else { px(0.) };
+            let placement = Bounds::new(origin + point(left + dx, top + (height - size.height) / 2.), size);
+            let hitbox = placement.intersect(&input_bounds);
+            if hitbox.size.width > px(0.) && hitbox.size.height > px(0.) {
+                hitboxes.push((hitbox, range.clone()));
+            }
+            shapes.push(SourceSpanRender {
+                bounds: placement,
+                range: range.clone(),
+                paint: span.paint.clone(),
+            });
+            hidden.push(range.clone());
+        }
+        if !hidden.is_empty() {
+            let lines = Rc::get_mut(&mut layout.lines).expect("input lines are not published yet");
+            for (&offset, line) in layout.visible_line_byte_offsets.iter().zip(lines) {
+                let mut start = offset;
+                for row in &mut line.wrapped_lines {
+                    let end = start + row.len;
+                    let first_span = hidden.partition_point(|span| span.end <= start);
+                    let ranges: SmallVec<[Range<usize>; 2]> = hidden[first_span..].iter()
+                        .take_while(|span| span.start < end)
+                        .map(|span| span.start.max(start) - start..span.end.min(end) - start)
+                        .collect();
+                    row.hide_source_ranges(&ranges);
+                    start = end;
+                }
+            }
+        }
+        self.state.update(cx, |state, _| state.set_source_span_hitboxes(hitboxes));
+        shapes
+    }
+
     /// Layout the match range to a Path.
     pub(crate) fn layout_match_range(
         range: Range<usize>,
@@ -1470,6 +1574,7 @@ impl<M: InputModeKind> TextElement<M> {
         &self,
         last_layout: &LastLayout,
         bounds: &mut Bounds<Pixels>,
+        source_spans: &[SourceSpanRender],
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Path<Pixels>> {
@@ -1524,6 +1629,13 @@ impl<M: InputModeKind> TextElement<M> {
                     }
                     start = span.range().end.max(start);
                 }
+            }
+            let first = source_spans.partition_point(|span| span.range.end <= range.start);
+            for span in source_spans[first..].iter().take_while(|span| span.range.start < range.end) {
+                if start < span.range.start {
+                    paths.extend(Self::layout_match_range(start..span.range.start, last_layout, bounds));
+                }
+                start = span.range.end.max(start);
             }
             if start < range.end {
                 paths.extend(Self::layout_match_range(
@@ -3127,10 +3239,29 @@ struct CursorRenderInfo {
     is_active: bool,
 }
 
+struct SourceSpanRender {
+    bounds: Bounds<Pixels>,
+    range: Range<usize>,
+    paint: crate::input::SourceSpanPainter,
+}
+
+impl SourceSpanRender {
+    fn selection_bounds(&self, selection: Range<usize>) -> Option<Bounds<Pixels>> {
+        let fraction = crate::input::source_presentation::selection_fraction(&self.range, selection)?;
+        let width = self.bounds.size.width;
+        Some(Bounds::new(
+            self.bounds.origin + point(width * fraction.start, px(0.)),
+            size((width * (fraction.end - fraction.start)).max(px(1.)), self.bounds.size.height),
+        ))
+    }
+}
+
 pub(super) struct PrepaintState {
     /// The lines of entire lines.
     last_layout: LastLayout,
     token_elements: Vec<AnyElement>,
+    source_spans: Vec<SourceSpanRender>,
+    source_span_selections: Vec<Bounds<Pixels>>,
     /// The lines only contains the visible lines in the viewport, based on `visible_range`.
     ///
     /// The child is the soft lines.
@@ -3353,8 +3484,12 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        if let Some((provider, text)) = self.state.read(cx).source_span_request(window) {
+            let spans = provider(&text, window, cx);
+            self.state.update(cx, |state, _| state.cache_source_spans(spans, window));
+        }
         let state = self.state.read(cx);
-        let line_height = window.line_height();
+        let line_height = state.source_row_height(window.line_height());
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -3467,7 +3602,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             });
         }
 
-        let line_height = window.line_height();
+        let line_height = self.state.read(cx).source_row_height(window.line_height());
         let token_elements = self.measure_tokens(
             (bounds.size.width - line_number_width - RIGHT_MARGIN).max(px(1.)),
             line_height,
@@ -3814,8 +3949,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.prepaint_caret_geometry = caret_geometry;
         });
 
+        let source_spans = self.prepaint_source_spans(&mut last_layout, bounds, input_bounds, window, cx);
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
-        let selection_paths = self.layout_selections(&last_layout, &mut bounds, window, cx);
+        let selection_paths = self.layout_selections(&last_layout, &mut bounds, &source_spans, window, cx);
+        let state = self.state.read(cx);
+        let mut source_span_selections = Vec::new();
+        if state.has_selection_focus(window, cx) {
+            for span in &source_spans {
+                source_span_selections.extend(state.selections.iter()
+                    .filter_map(|selection| span.selection_bounds(selection.start..selection.end)));
+            }
+        }
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
             self.layout_document_colors(&document_colors, &last_layout, &bounds, cx);
@@ -4004,6 +4148,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         PrepaintState {
             token_elements,
+            source_spans,
+            source_span_selections,
             hitbox,
             bounds,
             last_layout,
@@ -4075,7 +4221,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         }
 
         // Paint multi line text
-        let line_height = window.line_height();
+        let line_height = prepaint.last_layout.line_height;
         let origin = bounds.origin;
 
         let invisible_top_padding = prepaint.last_layout.visible_top;
@@ -4278,6 +4424,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         for element in &mut prepaint.token_elements {
             element.paint(window, cx);
+        }
+        let selection_color = if window.is_window_active() {
+            editor_style.selection
+        } else {
+            editor_style.selection.opacity(0.65)
+        };
+        for bounds in &prepaint.source_span_selections {
+            window.paint_quad(fill(*bounds, selection_color));
+        }
+        for span in &prepaint.source_spans {
+            (span.paint)(span.bounds, window, cx);
         }
         for placeholder in &mut prepaint.folded_lines.placeholders {
             placeholder.paint(window, cx);

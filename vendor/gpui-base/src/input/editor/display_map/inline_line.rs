@@ -42,6 +42,12 @@ impl InputLine {
             content: Content::Inline(fragments),
         }
     }
+    pub(crate) fn hide_source_ranges(&mut self, ranges: &[Range<usize>]) {
+        if let Content::Text(line) = &mut self.content {
+            line.hide_source_ranges(ranges);
+        }
+    }
+
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
         match &self.content {
             Content::Text(line) => line.x_for_index(ix),

@@ -1906,7 +1906,7 @@ impl Workbench {
                         ServerEvent::LspDocument { document, update } => self.on_lsp_document(document, update, cx),
                         ServerEvent::LspResult { request, outcome } => self.on_lsp_result(request, outcome),
                         ServerEvent::TexForwardLocation { request, pdf, location } => self.on_tex_forward(request, pdf, location, cx),
-                        ServerEvent::TexResolved { request, roots, message, cards } => self.on_tex_resolved(request, roots, message, cards),
+                        ServerEvent::TexResolved { request, roots, message, cards } => self.on_tex_resolved(request, roots, message, cards, cx),
                         ServerEvent::FileChanged { path } => {
                             self.refresh_watched_source(&path, window, cx);
                             self.tex_dependency_changed(&path);
