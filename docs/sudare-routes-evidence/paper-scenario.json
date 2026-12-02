@@ -1,0 +1,60 @@
+{
+  "steps": [
+    {
+      "action": "size",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "action": "locale",
+      "locale": "ja"
+    },
+    {
+      "action": "theme",
+      "theme": "light"
+    },
+    {
+      "action": "connect"
+    },
+    {
+      "action": "open_paper",
+      "deck": "papers/levy-families"
+    },
+    {
+      "action": "build_paper"
+    },
+    {
+      "action": "wait_event",
+      "event": "build_result",
+      "timeout_ms": 60000
+    },
+    {
+      "action": "scroll_to_card",
+      "id": "thm-sphere-concentration"
+    },
+    {
+      "action": "click",
+      "id": "edit-tex-statement-thm-sphere-concentration"
+    },
+    {
+      "action": "key",
+      "key": "Ctrl+a"
+    },
+    {
+      "action": "type",
+      "text": "For every $x^2 + 1 = 2$.\n"
+    },
+    {
+      "action": "key",
+      "key": "Ctrl+Home"
+    },
+    {
+      "action": "wait",
+      "ms": 5000
+    },
+    {
+      "action": "screenshot",
+      "name": "paper-editor"
+    }
+  ]
+}
