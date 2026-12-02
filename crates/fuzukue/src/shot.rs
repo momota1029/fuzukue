@@ -296,6 +296,9 @@ enum Step {
     Key {
         key: String,
     },
+    AssertClipboardText {
+        text: String,
+    },
     Wait {
         ms: u64,
     },
@@ -1798,6 +1801,12 @@ impl Runner {
             }
             Step::Key { key } => self.key(cx, &key)?,
             Step::Wait { ms } => pause(cx, ms).await,
+            Step::AssertClipboardText { text } => {
+                let copied = self.update(cx, |_, _, cx| {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                })?;
+                ensure!(copied.as_deref() == Some(text.as_str()), "expected clipboard {text:?}, got {copied:?}");
+            }
             Step::Screenshot { name } => self.screenshot(cx, &name).await?,
         }
         Ok(())

@@ -4,6 +4,7 @@
 mod glyphs;
 mod parse;
 mod spacing;
+mod sudare;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -53,6 +54,7 @@ type Key = (SharedString, Macros, u32, [u32; 4], bool);
 #[derive(Default)]
 struct FormulaCache {
     formulas: RefCell<HashMap<Key, FormulaRender>>,
+    native: RefCell<HashMap<Key, Option<Rc<sudare::NativeFormula>>>>,
     fonts: RefCell<GlyphFonts>,
 }
 impl Global for FormulaCache {}
@@ -102,6 +104,7 @@ struct MathNode {
     latex: SharedString,
     source: SharedString,
     offset: usize,
+    literal_body: bool,
 }
 
 impl MathNode {
@@ -110,6 +113,16 @@ impl MathNode {
             latex: latex.to_owned().into(),
             source: fuzukue_view::math_markdown(latex, display).into(),
             offset: cx.offset() + node.position().map_or(0, |pos| pos.start.offset),
+            literal_body: cx.node_source(node).is_some_and(|source| {
+                let body = source.trim_start_matches('$');
+                let body = if display {
+                    body.split_once('\n').map_or("", |(_, body)| body)
+                } else {
+                    body
+                };
+                !latex.is_empty() && body.trim_end().trim_end_matches('$').trim() == latex.trim()
+                    && body.contains(latex)
+            }),
         }
     }
 
@@ -148,6 +161,7 @@ const INLINE_MATH: &str = "fuzukue-inline-math";
 struct InlineMath {
     macros: Macros,
     show_unknown: bool,
+    selectable: bool,
 }
 
 impl MarkdownPlugin for InlineMath {
@@ -178,6 +192,12 @@ impl MarkdownPlugin for InlineMath {
     ) -> Option<InlineElement> {
         let math = node.data::<MathNode>()?;
         let size = scaled_size(context.font_size().into(), cx);
+        if self.selectable {
+            if let Some(formula) = sudare::native(math, &self.macros, size, context.text_style().color, false, window, cx) {
+                let baseline = formula.paint.baseline;
+                return Some(InlineElement::new(formula.element(math, window, cx)).with_baseline(baseline));
+            }
+        }
         let result = rendered(
                 &math.latex,
                 &self.macros,
@@ -209,6 +229,7 @@ impl MarkdownPlugin for InlineMath {
 struct BlockMath {
     macros: Macros,
     show_unknown: bool,
+    selectable: bool,
 }
 
 impl MarkdownPlugin for BlockMath {
@@ -235,11 +256,17 @@ impl MarkdownPlugin for BlockMath {
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let math = node.data::<MathNode>().expect("block math plugin node");
         let size = scaled_size(text_size(window) * (17.0 / 16.0), cx);
-        let result = rendered(&math.latex, &self.macros, size, cx.theme().foreground, true, window, cx);
-        let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
-        let Some(formula) = result.formula
-        else {
-            return div().w_full().min_w_0().py_1().child(math.fallback(cx)).children(error);
+        let color = cx.theme().foreground;
+        let native = self.selectable.then(|| sudare::native(math, &self.macros, size, color, true, window, cx)).flatten();
+        let (height, element, error) = if let Some(formula) = native {
+            (formula.paint.size.height, formula.element(math, window, cx).into_any_element(), None)
+        } else {
+            let result = rendered(&math.latex, &self.macros, size, color, true, window, cx);
+            let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
+            let Some(formula) = result.formula else {
+                return div().w_full().min_w_0().py_1().child(math.fallback(cx)).children(error);
+            };
+            (formula.size.height, math.element(formula).into_any_element(), error)
         };
         let scroll = window
             .use_keyed_state(("display-math-scroll", math.offset), cx, |_, _| {
@@ -247,8 +274,6 @@ impl MarkdownPlugin for BlockMath {
             })
             .read(cx)
             .clone();
-        let height = formula.size.height;
-        let element = math.element(formula);
         // Only the formula height participates in the surrounding text's intrinsic
         // size. The scrolling content gets the width of the already laid-out column.
         div().w_full().min_w_0().pt_1().child(
@@ -299,20 +324,25 @@ pub fn extensions() -> MarkdownExtensions {
 }
 
 pub(super) fn extensions_with_macros(macros: &[MathMacro]) -> MarkdownExtensions {
-    configured_extensions(macros, true)
+    configured_extensions(macros, true, false)
+}
+
+pub(super) fn chat_extensions(macros: &[MathMacro]) -> MarkdownExtensions {
+    let selectable = std::env::var_os("FUZUKUE_SUDARE_MATH").is_some_and(|value| value == "1");
+    configured_extensions(macros, true, selectable)
 }
 
 pub(super) fn manuscript_extensions() -> MarkdownExtensions {
-    configured_extensions(&[], false)
+    configured_extensions(&[], false, false)
 }
 
-fn configured_extensions(macros: &[MathMacro], show_unknown: bool) -> MarkdownExtensions {
+fn configured_extensions(macros: &[MathMacro], show_unknown: bool, selectable: bool) -> MarkdownExtensions {
     let macros: Macros = Arc::from(macros);
     MarkdownExtensions::default()
         .escape_selection_dollars()
         .inline_spacing(spacing::between)
-        .plugin(InlineMath { macros: macros.clone(), show_unknown })
-        .plugin(BlockMath { macros, show_unknown })
+        .plugin(InlineMath { macros: macros.clone(), show_unknown, selectable })
+        .plugin(BlockMath { macros, show_unknown, selectable })
 }
 
 #[cfg(test)]

@@ -168,6 +168,16 @@ impl GlyphFont {
         baseline: Point<Pixels>,
         size: Pixels,
     ) -> Option<Path<Pixels>> {
+        self.scaled_outline(character, baseline, size, 1.)
+    }
+
+    fn scaled_outline(
+        &self,
+        character: char,
+        baseline: Point<Pixels>,
+        size: Pixels,
+        x_scale: f32,
+    ) -> Option<Path<Pixels>> {
         let face = self.outline_face.as_ref()?;
         let glyph = face.glyph_index(character)?;
         let unit = size / f32::from(face.units_per_em());
@@ -177,6 +187,7 @@ impl GlyphFont {
             )),
             baseline,
             unit,
+            x_scale,
         };
         face.outline_glyph(glyph, &mut outline)?;
         outline.path.build().ok()
@@ -188,11 +199,12 @@ struct GlyphOutline {
     path: PathBuilder,
     baseline: Point<Pixels>,
     unit: Pixels,
+    x_scale: f32,
 }
 
 impl GlyphOutline {
     fn point(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.baseline + point(self.unit * x, -self.unit * y)
+        self.baseline + point(self.unit * x * self.x_scale, -self.unit * y)
     }
 }
 
@@ -222,6 +234,52 @@ pub(super) struct Formula {
 }
 
 impl Formula {
+    pub(super) fn from_sudare(
+        root: &sudare_math::BoxNode,
+        font_size: f32,
+        color: Hsla,
+        window: &Window,
+        fonts: &mut GlyphFonts,
+    ) -> Option<Self> {
+        use sudare_math::Primitive;
+
+        let em = |value: f64| px(value as f32 * font_size);
+        let padding = px((font_size / 16.).max(1.));
+        let baseline = padding + em(root.ascent);
+        let position = |x, y| point(padding + em(x), baseline + em(y));
+        let mut formula = Self {
+            size: size(em(root.width) + 2. * padding, baseline + em(root.descent) + padding),
+            baseline,
+            draw: Vec::new(),
+        };
+        let mut boxes = vec![root];
+        while let Some(node) = boxes.pop() {
+            boxes.extend(node.children.iter().rev());
+            for primitive in &node.primitives {
+                let draw = match *primitive {
+                    Primitive::Glyph { character, font, size, x_scale, x, baseline } => {
+                        let face = fonts.0.entry(font.to_owned())
+                            .or_insert_with(|| GlyphFont::new(font, window));
+                        let origin = position(x, baseline);
+                        let path = face.scaled_outline(character, origin, em(size), x_scale as f32)?;
+                        Draw::Path(path, color)
+                    }
+                    Primitive::Rule(rect) => Draw::Rule {
+                        bounds: Bounds::new(
+                            position(rect.x, rect.y),
+                            size(em(rect.width), em(rect.height)),
+                        ),
+                        color,
+                        dashed: false,
+                    },
+                    Primitive::HostText { .. } => return None,
+                };
+                formula.draw.push(draw);
+            }
+        }
+        (!formula.draw.is_empty()).then_some(formula)
+    }
+
     pub fn element(self: Rc<Self>) -> impl IntoElement {
         let size = self.size;
         canvas(
@@ -345,7 +403,7 @@ impl Formula {
         Some(formula)
     }
 
-    fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(super) fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for draw in &self.draw {
             match draw {
                 Draw::Glyph(paint) => {

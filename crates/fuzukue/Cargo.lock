@@ -2346,6 +2346,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "sudare-math",
  "sys-locale",
  "tempfile",
  "toml 0.8.23",
@@ -7368,6 +7369,24 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "sudare-core"
+version = "0.1.0"
+source = "git+file:///home/momota1029/rust/sudare?rev=b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38#b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38"
+dependencies = [
+ "ratex-parser",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "sudare-math"
+version = "0.1.0"
+source = "git+file:///home/momota1029/rust/sudare?rev=b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38#b28f352b6b4f76b44c9d26dc6fbb1eef28b0cf38"
+dependencies = [
+ "ratex-font",
+ "sudare-core",
+]
 
 [[package]]
 name = "svg_fmt"
