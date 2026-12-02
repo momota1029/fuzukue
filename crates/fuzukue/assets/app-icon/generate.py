@@ -25,12 +25,9 @@ def raster(svg, size):
 
 
 def chosen(size, logical=None):
-    # Logical @2x resources retain their own optical design.
-    files = {(16, 16): "dots-16.png", (16, 32): "dots-16@2x.png",
-             (32, 32): "medium-32.png", (32, 64): "medium-32@2x.png",
-             (48, 48): "vector-48.png", (48, 96): "vector-48@2x.png"}
-    logical = size if logical is None else logical
-    name = files.get((logical, size))
+    # Use the optically tuned physical-pixel cuts at every scale.
+    files = {n: f"bold-{n}.png" for n in (16, 20, 24, 32)}
+    name = files.get(size)
     return Image.open(SRC / name).convert("RGBA") if name else raster(SVG, size)
 
 
@@ -45,9 +42,26 @@ def png_bytes(image):
     return out.getvalue()
 
 
+def full_bleed(image, mask_name):
+    # Expand the SVG body's original inset to the canvas, then restore the
+    # established small-icon silhouette for the target platform.
+    size = image.width
+    inset = size * 70.46217829 / 1024
+    image = image.resize((size, size), Image.Resampling.LANCZOS,
+                         box=(inset, inset, size - inset, size - inset))
+    opaque = Image.new("RGBA", image.size, TEAL)
+    opaque.alpha_composite(image)
+    mask = Image.open(SRC / mask_name).convert("RGBA").getchannel("A")
+    if mask.size != image.size:
+        mask = mask.resize(image.size, Image.Resampling.LANCZOS)
+    opaque.putalpha(mask)
+    return opaque
+
+
 def ico():
-    sizes = (16, 32, 48, 64, 128, 256)
-    data = [png_bytes(chosen(n)) for n in sizes]
+    sizes = (16, 20, 24, 32, 48, 64, 128, 256)
+    data = [png_bytes(full_bleed(chosen(n), "medium-32.png") if n <= 32
+                      else chosen(n)) for n in sizes]
     offset = 6 + 16 * len(sizes)
     entries = []
     for n, payload in zip(sizes, data):
@@ -66,7 +80,11 @@ def iconset():
     for side in (16, 32, 128, 256, 512):
         for scale in (1, 2):
             image = chosen(side * scale, side)
-            if side >= 128:
+            if side < 128:
+                masks = {(16, 1): "dots-16.png", (16, 2): "dots-16@2x.png",
+                         (32, 1): "medium-32.png", (32, 2): "medium-32@2x.png"}
+                image = full_bleed(image, masks[(side, scale)])
+            else:
                 pixels = side * scale
                 inner = round(pixels * (1 - 2 * 81 / 1024))
                 image = image.resize((inner, inner), Image.Resampling.LANCZOS)
