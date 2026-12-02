@@ -307,23 +307,12 @@ pub(crate) async fn recover(app: &Arc<Workspace>) -> Result<()> {
     {
         // Requests registered by a process that stopped before saving the snapshot cannot run.
         let _guard = app.deferred.lock.lock().await;
-        for tool in TOOLS {
-            for id in app.hub.approval_ids_for_tool(tool)? {
-                if saved.contains(&id) || load(&dir, &id)?.is_some() {
-                    continue;
-                }
-                let Some((summary, _)) = app.hub.approval_record(&id)? else { continue };
-                // Live approvals of the same tool have no digest and are left alone.
-                if app.hub.approval_binding(&id)?.is_none() {
-                    continue;
-                }
-                if summary.state == ApprovalState::Pending
-                    || summary.state == ApprovalState::Granted && summary.consumed_at.is_none()
-                {
-                    let _ = app.hub.decide_approval(&id, ApprovalDecision::Withdraw, "server",
-                        Some("The request was interrupted before it was saved. Request it again.".into()));
-                }
+        for id in app.hub.deferred_recovery_ids(&TOOLS)? {
+            if saved.contains(&id) || load(&dir, &id)?.is_some() {
+                continue;
             }
+            let _ = app.hub.decide_approval(&id, ApprovalDecision::Withdraw, "server",
+                Some("The request was interrupted before it was saved. Request it again.".into()));
         }
     }
     for id in saved {
@@ -488,6 +477,7 @@ pub(crate) fn watch(app: &Arc<Workspace>) {
     let Ok(mut changes) = app.hub.subscribe_approval_changes() else { return };
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(RECOVERY_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let id = tokio::select! {
                 change = changes.recv() => match change {

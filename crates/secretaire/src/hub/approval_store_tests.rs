@@ -183,6 +183,37 @@ const ENABLE_FULL: FullApprovalChange = FullApprovalChange::Full {
 };
 
 #[test]
+fn deferred_recovery_selects_only_unstarted_bound_requests_after_reload() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::new("workspace".into(), dir.path());
+    let registration = |tool: &str, sequence: u64| {
+        let mut registration = request();
+        registration.action.tool = tool.into();
+        registration.action.args = json!(sequence);
+        registration
+    };
+    let deferred = |tool, sequence| {
+        queue.register_deferred(registration(tool, sequence), format!("digest-{sequence}"))
+    };
+
+    let pending = deferred("exec", 1)?;
+    let granted = deferred("run_tests", 2)?;
+    queue.decide(&granted, GRANT_ONCE, "desktop", None)?;
+    let denied = deferred("exec", 3)?;
+    queue.decide(&denied, ApprovalDecision::Deny, "desktop", None)?;
+    let consumed = deferred("exec", 4)?;
+    queue.decide(&consumed, GRANT_ONCE, "desktop", None)?;
+    let claim = registration("exec", 4);
+    assert!(queue.consume_once(&consumed, &claim.owner, &claim.action)?);
+    queue.register(registration("exec", 5))?;
+    deferred("other", 6)?;
+
+    let reopened = Queue::new("workspace".into(), dir.path());
+    assert_eq!(reopened.deferred_recovery_ids(&["run_tests", "exec"])?, [pending, granted]);
+    Ok(())
+}
+
+#[test]
 fn full_sweep_and_human_decision_record_one_winner() -> Result<()> {
     for _ in 0..8 {
         let dir = TestDir::new();

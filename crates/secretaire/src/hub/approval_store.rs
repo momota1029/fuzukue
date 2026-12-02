@@ -755,12 +755,19 @@ impl Queue {
             .map(|record| (record.summary.clone(), record.action.clone()))))
     }
 
-    /// IDs of every request registered for a tool, in registration order.
-    pub(crate) fn ids_for_tool(&self, tool: &str) -> Result<Vec<String>> {
-        self.with_store(now, |store, _| Ok(store.records.iter()
-            .filter(|record| record.action.tool == tool)
-            .map(|record| record.summary.approval_id.clone())
-            .collect()))
+    /// Bound requests that still need a saved snapshot before they can run.
+    pub(super) fn deferred_recovery_ids(&self, tools: &[&str]) -> Result<Vec<String>> {
+        self.with_store(now, |store, _| {
+            let ids = store.records.iter()
+                .filter(|record| {
+                    record.binding.is_some()
+                        && record.unstarted()
+                        && tools.contains(&record.action.tool.as_str())
+                })
+                .map(|record| record.summary.approval_id.clone())
+                .collect();
+            Ok(ids)
+        })
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<ApprovalSummary> {
