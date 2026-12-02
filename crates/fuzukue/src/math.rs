@@ -55,7 +55,7 @@ type Key = (SharedString, Macros, u32, [u32; 4], bool);
 #[derive(Default)]
 struct FormulaCache {
     formulas: RefCell<HashMap<Key, FormulaRender>>,
-    native: RefCell<HashMap<Key, Option<Rc<sudare::NativeFormula>>>>,
+    native: RefCell<HashMap<(Key, gpui_kit::Font), Option<Rc<sudare::NativeFormula>>>>,
     fonts: RefCell<GlyphFonts>,
 }
 impl Global for FormulaCache {}

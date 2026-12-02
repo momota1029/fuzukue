@@ -1,5 +1,5 @@
 //! Source-backed structural math selection within a read-only chat transcript.
-use super::{Formula, FormulaCache, Macros, MathNode};
+use super::{glyphs::HostTextMeasure, Formula, FormulaCache, Macros, MathNode};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, FocusHandle, Hsla,
@@ -28,12 +28,16 @@ pub(super) fn native(
     }
     super::init(cx);
     let rgba: Rgba = color.into();
+    let font = crate::appearance::ui_font(cx);
     let key = (
-        math.latex.clone(),
-        macros.clone(),
-        font_size.to_bits(),
-        [rgba.r, rgba.g, rgba.b, rgba.a].map(f32::to_bits),
-        display,
+        (
+            math.latex.clone(),
+            macros.clone(),
+            font_size.to_bits(),
+            [rgba.r, rgba.g, rgba.b, rgba.a].map(f32::to_bits),
+            display,
+        ),
+        font.clone(),
     );
     let cache = cx.global::<FormulaCache>();
     let mut native = cache.native.borrow_mut();
@@ -51,14 +55,9 @@ pub(super) fn native(
                 return None;
             }
             let syntax = sudare_math::parse(&math.latex).ok()?;
-            let root = sudare_math::layout(&syntax, display).ok()?;
-            let paint = Formula::from_sudare(
-                &root,
-                font_size,
-                color,
-                window,
-                &mut cache.fonts.borrow_mut(),
-            )?;
+            let measure = HostTextMeasure::new(window, font, font_size, color);
+            let root = sudare_math::layout_with(&syntax, display, &measure).ok()?;
+            let paint = Formula::from_sudare(&root, &measure, &mut cache.fonts.borrow_mut())?;
             Some(Rc::new(NativeFormula {
                 root,
                 paint,

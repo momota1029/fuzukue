@@ -1,5 +1,10 @@
 //! Sudare formulas projected over the editors' original TeX or Markdown bytes.
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::{Rc, Weak},
+};
 
 use gpui_kit::{
     base::input::{Rope, SourceSpan, SourceSpanProvider},
@@ -7,10 +12,10 @@ use gpui_kit::{
     Context, Entity,
 };
 use sudare_core::{FileProvider, Limits, MathKind, Node, NodeKind, OpaqueReason, Snapshot};
-use sudare_math::{layout, parse_document_node_with, parse_range_with, BoxNode};
+use sudare_math::{layout_with, parse_document_node_with, parse_range_with, BoxNode, MeasureText};
 
-use super::{Formula, FormulaCache};
-use crate::{conn::HttpTarget, materials::relative_path, Workbench};
+use super::{glyphs::HostTextMeasure, Formula, FormulaCache};
+use crate::{appearance::UiTypography, conn::HttpTarget, materials::relative_path, Workbench};
 
 pub(crate) fn enabled(language: &str) -> bool {
     matches!(language, "tex" | "markdown")
@@ -72,9 +77,10 @@ impl Workbench {
         };
         let local = local_definitions(prefix);
         let prelude = Rc::new(RefCell::new([fallback.as_str(), local.as_str()].concat()));
-        let span_provider = provider(language, prelude.clone());
-        editor.update(cx, |state, cx| {
+        let span_provider = editor.update(cx, |state, cx| {
+            let span_provider = provider(language, prelude.clone(), cx);
             state.set_source_span_provider(span_provider.clone(), cx);
+            span_provider
         });
         if relative_path(path).as_deref() != Some(path) {
             return;
@@ -203,8 +209,23 @@ fn card_macros(macros: &[fuzukue_proto::MathMacro]) -> String {
     out
 }
 
-fn provider(language: &'static str, prelude: Rc<RefCell<String>>) -> SourceSpanProvider {
-    Rc::new(move |text: &Rope, window, cx| {
+fn provider(
+    language: &'static str,
+    prelude: Rc<RefCell<String>>,
+    cx: &mut Context<EditorState>,
+) -> SourceSpanProvider {
+    let target = Rc::new(OnceCell::new());
+    let font_changes = cx.observe_global::<UiTypography>({
+        let target = target.clone();
+        move |state, cx| {
+            if let Some(provider) = target.get().and_then(Weak::upgrade) {
+                state.refresh_source_span_provider(&provider, cx);
+            }
+        }
+    });
+    let provider: SourceSpanProvider = Rc::new(move |text: &Rope, window, cx| {
+        // Keep the font observer alive for exactly as long as this provider.
+        let _font_changes = &font_changes;
         let source = text.to_string();
         // Bound synchronous parsing and layout on the UI thread.
         if source.len() > 512 * 1024 {
@@ -226,6 +247,7 @@ fn provider(language: &'static str, prelude: Rc<RefCell<String>>) -> SourceSpanP
         let cache = cx.global::<FormulaCache>();
         let font_size = super::text_size(window);
         let color = window.text_style().color;
+        let measure = HostTextMeasure::new(window, crate::appearance::ui_font(cx), font_size, color);
         nodes
             .into_iter()
             .filter_map(|(node, display)| {
@@ -235,12 +257,10 @@ fn provider(language: &'static str, prelude: Rc<RefCell<String>>) -> SourceSpanP
                 if !text.slice(range.clone()).bytes().eq(parsed_source.bytes()) {
                     return None;
                 }
-                let root = typeset(&snapshot, &node, display, &prelude)?;
+                let root = typeset(&snapshot, &node, display, &prelude, &measure)?;
                 let formula = Rc::new(Formula::from_sudare(
                     &root,
-                    font_size,
-                    color,
-                    window,
+                    &measure,
                     &mut cache.fonts.borrow_mut(),
                 )?);
                 Some(SourceSpan {
@@ -253,7 +273,9 @@ fn provider(language: &'static str, prelude: Rc<RefCell<String>>) -> SourceSpanP
                 })
             })
             .collect()
-    })
+    });
+    assert!(target.set(Rc::downgrade(&provider)).is_ok());
+    provider
 }
 
 fn mask_markdown_code(source: String) -> String {
@@ -374,13 +396,19 @@ fn environment(source: &str) -> Option<(&str, Range<usize>)> {
     })
 }
 
-fn typeset(snapshot: &Snapshot, node: &Node, display: bool, prelude: &str) -> Option<BoxNode> {
+fn typeset(
+    snapshot: &Snapshot,
+    node: &Node,
+    display: bool,
+    prelude: &str,
+    measure: &dyn MeasureText,
+) -> Option<BoxNode> {
     let syntax = if let Some(spans) = node.math_spans() {
         parse_range_with(snapshot, spans.body, prelude).ok()?
     } else {
         parse_document_node_with(snapshot, node, prelude).ok()?
     };
-    layout(&syntax, display).ok()
+    layout_with(&syntax, display, measure).ok()
 }
 
 #[cfg(test)]
@@ -408,7 +436,10 @@ $$x+y$$
         let math: Vec<_> = nodes
             .iter()
             .map(|(node, display)| {
-                assert!(typeset(&snapshot, node, *display, "").is_some(), "{node:?}");
+                assert!(
+                    typeset(&snapshot, node, *display, "", &sudare_math::FallbackMeasure).is_some(),
+                    "{node:?}"
+                );
                 (node.span.slice(source).unwrap(), *display)
             })
             .collect();
@@ -481,7 +512,8 @@ $z$
         );
         let snapshot = Snapshot::parse(source.into());
         let node = &snapshot.nodes()[0];
-        assert!(typeset(&snapshot, node, false, "").is_none());
-        assert!(typeset(&snapshot, node, false, &prelude.source).is_some());
+        let measure = sudare_math::FallbackMeasure;
+        assert!(typeset(&snapshot, node, false, "", &measure).is_none());
+        assert!(typeset(&snapshot, node, false, &prelude.source, &measure).is_some());
     }
 }
