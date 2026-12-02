@@ -7,12 +7,20 @@ use std::{
 };
 
 use gpui_kit::{
-    base::input::{Rope, SourceSpan, SourceSpanProvider},
-    component::input::EditorState,
-    Context, Entity,
+    base::input::{Rope, SourceSpan, SourceSpanCommand, SourceSpanEditor, SourceSpanProvider},
+    component::{ActiveTheme as _, input::EditorState},
+    fill, point, px, size, App, Bounds, Context, Entity, Pixels, Window,
 };
-use sudare_core::{FileProvider, Limits, MathKind, Node, NodeKind, OpaqueReason, Snapshot};
-use sudare_math::{layout_with, parse_document_node_with, parse_range_with, BoxNode, MeasureText};
+use sudare_core::{
+    FileProvider, Limits, MathEditor, MathKind, MathMotion, Node, NodeKind, OpaqueReason, Snapshot,
+    SourceEdit, SourceRange,
+};
+#[cfg(test)]
+use sudare_math::MeasureText;
+use sudare_math::{
+    BoxNode, layout_with, parse_document_node_with, parse_range_with, source_caret_rect,
+    source_selection_rects,
+};
 
 use super::{glyphs::HostTextMeasure, Formula, FormulaCache};
 use crate::{appearance::UiTypography, conn::HttpTarget, materials::relative_path, Workbench};
@@ -223,6 +231,7 @@ fn provider(
             }
         }
     });
+    let snapshot = RefCell::new(Snapshot::parse(String::new()));
     let provider: SourceSpanProvider = Rc::new(move |text: &Rope, window, cx| {
         // Keep the font observer alive for exactly as long as this provider.
         let _font_changes = &font_changes;
@@ -236,7 +245,9 @@ fn provider(
         } else {
             source
         };
-        let snapshot = Snapshot::parse(mask_preamble_directives(source));
+        let source: Rc<str> = Rc::from(mask_preamble_directives(source));
+        let mut snapshot = snapshot.borrow_mut();
+        update_snapshot(&mut snapshot, &source);
         let prelude = prelude.borrow();
         let mut nodes = Vec::new();
         collect(&snapshot, snapshot.nodes(), 0, 0, &mut nodes);
@@ -257,7 +268,8 @@ fn provider(
                 if !text.slice(range.clone()).bytes().eq(parsed_source.bytes()) {
                     return None;
                 }
-                let root = typeset(&snapshot, &node, display, &prelude, &measure)?;
+                let syntax = Rc::new(parse_formula(&snapshot, &node, &prelude)?);
+                let root = Rc::new(layout_with(&syntax, display, &measure).ok()?);
                 let formula = Rc::new(Formula::from_sudare(
                     &root,
                     &measure,
@@ -267,6 +279,7 @@ fn provider(
                     range,
                     size: formula.size,
                     display,
+                    editor: Some(formula_editor(syntax, root, source.clone(), formula.clone(), font_size)),
                     paint: Rc::new(move |bounds, window, cx| {
                         formula.paint_sudare(bounds, window, cx)
                     }),
@@ -276,6 +289,107 @@ fn provider(
     });
     assert!(target.set(Rc::downgrade(&provider)).is_ok());
     provider
+}
+
+fn update_snapshot(snapshot: &mut Snapshot, source: &str) {
+    let old = snapshot.source();
+    let mut start = old.bytes().zip(source.bytes()).take_while(|(a, b)| a == b).count();
+    if start == old.len() && start == source.len() {
+        return;
+    }
+    while !source.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut suffix = old[start..].bytes().rev().zip(source[start..].bytes().rev())
+        .take_while(|(a, b)| a == b).count();
+    while !source.is_char_boundary(source.len() - suffix) {
+        suffix -= 1;
+    }
+    let edit = SourceEdit {
+        range: SourceRange::new(start, old.len() - suffix),
+        replacement: source[start..source.len() - suffix].to_owned(),
+    };
+    snapshot.apply_edit(&edit).expect("diff aligns with UTF-8 source boundaries");
+}
+
+fn formula_editor(
+    syntax: Rc<sudare_math::Node>,
+    root: Rc<BoxNode>,
+    source: Rc<str>,
+    formula: Rc<Formula>,
+    font_size: f32,
+) -> SourceSpanEditor {
+    let preview_source = source.clone();
+    SourceSpanEditor {
+        navigate: Rc::new(move |command, selection, cursor| {
+            use SourceSpanCommand::*;
+            let editor = MathEditor::new(&source, &*syntax)?;
+            if command == Expand {
+                let mut range = SourceRange::new(selection.start, selection.end);
+                if selection.is_empty() {
+                    let byte = cursor.clamp(syntax.span.start, syntax.span.end);
+                    range = SourceRange::new(byte, byte);
+                }
+                let target = editor.expand_selection(range)?;
+                return Some(target.start..target.end);
+            }
+            let motion = match command {
+                Left => MathMotion::Left,
+                Right => MathMotion::Right,
+                Up => MathMotion::Up,
+                Down => MathMotion::Down,
+                NextSlot => MathMotion::NextSlot,
+                PreviousSlot => MathMotion::PreviousSlot,
+                Expand => unreachable!(),
+            };
+            let cursor = if matches!(command, NextSlot | PreviousSlot) {
+                cursor.clamp(syntax.span.start, syntax.span.end)
+            } else {
+                cursor
+            };
+            let offset = editor.move_caret(cursor, motion)?;
+            Some(offset..offset)
+        }),
+        preview: Rc::new(move |bounds, selection, window, cx| {
+            paint_preview(&formula, &root, &preview_source, font_size, bounds, selection, window, cx);
+        }),
+    }
+}
+
+fn paint_preview(
+    formula: &Formula,
+    root: &BoxNode,
+    source: &str,
+    font_size: f32,
+    bounds: Bounds<Pixels>,
+    selection: Range<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = f32::from(bounds.size.width) / f32::from(formula.size.width);
+    let em = |value: f64| px(value as f32 * font_size) * scale;
+    let origin = bounds.origin + point(px((font_size / 16.).max(1.)) * scale, formula.baseline * scale);
+    let rect_bounds = |rect: sudare_math::Rect, minimum_width| {
+        Bounds::new(
+            origin + point(em(rect.x), em(rect.y)),
+            size(em(rect.width).max(minimum_width), em(rect.height)),
+        )
+    };
+
+    let theme = cx.theme();
+    if !selection.is_empty() {
+        for rect in source_selection_rects(root, SourceRange::new(selection.start, selection.end)) {
+            window.paint_quad(fill(rect_bounds(rect, px(0.)), theme.selection));
+        }
+    }
+    let caret = selection.is_empty()
+        .then(|| source_caret_rect(root, source, selection.start))
+        .flatten()
+        .map(|rect| (rect_bounds(rect, px(1.5)), theme.link));
+    formula.paint_sudare(bounds, window, cx);
+    if let Some((bounds, color)) = caret {
+        window.paint_quad(fill(bounds, color));
+    }
 }
 
 fn mask_markdown_code(source: String) -> String {
@@ -396,6 +510,7 @@ fn environment(source: &str) -> Option<(&str, Range<usize>)> {
     })
 }
 
+#[cfg(test)]
 fn typeset(
     snapshot: &Snapshot,
     node: &Node,
@@ -403,17 +518,32 @@ fn typeset(
     prelude: &str,
     measure: &dyn MeasureText,
 ) -> Option<BoxNode> {
-    let syntax = if let Some(spans) = node.math_spans() {
-        parse_range_with(snapshot, spans.body, prelude).ok()?
+    layout_with(&parse_formula(snapshot, node, prelude)?, display, measure).ok()
+}
+
+fn parse_formula(snapshot: &Snapshot, node: &Node, prelude: &str) -> Option<sudare_math::Node> {
+    if let Some(spans) = node.math_spans() {
+        parse_range_with(snapshot, spans.body, prelude).ok()
     } else {
-        parse_document_node_with(snapshot, node, prelude).ok()?
-    };
-    layout_with(&syntax, display, measure).ok()
+        parse_document_node_with(snapshot, node, prelude).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_math_snapshot_preserves_utf8_ranges() {
+        let mut snapshot = Snapshot::parse(r"前 $\text{猫©}$ 後".into());
+        for source in [r"前 $\text{狗é}$ 後", r"前 $\text{}$ 後", r"前 $\text{猫©}$ 後"] {
+            update_snapshot(&mut snapshot, source);
+            let full = Snapshot::parse(source.into());
+            assert_eq!(snapshot.source(), source);
+            assert_eq!(snapshot.tokens(), full.tokens());
+            assert_eq!(snapshot.nodes(), full.nodes());
+        }
+    }
 
     #[test]
     fn finds_original_ranges_in_document_and_nested_environments() {

@@ -8,6 +8,28 @@ use crate::input::{InputBaseState, InputModeKind, Rope, RopeExt as _};
 pub type SourceSpanPainter = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 pub type SourceSpanProvider = Rc<dyn Fn(&Rope, &Window, &mut App) -> Vec<SourceSpan>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceSpanCommand {
+    Left,
+    Right,
+    Up,
+    Down,
+    NextSlot,
+    PreviousSlot,
+    Expand,
+}
+
+pub type SourceSpanPreviewPainter =
+    Rc<dyn Fn(Bounds<Pixels>, Range<usize>, &mut Window, &mut App)>;
+pub type SourceSpanNavigator =
+    Rc<dyn Fn(SourceSpanCommand, Range<usize>, usize) -> Option<Range<usize>>>;
+
+/// Optional source-coordinate interactions for a span while its source is open.
+pub struct SourceSpanEditor {
+    pub preview: SourceSpanPreviewPainter,
+    pub navigate: SourceSpanNavigator,
+}
+
 /// A paintable replacement for a source range. The original glyphs still
 /// determine wrapping and all buffer coordinates.
 pub struct SourceSpan {
@@ -15,6 +37,7 @@ pub struct SourceSpan {
     pub size: Size<Pixels>,
     pub display: bool,
     pub paint: SourceSpanPainter,
+    pub editor: Option<SourceSpanEditor>,
 }
 
 #[path = "source_caret_motion.rs"]
@@ -208,6 +231,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         )
     }
 
+    fn source_span_is_open(&self, presentation: &SourcePresentation, span: &SourceSpan) -> bool {
+        let marked = self.ime_marked_range.map(|range| range.start..range.end);
+        presentation.motion.opens(
+            &span.range,
+            self.selections.iter().map(|selection| selection.cursor_offset()),
+            marked.as_ref(),
+            presentation.motion_revision == self.document_revision
+                && presentation.jump_from_open.contains(&span.range),
+        )
+    }
+
     pub(super) fn closed_source_spans(&self, focused: bool) -> Vec<&SourceSpan> {
         let Some(presentation) = &self.source_presentation else {
             return Vec::new();
@@ -215,22 +249,81 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(cache) = &presentation.cache else {
             return Vec::new();
         };
-        let marked = self.ime_marked_range.map(|range| range.start..range.end);
         cache
             .spans
             .iter()
-            .filter(|span| {
-                !focused
-                    || !presentation.motion.opens(
-                        &span.range,
-                        self.selections
-                            .iter()
-                            .map(|selection| selection.cursor_offset()),
-                        marked.as_ref(),
-                        presentation.motion_revision == self.document_revision
-                            && presentation.jump_from_open.contains(&span.range),
-                    )
-            })
+            .filter(|span| !focused || !self.source_span_is_open(presentation, span))
             .collect()
+    }
+
+    fn active_source_span(&self) -> Option<&SourceSpan> {
+        let presentation = self.source_presentation.as_ref()?;
+        let cache = presentation.cache.as_ref()?;
+        if cache.key.0 != self.document_revision {
+            return None;
+        }
+        let offset = self.cursor();
+        cache.spans.iter()
+            .filter(|span| {
+                span.editor.is_some() && self.source_span_is_open(presentation, span)
+            })
+            .min_by_key(|span| {
+                (offset.abs_diff(offset.clamp(span.range.start, span.range.end)), span.range.start != offset)
+            })
+    }
+
+    /// The open span and current source selection, for an editor's preview.
+    pub fn source_span_preview(&self, window: &Window) -> Option<(Size<Pixels>, SourceSpanPainter)> {
+        if !self.focus_handle.is_focused(window) {
+            return None;
+        }
+        let span = self.active_source_span()?;
+        let preview = span.editor.as_ref()?.preview.clone();
+        let selection = if self.ime_marked_range.is_some() {
+            self.cursor()..self.cursor()
+        } else {
+            self.selected_range()
+        };
+        Some((span.size, Rc::new(move |bounds, window, cx| {
+            preview(bounds, selection.clone(), window, cx);
+        })))
+    }
+
+    /// Apply a structural command with the normal document selection and edit history.
+    pub fn navigate_source_span(
+        &mut self,
+        command: SourceSpanCommand,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.focus_handle.is_focused(window)
+            || !self.is_editable()
+            || !self.selections.is_single()
+            || self.ime_marked_range.is_some()
+            || M::is_context_menu_open(self, cx)
+            || M::has_inline_completion(self)
+        {
+            return false;
+        }
+        let Some(span) = self.active_source_span() else { return false };
+        let selection = self.selected_range();
+        if selection.start < span.range.start || selection.end > span.range.end
+            || (!selection.is_empty()
+                && matches!(command, SourceSpanCommand::Left | SourceSpanCommand::Right))
+        {
+            return false;
+        }
+        let Some(target) = span.editor.as_ref()
+            .and_then(|editor| (editor.navigate)(command, selection, self.cursor()))
+        else {
+            return false;
+        };
+        if target.is_empty() {
+            self.move_to(target.start, None, cx);
+        } else {
+            self.set_selected_range(target, cx);
+        }
+        self.source_motion(CaretMotion::Step);
+        true
     }
 }

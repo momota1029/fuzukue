@@ -5,7 +5,7 @@ use sum_tree::Bias;
 use crate::input::{
     InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
     MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
-    cursor::CursorSelection,
+    SourceSpanCommand, cursor::CursorSelection,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -300,6 +300,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigate_source_span(SourceSpanCommand::Left, window, cx) {
+            return;
+        }
         if self.arrows_mirrored(cx) {
             self.move_forward(window, cx);
         } else {
@@ -308,6 +311,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn right(&mut self, _: &MoveRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigate_source_span(SourceSpanCommand::Right, window, cx) {
+            return;
+        }
         if self.arrows_mirrored(cx) {
             self.move_backward(window, cx);
         } else {
@@ -376,7 +382,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        self.move_arrow(false, window, cx);
+        if !self.navigate_source_span(SourceSpanCommand::Up, window, cx) {
+            self.move_arrow(false, window, cx);
+        }
     }
 
     pub(super) fn down(&mut self, action: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,7 +394,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        self.move_arrow(true, window, cx);
+        if !self.navigate_source_span(SourceSpanCommand::Down, window, cx) {
+            self.move_arrow(true, window, cx);
+        }
     }
 
     fn move_arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {

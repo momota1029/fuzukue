@@ -7374,7 +7374,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sudare-core"
 version = "0.1.0"
-source = "git+file:///home/momota1029/rust/sudare?rev=a04c7120f755941568fa8bc0d6795489c5898b19#a04c7120f755941568fa8bc0d6795489c5898b19"
+source = "git+file:///home/momota1029/rust/sudare?rev=42ee652d62c89ed3954356ed52ea4eb9b9cd0ac2#42ee652d62c89ed3954356ed52ea4eb9b9cd0ac2"
 dependencies = [
  "ratex-parser",
  "unicode-segmentation",
@@ -7383,7 +7383,7 @@ dependencies = [
 [[package]]
 name = "sudare-math"
 version = "0.1.0"
-source = "git+file:///home/momota1029/rust/sudare?rev=a04c7120f755941568fa8bc0d6795489c5898b19#a04c7120f755941568fa8bc0d6795489c5898b19"
+source = "git+file:///home/momota1029/rust/sudare?rev=42ee652d62c89ed3954356ed52ea4eb9b9cd0ac2#42ee652d62c89ed3954356ed52ea4eb9b9cd0ac2"
 dependencies = [
  "ratex-font",
  "sudare-core",

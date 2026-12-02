@@ -6,7 +6,7 @@ use gpui_kit::{
     base::{
         input::{
             language_config::{LanguageConfig, LineContinuation},
-            AutoClosingPair, Rope, RopeExt as _, TabSize,
+            AutoClosingPair, Rope, RopeExt as _, SourceSpanCommand, TabSize,
         },
         Scrollbar, ScrollbarMode,
     },
@@ -16,7 +16,7 @@ use gpui_kit::{
         scroll::ScrollableElement as _,
         v_flex, ActiveTheme as _, Sizable as _,
     },
-    div,
+    canvas, div,
     prelude::*,
     px, relative, App, Context, Entity, Focusable as _, KeyDownEvent, Window,
 };
@@ -148,22 +148,68 @@ impl RenderOnce for EditorSurface {
             .min_w_0()
             .border_1()
             .border_color(if focused { theme.ring } else { theme.border })
+            .flex()
+            .flex_col()
             .capture_key_down(move |event, window, cx| {
                 handle_edit_key(&input, language, event, window, cx);
             })
             .child(
-                Editor::new(&self.state)
-                    .aria_label(self.label)
-                    .h(relative(1.))
-                    .bordered(false)
-                    .rounded_none()
-                    .readonly(self.readonly)
-                    .font(self.font)
-                    .text_size(self.size)
-                    .line_height(self.size * 1.5)
-                    .small(),
+                div().flex_1().min_h_0().child(
+                    Editor::new(&self.state)
+                        .aria_label(self.label)
+                        .h(relative(1.))
+                        .bordered(false)
+                        .rounded_none()
+                        .readonly(self.readonly)
+                        .font(self.font)
+                        .text_size(self.size)
+                        .line_height(self.size * 1.5)
+                        .small(),
+                ),
             )
+            .child(OpenFormulaPreview(self.state))
     }
+}
+
+#[derive(IntoElement)]
+struct OpenFormulaPreview(Entity<EditorState>);
+
+impl RenderOnce for OpenFormulaPreview {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The editor above resolves the source presentation during layout.
+        let preview = self.0.read(cx).source_span_preview(window);
+        div().when_some(preview, |panel, (size, paint)| {
+            let preview_scale = 1.4;
+            panel
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .px_2()
+                .py_2()
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |_, bounds, window, cx| {
+                            let scale = (f32::from(bounds.size.width) / f32::from(size.width))
+                                .min(f32::from(bounds.size.height) / f32::from(size.height))
+                                .min(preview_scale);
+                            if scale > 0. {
+                                let size = size.map(|dimension| dimension * scale);
+                                paint(gpui_kit::Bounds::new(bounds.origin, size), window, cx);
+                            }
+                        },
+                    )
+                    .w_full()
+                    .h((size.height * preview_scale).min(px(120.))),
+                )
+        })
+    }
+}
+
+fn is_expand_formula_key(event: &KeyDownEvent) -> bool {
+    let mods = event.keystroke.modifiers;
+    event.keystroke.key == "enter" && mods.alt && mods.shift && mods.number_of_modifiers() == 2
 }
 
 pub(crate) fn save_shortcut(cx: &App) -> &'static str {
@@ -194,6 +240,14 @@ fn handle_edit_key(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if is_expand_formula_key(event)
+        && input.update(cx, |state, cx| {
+            state.navigate_source_span(SourceSpanCommand::Expand, window, cx)
+        })
+    {
+        cx.stop_propagation();
+        return;
+    }
     let key = event.keystroke.key.as_str();
     if !is_editor_command(&event.keystroke, cfg!(target_os = "macos")) {
         return;
