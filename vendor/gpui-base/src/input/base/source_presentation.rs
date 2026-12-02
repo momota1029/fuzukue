@@ -1,12 +1,31 @@
 //! A visual projection over source byte ranges. Editing stays in the input buffer.
 use std::{ops::Range, rc::Rc};
 
-use gpui::{App, Bounds, Context, Pixels, Point, Size, Window};
+use gpui::{App, Bounds, Context, Font, HighlightStyle, Pixels, Point, SharedString, Size, Window};
 
 use crate::input::{InputBaseState, InputModeKind, Rope, RopeExt as _};
 
 pub type SourceSpanPainter = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
-pub type SourceSpanProvider = Rc<dyn Fn(&Rope, &Window, &mut App) -> Vec<SourceSpan>>;
+pub type SourceSpanProvider =
+    Rc<dyn Fn(&Rope, &SourceViewport, &Window, &mut App) -> SourceProjection>;
+
+/// A line-aligned viewport and nearby source, measured in UTF-8 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceViewport {
+    pub revision: u64,
+    pub bytes: Range<usize>,
+}
+pub type SourceLinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+#[derive(Default)]
+pub struct SourceProjection {
+    pub spans: Vec<SourceSpan>,
+    pub styles: Vec<(Range<usize>, HighlightStyle)>,
+    pub links: Vec<(Range<usize>, SharedString)>,
+    pub fonts: Vec<(Range<usize>, Font)>,
+    pub indexed: bool,
+    pub font_scale: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceSpanCommand {
@@ -19,23 +38,25 @@ pub enum SourceSpanCommand {
     Expand,
 }
 
-pub type SourceSpanPreviewPainter =
-    Rc<dyn Fn(Bounds<Pixels>, Range<usize>, &mut Window, &mut App)>;
+pub type SourceSpanPreviewPainter = Rc<dyn Fn(Bounds<Pixels>, Range<usize>, &mut Window, &mut App)>;
 pub type SourceSpanNavigator =
     Rc<dyn Fn(SourceSpanCommand, Range<usize>, usize) -> Option<Range<usize>>>;
 
 /// Optional source-coordinate interactions for a span while its source is open.
+#[derive(Clone)]
 pub struct SourceSpanEditor {
     pub preview: SourceSpanPreviewPainter,
     pub navigate: SourceSpanNavigator,
 }
 
-/// A paintable replacement for a source range. The original glyphs still
-/// determine wrapping and all buffer coordinates.
+/// A paintable replacement for a source range. Inline replacements participate
+/// in wrapping. Overlay replacements keep the original source geometry.
+#[derive(Clone)]
 pub struct SourceSpan {
     pub range: Range<usize>,
     pub size: Size<Pixels>,
     pub display: bool,
+    pub inline: bool,
     pub paint: SourceSpanPainter,
     pub editor: Option<SourceSpanEditor>,
 }
@@ -52,12 +73,16 @@ pub(super) struct SourcePresentation {
     motion_revision: u64,
     hitboxes: Vec<(Bounds<Pixels>, Range<usize>)>,
     hitbox_revision: Option<u64>,
+    links: Vec<(Bounds<Pixels>, SharedString)>,
+    link_handler: Option<SourceLinkHandler>,
+    pressed_link: Option<(Point<Pixels>, SharedString)>,
+    manages_fonts: bool,
 }
 
 struct PresentationCache {
-    key: (u64, Pixels, gpui::Hsla),
-    spans: Rc<[SourceSpan]>,
-    minimum_row_height: Pixels,
+    viewport: SourceViewport,
+    font_key: (Pixels, gpui::Hsla),
+    projection: SourceProjection,
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
@@ -80,6 +105,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             motion_revision: self.document_revision,
             hitboxes: Vec::new(),
             hitbox_revision: None,
+            links: Vec::new(),
+            link_handler: None,
+            pressed_link: None,
+            manages_fonts: false,
         }));
         cx.notify();
     }
@@ -108,7 +137,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                         .cache
                         .as_ref()
                         .into_iter()
-                        .flat_map(|cache| cache.spans.iter())
+                        .flat_map(|cache| cache.projection.spans.iter())
+                        .filter(|span| span.editor.is_some())
                         .filter(|span| {
                             presentation.motion.opens(
                                 &span.range,
@@ -127,6 +157,83 @@ impl<M: InputModeKind> InputBaseState<M> {
             presentation.motion_revision = self.document_revision;
             presentation.hitbox_revision = None;
         }
+    }
+
+    pub fn set_source_link_handler(&mut self, handler: SourceLinkHandler) {
+        if let Some(presentation) = &mut self.source_presentation {
+            presentation.link_handler = Some(handler);
+        }
+    }
+
+    /// Whether the current projection uses an index of this document revision.
+    pub fn source_presentation_is_indexed(&self) -> bool {
+        self.source_projection()
+            .is_some_and(|projection| projection.indexed)
+    }
+
+    pub(super) fn source_styles(&self) -> &[(Range<usize>, HighlightStyle)] {
+        self.source_projection()
+            .map_or(&[], |projection| &projection.styles)
+    }
+
+    pub(super) fn source_links(&self) -> &[(Range<usize>, SharedString)] {
+        self.source_projection()
+            .map_or(&[], |projection| &projection.links)
+    }
+
+    fn source_projection(&self) -> Option<&SourceProjection> {
+        let cache = self.source_presentation.as_ref()?.cache.as_ref()?;
+        (cache.viewport.revision == self.document_revision).then_some(&cache.projection)
+    }
+
+    pub(super) fn set_source_link_hitboxes(&mut self, links: Vec<(Bounds<Pixels>, SharedString)>) {
+        if let Some(presentation) = &mut self.source_presentation {
+            presentation.links = links;
+        }
+    }
+
+    pub(super) fn press_source_link(&mut self, point: Point<Pixels>, plain_click: bool) -> bool {
+        let Some(presentation) = &mut self.source_presentation else {
+            return false;
+        };
+        presentation.pressed_link = None;
+        if plain_click
+            && presentation.link_handler.is_some()
+            && presentation.hitbox_revision == Some(self.document_revision)
+            && let Some((_, url)) = presentation
+                .links
+                .iter()
+                .find(|(bounds, _)| bounds.contains(&point))
+        {
+            presentation.pressed_link = Some((point, url.clone()));
+        }
+        presentation.pressed_link.is_some()
+    }
+
+    pub(super) fn release_source_link(
+        &mut self,
+        point: Point<Pixels>,
+        plain_click: bool,
+    ) -> Option<(SourceLinkHandler, SharedString)> {
+        let selection_is_empty = self.selected_range().is_empty();
+        let presentation = self.source_presentation.as_mut()?;
+        let (start, url) = presentation.pressed_link.take()?;
+        let handler = presentation.link_handler.clone()?;
+        (plain_click
+            && (start.x - point.x).abs() < gpui::px(4.)
+            && (start.y - point.y).abs() < gpui::px(4.)
+            && selection_is_empty)
+            .then_some((handler, url))
+    }
+
+    pub(super) fn has_source_presentation(&self) -> bool {
+        self.source_presentation.is_some()
+    }
+
+    pub(super) fn source_click_jumps(&self) -> bool {
+        self.source_presentation
+            .as_ref()
+            .is_some_and(|p| p.link_handler.is_some())
     }
 
     pub(super) fn source_span_at(&self, point: Point<Pixels>) -> Option<Range<usize>> {
@@ -155,28 +262,36 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn source_span_request(
         &self,
+        bytes: Range<usize>,
         window: &Window,
-    ) -> Option<(SourceSpanProvider, Rope)> {
+    ) -> Option<(SourceSpanProvider, Rope, SourceViewport)> {
         let presentation = self.source_presentation.as_ref()?;
-        let key = self.source_span_key(window);
+        let viewport = SourceViewport {
+            revision: self.document_revision,
+            bytes,
+        };
+        let font_key = Self::source_span_font_key(window);
         presentation
             .cache
             .as_ref()
-            .is_none_or(|cache| cache.key != key)
-            .then(|| (presentation.provider.clone(), self.text.clone()))
+            .is_none_or(|cache| cache.viewport != viewport || cache.font_key != font_key)
+            .then(|| (presentation.provider.clone(), self.text.clone(), viewport))
     }
 
-    fn source_span_key(&self, window: &Window) -> (u64, Pixels, gpui::Hsla) {
+    fn source_span_font_key(window: &Window) -> (Pixels, gpui::Hsla) {
         let style = window.text_style();
-        (
-            self.document_revision,
-            style.font_size.to_pixels(window.rem_size()),
-            style.color,
-        )
+        (style.font_size.to_pixels(window.rem_size()), style.color)
     }
 
-    pub(super) fn cache_source_spans(&mut self, mut spans: Vec<SourceSpan>, window: &Window) {
-        let key = self.source_span_key(window);
+    pub(super) fn cache_source_spans(
+        &mut self,
+        mut projection: SourceProjection,
+        viewport: SourceViewport,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let font_key = Self::source_span_font_key(window);
+        let spans = &mut projection.spans;
         spans.retain(|span| {
             let range = &span.range;
             !range.is_empty()
@@ -194,52 +309,52 @@ impl<M: InputModeKind> InputBaseState<M> {
             end = span.range.end;
             true
         });
-        let minimum_row_height = spans
-            .iter()
-            .map(|span| {
-                let rows = self.text.offset_to_point(span.range.end).row
-                    - self.text.offset_to_point(span.range.start).row
-                    + 1;
-                span.size.height / rows as f32
-            })
-            .max()
-            .unwrap_or_default();
         if let Some(presentation) = &mut self.source_presentation {
+            if !projection.fonts.is_empty() || presentation.manages_fonts {
+                self.display_map.set_font_decorations(
+                    std::mem::take(&mut projection.fonts),
+                    projection.font_scale,
+                    cx,
+                );
+                presentation.manages_fonts = true;
+            }
             presentation.cache = Some(PresentationCache {
-                key,
-                spans: spans.into(),
-                minimum_row_height,
+                viewport,
+                font_key,
+                projection,
             });
+            // The parent preview reads the active span before this prepaint.
+            if self.active_source_span().is_some() {
+                cx.notify();
+            }
         }
-    }
-
-    pub(super) fn source_row_height(&self, default: Pixels) -> Pixels {
-        let Some(presentation) = &self.source_presentation else {
-            return default;
-        };
-        if self.ime_marked_range.is_some() {
-            return self
-                .last_layout
-                .as_ref()
-                .map_or(default, |layout| layout.line_height);
-        }
-        default.max(
-            presentation
-                .cache
-                .as_ref()
-                .map_or(Pixels::default(), |cache| cache.minimum_row_height),
-        )
     }
 
     fn source_span_is_open(&self, presentation: &SourcePresentation, span: &SourceSpan) -> bool {
         let marked = self.ime_marked_range.map(|range| range.start..range.end);
+        let carets = self
+            .selections
+            .iter()
+            .map(|selection| selection.cursor_offset());
+        if span.editor.is_none() {
+            return source_caret_motion::marker_touched(&span.range, carets);
+        }
         presentation.motion.opens(
             &span.range,
-            self.selections.iter().map(|selection| selection.cursor_offset()),
+            carets,
             marked.as_ref(),
             presentation.motion_revision == self.document_revision
                 && presentation.jump_from_open.contains(&span.range),
         )
+    }
+
+    /// Source delimiters replaced by the current presentation, in byte order.
+    pub fn concealed_source_markers(&self, window: &Window) -> Vec<Range<usize>> {
+        self.closed_source_spans(self.focus_handle.is_focused(window))
+            .into_iter()
+            .filter(|span| span.editor.is_none())
+            .map(|span| span.range.clone())
+            .collect()
     }
 
     pub(super) fn closed_source_spans(&self, focused: bool) -> Vec<&SourceSpan> {
@@ -250,6 +365,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return Vec::new();
         };
         cache
+            .projection
             .spans
             .iter()
             .filter(|span| !focused || !self.source_span_is_open(presentation, span))
@@ -259,21 +375,28 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn active_source_span(&self) -> Option<&SourceSpan> {
         let presentation = self.source_presentation.as_ref()?;
         let cache = presentation.cache.as_ref()?;
-        if cache.key.0 != self.document_revision {
+        if cache.viewport.revision != self.document_revision {
             return None;
         }
         let offset = self.cursor();
-        cache.spans.iter()
-            .filter(|span| {
-                span.editor.is_some() && self.source_span_is_open(presentation, span)
-            })
+        cache
+            .projection
+            .spans
+            .iter()
+            .filter(|span| span.editor.is_some() && self.source_span_is_open(presentation, span))
             .min_by_key(|span| {
-                (offset.abs_diff(offset.clamp(span.range.start, span.range.end)), span.range.start != offset)
+                (
+                    offset.abs_diff(offset.clamp(span.range.start, span.range.end)),
+                    span.range.start != offset,
+                )
             })
     }
 
     /// The open span and current source selection, for an editor's preview.
-    pub fn source_span_preview(&self, window: &Window) -> Option<(Size<Pixels>, SourceSpanPainter)> {
+    pub fn source_span_preview(
+        &self,
+        window: &Window,
+    ) -> Option<(Size<Pixels>, SourceSpanPainter)> {
         if !self.focus_handle.is_focused(window) {
             return None;
         }
@@ -284,9 +407,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         } else {
             self.selected_range()
         };
-        Some((span.size, Rc::new(move |bounds, window, cx| {
-            preview(bounds, selection.clone(), window, cx);
-        })))
+        Some((
+            span.size,
+            Rc::new(move |bounds, window, cx| {
+                preview(bounds, selection.clone(), window, cx);
+            }),
+        ))
     }
 
     /// Apply a structural command with the normal document selection and edit history.
@@ -305,15 +431,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             return false;
         }
-        let Some(span) = self.active_source_span() else { return false };
+        let Some(span) = self.active_source_span() else {
+            return false;
+        };
         let selection = self.selected_range();
-        if selection.start < span.range.start || selection.end > span.range.end
+        if selection.start < span.range.start
+            || selection.end > span.range.end
             || (!selection.is_empty()
                 && matches!(command, SourceSpanCommand::Left | SourceSpanCommand::Right))
         {
             return false;
         }
-        let Some(target) = span.editor.as_ref()
+        let Some(target) = span
+            .editor
+            .as_ref()
             .and_then(|editor| (editor.navigate)(command, selection, self.cursor()))
         else {
             return false;

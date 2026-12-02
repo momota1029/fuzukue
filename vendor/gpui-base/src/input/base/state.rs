@@ -2960,7 +2960,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         let (offset, line_end_affinity, columns_past_line_end) =
             self.resolve_mouse_position(event.position);
 
-        if event.button == MouseButton::Left
+        let plain_click = event.button == MouseButton::Left && event.click_count == 1
+            && event.modifiers.number_of_modifiers() == 0;
+        let link = self.press_source_link(event.position, plain_click);
+        if !link && event.button == MouseButton::Left
             && !event.modifiers.shift && !event.modifiers.alt
             && let Some(range) = self.source_span_at(event.position).or_else(|| {
                 self.visible_source_span_bounds().iter().find_map(|(_, range)| {
@@ -2971,7 +2974,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.set_selected_range(range, cx);
             return;
         }
-        self.source_motion(if event.modifiers.shift || event.modifiers.alt || event.click_count > 1 {
+        self.source_motion(if self.source_click_jumps()
+            || event.modifiers.shift || event.modifiers.alt || event.click_count > 1
+        {
             crate::input::source_presentation::CaretMotion::Jump
         } else {
             crate::input::source_presentation::CaretMotion::Step
@@ -3054,6 +3059,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selected_word_range = None;
         self.column_select_start = None;
         self.auto_scroll.stop();
+        if let Some((handler, url)) = self.release_source_link(
+            event.position,
+            event.button == MouseButton::Left && event.modifiers.number_of_modifiers() == 0,
+        ) {
+            handler(&url, window, cx);
+        }
     }
 
     pub(super) fn on_mouse_move(

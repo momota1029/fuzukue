@@ -167,18 +167,15 @@ impl RenderOnce for EditorSurface {
                         .small(),
                 ),
             )
-            .child(OpenFormulaPreview(self.state))
+            .child(open_formula_preview(self.state.read(cx).source_span_preview(window), cx))
     }
 }
 
-#[derive(IntoElement)]
-struct OpenFormulaPreview(Entity<EditorState>);
-
-impl RenderOnce for OpenFormulaPreview {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The editor above resolves the source presentation during layout.
-        let preview = self.0.read(cx).source_span_preview(window);
-        div().when_some(preview, |panel, (size, paint)| {
+pub(crate) fn open_formula_preview(
+    preview: Option<(gpui_kit::Size<gpui_kit::Pixels>, gpui_kit::base::input::SourceSpanPainter)>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div().when_some(preview, |panel, (size, paint)| {
             let preview_scale = 1.4;
             panel
                 .flex_shrink_0()
@@ -203,11 +200,10 @@ impl RenderOnce for OpenFormulaPreview {
                     .w_full()
                     .h((size.height * preview_scale).min(px(120.))),
                 )
-        })
-    }
+    })
 }
 
-fn is_expand_formula_key(event: &KeyDownEvent) -> bool {
+pub(crate) fn is_expand_formula_key(event: &KeyDownEvent) -> bool {
     let mods = event.keystroke.modifiers;
     event.keystroke.key == "enter" && mods.alt && mods.shift && mods.number_of_modifiers() == 2
 }

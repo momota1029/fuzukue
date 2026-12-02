@@ -47,6 +47,7 @@ mod review_reports;
 mod extensions;
 mod exploration;
 mod math;
+mod markdown_editor;
 mod paper;
 mod paper_prose;
 mod package_update;
@@ -356,6 +357,25 @@ enum MarkdownLink {
     File(String),
     Workspace { workspace: Option<String>, destination: String },
     Directory { path: String, hidden: bool },
+}
+
+fn route_markdown_link(
+    url: &str,
+    workspace: Option<String>,
+    tx: &futures::channel::mpsc::UnboundedSender<MarkdownLink>,
+    cx: &mut gpui_kit::App,
+) {
+    let link = if let Some(id) = url.strip_prefix("fuzukue-card:").or_else(|| url.strip_prefix("labo-card:")) {
+        MarkdownLink::Card(id.to_owned())
+    } else if let Some(target) = url.strip_prefix("fuzukue-file:").or_else(|| url.strip_prefix("labo-file:")) {
+        MarkdownLink::File(target.to_owned())
+    } else if markdown_links::is_external(url) {
+        cx.open_url(url);
+        return;
+    } else {
+        MarkdownLink::Workspace { workspace, destination: url.to_owned() }
+    };
+    let _ = tx.unbounded_send(link);
 }
 
 fn unix_now() -> i64 {
@@ -704,7 +724,19 @@ impl Workbench {
         })
         .detach();
 
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(tr!("workbench-enter-a-message")));
+        let composer_links = link_tx.clone();
+        let workbench = cx.weak_entity();
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(1, 8)
+                .placeholder(tr!("workbench-enter-a-message"));
+            math::editor::install_composer(&mut input, Rc::new(move |url, _, cx| {
+                let workspace = workbench.upgrade().and_then(|workbench| {
+                    workbench.read(cx).workspaces.active.clone()
+                });
+                route_markdown_link(url, workspace, &composer_links, cx);
+            }), cx);
+            input
+        });
         composer_markdown::observe(&input, window, cx);
         cx.subscribe(&input, |this, _, event: &gpui_kit::base::input::InputEditsEvent, _| {
             this.track_reply_draft_edits(event);
@@ -944,19 +976,7 @@ impl Workbench {
     ) -> impl Fn(&SharedString, &gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)
            + Send + Sync + 'static {
         let tx = self.link_tx.clone();
-        move |url, _, _, cx| {
-            let link = if let Some(id) = url.strip_prefix("fuzukue-card:").or_else(|| url.strip_prefix("labo-card:")) {
-                MarkdownLink::Card(id.to_owned())
-            } else if let Some(target) = url.strip_prefix("fuzukue-file:").or_else(|| url.strip_prefix("labo-file:")) {
-                MarkdownLink::File(target.to_owned())
-            } else if markdown_links::is_external(url) {
-                cx.open_url(url);
-                return;
-            } else {
-                MarkdownLink::Workspace { workspace: workspace.clone(), destination: url.to_string() }
-            };
-            let _ = tx.unbounded_send(link);
-        }
+        move |url, _, _, cx| route_markdown_link(url, workspace.clone(), &tx, cx)
     }
 
     fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {

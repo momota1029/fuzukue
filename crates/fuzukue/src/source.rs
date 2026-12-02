@@ -325,7 +325,7 @@ impl Workbench {
     pub(super) fn refresh_source_math(&self, path: &str, cx: &mut Context<Self>) {
         let doc = self.source.tabs.iter().chain(&self.source.parked)
             .find(|tab| tab.path == path).and_then(|tab| tab.document.as_ref());
-        let Some(doc) = doc.filter(|doc| crate::math::editor::enabled(doc.language)) else { return };
+        let Some(doc) = doc.filter(|doc| crate::math::editor::supports(doc.language)) else { return };
         let document = doc.local_file(cx);
         let prefix = doc.focus.as_ref().map_or("", |(range, _)| &document[..range.start]);
         self.install_editor_math(&doc.editor, doc.language, path, &document, prefix, false, cx);
@@ -1365,7 +1365,7 @@ impl Workbench {
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
-        let math_context = crate::math::editor::enabled(doc.language)
+        let math_context = crate::math::editor::supports(doc.language)
             .then(|| (doc.language, doc.base.clone(), range.start));
         doc.focus = Some((range, entry.name.clone()));
         doc.lsp_gutter = None;
@@ -1397,7 +1397,7 @@ impl Workbench {
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
-        let math_context = crate::math::editor::enabled(doc.language)
+        let math_context = crate::math::editor::supports(doc.language)
             .then(|| (doc.language, doc.base.clone()));
         doc.outline = source_outline::extract(doc.language, &doc.base);
         doc.lsp_gutter = None;

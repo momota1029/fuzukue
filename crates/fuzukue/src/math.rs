@@ -329,8 +329,7 @@ pub(super) fn extensions_with_macros(macros: &[MathMacro]) -> MarkdownExtensions
 }
 
 pub(super) fn chat_extensions(macros: &[MathMacro]) -> MarkdownExtensions {
-    let selectable = std::env::var_os("FUZUKUE_SUDARE_MATH").is_some_and(|value| value == "1");
-    configured_extensions(macros, true, selectable)
+    configured_extensions(macros, true, true)
 }
 
 pub(super) fn manuscript_extensions() -> MarkdownExtensions {

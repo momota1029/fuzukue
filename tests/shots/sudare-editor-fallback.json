@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {"action":"size","width":1280,"height":860},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"wait_event","event":"chat_capabilities"},
+    {"action":"wait","ms":350},
+    {"action":"seed_math_editor","card":true,"text":"**Markdown** with $x^2$ and $\\unknownstepfourmacro{x}$.\n\n`$literal$`"},
+    {"action":"assert_editor_math","closed":["$x^2$"],"source":"**Markdown** with $x^2$ and $\\unknownstepfourmacro{x}$.\n\n`$literal$`"},
+    {"action":"screenshot","name":"sudare-unrenderable-formula-source"},
+    {"action":"seed_math_editor","card":true,"text":"Ready $x^2$.\n","oversized_formula_bytes":1100},
+    {"action":"assert_editor_math","closed":["$x^2$"],"preview":false},
+    {"action":"screenshot","name":"sudare-oversized-formula-source"}
+  ]
+}

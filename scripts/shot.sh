@@ -201,7 +201,7 @@ for font in \
     [[ -f $font ]] || { echo "Missing capture font $font. See docs/headless.md." >&2; exit 2; }
     ln -s "$font" "$run/fonts/"
 done
-for face in Sans-Oblique Sans-BoldOblique Serif-Italic Serif-BoldItalic; do
+for face in Sans-Oblique Sans-BoldOblique Serif-Italic Serif-BoldItalic SansMono-Bold SansMono-Oblique SansMono-BoldOblique; do
     font=/usr/share/fonts/truetype/dejavu/DejaVu$face.ttf
     if [[ -f $font ]]; then
         ln -s "$font" "$run/fonts/"

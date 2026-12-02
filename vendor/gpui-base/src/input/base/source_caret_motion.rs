@@ -26,6 +26,10 @@ impl CaretMotion {
     }
 }
 
+pub(crate) fn marker_touched(range: &Range<usize>, carets: impl Iterator<Item = usize>) -> bool {
+    CaretMotion::Step.opens(range, carets, None, false)
+}
+
 /// Map the intersection with a source selection onto the closed formula width.
 pub(crate) fn selection_fraction(
     span: &Range<usize>,
@@ -43,6 +47,35 @@ pub(crate) fn selection_fraction(
 #[cfg(test)]
 mod tests {
     use super::CaretMotion::*;
+
+    #[test]
+    fn markdown_symbols_reveal_only_at_their_own_boundaries() {
+        // [**bold**](url), a list marker and a code span exercise touching
+        // neighboring, multi-byte and disjoint sources independently.
+        let symbols = [0..1, 1..3, 7..9, 9..15, 16..18, 20..21, 25..26];
+        let visible = |caret| {
+            symbols
+                .iter()
+                .enumerate()
+                .filter_map(|(index, range)| {
+                    super::marker_touched(range, [caret].into_iter()).then_some(index)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible(0), [0]);
+        assert_eq!(visible(1), [0, 1]);
+        assert_eq!(visible(2), [1]);
+        assert_eq!(visible(3), [1]);
+        assert!(visible(4).is_empty());
+        assert_eq!(visible(9), [2, 3]);
+        assert_eq!(visible(17), [4]);
+        assert_eq!(visible(18), [4]);
+        assert!(visible(19).is_empty());
+        assert_eq!(visible(20), [5]);
+        assert!(visible(23).is_empty());
+        assert_eq!(visible(26), [6]);
+        assert!(visible(27).is_empty());
+    }
 
     #[test]
     fn contact_includes_delimiter_edges() {

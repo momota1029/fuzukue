@@ -41,8 +41,9 @@ mod token_presentation;
 #[path = "base/source_presentation.rs"]
 mod source_presentation;
 pub use source_presentation::{
-    SourceSpan, SourceSpanCommand, SourceSpanEditor, SourceSpanNavigator, SourceSpanPainter,
-    SourceSpanPreviewPainter, SourceSpanProvider,
+    SourceLinkHandler, SourceProjection, SourceSpan, SourceSpanCommand, SourceSpanEditor,
+    SourceSpanNavigator, SourceSpanPainter,
+    SourceSpanPreviewPainter, SourceSpanProvider, SourceViewport,
 };
 pub use inline_tokens::{InlineToken, InlineTokenError, InlineTokenSpan, InputContent};
 pub(crate) use token_presentation::InlineTokenPresentation;

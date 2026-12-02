@@ -50,6 +50,7 @@ mod pane_resize_test;
 mod question_card_test;
 mod scroll_regression;
 mod selection_region;
+mod sudare_benchmark;
 mod thread_navigation;
 
 const TIMEOUT_MS: u64 = 15_000;
@@ -162,15 +163,27 @@ enum Step {
         current_thread: bool,
     },
     SeedPromptOutbox,
-    SeedMathEditor { text: String, #[serde(default)] card: bool },
+    SeedMathEditor {
+        text: String,
+        #[serde(default)] card: bool,
+        #[serde(default)] oversized_formula_bytes: usize,
+    },
+    BenchmarkEditor { bytes: usize, markdown: bool },
+    BenchmarkEditorFormulas,
     AssertEditorMath {
         closed: Vec<String>,
         source: Option<String>,
         selection: Option<String>,
         caret: Option<usize>,
         timeout_ms: Option<u64>,
+        preview: Option<bool>,
     },
     ClickEditorMath { source: String },
+    AssertMarkdownMarkers {
+        concealed: Vec<String>,
+        #[serde(default)]
+        composer: bool,
+    },
     MarkEditorText { text: String },
     FinishEditorComposition,
     AssertThreadSwitch {
@@ -299,10 +312,6 @@ enum Step {
     },
     AssertComposerText {
         text: String,
-    },
-    AssertComposerDecorations {
-        styled: usize,
-        dimmed: usize,
     },
     Key {
         key: String,
@@ -1804,7 +1813,11 @@ impl Runner {
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
-            Step::SeedMathEditor { text, card } => {
+            Step::SeedMathEditor { mut text, card, oversized_formula_bytes } => {
+                if oversized_formula_bytes > 0 {
+                    ensure!(oversized_formula_bytes <= 65_536, "invalid synthetic formula size");
+                    text.push_str(&format!("\nToo large: ${}$\n", "x+".repeat(oversized_formula_bytes / 2) + "x"));
+                }
                 self.update(cx, |view, window, cx| {
                     if card {
                         let path = "sudare-card.md";
@@ -1815,24 +1828,28 @@ impl Runner {
                         view.select("sudare".into(), cx);
                         view.install_card_file_editor(path.into(), text, window, cx);
                     } else {
-                        // The draft is injected below, so skip asking the server to resolve its PDF.
-                        let protocol = view.protocol;
-                        view.protocol = protocol.min(fuzukue_proto::TEX_EDITOR_PROTOCOL - 1);
-                        view.open_source_file("sudare-manuscript.tex".into(), None, window, cx);
-                        view.protocol = protocol;
-                        let id = view.source.active_id().expect("opened source tab");
-                        view.complete_source_load_for_shot(id, &text, window, cx);
-                        view.source.tex.line_open = true;
+                        sudare_benchmark::open_source(view, window, cx, "sudare-manuscript.tex", &text);
                     }
                 })?;
                 self.frame(cx)?;
             }
-            Step::AssertEditorMath { closed, source, selection, caret, timeout_ms } => {
+            Step::BenchmarkEditor { bytes, markdown } => {
+                self.benchmark_sudare_editor(cx, bytes, markdown).await?;
+            }
+            Step::BenchmarkEditorFormulas => {
+                self.frame(cx)?;
+                self.update(cx, |_, window, cx| math::editor::benchmark_formula_costs(window, cx))?;
+            }
+            Step::AssertEditorMath { closed, source, selection, caret, timeout_ms, preview } => {
                 let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or_default());
                 loop {
                     self.frame(cx)?;
-                    let result = self.update(cx, |view, _, cx| {
+                    let result = self.update(cx, |view, window, cx| {
                         let input = math_editor(view).context("no source or card editor")?.read(cx);
+                        if let Some(preview) = preview {
+                            ensure!(input.source_span_preview(window).is_some() == preview,
+                                "expected formula preview presence = {preview}");
+                        }
                         let text = input.text().to_string();
                         if let Some(source) = &source {
                             ensure!(*source == text, "expected source {source:?}, got {text:?}");
@@ -1857,6 +1874,22 @@ impl Runner {
                     }
                     pause(cx, 40).await;
                 }
+            }
+            Step::AssertMarkdownMarkers { concealed, composer } => {
+                self.frame(cx)?;
+                self.update(cx, |view, window, cx| {
+                    let (source, ranges) = if composer {
+                        let input = view.input.read(cx);
+                        (input.text(), input.concealed_source_markers(window))
+                    } else {
+                        let input = math_editor(view).context("no source or card editor")?.read(cx);
+                        (input.text(), input.concealed_source_markers(window))
+                    };
+                    let actual = ranges.into_iter().map(|range| source.slice(range).to_string())
+                        .collect::<Vec<_>>();
+                    ensure!(actual == concealed, "expected concealed markers {concealed:?}, got {actual:?}");
+                    Ok::<_, anyhow::Error>(())
+                })??;
             }
             Step::ClickEditorMath { source } => {
                 let bounds = self.update(cx, |view, _, cx| {
@@ -1909,15 +1942,6 @@ impl Runner {
             Step::AssertComposerText { text } => {
                 let actual = self.update(cx, |view, _, cx| view.input.read(cx).value())?;
                 ensure!(actual.as_ref() == text, "expected composer text {text:?}, got {actual:?}");
-            }
-            Step::AssertComposerDecorations { styled, dimmed } => {
-                let counts = self.update(cx, |view, _, cx| {
-                    let decorations = view.input.read(cx).decorations();
-                    let dimmed = decorations.iter().filter(|item| item.style.fade_out.is_some()).count();
-                    (decorations.len() - dimmed, dimmed)
-                })?;
-                ensure!(counts == (styled, dimmed),
-                    "expected {styled} styled and {dimmed} dimmed composer spans, got {counts:?}");
             }
             Step::Key { key } => self.key(cx, &key)?,
             Step::Wait { ms } => pause(cx, ms).await,
@@ -6960,13 +6984,13 @@ mod tests {
                     r#"{"steps":[
                     {"action":"click","id":"chat-input"},
                     {"action":"type","text":"**太字** と *斜体* と `code`\n二行目"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":6},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":["**","**","*","*","`","`"]},
                     {"action":"key","key":"Up"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":2},
+                    {"action":"assert_composer_text","text":"**太字** と *斜体* と `code`\n二行目"},
                     {"action":"key","key":"Ctrl+Z"},
-                    {"action":"assert_composer_decorations","styled":0,"dimmed":0},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":[]},
                     {"action":"key","key":"Ctrl+Y"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":6},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":["**","**","*","*","`","`"]},
                     {"action":"key","key":"Ctrl+Enter"}
                 ]}"#,
                 )
