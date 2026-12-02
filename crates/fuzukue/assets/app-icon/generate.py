@@ -25,12 +25,9 @@ def raster(svg, size):
 
 
 def chosen(size, logical=None):
-    # Logical @2x resources retain their own optical design.
-    files = {(16, 16): "dots-16.png", (16, 32): "dots-16@2x.png",
-             (32, 32): "medium-32.png", (32, 64): "medium-32@2x.png",
-             (48, 48): "vector-48.png", (48, 96): "vector-48@2x.png"}
-    logical = size if logical is None else logical
-    name = files.get((logical, size))
+    # Use the optically tuned physical-pixel cuts at every scale.
+    files = {n: f"bold-{n}.png" for n in (16, 20, 24, 32)}
+    name = files.get(size)
     return Image.open(SRC / name).convert("RGBA") if name else raster(SVG, size)
 
 
@@ -46,7 +43,7 @@ def png_bytes(image):
 
 
 def ico():
-    sizes = (16, 32, 48, 64, 128, 256)
+    sizes = (16, 20, 24, 32, 48, 64, 128, 256)
     data = [png_bytes(chosen(n)) for n in sizes]
     offset = 6 + 16 * len(sizes)
     entries = []
