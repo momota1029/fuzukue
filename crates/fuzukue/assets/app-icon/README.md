@@ -4,7 +4,8 @@ The Bold vector master is in `src/icon.svg`. The fixed `bold-{16,20,24,32}.png`
 sources are the authoritative small-size cuts: pink pixels in the upper bar
 and lower feet are reinforced individually for legibility. The older icon17,
 icon18 and icon19 source files and their build scripts are retained as historical
-artwork; they are not inputs to the current generator.
+artwork. The older dots and medium cuts also supply the original small-icon
+alpha silhouettes; their colors and motifs are not used.
 
 Regenerate from the repository root with Python 3, Pillow and CairoSVG
 (tested with Pillow 13.0.0 and CairoSVG 2.9.1, with Cairo installed):
