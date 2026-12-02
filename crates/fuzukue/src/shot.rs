@@ -1834,7 +1834,8 @@ impl Runner {
                 self.frame(cx)?;
             }
             Step::BenchmarkEditor { bytes, markdown } => {
-                self.benchmark_sudare_editor(cx, bytes, markdown).await?;
+                self.benchmark_sudare_editor(cx, bytes, markdown, ["q", "愛"])
+                    .await?;
             }
             Step::BenchmarkEditorFormulas => {
                 self.frame(cx)?;

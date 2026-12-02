@@ -28,6 +28,7 @@ impl Runner {
         cx: &mut AsyncApp,
         bytes: usize,
         markdown: bool,
+        typing_samples: [&str; 2],
     ) -> Result<()> {
         ensure!(
             (100 * 1024..=10 * 1024 * 1024).contains(&bytes),
@@ -112,9 +113,9 @@ impl Runner {
         })?;
         self.frame(cx)?;
         let mut typing = Vec::new();
-        for sample in 0..24 {
+        for text in typing_samples.into_iter().cycle().take(24) {
             let start = Instant::now();
-            self.type_text(cx, if sample % 2 == 0 { "q" } else { "愛" })?;
+            self.type_text(cx, text)?;
             self.frame(cx)?;
             typing.push(milliseconds(start));
         }
