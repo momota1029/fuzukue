@@ -644,8 +644,15 @@ pub(super) fn code_font(cx: &App) -> Font {
     )
 }
 
+pub(super) fn ui_font(cx: &App) -> Font {
+    cx.try_global::<UiTypography>().map_or_else(
+        || gpui_kit::font(cx.theme().font_family.clone()),
+        |typography| typography.0.clone(),
+    )
+}
+
 #[derive(PartialEq)]
-struct UiTypography(Font);
+pub(super) struct UiTypography(Font);
 
 impl gpui_kit::Global for UiTypography {}
 

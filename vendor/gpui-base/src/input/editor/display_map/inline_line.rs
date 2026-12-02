@@ -42,6 +42,29 @@ impl InputLine {
             content: Content::Inline(fragments),
         }
     }
+    pub(crate) fn hide_source_ranges(&mut self, ranges: &[Range<usize>]) {
+        match &mut self.content {
+            Content::Text(line) => line.hide_source_ranges(ranges),
+            Content::Inline(fragments) => {
+                for fragment in fragments {
+                    if let Some(line) = &mut fragment.text {
+                        let hidden: smallvec::SmallVec<[Range<usize>; 2]> = ranges
+                            .iter()
+                            .filter_map(|range| {
+                                let start = range.start.max(fragment.range.start);
+                                let end = range.end.min(fragment.range.end);
+                                (start < end).then(|| {
+                                    start - fragment.range.start..end - fragment.range.start
+                                })
+                            })
+                            .collect();
+                        line.hide_source_ranges(&hidden);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
         match &self.content {
             Content::Text(line) => line.x_for_index(ix),

@@ -118,6 +118,7 @@ impl Workbench {
     ) {
         let language = fuzukue_view::source_language_with_text(&path, &base);
         let input = cx.new(|cx| editing::editor_state(language, &base, window, cx).folding(false));
+        self.install_editor_math(&input, language, &path, &base, "", true, cx);
         let observe = cx.observe(&input, |_, _, cx| cx.notify());
         input.update(cx, |input, cx| input.focus(window, cx));
         self.notice = None;

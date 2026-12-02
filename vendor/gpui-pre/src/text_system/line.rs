@@ -83,6 +83,38 @@ impl GlyphScale {
 }
 
 impl ShapedLine {
+    /// Hide the glyphs and decorations in sorted, disjoint source byte ranges
+    /// while retaining the shaped layout and its byte-to-position mapping.
+    pub fn hide_source_ranges(&mut self, ranges: &[Range<usize>]) {
+        if ranges.is_empty() {
+            return;
+        }
+        let mut offset = 0;
+        let mut remaining = ranges;
+        let mut runs = SmallVec::new();
+        for run in &self.decoration_runs {
+            let end = offset + run.len as usize;
+            while offset < end {
+                remaining = &remaining[remaining.partition_point(|range| range.end <= offset)..];
+                let hide = remaining.first().is_some_and(|range| range.start <= offset);
+                let limit = remaining.first().map_or(end, |range| {
+                    end.min(if hide { range.end } else { range.start })
+                });
+                let mut part = run.clone();
+                part.len = (limit - offset) as u32;
+                if hide {
+                    part.color.a = 0.;
+                    part.background_color = None;
+                    part.underline = None;
+                    part.strikethrough = None;
+                }
+                runs.push(part);
+                offset = limit;
+            }
+        }
+        self.decoration_runs = runs;
+    }
+
     /// Scale glyphs in ordered, disjoint UTF-8 byte ranges while retaining
     /// the line's baseline and visual glyph order. The adjusted advances
     /// also drive wrapping and hit testing.
@@ -807,7 +839,7 @@ fn paint_line(
                 };
 
                 let content_mask = window.content_mask();
-                if max_glyph_bounds.intersects(&content_mask.bounds) {
+                if color.a > 0. && max_glyph_bounds.intersects(&content_mask.bounds) {
                     let vertical_offset = point(px(0.0), glyph.position.y);
                     let font_size = layout.font_size * factor;
                     if glyph.is_emoji {

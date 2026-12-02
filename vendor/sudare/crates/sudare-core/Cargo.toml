@@ -1,0 +1,19 @@
+[package]
+name = "sudare-core"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lossless UTF-8 source model for the SudaRe LaTeX editor"
+
+[dependencies]
+ratex-parser.workspace = true
+unicode-segmentation = "1.13"
+
+[features]
+# std::fs-backed FileProvider for hosts without their own.
+fs = []
+
+[dev-dependencies]
+sudare-core = { path = ".", features = ["fs"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }

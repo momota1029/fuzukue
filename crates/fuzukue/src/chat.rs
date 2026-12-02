@@ -5016,6 +5016,12 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        use gpui_kit::base::input::SourceSpanCommand;
+        let direction = if down { SourceSpanCommand::Down } else { SourceSpanCommand::Up };
+        if self.input.update(cx, |input, cx| input.navigate_source_span(direction, window, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         if self.input.read(cx).vertical_arrow_at_edge(down, cx) {
             let line = window.line_height();
             self.chats[&self.active].scroller.scroll_by(if down { line } else { -line });
@@ -5219,6 +5225,7 @@ impl Workbench {
 
     pub(super) fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = self.render_composer_input(cx);
+        let formula_preview = self.input.read(cx).source_span_preview(window);
         if self.workspace_composer_held() {
             let theme = cx.theme();
             return h_flex().id("composer-input-frame").w_full().items_center()
@@ -5496,6 +5503,9 @@ impl Workbench {
                                 .rounded(COMPOSER_ACTION_SIZE / 2.)),
                     ),
             )
+            .children(formula_preview.map(|preview| {
+                crate::source::editing::open_formula_preview(Some(preview), cx)
+            }))
             .child(
                 composer_footer()
                     .children(extra_stop.map(|button| button.compact().small()))
@@ -5530,6 +5540,24 @@ impl Workbench {
         // Centre one line against the buttons without adding space between wrapped lines.
         let input_padding = (COMPOSER_BUTTON_SIZE - ui_line_height_in_rems(rems(1.))) * 0.5;
         let input = div().flex_1().min_w_0().py(input_padding)
+            .capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                use gpui_kit::base::input::SourceSpanCommand;
+                let mods = event.keystroke.modifiers;
+                let command = if crate::source::editing::is_expand_formula_key(event) {
+                    Some(SourceSpanCommand::Expand)
+                } else if event.keystroke.key == "tab"
+                    && mods.number_of_modifiers() == u8::from(mods.shift)
+                {
+                    Some(if mods.shift { SourceSpanCommand::PreviousSlot } else { SourceSpanCommand::NextSlot })
+                } else {
+                    None
+                };
+                if command.is_some_and(|command| {
+                    this.input.update(cx, |state, cx| state.navigate_source_span(command, window, cx))
+                }) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(Self::composer_enter))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 this.composer_arrow(false, window, cx);
