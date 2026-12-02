@@ -465,7 +465,7 @@ fn seed_usage_meter(view: &mut Workbench, forecast: UsageMeterForecast, cx: &mut
             Vec::new()
         }
     };
-    view.on_event(ServerEvent::Usage { windows, pause_at: 0.95, status }, cx);
+    view.on_event(ServerEvent::Usage { windows, pause_at: 0.99, status }, cx);
 }
 
 struct Runner {
@@ -812,7 +812,7 @@ impl Runner {
                             window("claude", "7d", 0.80, 7200, Some(0.18)),
                             window("codex", "7d", 0.57, 36_000, None),
                         ],
-                        pause_at: 0.95,
+                        pause_at: 0.99,
                         status: Vec::new(),
                     }, cx);
                     cx.notify();

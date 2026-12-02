@@ -2398,7 +2398,7 @@ timeout = 10
         app.hub.load_threads(directory.path(), &app.state_dir);
         let session = app.hub.edit_threads(|store| store.create(None))?;
         let reset = usage::now() + 4 * 3600;
-        app.usage.update_codex(&json!({"primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset}}));
+        app.usage.update_codex(&json!({"primary": {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": reset}}));
         let route = |pinned| crate::tiers::Route::new(
             &app, &session, "worker", AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), pinned,
             crate::tiers::classify("Update the notes", None, &Default::default()),
@@ -2479,7 +2479,7 @@ timeout = 10
         let escalated = route.retry(&app, Tier::Standard, 0, "Tests failed").context("one retry")?;
 
         // The original backend pauses between the attempts.
-        codex(96);
+        codex(99);
         ticket.escalate(escalated.clone());
         let (_, routed, _) = ticket.admit(&app, &session, acquire, |_| {}).await?;
         assert_eq!(routed.decision.tier, Tier::Heavy);
@@ -2519,7 +2519,7 @@ timeout = 10
         plan.next.clear();
         write(&app, &session, &plan, true, None, &BTreeMap::new())?;
         let reset = usage::now() + 4 * 3600;
-        app.usage.update_codex(&json!({"primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset}}));
+        app.usage.update_codex(&json!({"primary": {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": reset}}));
         app.usage.update_claude(&json!({"unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": reset}}}));
         let route = |model: &str, pinned| crate::tiers::Route::new(
             &app, &session, "worker", AgentSelection::from_model(Some(model.into()), None), pinned,

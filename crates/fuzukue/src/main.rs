@@ -799,7 +799,7 @@ impl Workbench {
             usage_status: Vec::new(),
             usage_clock: None,
             usage_popover_open: false,
-            pause_at: 0.95,
+            pause_at: 0.99,
             from_pdf: false,
             tabs: Vec::new(),
             workspace_title: None,

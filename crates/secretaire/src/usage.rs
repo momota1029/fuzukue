@@ -239,7 +239,7 @@ impl Usage {
     }
 
     fn new_local(hub: Arc<Hub>, codex: Arc<CodexUsage>) -> Self {
-        let pause_at = fuzukue_proto::compat::env("FUZUKUE_PAUSE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.95);
+        let pause_at = fuzukue_proto::compat::env("FUZUKUE_PAUSE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.99);
         Self {
             windows: Default::default(), claude_access: Mutex::new(Access::detect(AgentBackend::Claude)),
             codex, hub, changed: tokio::sync::watch::channel(()).0, pause_at,
@@ -629,7 +629,7 @@ mod tests {
 
         let reset = now() + 600;
         first.update_codex(&serde_json::json!({
-            "primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset},
+            "primary": {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": reset},
         }));
         assert!(changed.has_changed().unwrap());
         assert_eq!(other.blocked("codex").map(|(until, _)| until), Some(reset));
@@ -638,7 +638,7 @@ mod tests {
         }));
         assert!(!first.known("claude"));
         first.update_claude(&serde_json::json!({
-            "unifiedWindows": {"five_hour": {"utilization": 0.96, "resetsAt": reset}},
+            "unifiedWindows": {"five_hour": {"utilization": 0.99, "resetsAt": reset}},
         }));
         assert!(!other.known("claude"));
         let ServerEvent::Usage { status, .. } = other.snapshot() else { unreachable!() };

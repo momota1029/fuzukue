@@ -437,7 +437,7 @@ impl Route {
                             >= match pace {
                                 Some(GoalPace::Economy) => 0.80,
                                 Some(GoalPace::Normal) => 0.90,
-                                _ => 0.95,
+                                _ => 0.99,
                             })
             })
         };
@@ -698,7 +698,7 @@ mod tests {
         let app = Workspace::new(project.path().into(), "127.0.0.1:0".into(),
             project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
         let reset = crate::usage::now() + 3600;
-        for (percent, expected) in [(20, "gpt-6.2-sol"), (96, "claude-sonnet-5-5")] {
+        for (percent, expected) in [(20, "gpt-6.2-sol"), (99, "claude-sonnet-5-5")] {
             app.usage.update_claude(&serde_json::json!({
                 "unifiedWindows": {"five_hour": {"utilization": 0.1, "resetsAt": reset}},
             }));
@@ -712,7 +712,7 @@ mod tests {
             assert_eq!(routed.model.selection.model.as_deref(), Some(expected));
             assert!(routed.decision.reason.contains(harness_text!("worker default model", "ワーカーの既定モデル")));
             if let Some(note) = &routed.note { assert!(routed.decision.reason.contains(note)); }
-            assert_eq!(routed.note.is_some(), percent == 96);
+            assert_eq!(routed.note.is_some(), percent == 99);
             assert!(routed.hold.is_none());
         }
 
@@ -735,7 +735,7 @@ mod tests {
             project.path().join("state"), std::sync::Arc::new(crate::Hub::new()));
         let reset = crate::usage::now() + 3600;
         app.usage.update_claude(&serde_json::json!({
-            "unifiedWindows": {"five_hour": {"utilization": 0.96, "resetsAt": reset}},
+            "unifiedWindows": {"five_hour": {"utilization": 0.99, "resetsAt": reset}},
         }));
         app.usage.started(AgentBackend::Codex);
         let route = Route::new(&app, "fixture", "worker",
@@ -770,7 +770,7 @@ mod tests {
             "unifiedWindows": {"five_hour": {"utilization": 0.1, "resetsAt": reset}},
         }));
         app.usage.update_codex(&serde_json::json!({
-            "primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": reset},
+            "primary": {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": reset},
         }));
         let mut route = Route::new(&app, &session, "reviewer",
             AgentSelection::from_model(Some("gpt-6.2-sol".into()), None), false,
@@ -802,7 +802,7 @@ mod tests {
                 settings.fallbacks.insert("worker".into(), selection("claude-haiku-5-5"));
             }
             app.usage.update_codex(&serde_json::json!({
-                "primary": {"usedPercent": 96, "windowDurationMins": 300, "resetsAt": crate::usage::now() + 3600},
+                "primary": {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": crate::usage::now() + 3600},
             }));
             app
         };
