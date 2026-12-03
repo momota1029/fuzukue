@@ -72,3 +72,18 @@ python3 docs/experiments/toryo-openrouter-live.py --model PROVIDER/MODEL
 中継の上限は最大4要求で、各要求の出力上限は順に 256、1024、256、256 トークン（合計最大1792）である。これは出力トークンの要求上限であり、入力トークンやモデル・プロバイダーごとの料金を含む金額の上限ではない。概算は入力・出力それぞれの予想トークン数と最新の単価を掛けて合計し、必要に応じて追加料金も考慮する。usage や費用が応答に含まれなければ記録されない。実際の課金は OpenRouter 側で確認する。
 
 外部通信なしの模擬上流による自己テストは `python3 docs/experiments/toryo-openrouter-live.py --self-test` で実行できる。API 形式は [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)、[ツール呼び出し](https://openrouter.ai/blog/tutorials/tool-calling/)、[usage の説明](https://learn.openrouter.ai/courses/first-request/read-the-response) を参照した。
+
+## 利用者端末での OpenRouter 実接続結果
+
+利用者が自身の端末で `docs/experiments/toryo-openrouter-live.py`（コミット `b5b2f96`）を実行した結果。モデルは `deepseek/deepseek-v4.1-flash`、送信先は `https://openrouter.ai/api/v1/chat/completions`。出力上限は step 1〜4 の順に 256 / 1024 / 256 / 256。4 要求すべて HTTP 200 だった。
+
+| 段階 | 内容 | prompt tokens | completion tokens | total tokens | usage の費用 (USD) | 補足 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 通常応答 | 42 | 43 | 85 | 0.0000322344 | |
+| 2 | ストリーミング（長い日本語） | 42 | 1024 | 1066 | 0.00061253874 | 出力上限に到達。stream_events: 364 |
+| 3 | ツール呼び出し | 277 | 48 | 325 | 0.00005675769 | tool_call_accepted: true |
+| 4 | ツール結果返送後の応答 | 67 | 27 | 94 | 0.00002286999 | |
+
+4 要求の usage 費用の合計は約 0.000724 USD。CLI テストは安全なツール実行制限を確立できないため省略した。
+
+この結果で確認できたのは、中継経由の直接 API 呼び出し（通常応答、ストリーミング、ツール往復）と usage / 費用の取得である。応答本文の品質は評価していない。step 2 は出力上限で打ち切られたため、長文では続きの生成と終了理由の扱いが必要となる。長時間ストリーム、切断、残高切れ、他モデル、CLI 経由は未検証。キーや個人のローカルパスは記録していない。
