@@ -1,0 +1,41 @@
+(version 1)
+(deny default)
+
+(define root (param "ROOT"))
+(define omitted (param "OMIT"))
+(define fixture (string-append root "/probe"))
+(define scratch (string-append root "/scratch"))
+(define (launch-rule? name)
+  (and (not (string=? omitted name)) (not (string=? omitted "exec-only"))))
+
+;; The exec target is the single trusted fixture built outside Seatbelt.
+(if (not (string=? omitted "exec"))
+    (allow process-exec (literal fixture)))
+(if (launch-rule? "fixture-read")
+    (allow file-read* (literal fixture)))
+(if (launch-rule? "fixture-map")
+    (allow file-map-executable (literal fixture)))
+(if (launch-rule? "dyld-read")
+    (allow file-read*
+        (subpath "/usr/lib")
+        (subpath "/System/Library/dyld")
+        (subpath "/private/var/db/dyld")
+        (subpath "/System/Cryptexes/OS/System/Library/dyld")
+        (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld")))
+(if (launch-rule? "dyld-map")
+    (allow file-map-executable
+        (subpath "/usr/lib")
+        (subpath "/System/Library/dyld")
+        (subpath "/private/var/db/dyld")
+        (subpath "/System/Cryptexes/OS/System/Library/dyld")
+        (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld")))
+(if (launch-rule? "loader-sysctl")
+    (allow sysctl-read
+        (sysctl-name "hw.machine" "hw.memsize" "hw.ncpu" "hw.pagesize"
+                     "kern.osrelease" "kern.osversion" "kern.usrstack64"
+                     "sysctl.proc_cputype")
+        (sysctl-name-prefix "hw.optional.")))
+
+(allow process-fork)
+(allow file-read* (literal (string-append root "/input")) (subpath scratch))
+(allow file-write* (subpath scratch))
