@@ -41,7 +41,7 @@ SSE のイベント列を解釈して最終結果を受け取ったことは確�
 
 - OpenAI の [ゲートウェイ接続資料](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) は、ChatGPT サインインと別のゲートウェイ認証を併用し、ユーザーの OpenAI 認証を上流へ転送する経路を説明する。ゲートウェイ側の認証を使う場合はユーザーの OpenAI トークンとアカウント ID を上流に送らない選択肢も記載されている。後者は ChatGPT の購読枠で他社モデルを使えるという意味ではない。認証には別途サインインが必要で、この実験ではどちらも未確認。
 - OpenAI の [ChatGPT plan 向け app-server 資料](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) は、所定の OAuth フローで得たプラン用トークンを Responses API に渡す経路も説明する。アプリ登録、同意、トークン管理などが必要であり、一般的な独自中継や OpenRouter への購読トークン転送の許可を意味しない。
-- Anthropic の [ゲートウェイ資料](https://code.claude.com/docs/en/llm-gateway) は Anthropic 形式のゲートウェイとサーバー側のプロバイダーキー管理を説明するが、非 Claude モデルへの Claude Code のルーティングはサポートしないと明記する。[認証と利用条件](https://code.claude.com/docs/en/legal-and-compliance) は、第三者が利用者の Claude.ai 認証情報を収集・保存・仲介することや、Free / Pro / Max / Ultra の認証で利用者に代わって要求を中継することを認めていない。未改変の Claude Code に利用者自身がサインインすることには別の扱いがある。製品内提供に関する同ページの条件も確認が必要。サブスクリプショントークンを toryo に登録・差し替えする設計は採らない。
+- Anthropic の [ゲートウェイ資料](https://code.claude.com/docs/en/llm-gateway) は Anthropic 形式のゲートウェイとサーバー側のプロバイダーキー管理を説明するが、非 Claude モデルへの Claude Code のルーティングはサポートしないと明記する。[認証と利用条件](https://code.claude.com/docs/en/legal-and-compliance) は、第三者が利用者の Claude.ai 認証情報を収集・保存・仲介することや、Free / Pro / Max / Ultra の認証で利用者に代わって要求を中継することを認めていない。未改変の Claude Code には、ホストされた場合も含め、利用者本人が公式の手順で自分のサブスクリプションにサインインできる。toryo は CLI をそのまま起動し、トークンを読まず、コピー・中継・差し替えしない方針とする。命令から認証情報を隠す内側の隔離は実機未検証。製品内提供に関する同ページの条件も確認が必要。サブスクリプショントークンを toryo に登録・差し替えする設計は採らない。
 - [OpenRouter の Messages API](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages) は `POST /api/v1/messages` と Bearer キーを記載する。[OpenRouter の説明](https://learn.openrouter.ai/courses/first-request/make-a-request) は Responses API もサポートするとしている。形式名の一致だけでは CLI の全フィールド、モデル名、ストリームやツールとの互換性は証明できない。
 
 ## 設計への影響と限界
@@ -54,5 +54,5 @@ SSE のイベント列を解釈して最終結果を受け取ったことは確�
 ## 次の実験に必要な利用者の許可
 
 1. **OpenRouter 実接続**: 利用者が用意した費用上限付き OpenRouter API キーを toryo 相当のローカル中継に渡し、両 CLI は別の短命な中継用キーを使う。実験専用の空ディレクトリ、無害な短文、固定の `echo` のみを使い、まずテキスト、その後ツール往復を各 CLI で少数回試す。OpenRouter と選択されたモデル提供者にはプロンプト、CLI のシステム指示やツール定義、ツール結果、モデル ID 等が送信され、OpenRouter にはその API キーが送られる。従量課金が発生し得るため、使用モデル、最大リクエスト数、金額上限（例えば合計 1 USD）を事前に合意し、ログにはキーや本文を保存しない。
-2. **ChatGPT サインインを伴う中継**: 上記とは別に、利用者自身による公式サインインと、サブスクリプション対象の OpenAI 経路を使う許可が必要。サインイン時に認証情報が OpenAI へ、推論時にプロンプト等と OpenAI トークンがローカル中継を経由して OpenAI へ送られる。中継認証は別ヘッダーとし、トークンを保存・ログ出力しない。プラン対象、利用枠、追加費用の有無は実施前に契約と公式資料で確認する。OpenRouter に購読トークンを送らない。
+2. **公式 CLI のサインインと隔離**: 利用者本人が公式手順でサインインした未改変の CLI が提供元に直接接続し、起動した命令から認証情報にアクセスできないことを確認する。実施前に送信先・データ・プラン対象・利用枠・費用と実験手順を具体化して個別の許可を得る。購読トークンの中継・登録・差し替えはこの設計では行わない。
 3. **Claude サブスクリプション**: 認証情報を toryo が仲介する実験は上記の公式制約に照らし計画しない。未改変 CLI の利用者自身のサインインを別経路で試す場合も、送信先・データ・契約上の扱いを具体化し、個別の許可を得る。API キー方式での Claude 利用は OpenRouter または Anthropic 側の料金が生じ得る。
