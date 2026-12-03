@@ -42,13 +42,44 @@ fn result(core: &ToryoCore, owner: &ActorId, job: &JobId) -> JobResult {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_does_not_allow_a_process_runner_fallback() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // Change only the advertised capabilities to exercise both admission gates
+    // without depending on Bubblewrap being installed on the test host.
+    struct AdmissionRunner(AtomicBool);
+
+    impl Runner for AdmissionRunner {
+        fn name(&self) -> &'static str {
+            ProcessRunner.name()
+        }
+
+        fn isolation(&self) -> IsolationCapabilities {
+            let available = self.0.load(Ordering::SeqCst);
+            IsolationCapabilities {
+                filesystem_isolation: available,
+                read_only_enforcement: available,
+                credential_isolation: available,
+                network_isolation: available,
+                process_tree_isolation: available,
+                ..ProcessRunner.isolation()
+            }
+        }
+
+        fn run(&self, context: RunContext<'_>) -> RunOutcome {
+            ProcessRunner.run(context)
+        }
+    }
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     repo(&root);
+    let management = temp.path().join("management");
+    let runner = Arc::new(AdmissionRunner(AtomicBool::new(false)));
     let service = ToryoCore::with_components(
-        temp.path().join("management"),
-        std::sync::Arc::new(CopyBackend),
-        std::sync::Arc::new(ProcessRunner),
+        &management,
+        Arc::new(CopyBackend),
+        runner.clone(),
         Retention::default(),
     )
     .unwrap();
@@ -69,14 +100,81 @@ fn linux_does_not_allow_a_process_runner_fallback() {
         Err(Error::SandboxUnavailable)
     );
     assert_eq!(
-        service.open_workspace(&owner, &"open".into(), &ws),
+        service.open_workspace(&owner, &"unavailable-open".into(), &ws),
         Err(Error::SandboxUnavailable)
     );
+    assert_eq!(
+        service.get_workspace(&owner, &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+
+    // Simulate isolation disappearing after a successful open. The command's first
+    // action would create a host-side marker if it ran via the process fallback.
+    runner.0.store(true, Ordering::SeqCst);
+    service.open_workspace(&owner, &"open".into(), &ws).unwrap();
+    let version = service.observe_workspace(&owner, &ws).unwrap();
+    runner.0.store(false, Ordering::SeqCst);
+    let marker = temp.path().join("child-started");
+    let request = "unavailable-submit".into();
+    assert_eq!(
+        service.submit_command(
+            &owner,
+            &request,
+            &ws,
+            &version.id,
+            Command {
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-ec".into(),
+                    "printf started > \"$1\"".into(),
+                    "toryo-test".into(),
+                    marker.to_str().unwrap().into(),
+                ],
+                mode: Mode::Writable,
+                cwd: Default::default(),
+                placement: Placement::Auto,
+                timeout: 2_000,
+            },
+        ),
+        Err(Error::SandboxUnavailable)
+    );
+    assert!(
+        !marker.try_exists().unwrap(),
+        "command started before rejection"
+    );
+    assert_eq!(service.get_request(&owner, &request), Err(Error::NotFound));
+    assert_eq!(fs::read_dir(management.join("jobs")).unwrap().count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_job_end(management: &Path, result: &JobResult, expected: JobEnd) {
+    assert_eq!(
+        result.end,
+        expected,
+        "job {:?} produced {:?}\nstdout: {:?}\nstderr: {:?}",
+        result.job,
+        result.output,
+        fs::read_to_string(job_dir(management, &result.job).join("stdout")),
+        fs::read_to_string(job_dir(management, &result.job).join("stderr")),
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_job_cleaned(directory: &Path) {
+    for name in ["work", "scratch"] {
+        let path = directory.join(name);
+        assert!(
+            !path.try_exists().unwrap(),
+            "job left temporary data at {}",
+            path.display()
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
+    use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::symlink;
 
     const FIXTURE_ENV: &str = "TORYO_TEST_SANDBOX_CREDENTIAL";
@@ -90,7 +188,7 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
             ])
             .env(FIXTURE_ENV, SECRET)
             .output()
-            .unwrap();
+            .expect("start platform test subprocess with the synthetic environment fixture");
         let stdout = String::from_utf8_lossy(&child.stdout);
         let stderr = String::from_utf8_lossy(&child.stderr);
         assert!(
@@ -115,6 +213,10 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         .isolation_capabilities()
         .supports_isolated_execution()
     {
+        assert!(
+            std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(),
+            "Bubblewrap is required but Toryo's sandbox probe failed"
+        );
         eprintln!("skipping real sandbox test because Bubblewrap is unavailable");
         return;
     }
@@ -182,12 +284,21 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         .unwrap()
         .accepted
         .id;
-    assert_eq!(result(&service, &owner, &direct).end, JobEnd::Exit(0));
+    assert_job_end(
+        &management,
+        &result(&service, &owner, &direct),
+        JobEnd::Exit(0),
+    );
     assert_eq!(
         fs::read(job_dir(&management, &direct).join("stdout")).unwrap(),
         b"/workspace/nested\n"
     );
 
+    // Prove this endpoint is reachable on the host and keep it listening during
+    // the sandbox probe.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let _host_connection = TcpStream::connect(address).unwrap();
     let submit = |request: &str, mode, script: &str, timeout| {
         let namespace = fs::read_link("/proc/self/ns/net").unwrap();
         let argv = vec![
@@ -198,6 +309,7 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
             root.to_string_lossy().into_owned(),
             other.to_string_lossy().into_owned(),
             namespace.to_string_lossy().into_owned(),
+            address.port().to_string(),
         ];
         service
             .submit_command(
@@ -232,8 +344,22 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         test ! -e "$1/source.txt"
         test ! -e "$2/source.txt"
         test "$(readlink /proc/self/ns/net)" != "$3"
+        /usr/bin/python3 -IS -c '
+import errno
+import socket
+import sys
+
+with socket.socket() as probe:
+    probe.settimeout(1)
+    error = probe.connect_ex(("127.0.0.1", int(sys.argv[1])))
+    assert error in (errno.ECONNREFUSED, errno.ENETUNREACH), error
+' "$4"
         if (printf x > source.txt) 2>/dev/null; then exit 41; fi
-        if printenv TORYO_TEST_SANDBOX_CREDENTIAL; then exit 42; fi
+        test "$HOME:$TMPDIR:$PATH" = "/tmp/home:/tmp:/usr/bin:/bin"
+        if printenv TORYO_TEST_SANDBOX_CREDENTIAL >/dev/null; then
+            printf 'synthetic host environment leaked\n' >&2
+            exit 42
+        fi
         if test -r "$2/.git/fixture-credential"; then
             cat "$2/.git/fixture-credential" >&2
             exit 43
@@ -241,13 +367,15 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         printf isolated
         printf checked >&2
     "#,
-        2_000,
+        5_000,
     );
     let check = result(&service, &owner, &readonly);
-    assert_eq!(check.end, JobEnd::Exit(0));
+    assert_job_end(&management, &check, JobEnd::Exit(0));
     assert_eq!(check.output, SavedOutput::None);
     assert_log_references(&check);
     let logs = job_dir(&management, &readonly);
+    assert_job_cleaned(&logs);
+    assert!(!logs.join("output").try_exists().unwrap());
     assert_eq!(fs::read(logs.join("stdout")).unwrap(), b"isolated");
     assert_eq!(fs::read(logs.join("stderr")).unwrap(), b"checked");
 
@@ -267,9 +395,14 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         2_000,
     );
     let written = result(&service, &owner, &write);
-    assert_eq!(written.end, JobEnd::Exit(0));
+    assert_job_end(&management, &written, JobEnd::Exit(0));
+    assert!(matches!(
+        &written.output,
+        SavedOutput::Snapshot { version, complete: true } if version.source == Source::JobOutput(write.clone())
+    ));
     assert_log_references(&written);
     let directory = job_dir(&management, &write);
+    assert_job_cleaned(&directory);
     assert_eq!(
         fs::read(directory.join("output/source.txt")).unwrap(),
         b"saved"
@@ -281,7 +414,7 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
     ] {
         assert!(!directory.join(path).exists(), "{path}");
     }
-    for (log, artifact) in ["stdout", "stderr"].into_iter().zip(written.artifacts) {
+    for (log, artifact) in ["stdout", "stderr"].into_iter().zip(&written.artifacts) {
         assert!(fs::read(directory.join(log)).unwrap().is_empty());
         assert_eq!(artifact.size, 0);
     }
@@ -291,33 +424,115 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
     assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), head);
 
     let timeout = submit("timeout", Mode::ReadOnly, "sleep 30", 50);
-    assert_eq!(result(&service, &owner, &timeout).end, JobEnd::TimedOut);
+    let timed_out = result(&service, &owner, &timeout);
+    assert_job_end(&management, &timed_out, JobEnd::TimedOut);
+    assert_job_cleaned(&job_dir(&management, &timeout));
 
     let cancel = submit(
         "cancel-me",
         Mode::Writable,
-        "sleep 30 & printf ready > marker; printf ready; wait",
+        r#"
+            setsid /bin/sh -ec 'printf ready > marker; printf ready; sleep 30 & wait' \
+                "$2/cancel-descendant" & wait
+        "#,
         30_000,
     );
+    let cancel_dir = job_dir(&management, &cancel);
     wait(|| {
-        fs::read_dir(management.join("jobs"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| fs::read(entry.path().join("stdout")).is_ok_and(|bytes| bytes == b"ready"))
+        fs::read(cancel_dir.join("stdout"))
+            .is_ok_and(|bytes| bytes == b"ready")
             .then_some(())
     });
+    assert_eq!(fs::read(cancel_dir.join("work/marker")).unwrap(), b"ready");
+    let descendant_tag = other.join("cancel-descendant");
+    let descendant = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            fs::read(path.join("cmdline")).is_ok_and(|args| {
+                args.split(|byte| *byte == 0).nth(3)
+                    == Some(descendant_tag.as_os_str().as_encoded_bytes())
+            })
+        })
+        .expect(
+            "the fixture descendant must be alive in the host process table before cancellation",
+        );
+    let leased = service.get_job(&owner, &cancel).unwrap().slot.unwrap();
     service
         .cancel_job(&owner, &"cancel".into(), &cancel)
         .unwrap();
     let cancelled = result(&service, &owner, &cancel);
-    assert_eq!(cancelled.end, JobEnd::Cancelled);
-    assert!(cancelled.execution.unwrap().controls.iter().any(|report| {
-        report.control == "process tree termination" && report.status == ControlStatus::Applied
-    }));
+    assert_job_end(&management, &cancelled, JobEnd::Cancelled);
+    assert!(
+        !descendant.try_exists().unwrap(),
+        "descendant {descendant:?} survived the terminal result"
+    );
+    assert!(cancelled
+        .execution
+        .as_ref()
+        .unwrap()
+        .controls
+        .iter()
+        .any(|report| {
+            report.control == "process tree termination" && report.status == ControlStatus::Applied
+        }));
+    assert!(matches!(
+        &cancelled.output,
+        SavedOutput::Snapshot { version, complete: false } if version.source == Source::JobOutput(cancel.clone())
+    ));
+    assert_job_cleaned(&cancel_dir);
     assert_eq!(
-        fs::read(job_dir(&management, &cancel).join("output/marker")).unwrap(),
+        fs::read(cancel_dir.join("output/marker")).unwrap(),
         b"ready"
     );
+    let slots = service.list_slots(&owner, &ws).unwrap();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].state, SlotState::Idle);
+    assert_eq!(slots[0].reference.id, leased.id);
+    assert_eq!(slots[0].reference.generation, leased.generation + 1);
+
+    let reused = submit(
+        "reuse",
+        Mode::ReadOnly,
+        "test ! -e marker && test \"$(cat source.txt)\" = original",
+        2_000,
+    );
+    assert_job_end(
+        &management,
+        &result(&service, &owner, &reused),
+        JobEnd::Exit(0),
+    );
+    assert_eq!(
+        service.get_job(&owner, &reused).unwrap().slot.as_ref(),
+        Some(&slots[0].reference)
+    );
+    assert_job_cleaned(&job_dir(&management, &reused));
+
+    service
+        .close_workspace(&owner, &"close".into(), &ws)
+        .unwrap();
+    assert_eq!(
+        service.get_workspace(&owner, &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+    drop(service);
+    let reopened = wait(|| match ToryoCore::open(&management) {
+        Ok(core) => Some(core),
+        Err(Error::AlreadyInUse) => None,
+        Err(error) => panic!("opening saved management state: {error}"),
+    });
+    assert_eq!(reopened.get_job_result(&owner, &write).unwrap(), written);
+    assert_eq!(reopened.get_job_result(&owner, &cancel).unwrap(), cancelled);
+    assert_eq!(
+        fs::read(directory.join("output/source.txt")).unwrap(),
+        b"saved"
+    );
+    assert_eq!(
+        fs::read(cancel_dir.join("output/marker")).unwrap(),
+        b"ready"
+    );
+    assert!(!root.join("marker").try_exists().unwrap());
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

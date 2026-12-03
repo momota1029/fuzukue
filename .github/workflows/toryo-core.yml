@@ -1,0 +1,74 @@
+name: Toryo core v0
+
+'on':
+  push:
+    paths:
+      - 'crates/toryo-core/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/toryo-core.yml'
+  pull_request:
+    paths:
+      - 'crates/toryo-core/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/toryo-core.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    name: Core build and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
+      - name: Install Bubblewrap and Python on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap python3
+      - name: Build core
+        run: cargo build --locked -p toryo-core
+      - name: Run core tests
+        run: cargo test --locked -p toryo-core
+
+  linux-isolation:
+    name: Linux real sandbox and unavailable gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust and Linux test dependencies
+        run: |
+          rustup toolchain install --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap python3
+          uname -sr
+          bwrap --version
+      - name: Verify isolation, process-tree cancellation, cleanup and saved outputs
+        env:
+          TORYO_REQUIRE_BUBBLEWRAP: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(cargo test --locked -p toryo-core --test platform bubblewrap_isolates_jobs_and_keeps_only_committed_outputs -- --exact --nocapture 2>&1)" || { printf '%s\n' "$output"; exit 1; }
+          printf '%s\n' "$output"
+          [[ "$output" == *"1 passed; 0 failed"* ]]
+      - name: Verify SandboxUnavailable precedes child execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(cargo test --locked -p toryo-core --test platform linux_does_not_allow_a_process_runner_fallback -- --exact --nocapture 2>&1)" || { printf '%s\n' "$output"; exit 1; }
+          printf '%s\n' "$output"
+          [[ "$output" == *"1 passed; 0 failed"* ]]
