@@ -16,6 +16,9 @@ if [[ $mode == seatbelt ]]; then
     fi
     compiler=(/usr/bin/xcrun --sdk macosx clang)
     sw_vers
+    "${compiler[@]}" --version
+    printf 'macOS SDK version: '
+    /usr/bin/xcrun --sdk macosx --show-sdk-version
 else
     compiler=("${CC:-cc}")
 fi

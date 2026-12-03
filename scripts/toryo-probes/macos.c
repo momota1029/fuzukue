@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+/* Darwin exposes INADDR_LOOPBACK as an extension to the POSIX headers. */
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <arpa/inet.h>
 #include <errno.h>
