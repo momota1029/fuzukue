@@ -1,0 +1,64 @@
+name: Toryo native isolation probes
+
+'on':
+  push:
+    branches: [toryo-native-probes]
+    paths:
+      - '.github/workflows/toryo-native-probes.yml'
+      - 'scripts/toryo-probes/**'
+  pull_request:
+    paths:
+      - '.github/workflows/toryo-native-probes.yml'
+      - 'scripts/toryo-probes/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS Seatbelt and process group
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/toryo-probes/macos.py
+
+  windows:
+    name: Windows AppContainer and Job Object
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build with the preinstalled Windows SDK and run the probe
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP ("toryo-probe-" + [guid]::NewGuid())
+          $source = Join-Path $pwd 'scripts/toryo-probes/windows.cpp'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Preinstalled Visual C++ tools were not found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Push-Location $root
+          try {
+            [Environment]::OSVersion.VersionString
+            $compilerArgs = '/d /s /c ""{0}" && cl /nologo /W4 /std:c++17 /EHsc /MT "{1}" /Fe:probe.exe"' -f $vcvars,$source
+            $compiler = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{
+              FileName = $env:ComSpec
+              Arguments = $compilerArgs
+              WorkingDirectory = $root
+              UseShellExecute = $false
+            })
+            $compiler.WaitForExit()
+            if ($compiler.ExitCode -ne 0) { throw "MSVC failed ($($compiler.ExitCode))" }
+            & .\probe.exe probe $root
+            if ($LASTEXITCODE -ne 0) { throw "Isolation probe failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
