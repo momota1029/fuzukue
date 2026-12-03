@@ -7,8 +7,9 @@ icon18 and icon19 source files and their build scripts are retained as historica
 artwork. The older dots and medium cuts also supply the original small-icon
 alpha silhouettes; their colors and motifs are not used.
 
-Regenerate from the repository root with Python 3, Pillow and CairoSVG
-(tested with Pillow 13.0.0 and CairoSVG 2.9.1, with Cairo installed):
+Regenerate from the repository root with Python 3, Pillow and CairoSVG.
+The generated assets were verified on Linux x86-64 with Python 3.12.3,
+Pillow 13.0.0, CairoSVG 2.9.1, cairocffi 1.7.1 and Cairo runtime 1.18.0:
 
 ```sh
 python3 crates/fuzukue/assets/app-icon/generate.py
