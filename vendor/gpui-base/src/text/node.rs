@@ -299,6 +299,7 @@ struct CustomBlockElement {
     content: AnyElement,
     state: BlockState,
     atomic_text: Option<SharedString>,
+    selection_background: bool,
     /// A pending reveal of this block, when it is inside a block surface and
     /// so has no row of its own to scroll to.
     reveal: Option<RevealAt>,
@@ -469,10 +470,23 @@ impl Element for CustomBlockElement {
                     .register_inline(vec![visible]);
             }
         }
+        let background = (selection == Some(BlockSelection::Full)
+            && super::TextViewState::painted_region_range(bounds, cx).is_none())
+            .then(|| {
+                let color = view.as_ref().unwrap().read(cx).text_view_style.selection();
+                gpui::fill(bounds, color)
+            });
+        let (behind, above) = if self.selection_background {
+            (background, None)
+        } else {
+            (None, background)
+        };
+        if let Some(quad) = behind {
+            window.paint_quad(quad);
+        }
         self.content.paint(window, cx);
-        if selection == Some(BlockSelection::Full) {
-            let color = view.as_ref().unwrap().read(cx).text_view_style.selection();
-            window.paint_quad(gpui::fill(bounds, color));
+        if let Some(quad) = above {
+            window.paint_quad(quad);
         }
     }
 }
@@ -5160,6 +5174,7 @@ impl BlockNode {
                         content: inner,
                         state: state.clone(),
                         atomic_text: node.atomic_selection.then(|| node.shared_text()),
+                        selection_background: node.selection_background,
                         reveal: node_cx.reveal_at(
                             node.span.map(|span| TextLeafKey::block(span.start)),
                             0,

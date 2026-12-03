@@ -16,6 +16,7 @@ struct SourceSpan {
     markdown: Range<usize>,
     tex: Range<usize>,
     exact: bool,
+    math_body: Option<(Range<usize>, Range<usize>)>,
 }
 
 impl TexMarkdown {
@@ -42,6 +43,7 @@ impl TexMarkdown {
             markdown: start..self.markdown.len(),
             tex: source,
             exact,
+            math_body: None,
         });
     }
 
@@ -60,12 +62,39 @@ impl TexMarkdown {
                 markdown: (span.markdown.start + offset)..(span.markdown.end + offset),
                 tex: (span.tex.start + tex_offset)..(span.tex.end + tex_offset),
                 exact: span.exact,
+                math_body: span.math_body.map(|(markdown, tex)| {
+                    ((markdown.start + offset)..(markdown.end + offset),
+                     (tex.start + tex_offset)..(tex.end + tex_offset))
+                }),
             }));
     }
 
     /// Convert a selection in the GPUI Markdown source to a range in the card.
     pub fn tex_range(&self, markdown: Range<usize>) -> Option<Range<usize>> {
+        if let Some(range) = self.spans.iter().find_map(|span| {
+            let (body, tex) = span.math_body.as_ref()?;
+            (body.start <= markdown.start && markdown.end <= body.end && !markdown.is_empty())
+                .then(|| tex.start + markdown.start - body.start..tex.start + markdown.end - body.start)
+        }) {
+            return Some(range);
+        }
         self.project(markdown, |span| (&span.markdown, &span.tex))
+    }
+
+    /// Render a source quote contained in one literal formula as Markdown math.
+    pub fn math_quote(&self, tex: Range<usize>) -> Option<String> {
+        self.spans.iter().find_map(|span| {
+            let (body, source) = span.math_body.as_ref()?;
+            if span.tex == tex {
+                return Some(self.markdown.get(span.markdown.clone())?.to_owned());
+            }
+            if !tex.is_empty() && source.start <= tex.start && tex.end <= source.end {
+                let start = body.start + (tex.start - source.start);
+                let end = start + tex.len();
+                return Some(math_markdown(self.markdown.get(start..end)?, false));
+            }
+            None
+        })
     }
 
     /// Find where a saved card source range appears in the current GPUI Markdown source.
@@ -132,7 +161,34 @@ impl Markdown<'_> {
             markdown: start..self.output.markdown.len(),
             tex: source,
             exact: exact && (self.prefix.is_empty() || !value.contains('\n')),
+            math_body: None,
         });
+    }
+
+    fn math(&mut self, latex: &str, source: Range<usize>, display: bool) {
+        let markdown = math_markdown(latex, display);
+        let raw_body_offset = self.tex.get(source.clone()).and_then(|raw| {
+            [("$$", "$$"), (r"\[", r"\]"), (r"\(", r"\)"), ("$", "$")]
+                .into_iter()
+                .find_map(|(open, close)| {
+                    let body = raw.strip_prefix(open)?.strip_suffix(close)?;
+                    let trimmed = body.trim_start();
+                    (trimmed.trim_end() == latex).then(|| open.len() + body.len() - trimmed.len())
+                })
+        });
+        let before = self.output.spans.len();
+        self.mapped(&markdown, source, false);
+        if let Some(span) = self.output.spans.get_mut(before) {
+            if let Some(raw_body_offset) = raw_body_offset {
+                let offset = (markdown.len() - latex.len()) / 2;
+                let start = span.markdown.start + offset;
+                let end = start + latex.len();
+                if self.output.markdown.get(start..end) == Some(latex) {
+                    let tex = span.tex.start + raw_body_offset;
+                    span.math_body = Some((start..end, tex..tex + latex.len()));
+                }
+            }
+        }
     }
 
     fn literal(&mut self, value: &str, source: Range<usize>) {
@@ -191,7 +247,7 @@ impl Markdown<'_> {
                     } else {
                         std::borrow::Cow::Borrowed(math.as_str())
                     };
-                    self.mapped(&math_markdown(&math, false), source, false);
+                    self.math(&math, source, false);
                 }
                 Inline::Math(_) => {}
                 Inline::Code(code) => {
@@ -252,7 +308,7 @@ impl Markdown<'_> {
                 self.runs(title);
             }
             Flow::Math(math) if !math.is_empty() => {
-                self.mapped(&math_markdown(math, true), source, false);
+                self.math(math, source, true);
             }
             Flow::Math(_) => {}
             Flow::Table(table) => self.table(table),

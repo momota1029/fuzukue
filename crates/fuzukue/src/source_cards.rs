@@ -1306,6 +1306,7 @@ impl Workbench {
                 let state = body.view.read(cx);
                 let mut bounds = state.bounds();
                 let mut popup_key = key;
+                let mut math_bounds = None;
                 let cross = snapshot.and_then(|snapshot| {
                     let anchor = snapshot.anchor().entity_id()?;
                     let cursor = snapshot.cursor().entity_id()?;
@@ -1327,7 +1328,10 @@ impl Workbench {
                 } else {
                     let distance = position - start;
                     let click = distance.x.abs() <= px(3.) && distance.y.abs() <= px(3.);
-                    let range = if within_unit && !selected.trim().is_empty()
+                    let range = if let Some((region, range)) = state.selected_region(cx) {
+                        math_bounds = Some(region);
+                        Some(range)
+                    } else if within_unit && !selected.trim().is_empty()
                         && selected.trim() == state.selected_text().trim()
                     {
                         state.selected_source_range()
@@ -1351,6 +1355,9 @@ impl Workbench {
                         })
                 };
                 let mut offset = position - bounds.origin;
+                if let Some(region) = math_bounds {
+                    offset.x = region.right() + px(8.) - bounds.left();
+                }
                 offset.x = offset.x.clamp(px(0.), (bounds.size.width - px(180.)).max(px(0.)));
                 offset.y = (offset.y - px(33.)).clamp(px(0.), (bounds.size.height - px(24.)).max(px(0.)));
                 book.selection = Some((popup_key, Selection { target, offset }));
@@ -1811,6 +1818,25 @@ pub(super) fn source_cards_available(protocol: u32) -> bool {
 
 
 impl Workbench {
+    fn render_source_draft_quote(
+        &self, book: &Book, anchor: &SourceCardAnchor, cx: &App,
+    ) -> impl IntoElement {
+        let math = (|| {
+            let [part] = anchor.parts() else { return None };
+            let row = book.rows.iter().find(|row| {
+                row.id.as_ref() == Some(&part.unit) && row.revision == part.revision
+            })?;
+            let display = &book.bodies.get(&row.key)?.display;
+            display.math_quote(part.range.start..part.range.end)
+        })();
+        let quote = div().text_sm().text_color(cx.theme().muted_foreground);
+        if let Some(math) = math {
+            quote.child(crate::paper::paper_text(TextView::markdown("source-card-draft-quote", math), cx))
+        } else {
+            quote.child(fuzukue_view::truncate(&anchor.quote, 160))
+        }
+    }
+
     fn render_source_draft_stack(&self, book: &Book, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title = tr!("source-card-drafts", count = book.drafts.len() as i64);
@@ -1839,13 +1865,12 @@ impl Workbench {
         let mut content = v_flex().id("source-card-draft-scroll").w_full().min_h_0().gap_2()
             .overflow_y_scroll().track_scroll(&book.draft_scroll);
         if let Some(edit) = &book.editing {
-            let quote = match edit {
-                DraftEdit::Add(anchor) => &anchor.quote,
-                DraftEdit::Edit(item) => &item.anchor.quote,
+            let anchor = match edit {
+                DraftEdit::Add(anchor) => anchor,
+                DraftEdit::Edit(item) => &item.anchor,
             };
             content = content.child(v_flex().id("source-card-draft-editor").w_full().gap_1()
-                .child(div().text_sm().text_color(theme.muted_foreground)
-                    .child(fuzukue_view::truncate(quote, 160)))
+                .child(self.render_source_draft_quote(book, anchor, cx))
                 .child(Textarea::new(&book.input).aria_label(tr!("workbench-write-a-comment"))));
         }
         if let Some(issue) = book.draft_issue {
@@ -1892,7 +1917,7 @@ impl Workbench {
             content = content.child(v_flex().id(format!("source-card-draft-{}", item.id)).w_full()
                 .border_t_1().border_color(theme.border).pt_2().gap_1()
                 .children(status.map(|status| div().text_xs().text_color(theme.danger).child(status)))
-                .child(div().text_sm().text_color(theme.muted_foreground).child(fuzukue_view::truncate(&item.anchor.quote, 160)))
+                .child(self.render_source_draft_quote(book, &item.anchor, cx))
                 .child(div().text_sm().child(item.text.clone()))
                 .child(h_flex().gap_1().flex_wrap()
                     .child(Button::new(format!("source-card-edit-{}", item.id)).ghost().xsmall().label(tr!("source-card-edit"))
