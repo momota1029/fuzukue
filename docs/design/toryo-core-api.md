@@ -1,0 +1,122 @@
+# toryo-core API 設計案
+
+本書は [Toryo（棟梁）構想](toryo.md) と [分離設計](fuzukue-tebunko-toryo.md) を具体化する提案である。型、操作名、既定値、実装順はすべて案であり、実装済みの仕様を示すものではない。
+
+## 1. 責務と境界
+
+最初に作る `toryo-core` は、一つの Toryo ホスト上でワークスペースの登録と開閉、サンドボックス、作業枠と共有資源、仕事と成果、取り込み列、許可と Git 転送を管理する。登録ディレクトリは利用者の普段の編集場所とし、Toryo の管理領域に作業枠、ビルド環境、記録を置く。登録・実行の権限を core で検査し、どの入口からも同じ制約を適用する。
+
+画面と編集体験は fuzukue、会話・応対役・承認の提示と記録・仮想ワークスペースは tebunko が担う。tebunko は一つの仮想ワークスペースに複数の `(ToryoHostId, WorkspaceId)` を束ねる。命令ごとに実行先を選び、チャットから仕事の実行先と結果をたどれるようにする。core の操作は一つの Toryo の一つのワークスペースを対象とし、ホストをまたぐ集約は tebunko が行う。通信の待ち受けやエージェント提供元ごとの接続も core の外に置く。既存 Secretaire の worktree・サンドボックスなどは部品ごとに再利用を検討し、公開契約は独立に定義する。
+
+## 2. 主な型
+
+```rust
+struct Workspace { id: WorkspaceId, repo: RepoId, root: HostPath, state: WorkspaceState }
+struct Job { id: JobId, ws: WorkspaceId, actor: ActorId, input: SnapshotId,
+             parent: Option<JobId>, slot: Option<SlotLease>,
+             state: JobState, result: Option<ResultRef> }
+struct Command { argv: Vec<String>, cwd: RelPath, mode: ReadOnly | Writable,
+                 placement: Auto | Slot(SlotId) | SharedBuild,
+                 timeout: Duration, skills: Vec<SkillRef> }
+struct Slot { id: SlotId, ws: WorkspaceId, generation: u64, state: SlotState }
+struct QueueItem { id: ItemId, target: Target, source: CommitId, generation: u64,
+                   expected_head: Option<CommitId>, candidate: Option<CommitId>,
+                   checks: Option<CheckReportRef>, state: QueueState }
+struct Target { repo: RepoId, remote: Option<RemoteId>, branch: BranchName }
+enum PermitScope { Once { target: RemoteTarget, commit: CommitId },
+                   Auto { target: RemoteTarget } }
+struct Permit { id: PermitId, scope: PermitScope, issuer: ActorId,
+                expires_at: Time, state: PermitState }
+struct JobMessage { id: MessageId, job: JobId, sender: ActorId,
+                    reply_to: Option<MessageId>, body: MessageKind }
+struct Event { cursor: Cursor, ws: WorkspaceId, cause: Option<RequestId>,
+               payload: EventKind }
+```
+
+`RepoId` はホスト上の Git 管理領域を識別する。ファイルの参照元は登録ディレクトリ・作業枠・ブランチのいずれかで、応答には固定したスナップショット ID と基準コミットを付ける。作業枠の参照には世代も付け、再利用済みの枠への操作を拒む。リモートの許可はホストが登録した接続先の識別子に結び付け、同じ名前でも接続先の変更後は旧許可を使えないようにする。
+
+## 3. 操作
+
+表では認証済みの呼び出し主体を省略する。更新操作には呼び出し側が生成した `RequestId` が必要になる。共通エラーは `InvalidInput`、`Forbidden`、`NotFound`、`Unavailable` とし、下表には主な固有エラーを示す。受理済みの仕事の終了コード、タイムアウト、中止、結果不明は結果または状態で返す。開始や保存の権限は対象と操作ごとに検査する。
+
+| 操作 | 入力 | 成功時の返り値 | 主な固有の失敗・保留 |
+| --- | --- | --- | --- |
+| `register_workspace` | ホスト上の Git 作業ディレクトリ、実行設定 | 閉じた `Workspace` | `RootOverlap`（同一・親子）、`RepositoryAlreadyRegistered`（Git 管理領域の共有）、`InvalidRoot`（登録先自体がシンボリックリンクなど） |
+| `get_workspace` / `list_workspaces` | ID、またはページ位置 | ワークスペースの状態、または認可された一覧 | `InvalidPage` |
+| `open_workspace` / `close_workspace` | ワークスペース ID | 現在または遷移中の状態 | `SandboxUnavailable`、`RecoveryRequired` |
+| `delete_workspace` | 閉じたワークスペース ID、保持対象の確認 | 登録解除の記録 | `WorkspaceBusy`、`RetainedData`（未解決の書き込みや未退避の成果） |
+| `submit_command` | ワークスペース ID、起点の版、`Command` | 入力を固定した `Job` | `WorkspaceClosed`、`StaleVersion`、`SlotBusy`、`SkillUnavailable` |
+| `start_agent_job` | ワークスペース ID、起点の版、エージェント種別、初回指示、スキル参照、予算、任意の親仕事 ID | 入力・指示・スキルの版を固定した `Job` | `AgentUnavailable`、`BudgetExceeded`、`WorkspaceClosed` |
+| `get_job` / `get_job_result` / `cancel_job` | 仕事 ID、結果取得では必要に応じログ位置 | 状態／終了理由とログ・成果参照／中止要求を受けた状態または先に確定した終状態 | 結果未確定は `Pending`、保持期限切れは `ResultExpired` |
+| `list_files` / `read_file` / `diff` | ワークスペース ID、参照元と相対パス／比較する二つの版、ページ位置または範囲 | 参照元と版付きの一覧／内容／差分 | `OutsideWorkspace`、`VersionExpired` |
+| `list_changes` / `get_overlap` | ワークスペース ID、観測対象または比較する版の組 | 主体・仕事 ID・変更パス・観測版／パスの重複、試しの統合による行衝突、統合結果の検査状態 | `VersionExpired`。未観測・未検査は応答内で明示 |
+| `save_file` / `apply_result` | ワークスペース ID、相対パス・読み取り時の版・新しい内容／成果 ID・返却形式（差分またはブランチ） | 新しい版、または `Deferred`（衝突箇所・理由と差分またはブランチの参照） | `OutsideWorkspace`、`ResultExpired`、`RecoveryRequired` |
+| `enqueue_integration` / `get_integration_queue` / `remove_integration` | ワークスペース ID、対象と固定した成果コミット／対象とページ位置／項目 ID | 項目／順序と各項目の状態／除外後の状態 | `UntrustedSource`、`TargetUnavailable`、`PublicationInProgress` |
+| `publish_verified` | 取り込み項目 ID、検査済みコミット、リモート向けの場合は許可 ID | ローカル ref 更新または push の状態、実際に反映したコミット | `NotQueueHead`、`NotVerified`、`PermitDenied`、`TargetMoved`。応答不明は照合待ち |
+| `grant_push_permit` / `list_push_permits` / `revoke_push_permit` | 対象・許可範囲・期限・承認の証跡／対象とページ位置／許可 ID | 許可／許可一覧／失効済みの状態 | `InvalidApproval`、`TargetChanged` |
+| `put_skill_bundle` | ワークスペース ID、名前・版・内容・ハッシュ | 固定された `SkillRef` | `DigestMismatch`、`InvalidBundle`、`VersionConflict` |
+| `get_artifact` | ログ・差分・ビルド成果などの参照、必要に応じバイト範囲 | 内容、サイズ、整合性検証用ハッシュ、保持期限 | `ResultExpired`、`InvalidRange` |
+| `post_job_message` / `read_job_messages` / `ack_job_message` | 仕事 ID とメッセージ／仕事 ID と受信位置／仕事 ID と提示済みの受信位置 | 保存したメッセージ ID／順序付きの受信分と次の位置／確認済みの位置 | `DirectionDenied`、`JobClosed`、`BudgetExceeded` |
+| `request_check` | 自分の仕事 ID、固定した版、許可済みの検査定義 ID | 実行待ちの検査仕事 ID | `CheckNotAllowed`、`BudgetExceeded` |
+| `get_request` / `get_status_snapshot` / `subscribe` | 要求 ID／認可済みの対象範囲／同じ範囲と最後に処理したカーソル | 受理の記録／現況と整合したカーソル／その続きのイベント列 | `RequestExpired`、`CursorExpired`、`ScopeChanged` |
+
+**命令の実行。** `Auto` は適合する枠が空くまで受付順に待つ。指定枠はそのワークスペースに属するものに限り、使用中なら `SlotBusy` を返す。共有ビルド環境は排他で利用し、開発用と統合検査用の書き込み可能なキャッシュを分ける。すべて開いたワークスペースのサンドボックス内で実行する。起点は受付時に固定し、書き込み可能な枠には追跡ファイルと許可された保存済みの未追跡ファイルを写す。無視ファイルは個別に指定した非機密入力だけを渡す。登録ディレクトリの Git 管理領域は命令に公開せず、命令のサンドボックスには Git・モデル双方の認証情報を入れない。エージェント本体のモデル認証は第 4 節で扱う。
+
+**観測と反映。** 利用者の保存済み変更と仕事の変更を観測し、主体が特定できない外部変更は「主体不明」とする。エディタの未保存バッファは観測範囲外である。照会は認可された範囲に限り、無視ファイルと秘密入力は既定で公開しない。登録ディレクトリへの反映は直列化し、変更対象の内容・種類・モード・有無を起点と照合する。一致し、書き込み時まで一致を保証できる対象だけ反映する。相違がある、または外部エディタとの競合を防げない場合は差分かブランチを保存して返す。複数ファイルで条件を満たせない場合は書き込み前に保留する。利用者の Git index と現在のブランチは保持する。ブランチで返すときは Toryo の管理する ref を使う。
+
+**取り込み列と push。** リポジトリー・対象ブランチ単位に反映を直列化する。検証する一時統合コミットには最新の対象先端と列の先行項目を含め、コミット ID と検査設定を固定してサンドボックスでテストと秘密情報検査を行う。先行項目の検査または採用を待つ間、後続の失敗判定は保留する。失敗・衝突・除外が確定した項目を列から外したら、影響を受けた後続の候補を再生成して再検査する。複数の Toryo が同じリモートブランチを扱う場合も列は独立する。non-fast-forward で拒否されたら先端を取得し直し、新しい先端から候補を作り直して再検査する。列の先頭に来た項目だけ、期待した先端から fast-forward で検査済みのコミットそのものを反映できる。先行候補が想定どおり反映された後は、それを含む同一コミットの検査結果を使える。失敗や承認拒否の候補 ref とログを保持し、修正は新しい項目として受け付ける。
+
+リモートへの反映は core がサンドボックスの外で行い、force push は提供しない。個別許可はリポジトリー・remote・対象ブランチ・送信コミットに結び付け、一回限りとする。候補の再生成で送信コミットが変われば再承認を得る。継続許可はリポジトリー・remote・対象ブランチの組に限定する。列から自動で発行する場合も `publish_verified` と同じ経路を使い、送信直前に認可、検査結果、対象先端、許可の有効性を照合する。失効は以後の送信を防ぎ、すでに送信した更新は照会で追跡する。
+
+**スキル。** tebunko が英語のスキルを版・内容ハッシュ付きの bundle として同期する。検証後にリポジトリー外へ配置し、仕事の開始時に版とハッシュを固定して読み取り専用で渡す。スキルの登録で実行、ファイル、ネットワーク、認証情報の権限は増えない。
+
+**再送と再接続。** 更新操作は主体と `RequestId` の組で記録し、同じ ID・同じ入力には同じ受理結果と識別子を返す。入力が異なる場合は `RequestConflict` とする。期限を過ぎた ID は再利用せず `RequestExpired` を返す。状態更新と再開可能なイベントを対応付けて永続化する。再接続時は再認証し、応答を失った要求は同じ ID で照会または再送する。購読は最後に処理したカーソルの次から再開し、重複はカーソルで除く。カーソル期限切れや範囲変更時は、現在の認可範囲でスナップショットと同時点のカーソルを取り直す。実行中・成果確定・失敗のほか、作業枠、取り込み、許可の更新も通知する。
+
+## 4. tebunko と作業エージェントの連携案
+
+Toryo 内の Codex / Claude Code に、仕事ごとの資格で Toryo の MCP を接続する。tebunko からエージェントには初回指示・追加指示・質問への回答・中止を届ける。初回指示は `start_agent_job` に含め、中止は `cancel_job` で実行状態にも反映する。エージェントから tebunko には進捗・質問・依頼・結果を送る。MCP は認証済みの主体から方向を決め、Toryo は利用者が許したワークスペースと操作の範囲を検査する。エージェントからの依頼はデータとして保存し、依頼を受けた側で新たな実行や認可が必要なら別個に判断する。
+
+エージェント用 MCP では自分の仕事への送信と受信、認可された範囲のファイルと重なりの参照、許可済み検査の実行待ちへの登録と結果照会、自分の成果の取り込み列への投入を許す。push と許可管理の操作は資格の対象外とする。仕事の終端で資格を失効させる。Toryo は親仕事をたどって往復数、子仕事の深さ・数、時間や計算の予算を検査し、上限超過を `BudgetExceeded` で返す。子仕事の起動には tebunko などの認可された主体からの要求を要する。
+
+Toryo は送信の受理と同時にメッセージを永続化し、tebunko が不在でも保持する。再接続時は受信位置から読み直せる。MCP からはエージェントが読みに行くため、保存・提示済み・応答済みは区別する。実行中の追加指示をいつ提示できるかは、Codex / Claude Code ごとの接続方式で検証する。hooks、app-server、セッション再開を候補とし、実行中に届けられるまでの時間と、中止時の挙動を確認する。
+
+**モデル認証の候補。** Codex / Claude Code がモデルを呼び出すための認証と、命令の隔離を両立させる。
+
+- **A. Toryo 側の認証付き中継。** エージェントは中継にモデル呼び出しを依頼し、Toryo が認証を付ける。Git とモデルの認証情報を命令の隔離領域の外に置ける構成を第一候補とする。サブスクリプション型ログインで両クライアントがこの経路を使えるか、供給元が認める方式かは要検証。
+- **B. エージェント本体と命令の二段隔離。** エージェント本体にだけモデル認証を渡す。エージェントが起動する命令は内側のサンドボックスを必ず通し、環境変数・ファイル・プロセス・接続を通じた認証情報へのアクセスを遮断する。Git 認証は外側のエージェントにも渡さない。中継が使えない場合に限って候補とし、両クライアントで命令経路を強制できることを検証してから有効にする。
+
+## 5. 状態遷移と回復
+
+| 対象 | 遷移案 |
+| --- | --- |
+| ワークスペース | `Closed → Opening → Open → Closing → Closed`。開くときに隔離を確認し、閉じると新規受付を止め、受付済みの待機分を保留し、実行を停止する。未完の成果を退避して資源を返し、保留分は次の開操作で再評価する。登録解除は閉じてから行い、利用者のディレクトリは保持する。 |
+| 仕事 | `Queued → Running → Succeeded / Failed`。待機中の中止は `Cancelled`。実行中は `Cancelling` を経てプロセス群の終了を確認し、先に確定した結果があればそれを返す。強制終了の結果を確認できた停止は `Interrupted`、照合不能は `Unknown`。 |
+| 作業枠 | `Idle → Leased → Cleaning → Idle`。成果を保存して残留プロセスと一時データを回収してから世代を更新する。照合できない枠は `Quarantined` に置く。 |
+| 取り込み項目 | `Queued → Checking → Verified → Publishing → Published`。失敗・除外は記録を残して列から外す。候補を作り直すと世代を進めて `Queued` に戻り、旧世代の検査応答を破棄する。反映先を照合できない間は `Reconciling` で対象の列を止める。 |
+
+管理領域ごとに一つの core がロックを持つ。受理、入力版、実行主体、runner の識別子、作業枠の世代、ログ位置、成果とメッセージの受信位置を永続化する。外部に作用する処理は実行前に意図と条件を記録する。再起動時は runner と成果を照合して確定した状態を回復し、開始前と確定できる待機分だけを認可と隔離の再確認後に再開する。途中のファイル反映は記録と現物を突き合わせ、条件が確認できないものは差分を保持して利用者に返す。
+
+push の応答が失われた場合は認証済みの経路で実際の remote ref を取得し、記録した旧先端・送信先端と照合する。送信先端との一致を確認できれば反映済みとする。旧先端のままで未反映と確定できれば、許可を再確認したうえで同じ要求の送信判断に戻せる。それ以外は列を停止したまま利用者に判断を返す。単独起動では tebunko が切断しても仕事は継続する。内蔵起動では tebunko の終了に合わせて仕事を止め、次回起動時に同じ回復手順を使う。
+
+## 6. プロセス内と通信で共有する定義
+
+`toryo-core` が型付き要求・応答・エラー・イベントと一つの操作実装を持つ。tebunko の内蔵起動は同じ実装をプロセス内で呼べるほか、単独起動の `toryo-server` と共通の通信アダプターを公開できる。アダプターは認証結果を core の呼び出し主体に変換し、接続時にプロトコル版と能力を照合する。CLI と MCP はこの操作定義を薄く包み、同じ要求 ID、状態、エラーコードと購読カーソルを利用する。内蔵サーバーはローカル接続を既定にし、外部公開時は認証を必須とする。
+
+認証情報は Toryo ホストが管理し、操作の結果だけを返す。内蔵起動では認証情報の分離は API 上の約束であり、tebunko と同一プロセスのメモリは共有される。プロセス境界での分離が必要な運用では単独起動を使う。両方式とも Git 認証情報を命令とエージェントから隔離し、その隔離を強制できる環境でのみ自動 push を有効にする。モデル認証の扱いは第 4 節の選択に従う。
+
+## 7. 最小の実装順と受け入れ条件
+
+| 順 | 動作を確かめる単位 | 受け入れ条件 |
+| --- | --- | --- |
+| 1 | core の登録・開閉と単一枠の隔離実行 | 重複登録を拒否し、指定版で実行して終了理由を取得できる。登録ディレクトリ、ほかの枠、認証情報に命令から書き込めず、範囲外リンクをたどれない。閉じると子プロセスまで止まる。 |
+| 2 | 複数枠・共有ビルド・成果照会と反映 | 未指定の要求は順番を守り、枠指定の競合は型付きで返る。保存済みの変更と主体が見え、競合のない条件付き反映と、外部保存が競合した場合の差分返却を確かめる。 |
+| 3 | 永続化、単独・内蔵と CLI / MCP の最小経路 | 同じ要求に同じ意味の応答が返り、切断・再送しても実行は一件である。停止点を変え、イベント再開、結果不明、成果保全を確かめる。スキルの版検証と権限の据え置きも確認する。 |
+| 4 | 仕事ごとのエージェント用 MCP とメッセージ | 両クライアントで追加指示の到達点を確認し、tebunko 停止中のメッセージを再取得できる。方向違い、他の仕事への操作、権限拡大、上限超過を拒み、命令からモデル認証にアクセスできないことを確かめる。 |
+| 5 | 取り込み列と許可付き push | ローカルのテスト用 remote で先行失敗時の後続再検査、先端の外部更新、許可の範囲違いと失効、応答消失後の照合を再現する。実際に採用・送信したコミットが検査したものと一致する。 |
+
+## 8. 利用者に決めてほしい点
+
+1. **最初の対象 OS とサンドボックス方式。** Linux ホストを対象に、名前空間を使う方式を最初の候補にする案を推奨する。作業枠・プロセス群・認証情報へのアクセス・ネットワークの隔離を受け入れ試験で確認し、WSL や Windows はその後に対象化を判断する。
+2. **普段の編集と反映の両立。** 書き込み時まで版を確認できる対象だけ自動反映し、競合を防げない環境では差分返却を既定とする案を推奨する。登録ディレクトリへの直接実行を必要とする用途は初期対象から外し、要望が出た時点で条件を決める。
+3. **エージェントのモデル認証。** 認証付き中継 A を先に検証する案を推奨する。サブスクリプション型ログインで中継が使えない場合に、二段隔離 B の検証へ進むかを決める。採用は両クライアントの認証と命令隔離の確認後とする。
+4. **初回の push 運用。** 検査と照合をローカルのテスト用 remote で確かめ、実運用は個別許可から始める案を推奨する。継続許可を有効にする最初のリポジトリー・remote・対象ブランチを選ぶ。
