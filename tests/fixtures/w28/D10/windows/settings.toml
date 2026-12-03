@@ -1,0 +1,6 @@
+[server]
+mode = "wsl"
+distro = "Synthetic-Debian"
+repo = "/home/synthetic/fuzukue source"
+project = "/home/synthetic/workspace-a"
+addr = "127.0.0.1:19002"

@@ -1,0 +1,45 @@
+{
+  "sequence": 2,
+  "drafts": [
+    {
+      "owner": {
+        "workspace": "workspace-a",
+        "thread": "thread-a"
+      },
+      "preview": {
+        "session": "thread-a",
+        "revision": "draft-a",
+        "destination": {
+          "kind": "workspace",
+          "id": "workspace-b",
+          "title": "Synthetic destination"
+        },
+        "title": "Synthetic request",
+        "body": "synthetic draft A",
+        "reply": null
+      },
+      "request": null
+    },
+    {
+      "owner": {
+        "workspace": "workspace-a",
+        "thread": "thread-missing"
+      },
+      "preview": {
+        "session": "thread-missing",
+        "revision": "draft-orphan",
+        "destination": {
+          "kind": "workspace",
+          "id": "workspace-b",
+          "title": "Synthetic destination"
+        },
+        "title": "Synthetic request",
+        "body": "synthetic orphan",
+        "reply": null
+      },
+      "request": null
+    }
+  ],
+  "requests": [],
+  "auto_start": []
+}

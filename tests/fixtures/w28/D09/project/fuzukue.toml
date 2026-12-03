@@ -1,0 +1,7 @@
+[[watch]]
+name = "watch-a"
+repo = "."
+kind = "dots"
+wake = "silent"
+paused = true
+thread = "thread-a"

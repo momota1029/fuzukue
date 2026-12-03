@@ -1,0 +1,3 @@
+title = "Ignored Cards"
+kind = "research"
+dirs = ["cards"]

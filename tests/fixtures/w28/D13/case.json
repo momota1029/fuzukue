@@ -1,0 +1,9 @@
+{
+  "owner": "user-a",
+  "other": "user-b",
+  "thread": "thread-a",
+  "attachment": "attachment-a",
+  "view": "view-a",
+  "generation": 2,
+  "stale_generation": 1
+}

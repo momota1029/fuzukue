@@ -1,0 +1,1 @@
+{"seq":1,"event":{"type":"text_delta","session":"thread-a","item":"msg-2","actor":{"kind":"claude"},"text":"synthetic two"}}

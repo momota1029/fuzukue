@@ -1,0 +1,8 @@
+[sidebar.closed_rows."http://127.0.0.1:19001".workspace-a]
+threads = ["t-a"]
+memos = ["m-a"]
+
+[[material_tabs_v1.workspace-a.closed]]
+item = { kind = "file", path = "r-a" }
+thread = "t-a"
+title = "Synthetic material A"

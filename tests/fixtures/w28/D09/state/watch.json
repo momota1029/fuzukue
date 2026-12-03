@@ -1,0 +1,17 @@
+{
+  "runtime": {
+    "static:watch-a": {
+      "report_checkpoints": {
+        "reports": "commit-a"
+      },
+      "serial": 42
+    }
+  },
+  "external": {
+    "notice-a": null,
+    "notice-b": {
+      "thread": "thread-a",
+      "text": "synthetic pending notice-b"
+    }
+  }
+}

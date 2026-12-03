@@ -1,0 +1,21 @@
+[
+  {
+    "row": {
+      "kind": "thread",
+      "key": "t-a"
+    },
+    "closed_at": 1
+  },
+  {
+    "row": {
+      "kind": "memo",
+      "key": "m-a"
+    }
+  },
+  {
+    "row": {
+      "kind": "material",
+      "key": "{\"kind\":\"file\",\"path\":\"r-a\"}"
+    }
+  }
+]
