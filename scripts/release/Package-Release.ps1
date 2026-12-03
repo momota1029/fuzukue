@@ -39,6 +39,9 @@ try {
         'vendor/gpui-base/LICENSE-APACHE', 'vendor/gpui-pre/LICENSE-APACHE',
         'vendor/gpui-pre-windows/LICENSE-APACHE', 'vendor/gpui-pdf/LICENSE',
         'vendor/gpui-pdf/LICENSE-HARANOAJI',
+        'vendor/sudare/LICENSE-APACHE', 'vendor/sudare/LICENSE-MIT',
+        'vendor/sudare/LICENSES/fuzukue-MIT.txt', 'vendor/sudare/LICENSES/KaTeX-OFL-1.1.txt',
+        'vendor/sudare/LICENSES/RaTeX-MIT.txt', 'vendor/sudare/THIRD_PARTY_NOTICES.md',
         'crates/fuzukue/assets/icons/LICENSE', 'crates/fuzukue/assets/icons/LICENSE-FEATHER'
     )
     foreach ($file in $notices) {
