@@ -8,6 +8,10 @@ use toryo_core::*;
 mod common;
 use common::{assert_log_references, job_dir};
 
+#[cfg(windows)]
+#[path = "common/windows_native.rs"]
+mod windows_native;
+
 fn repo(path: &Path) {
     fs::create_dir(path).unwrap();
     assert!(process::Command::new("git")
@@ -850,6 +854,10 @@ fn windows_cancel_waits_for_descendant_before_recycling_slot() {
         core.list_slots(&owner, &workspace).unwrap()[0].state,
         SlotState::Leased
     );
+    assert_eq!(core.get_job(&owner, &job).unwrap().state, JobState::Running);
+    assert_eq!(core.get_job_result(&owner, &job), Err(Error::Pending));
+    let running_state = fs::read(management.join("state.json")).unwrap();
+
     core.cancel_job(&owner, &"cancel".into(), &job).unwrap();
     wait(|| {
         let published = core.get_job_result(&owner, &job).is_ok();
@@ -864,7 +872,7 @@ fn windows_cancel_waits_for_descendant_before_recycling_slot() {
     drop(descendant);
     let cancelled = result(&core, &owner, &job);
     assert_eq!(cancelled.end, JobEnd::Cancelled);
-    let execution = cancelled.execution.unwrap();
+    let execution = cancelled.execution.as_ref().unwrap();
     assert!(execution.controls.iter().any(|report| {
         report.control == "process tree containment"
             && report.status == ControlStatus::Applied
@@ -880,6 +888,22 @@ fn windows_cancel_waits_for_descendant_before_recycling_slot() {
         slot.reference.generation,
         original_slot.reference.generation + 1
     );
+
+    // Recreate a restart after the supervisor sealed the cancellation and before
+    // the state update was committed. Recovery must replay the sealed result.
+    drop(core);
+    fs::write(management.join("state.json"), running_state).unwrap();
+    let reopened = wait(|| match ToryoCore::open(&management) {
+        Err(Error::AlreadyInUse) => None,
+        Err(error) => panic!("{error}"),
+        Ok(core) => Some(core),
+    });
+    assert_eq!(
+        reopened.get_job(&owner, &job).unwrap().state,
+        JobState::Cancelled
+    );
+    assert_eq!(reopened.get_job_result(&owner, &job).unwrap(), cancelled);
+    assert_eq!(reopened.list_slots(&owner, &workspace).unwrap()[0], *slot);
 }
 
 #[cfg(windows)]

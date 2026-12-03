@@ -53,10 +53,11 @@ impl Runner for WindowsAppContainerRunner {
         let mut controls = vec![
             report("AppContainer", Applied, "A fresh per-job AppContainer token is checked before resuming the child."),
             report("AppContainer network capabilities", Applied, "The AppContainer receives zero capabilities."),
-            report("Network and IPC coverage", Unverified, "Local TCP loopback was denied by the probe. External traffic, IPC, brokers, and host exemptions have not been established."),
-            report("Host filesystem coverage", Unverified, "The token can access objects allowed by host ACLs and Windows. Toryo grants no access to the registered tree, Git metadata, sibling workspaces, or external runtimes."),
-            report("Same-user DPAPI", Missing, "Readable same-user DPAPI ciphertext can be decrypted. Keep sensitive data out of the job's readable files, including pinned inputs."),
-            report("Explicit environment", Applied, "Windows receives an allowlist with the launcher LOCALAPPDATA for profile redirection. The child gets a private home and Temp and a system-only PATH."),
+            report("Network and IPC coverage", Unverified, "The Windows probes denied local TCP loopback with socket error 10060. External traffic, other IPC, and host exemptions remain unverified."),
+            report("Host filesystem coverage", Unverified, "The Windows probes denied access to the private credential file and ungranted host files they tested. The token can read files allowed by Windows and host ACLs, including any credential data stored there."),
+            report("Credential Manager coverage", Unverified, "The Windows probes denied CredReadW for a synthetic generic credential with Win32 error 5. Other Credential Manager operations and credential stores remain unverified."),
+            report("Same-user DPAPI", Missing, "The Windows probes decrypted same-user DPAPI ciphertext the AppContainer could read. Readable ciphertext in pinned inputs or in other files allowed by host ACLs can expose plaintext. Generated files, stdout, and stderr are retained without content redaction."),
+            report("Explicit environment", Applied, "Windows receives an allowlist with the launcher LOCALAPPDATA for redirection into the AppContainer profile. The child gets a private home, TEMP and TMP inside that profile, and a system-only PATH."),
             report("Handle inheritance allowlist", Applied, "The child inherits only its null input and private stdout and stderr handles."),
             report("Brokered process creation", Unverified, "The Job contains direct descendants. Launches performed by out-of-job system brokers have not been established."),
         ];
@@ -172,6 +173,9 @@ fn run_in_profile(
     let Some(executable) = executable(&context.command.argv[0], &work, &cwd, system) else {
         return Ok((RunOutcome::StartFailed, None));
     };
+    // The elevated and standard-user probes saw CreateProcessW return 203 when
+    // both TEMP and TMP were supplied without LOCALAPPDATA. Pass the launcher's
+    // LOCALAPPDATA for Windows to redirect, and set both temp paths in the profile.
     let mut environment = environment(local, system_root, system, &temp);
     let outcome = launch::run(context, profile.sid(), &executable, &cwd, &mut environment)?;
     let started = matches!(
