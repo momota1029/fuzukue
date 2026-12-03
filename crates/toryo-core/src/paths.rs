@@ -76,7 +76,11 @@ pub(crate) fn git_path(bytes: Vec<u8>) -> Result<PathBuf, crate::Error> {
 
 pub(crate) fn relative(path: &Path) -> bool {
     path.components().all(|part| match part {
-        Component::Normal(name) => !name.to_string_lossy().eq_ignore_ascii_case(".git"),
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            // Windows also uses colons for drive prefixes and alternate data streams.
+            !name.eq_ignore_ascii_case(".git") && (!cfg!(windows) || !name.contains(':'))
+        }
         _ => false,
     })
 }

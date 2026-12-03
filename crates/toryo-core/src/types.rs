@@ -258,6 +258,21 @@ pub struct ArtifactRef {
     pub expires_at: Time,
 }
 
+/// A half-open interval of byte offsets in a saved artifact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The requested bytes and the reference describing the full saved artifact.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArtifactRead {
+    pub reference: ArtifactRef,
+    pub range: ByteRange,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PageArgs {
     pub after: Option<PageToken>,
@@ -376,6 +391,8 @@ pub enum Error {
     VersionExpired,
     #[error("invalid page position")]
     InvalidPage,
+    #[error("byte range is outside the saved artifact")]
+    InvalidRange,
 }
 
 impl From<std::io::Error> for Error {

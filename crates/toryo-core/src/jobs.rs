@@ -7,6 +7,7 @@ use crate::store::{
 use crate::*;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::thread;
 
@@ -175,6 +176,92 @@ impl ToryoCore {
         Ok(result)
     }
 
+    /// Read all or part of a saved log belonging to the authenticated actor.
+    ///
+    /// The ID must name a log published in a committed job result. The reference
+    /// in the response describes the whole log, even when reading only a range.
+    pub fn get_artifact(
+        &self,
+        actor: &ActorId,
+        artifact: &ArtifactId,
+        range: Option<ByteRange>,
+    ) -> Result<ArtifactRead, Error> {
+        let runtime = self.inner.lock()?;
+        let (job, reference) = runtime
+            .state
+            .jobs
+            .iter()
+            .find_map(|(job, entry)| {
+                let result = entry.result.as_ref()?;
+                let reference = result.artifacts.iter().find(|item| &item.id == artifact)?;
+                Some((job, reference))
+            })
+            .ok_or(Error::NotFound)?;
+        let entry = runtime.state.job(actor, job)?;
+        if reference.expires_at.0 <= now().0 {
+            return Err(Error::ResultExpired);
+        }
+        let reference = reference.clone();
+        let directory = self.inner.store.job(entry);
+        drop(runtime);
+
+        let range = range.unwrap_or(ByteRange {
+            start: 0,
+            end: reference.size,
+        });
+        if range.start > range.end || range.end > reference.size {
+            return Err(Error::InvalidRange);
+        }
+        let file = git::open_regular(&directory, Path::new(log_name(reference.kind)))?
+            .ok_or(Error::Unavailable)?;
+        if file.metadata()?.len() != reference.size {
+            return Err(Error::Unavailable);
+        }
+        let bytes = read_bytes(file, range)?;
+        Ok(ArtifactRead {
+            reference,
+            range,
+            bytes,
+        })
+    }
+
+    /// Read a regular file from a retained job output owned by the authenticated actor.
+    ///
+    /// Use the snapshot ID in the job result and a path relative to that snapshot.
+    pub fn read_saved_file(
+        &self,
+        actor: &ActorId,
+        snapshot: &SnapshotId,
+        path: &Path,
+    ) -> Result<Vec<u8>, Error> {
+        let runtime = self.inner.lock()?;
+        let (job, version) = runtime
+            .state
+            .jobs
+            .iter()
+            .find_map(|(job, entry)| match &entry.result.as_ref()?.output {
+                SavedOutput::Snapshot { version, .. } if &version.id == snapshot => {
+                    Some((job, version))
+                }
+                _ => None,
+            })
+            .ok_or(Error::NotFound)?;
+        let entry = runtime.state.job(actor, job)?;
+        if version.expires_at.0 <= now().0 {
+            return Err(Error::VersionExpired);
+        }
+        if path.as_os_str().is_empty() || !relative(path) {
+            return Err(Error::OutsideWorkspace);
+        }
+        let directory = self.inner.store.job(entry);
+        drop(runtime);
+
+        let file = git::open_regular(&directory, &Path::new("output").join(path))?
+            .ok_or(Error::NotFound)?;
+        let end = file.metadata()?.len();
+        read_bytes(file, ByteRange { start: 0, end })
+    }
+
     /// Cancel a queued job immediately or request termination of a running job.
     pub fn cancel_job(
         &self,
@@ -219,6 +306,19 @@ impl ToryoCore {
         self.inner.dispatch(&mut runtime);
         Ok(receipt.job())
     }
+}
+
+fn read_bytes(mut file: File, range: ByteRange) -> Result<Vec<u8>, Error> {
+    let length = range.end - range.start;
+    let size = usize::try_from(length).map_err(|_| Error::Unavailable)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Error::Unavailable)?;
+    bytes.resize(size, 0);
+    file.seek(SeekFrom::Start(range.start))?;
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprint, Error> {

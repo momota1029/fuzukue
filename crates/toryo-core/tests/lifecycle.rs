@@ -1471,21 +1471,38 @@ fn restart_recovers_sealed_output_when_the_job_state_commit_failed() {
     assert!(events.try_recv().is_err());
 }
 
-const CREDENTIAL_FIXTURES: [(&str, &str); 4] = [
-    (".gitconfig", "synthetic-tracked-git-credential"),
-    ("records.txt", "synthetic-tracked-neutral-credential"),
-    ("ignored/.npmrc", "synthetic-ignored-npm-credential"),
-    (
-        "ignored/measurements.txt",
-        "synthetic-ignored-neutral-credential",
-    ),
+const OPTION_A_EXCLUDED: &[&str] = &[
+    ".gitconfig",
+    ".git-credentials",
+    ".codex/auth.json",
+    "nested/.ssh/id_ed25519",
+    ".env",
+    "private.txt",
+    "local/private/settings",
+    "untracked-secret.txt",
+    "ignored-by-default.txt",
+    "ignored/.npmrc",
+    "ignored/measurements.txt",
 ];
 
-struct CredentialProbe;
+const OPTION_A_INCLUDED: &[&str] = &[
+    "source.txt",
+    ".codex/project.md",
+    "local/private-notes/settings",
+    "ignored/notes.txt",
+    "ordinary-untracked.txt",
+];
 
-impl Runner for CredentialProbe {
+struct OptionARunner {
+    paths: mpsc::Sender<Vec<(&'static str, bool)>>,
+    artifact: Vec<u8>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Runner for OptionARunner {
     fn name(&self) -> &'static str {
-        "credential-probe"
+        "option-a-fixture"
     }
 
     fn isolation(&self) -> IsolationCapabilities {
@@ -1500,40 +1517,75 @@ impl Runner for CredentialProbe {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        let mut captured = fs::read(context.cwd.join("ignored/notes.txt")).unwrap();
-        for (path, _) in CREDENTIAL_FIXTURES {
-            match fs::read(context.cwd.join(path)) {
-                Ok(bytes) => captured.extend(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => panic!("could not read {path}: {error}"),
-            }
-        }
-        fs::write(context.cwd.join("probe.txt"), &captured).unwrap();
-        fs::write(context.stdout, &captured).unwrap();
-        fs::write(context.stderr, &captured).unwrap();
+        let paths = OPTION_A_EXCLUDED
+            .iter()
+            .chain(OPTION_A_INCLUDED)
+            .map(|&path| (path, context.working_tree.join(path).try_exists().unwrap()))
+            .collect();
+        self.paths.send(paths).unwrap();
+        fs::write(context.working_tree.join("ordinary.bin"), &self.artifact).unwrap();
+        fs::write(context.stdout, &self.stdout).unwrap();
+        fs::write(context.stderr, &self.stderr).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(context.stdout, context.working_tree.join("log-link")).unwrap();
         RunOutcome::Exit(0)
     }
 }
 
 #[test]
-fn configured_credential_exclusions_cover_tracked_and_allowlisted_ignored_inputs() {
+fn option_a_excludes_inputs_and_authorizes_durable_output_and_log_reads() {
     let dir = tempfile::tempdir().unwrap();
     let management = dir.path().join("management");
     let root = dir.path().join("repo");
     repo(&root);
-    fs::create_dir(root.join("ignored")).unwrap();
-    fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
-    for (path, marker) in CREDENTIAL_FIXTURES {
-        fs::write(root.join(path), marker).unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        ".env\n/local/private/\n/ignored-by-default.txt\n/ignored/\n",
+    )
+    .unwrap();
+    for path in OPTION_A_EXCLUDED
+        .iter()
+        .chain(OPTION_A_INCLUDED)
+        .filter(|&&path| path != "source.txt")
+    {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"synthetic fixture input").unwrap();
     }
-    git(&root, &["add", "-f", "--", ".gitconfig", "records.txt"]);
-    let allowed = b"allowed nonsecret ignored input";
-    fs::write(root.join("ignored/notes.txt"), allowed).unwrap();
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "--",
+            ".gitconfig",
+            ".git-credentials",
+            ".codex/auth.json",
+            "nested/.ssh/id_ed25519",
+            "private.txt",
+        ],
+    );
 
+    let marker = tempfile::Builder::new()
+        .prefix("ghp_")
+        .rand_bytes(36)
+        .tempfile_in(dir.path())
+        .unwrap();
+    let marker = marker.path().file_name().unwrap().as_encoded_bytes();
+    let payload = |label: &[u8]| [label, marker, b"\0\xff\r\n"].concat();
+    let artifact = payload(b"artifact=");
+    let stdout = payload(b"stdout=");
+    let stderr = payload(b"stderr=");
+    let (send, paths) = mpsc::channel();
     let service = ToryoCore::with_components(
         &management,
         Arc::new(CopyBackend),
-        Arc::new(CredentialProbe),
+        Arc::new(OptionARunner {
+            paths: send,
+            artifact: artifact.clone(),
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+        }),
         Retention::default(),
     )
     .unwrap();
@@ -1543,8 +1595,17 @@ fn configured_credential_exclusions_cover_tracked_and_allowlisted_ignored_inputs
             &"register".into(),
             &root,
             RunSettings {
-                allowed_ignored_inputs: vec!["ignored".into()],
-                excluded_inputs: vec!["records.txt".into(), "ignored/measurements.txt".into()],
+                allowed_ignored_inputs: vec![
+                    ".env".into(),
+                    "local/private".into(),
+                    "ignored".into(),
+                ],
+                excluded_inputs: vec![
+                    "private.txt".into(),
+                    "local/private".into(),
+                    "untracked-secret.txt".into(),
+                    "ignored/measurements.txt".into(),
+                ],
                 ..RunSettings::default()
             },
         )
@@ -1553,40 +1614,137 @@ fn configured_credential_exclusions_cover_tracked_and_allowlisted_ignored_inputs
         .id;
     open(&service, &ws, "open");
     let version = service.observe_workspace(&owner(), &ws).unwrap();
+    for path in OPTION_A_EXCLUDED {
+        fs::write(root.join(path), b"changed excluded fixture input").unwrap();
+    }
     let job = submit(
         &service,
         &ws,
         &version,
-        "probe",
+        "run",
         Mode::Writable,
         Placement::Auto,
     );
-    let completed = result(&service, &job);
-    assert_eq!(completed.end, JobEnd::Exit(0));
-    assert!(matches!(
-        completed.output,
-        SavedOutput::Snapshot { complete: true, .. }
-    ));
-    assert_log_references(&completed);
+    for (path, exists) in paths.recv_timeout(WAIT).unwrap() {
+        assert_eq!(exists, OPTION_A_INCLUDED.contains(&path), "{path}");
+    }
+    let saved = result(&service, &job);
+    assert_eq!(saved.end, JobEnd::Exit(0));
+    let SavedOutput::Snapshot {
+        version,
+        complete: true,
+    } = &saved.output
+    else {
+        panic!("expected a committed output snapshot");
+    };
+    assert_log_references(&saved);
+    assert!(!root.join("ordinary.bin").try_exists().unwrap());
+    drop(service);
+
+    let reopened = until(|| match ToryoCore::open(&management) {
+        Ok(service) => Some(service),
+        Err(Error::AlreadyInUse) => None,
+        Err(error) => panic!("{error}"),
+    });
+    let other = ActorId::from("other");
+    assert_eq!(reopened.get_job_result(&owner(), &job), Ok(saved.clone()));
     assert_eq!(
-        service.get_job_result(&"other".into(), &job),
-        Err(Error::Forbidden)
+        reopened.get_job_result(&other, &job).err(),
+        Some(Error::Forbidden)
     );
 
-    let directory = job_dir(&management, &job);
-    for tree in ["input", "output"] {
-        let tree = directory.join(tree);
-        for (path, _) in CREDENTIAL_FIXTURES {
-            assert!(
-                !tree.join(path).exists(),
-                "{path} reached {}",
-                tree.display()
-            );
-        }
-        assert_eq!(fs::read(tree.join("ignored/notes.txt")).unwrap(), allowed);
+    let path = Path::new("ordinary.bin");
+    let bytes = reopened
+        .read_saved_file(&owner(), &version.id, path)
+        .unwrap();
+    assert!(bytes == artifact, "committed output bytes differ");
+    for path in OPTION_A_EXCLUDED {
+        assert_eq!(
+            reopened
+                .read_saved_file(&owner(), &version.id, Path::new(path))
+                .err(),
+            Some(Error::NotFound),
+            "{path} reached the saved output"
+        );
     }
-    for path in ["output/probe.txt", "stdout", "stderr"] {
-        assert_eq!(fs::read(directory.join(path)).unwrap(), allowed, "{path}");
+    let allowed = reopened
+        .read_saved_file(&owner(), &version.id, Path::new("ignored/notes.txt"))
+        .unwrap();
+    assert!(allowed == b"synthetic fixture input");
+    assert_eq!(
+        reopened.read_saved_file(&other, &version.id, path).err(),
+        Some(Error::Forbidden)
+    );
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("../stdout"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+
+    #[cfg(unix)]
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("log-link"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("ordinary.bin::$DATA"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+
+    for (reference, expected) in saved.artifacts.iter().zip([stdout, stderr]) {
+        let log = reopened
+            .get_artifact(&owner(), &reference.id, None)
+            .unwrap();
+        assert_eq!(&log.reference, reference);
+        assert_eq!(
+            log.range,
+            ByteRange {
+                start: 0,
+                end: reference.size
+            }
+        );
+        assert!(log.bytes == expected, "{:?} bytes differ", reference.kind);
+        assert_eq!(
+            reopened.get_artifact(&other, &reference.id, None).err(),
+            Some(Error::Forbidden)
+        );
+
+        let marker_range = ByteRange {
+            start: b"stdout=".len() as u64,
+            end: (b"stdout=".len() + marker.len()) as u64,
+        };
+        let log = reopened
+            .get_artifact(&owner(), &reference.id, Some(marker_range))
+            .unwrap();
+        assert_eq!(&log.reference, reference);
+        assert_eq!(log.range, marker_range);
+        assert!(
+            log.bytes == marker,
+            "{:?} range bytes differ",
+            reference.kind
+        );
+        let outside = ByteRange {
+            start: 0,
+            end: reference.size + 1,
+        };
+        assert_eq!(
+            reopened
+                .get_artifact(&owner(), &reference.id, Some(outside))
+                .err(),
+            Some(Error::InvalidRange)
+        );
+        assert_eq!(
+            reopened
+                .get_artifact(&other, &reference.id, Some(outside))
+                .err(),
+            Some(Error::Forbidden)
+        );
     }
 }
 
