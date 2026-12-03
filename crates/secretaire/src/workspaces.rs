@@ -758,9 +758,16 @@ impl App {
         tokio::task::spawn_blocking(move || {
             let errors: Vec<_> = workspaces.into_iter().filter_map(|workspace| {
                 workspace.hub.flush_dirty_transcripts(false).err()
-                    .map(|error| format!("{}: {error:#}", workspace.id))
+                    .map(|error| (workspace.id.clone(), error))
             }).collect();
-            ensure!(errors.is_empty(), "{}", errors.join("\n"));
+            let busy = !errors.is_empty() && errors.iter()
+                .all(|(_, error)| error.is::<crate::hub::TranscriptStoreBusy>());
+            let message = errors.iter().map(|(id, error)| format!("{id}: {error:#}"))
+                .collect::<Vec<_>>().join("\n");
+            if busy {
+                return Err(anyhow::Error::new(crate::hub::TranscriptStoreBusy).context(message));
+            }
+            ensure!(errors.is_empty(), "{message}");
             Ok(())
         }).await?
     }

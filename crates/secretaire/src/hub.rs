@@ -27,6 +27,17 @@ const HANDOFF_WINDOW: Duration = Duration::from_secs(60 * 60);
 const PAYLOAD_CONVERSION_LOG: &str = "secretaire::hub::payload_conversion";
 pub(crate) const PAYLOAD_CONVERSION_DIRECTIVE: &str = "secretaire::hub::payload_conversion=info";
 
+#[derive(Debug)]
+pub(crate) struct TranscriptStoreBusy;
+
+impl std::fmt::Display for TranscriptStoreBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("transcript store is busy")
+    }
+}
+
+impl std::error::Error for TranscriptStoreBusy {}
+
 #[derive(Default)]
 pub(crate) struct TranscriptResume {
     pub epoch: Option<String>,
@@ -1185,9 +1196,17 @@ impl Hub {
         Some((inner.log.bytes, inner.threads.as_ref().map_or_else(Default::default, |store| store.cache_size())))
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_transcript_lock_for_test(&self, f: impl FnOnce()) {
+        let _guard = self.inner.lock().unwrap();
+        f();
+    }
+
     pub(crate) fn flush_dirty_transcripts(&self, idle_only: bool) -> anyhow::Result<()> {
-        let mut inner = self.inner.try_lock()
-            .map_err(|_| anyhow::anyhow!("transcript store is busy"))?;
+        let mut inner = self.inner.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => anyhow::Error::new(TranscriptStoreBusy),
+            std::sync::TryLockError::Poisoned(_) => anyhow::anyhow!("transcript store lock is poisoned"),
+        })?;
         let _held = transcript_timing::LockHold::start("flush");
         let Inner { threads, running, compactions, payload_holds, .. } = &mut *inner;
         let trigger = if idle_only { "idle_flush" } else { "shutdown_flush" };

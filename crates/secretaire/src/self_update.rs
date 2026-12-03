@@ -47,6 +47,21 @@ const PREBUILT: &str = "FUZUKUE_PREBUILT";
 const WAIT_FORCE_GRACE: Duration = Duration::from_secs(5);
 const WAIT_FORCE_LIMIT: Duration = Duration::from_secs(15);
 
+async fn retry_transcript_contention<F, Fut>(mut flush: F) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    loop {
+        match flush().await {
+            Err(error) if error.is::<crate::hub::TranscriptStoreBusy>() => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
@@ -918,10 +933,15 @@ impl Update {
                 // The drain holds the admission gate while saving the last
                 // transcripts. A failed checkpoint keeps a swap from proceeding.
                 let deadline = stop_by.or(stall_by).unwrap_or_else(|| Instant::now() + WAIT_FORCE_LIMIT);
-                match tokio::time::timeout_at(deadline, app.flush_dirty_transcripts()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => errors.push(format!("{error:#}")),
-                    Err(_) => errors.push("Timed out saving dirty transcripts".into()),
+                tokio::select! {
+                    result = tokio::time::timeout_at(deadline, retry_transcript_contention(|| app.flush_dirty_transcripts())) => {
+                        match result {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => errors.push(format!("{error:#}")),
+                            Err(_) => errors.push("Timed out saving dirty transcripts".into()),
+                        }
+                    }
+                    _ = &mut changed => continue,
                 }
             }
             let jobs = app.drain_job_count(&reason);
@@ -1651,6 +1671,82 @@ mod drain_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn transcript_contention_real_workspace_flush() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (app, _) = waiting_fixture(dir.path())?;
+        let workspace = app.select(None)?;
+        let hub = workspace.hub.clone();
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = tokio::task::spawn_blocking(move || {
+            hub.with_transcript_lock_for_test(|| {
+                let _ = locked_tx.send(());
+                let _ = release_rx.recv();
+            });
+        });
+        locked_rx.await?;
+        let error = app.flush_dirty_transcripts().await.unwrap_err();
+        assert!(error.is::<crate::hub::TranscriptStoreBusy>());
+        let exhausted = tokio::time::timeout(Duration::from_millis(600),
+            retry_transcript_contention(|| app.flush_dirty_transcripts())).await;
+        assert!(exhausted.is_err());
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            release_tx.send(())?;
+            holder.await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let flush = async {
+            tokio::time::timeout(Duration::from_secs(2), retry_transcript_contention(|| {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                app.flush_dirty_transcripts()
+            })).await??;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(release, flush)?;
+        assert!(attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transcript_contention_retries_until_ready_within_budget() -> Result<()> {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let result = tokio::time::timeout(Duration::from_secs(2), retry_transcript_contention(|| {
+            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if attempt < 2 {
+                    Err(anyhow::Error::new(crate::hub::TranscriptStoreBusy).context("workspace"))
+                } else {
+                    Ok(())
+                }
+            }
+        })).await?;
+        result?;
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transcript_contention_exhausts_budget_and_other_errors_are_not_retried() {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let result = tokio::time::timeout(Duration::from_millis(600), retry_transcript_contention(|| {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(anyhow::Error::new(crate::hub::TranscriptStoreBusy)) }
+        })).await;
+        assert!(result.is_err());
+        assert!(attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let error = retry_transcript_contention(|| {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(anyhow::anyhow!("disk failure")) }
+        }).await.unwrap_err();
+        assert_eq!(error.to_string(), "disk failure");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     pub(super) fn source(dir: &Path) -> Result<PathBuf> {
         let source = dir.join("source");
