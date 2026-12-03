@@ -1,0 +1,421 @@
+use super::{null, null_mut, wide};
+use crate::{RunContext, RunOutcome};
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::mem::{size_of, size_of_val};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, TokenAppContainerSid, PSID, SECURITY_CAPABILITIES,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+};
+
+const POLL: Duration = Duration::from_millis(10);
+const TERMINATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn run(
+    context: &RunContext<'_>,
+    sid: PSID,
+    exe: &Path,
+    cwd: &Path,
+    environment: &mut [u16],
+) -> io::Result<RunOutcome> {
+    let job = Job::create()?;
+    let command = &context.command;
+    let mut line = command_line(exe, &command.argv[1..]);
+    let exe = launch_path(exe);
+    let cwd = launch_path(cwd);
+    let security = SECURITY_CAPABILITIES {
+        AppContainerSid: sid,
+        ..Default::default()
+    };
+    let jobs = [job.handle()];
+
+    let stdin = inherited(&File::open("NUL")?)?;
+    let stdout = inherited(
+        &OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(context.stdout)?,
+    )?;
+    let stderr = inherited(
+        &OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(context.stderr)?,
+    )?;
+    let handles = [
+        stdin.as_raw_handle(),
+        stdout.as_raw_handle(),
+        stderr.as_raw_handle(),
+    ];
+    let attributes = Attributes::new(3)?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security)?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+    startup.lpAttributeList = attributes.list;
+    let mut info = PROCESS_INFORMATION::default();
+    if context.stop.reason().is_some() {
+        return Ok(RunOutcome::Stopped { started: false });
+    }
+    // SAFETY: all strings, handle lists, capability data, and startup storage
+    // remain valid through CreateProcessW. The token and Job are set at creation.
+    check(unsafe {
+        CreateProcessW(
+            exe.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_NO_WINDOW,
+            environment.as_mut_ptr().cast(),
+            cwd.as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    })?;
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+    drop(attributes);
+    drop((stdin, stdout, stderr));
+
+    let handle = process.as_raw_handle();
+    if let Err(error) = verify(handle, &job, sid) {
+        // The process is still suspended. Kill it directly as well, in case the
+        // failed check was its membership in this particular Job.
+        unsafe { TerminateProcess(handle, 1) };
+        return Ok(
+            if job.stop().is_ok()
+                && exited(handle, TERMINATION_TIMEOUT.as_millis() as u32).is_ok_and(|done| done)
+            {
+                super::sandbox_unavailable(error)
+            } else {
+                RunOutcome::Unknown { started: false }
+            },
+        );
+    }
+    if context.stop.reason().is_some() {
+        return Ok(confirmed(
+            &job,
+            handle,
+            RunOutcome::Stopped { started: false },
+            false,
+        ));
+    }
+    // SAFETY: the thread is the freshly created, verified child's primary thread.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        return Ok(confirmed(
+            &job,
+            handle,
+            super::sandbox_unavailable(io::Error::last_os_error()),
+            false,
+        ));
+    }
+    Ok(wait(context, &job, handle))
+}
+
+fn verify(process: HANDLE, job: &Job, sid: PSID) -> io::Result<()> {
+    let mut in_job = 0;
+    // SAFETY: handles are live, and in_job is writable for one BOOL.
+    check(unsafe { IsProcessInJob(process, job.handle(), &mut in_job) })?;
+    if in_job == 0 {
+        return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+    }
+    let mut token = null_mut();
+    check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut size = 0;
+    // Query storage for the AppContainer SID and compare it with the profile SID.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenAppContainerSid,
+            null_mut(),
+            0,
+            &mut size,
+        )
+    };
+    if (size as usize) < size_of::<TOKEN_APPCONTAINER_INFORMATION>() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+    check(unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenAppContainerSid,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    })?;
+    let app =
+        unsafe { (*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+    if app.is_null() || unsafe { EqualSid(sid, app) } == 0 {
+        return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+    }
+    Ok(())
+}
+
+fn wait(context: &RunContext<'_>, job: &Job, process: HANDLE) -> RunOutcome {
+    let began = Instant::now();
+    let timeout = Duration::from_millis(context.command.timeout);
+    loop {
+        if context.stop.reason().is_some() {
+            return confirmed(job, process, RunOutcome::Stopped { started: true }, true);
+        }
+        let remaining = timeout.saturating_sub(began.elapsed());
+        if remaining.is_zero() {
+            return confirmed(job, process, RunOutcome::TimedOut, true);
+        }
+        match exited(process, remaining.min(POLL).as_millis().max(1) as u32) {
+            Ok(false) => {}
+            Ok(true) => {
+                let mut code = 0;
+                // SAFETY: the process is signaled and the exit code buffer is writable.
+                let outcome = if unsafe { GetExitCodeProcess(process, &mut code) } == 0 {
+                    RunOutcome::Unknown { started: true }
+                } else {
+                    RunOutcome::Exit(code as i32)
+                };
+                return confirmed(job, process, outcome, true);
+            }
+            Err(_) => return confirmed(job, process, RunOutcome::Unknown { started: true }, true),
+        }
+    }
+}
+
+fn confirmed(job: &Job, leader: HANDLE, outcome: RunOutcome, started: bool) -> RunOutcome {
+    if job.stop().is_ok()
+        && exited(leader, TERMINATION_TIMEOUT.as_millis() as u32).is_ok_and(|done| done)
+    {
+        outcome
+    } else {
+        RunOutcome::Unknown { started }
+    }
+}
+
+fn exited(process: HANDLE, timeout: u32) -> io::Result<bool> {
+    // SAFETY: the caller holds the process handle for the wait.
+    match unsafe { WaitForSingleObject(process, timeout) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        WAIT_FAILED => Err(io::Error::last_os_error()),
+        _ => Err(io::Error::other("unexpected process wait status")),
+    }
+}
+
+struct Job(OwnedHandle);
+
+impl Job {
+    fn create() -> io::Result<Self> {
+        // SAFETY: null arguments request an unnamed, non-inheritable Job.
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(job) });
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: limits has the layout required by JobObjectExtendedLimitInformation.
+        check(unsafe {
+            SetInformationJobObject(
+                job.handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            )
+        })?;
+        Ok(job)
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0.as_raw_handle()
+    }
+
+    fn active(&self) -> io::Result<u32> {
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: accounting is writable and has the layout required by this class.
+        check(unsafe {
+            QueryInformationJobObject(
+                self.handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&accounting) as u32,
+                null_mut(),
+            )
+        })?;
+        Ok(accounting.ActiveProcesses)
+    }
+
+    fn stop(&self) -> io::Result<()> {
+        if self.active()? == 0 {
+            return Ok(());
+        }
+        // SAFETY: the handle is the privately owned Job with terminate rights.
+        check(unsafe { TerminateJobObject(self.handle(), 1) })?;
+        let began = Instant::now();
+        while self.active()? != 0 {
+            if began.elapsed() >= TERMINATION_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Windows Job still contains processes",
+                ));
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+}
+
+fn inherited(file: &File) -> io::Result<OwnedHandle> {
+    let mut duplicate = null_mut();
+    // SAFETY: the source is live and the duplicate is owned only on success.
+    unsafe {
+        let process = GetCurrentProcess();
+        check(DuplicateHandle(
+            process,
+            file.as_raw_handle(),
+            process,
+            &mut duplicate,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        ))?;
+        Ok(OwnedHandle::from_raw_handle(duplicate))
+    }
+}
+
+struct Attributes {
+    _buffer: Vec<usize>,
+    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
+impl Attributes {
+    fn new(count: u32) -> io::Result<Self> {
+        let mut size = 0;
+        // SAFETY: a null list requests the required size.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || size == 0 {
+            return Err(error);
+        }
+        let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let list = buffer.as_mut_ptr().cast();
+        // SAFETY: list points to aligned storage of at least the requested size.
+        check(unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut size) })?;
+        Ok(Self {
+            _buffer: buffer,
+            list,
+        })
+    }
+
+    fn add<T>(&self, key: u32, value: &T) -> io::Result<()> {
+        // SAFETY: each caller supplies the layout required by key and keeps it
+        // alive until the attribute list is deleted.
+        check(unsafe {
+            UpdateProcThreadAttribute(
+                self.list,
+                0,
+                key as usize,
+                (value as *const T).cast(),
+                size_of_val(value),
+                null_mut(),
+                null_mut(),
+            )
+        })
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: the list is initialized and its allocation still lives.
+        unsafe { DeleteProcThreadAttributeList(self.list) };
+    }
+}
+
+fn check(success: i32) -> io::Result<()> {
+    if success == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn launch_path(path: &Path) -> Vec<u16> {
+    let mut path = wide(path.as_os_str());
+    // Use ordinary drive paths where possible, including for cmd.exe's working directory.
+    if path.starts_with(&[92, 92, 63, 92]) && path.get(5) == Some(&58) && path.len() <= 264 {
+        path.drain(..4);
+    }
+    path
+}
+
+fn command_line(exe: &Path, args: &[String]) -> Vec<u16> {
+    let mut line = Vec::new();
+    let exe = launch_path(exe);
+    append_arg(&mut line, &exe[..exe.len() - 1]);
+    for arg in args {
+        line.push(b' ' as u16);
+        let encoded = wide(OsStr::new(arg));
+        append_arg(&mut line, &encoded[..encoded.len() - 1]);
+    }
+    line.push(0);
+    line
+}
+
+fn append_arg(line: &mut Vec<u16>, arg: &[u16]) {
+    const BACKSLASH: u16 = b'\\' as u16;
+    const QUOTE: u16 = b'"' as u16;
+    if !arg.is_empty() && !arg.iter().any(|c| matches!(*c, 9 | 32 | QUOTE)) {
+        line.extend_from_slice(arg);
+        return;
+    }
+    line.push(QUOTE);
+    let mut backslashes = 0;
+    for &unit in arg {
+        if unit == BACKSLASH {
+            backslashes += 1;
+        } else {
+            let count = if unit == QUOTE {
+                2 * backslashes + 1
+            } else {
+                backslashes
+            };
+            line.extend(std::iter::repeat_n(BACKSLASH, count));
+            line.push(unit);
+            backslashes = 0;
+        }
+    }
+    line.extend(std::iter::repeat_n(BACKSLASH, 2 * backslashes));
+    line.push(QUOTE);
+}

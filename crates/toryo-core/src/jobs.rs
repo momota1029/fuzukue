@@ -1,0 +1,787 @@
+use crate::git;
+use crate::paths::relative;
+use crate::store::{
+    sync_directory, sync_file, sync_tree, write_json, JobEntry, Observed, Operation, State,
+    WorkspaceEntry,
+};
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::path::Path;
+use std::thread;
+
+impl ToryoCore {
+    /// Observe the current eligible Git files so submission can detect stale input.
+    pub fn observe_workspace(
+        &self,
+        actor: &ActorId,
+        workspace: &WorkspaceId,
+    ) -> Result<Version, Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.workspace(actor, workspace)?;
+        let staging = self.inner.store.observe()?;
+        let fingerprint = capture(entry, staging.path())?;
+        let mut state = runtime.state.clone();
+        let version = Version {
+            id: SnapshotId(state.allocate("snapshot")),
+            ws: workspace.clone(),
+            source: Source::Registered,
+            base_commit: fingerprint.base.clone(),
+            expires_at: expires(self.inner.retention.versions),
+        };
+        state.versions.insert(
+            version.id.clone(),
+            Observed {
+                version: version.clone(),
+                fingerprint,
+            },
+        );
+        self.inner.commit(&mut runtime, state)?;
+        Ok(version)
+    }
+
+    /// Verify the observed input, durably pin it, and accept a command for execution.
+    pub fn submit_command(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        workspace: &WorkspaceId,
+        snapshot: &SnapshotId,
+        command: Command,
+    ) -> Result<Receipt<Job>, Error> {
+        let operation = Operation::Submit(workspace.clone(), snapshot.clone(), command.clone());
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.workspace(actor, workspace)?;
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(receipt.job());
+        }
+        match entry.workspace.state {
+            WorkspaceState::Open => {}
+            WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
+            _ => return Err(Error::WorkspaceClosed),
+        }
+        let execution = self.inner.workspace_execution(entry, command.mode);
+        if !execution.allows() {
+            return Err(Error::SandboxUnavailable);
+        }
+        if command.argv.first().is_none_or(String::is_empty)
+            || command.argv.iter().any(|arg| arg.contains('\0'))
+            || command.timeout == 0
+        {
+            return Err(Error::InvalidInput);
+        }
+        if !relative(&command.cwd) {
+            return Err(Error::OutsideWorkspace);
+        }
+        if let Placement::Slot(reference) = &command.placement {
+            let slot = find_slot(entry, reference).ok_or(Error::StaleSlot)?;
+            if slot.state != SlotState::Idle
+                || runtime.state.jobs.values().any(|job| {
+                    job.job.state == JobState::Queued
+                        && job.job.ws == *workspace
+                        && job.job.placement == command.placement
+                })
+            {
+                return Err(Error::SlotBusy);
+            }
+        }
+
+        let observed = runtime
+            .state
+            .versions
+            .get(snapshot)
+            .filter(|observed| observed.version.ws == *workspace)
+            .ok_or(Error::StaleVersion)?;
+        if observed.version.expires_at.0 <= now().0 {
+            return Err(Error::VersionExpired);
+        }
+        let staging = self.inner.store.new_job()?;
+        let input = staging.path().join("input");
+        fs::create_dir(&input)?;
+        if capture(entry, &input)? != observed.fingerprint {
+            return Err(Error::StaleVersion);
+        }
+        if !input.join(&command.cwd).is_dir() {
+            return Err(Error::OutsideWorkspace);
+        }
+        sync_tree(&input)?;
+        sync_directory(staging.path())?;
+        sync_directory(&self.inner.store.root.join("jobs"))?;
+        let directory = staging
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unavailable)?
+            .to_owned();
+        let mut state = runtime.state.clone();
+        let job = Job {
+            id: JobId(state.allocate("job")),
+            ws: workspace.clone(),
+            actor: actor.clone(),
+            input: observed.version.clone(),
+            placement: command.placement.clone(),
+            slot: None,
+            state: JobState::Queued,
+        };
+        state.jobs.insert(
+            job.id.clone(),
+            JobEntry {
+                job: job.clone(),
+                command,
+                directory,
+                input_policy: git::INPUT_POLICY,
+                runner: None,
+                policy: Some(execution.policy),
+                result: None,
+            },
+        );
+        let receipt = state.accept(
+            actor,
+            request,
+            operation,
+            Accepted::Submit(job),
+            RequestState::Completed,
+            expires(self.inner.retention.requests),
+        );
+        self.inner.commit(&mut runtime, state)?;
+        let _ = staging.keep();
+        self.inner.dispatch(&mut runtime);
+        Ok(receipt.job())
+    }
+
+    /// Return the current status of a job owned by the authenticated actor.
+    pub fn get_job(&self, actor: &ActorId, job: &JobId) -> Result<Job, Error> {
+        let runtime = self.inner.lock()?;
+        Ok(runtime.state.job(actor, job)?.job.clone())
+    }
+
+    /// Retrieve a terminal result after its output and log references are committed.
+    pub fn get_job_result(&self, actor: &ActorId, job: &JobId) -> Result<JobResult, Error> {
+        let runtime = self.inner.lock()?;
+        let result = runtime
+            .state
+            .job(actor, job)?
+            .result
+            .as_ref()
+            .ok_or(Error::Pending)?;
+        if result.expires_at.0 <= now().0 {
+            return Err(Error::ResultExpired);
+        }
+        let mut result = result.clone();
+        if let Some(execution) = &mut result.execution {
+            // Older stored reports combined containment and termination in one control.
+            execution.record_process_tree_result(result.end);
+        }
+        Ok(result)
+    }
+
+    /// Cancel a queued job immediately or request termination of a running job.
+    pub fn cancel_job(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        job: &JobId,
+    ) -> Result<Receipt<Job>, Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        let operation = Operation::Cancel(job.clone());
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(receipt.job());
+        }
+
+        let status = entry.job.state;
+        let mut state = runtime.state.clone();
+        let entry = state.jobs.get_mut(job).expect("job exists");
+        match status {
+            JobState::Queued => terminal(
+                entry,
+                JobEnd::Cancelled,
+                SavedOutput::None,
+                Vec::new(),
+                expires(self.inner.retention.results),
+            ),
+            JobState::Running => entry.job.state = JobState::Cancelling,
+            _ => {}
+        }
+        let accepted = Accepted::Cancel(entry.job.clone());
+        let receipt = state.accept(
+            actor,
+            request,
+            operation,
+            accepted,
+            RequestState::Completed,
+            expires(self.inner.retention.requests),
+        );
+        self.inner.commit(&mut runtime, state)?;
+        if let Some(stop) = runtime.active.get(job) {
+            stop.request(StopReason::Cancel);
+        }
+        self.inner.dispatch(&mut runtime);
+        Ok(receipt.job())
+    }
+}
+
+fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprint, Error> {
+    let workspace = &entry.workspace;
+    let parent = destination.parent().ok_or(Error::Unavailable)?;
+    let verification = tempfile::tempdir_in(parent)?;
+    let probe = verification.path().join("probe");
+    for attempt in 0..3 {
+        if attempt > 0 {
+            fs::remove_dir_all(destination)?;
+            fs::create_dir(destination)?;
+            fs::remove_dir_all(&probe)?;
+        }
+        fs::create_dir(&probe)?;
+        git::verify(&workspace.root, &entry.identity)?;
+        let first = git::capture(&workspace.root, &workspace.settings, &probe);
+        let second = git::capture(&workspace.root, &workspace.settings, destination);
+        git::verify(&workspace.root, &entry.identity)?;
+        match (first, second) {
+            (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
+            (Ok(_), Ok(_))
+            | (Err(Error::StaleVersion), Ok(_) | Err(Error::StaleVersion))
+            | (Ok(_), Err(Error::StaleVersion)) => continue,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+        }
+    }
+    Err(Error::Unavailable)
+}
+
+fn find_slot<'a>(entry: &'a WorkspaceEntry, reference: &SlotRef) -> Option<&'a Slot> {
+    entry.slots.iter().find(|slot| &slot.reference == reference)
+}
+
+enum Next {
+    Run(JobId, SlotRef, ExecutionPolicy),
+    Changed(JobId),
+}
+
+impl Inner {
+    fn next(&self, state: &State) -> Option<Next> {
+        let mut shared_claimed = state.jobs.values().any(|entry| {
+            entry.job.placement == Placement::SharedBuild
+                && (matches!(entry.job.state, JobState::Running | JobState::Cancelling)
+                    || state
+                        .workspaces
+                        .get(&entry.job.ws)
+                        .zip(entry.job.slot.as_ref())
+                        .and_then(|(workspace, reference)| find_slot(workspace, reference))
+                        .is_some_and(|slot| slot.state == SlotState::Quarantined))
+        });
+        for entry in state
+            .jobs
+            .values()
+            .filter(|entry| entry.job.state == JobState::Queued)
+        {
+            let job = &entry.job;
+            let Some(workspace) = state.workspaces.get(&job.ws) else {
+                continue;
+            };
+            if workspace.workspace.state != WorkspaceState::Open {
+                continue;
+            }
+            let execution = self.workspace_execution(workspace, entry.command.mode);
+            if !execution.allows()
+                || entry
+                    .policy
+                    .as_ref()
+                    .map_or(execution.approval_required, |policy| {
+                        policy != &execution.policy
+                    })
+                || !self.store.job(entry).join("input").is_dir()
+            {
+                return Some(Next::Changed(job.id.clone()));
+            }
+            let slot = match &job.placement {
+                Placement::Slot(reference) => match find_slot(workspace, reference) {
+                    Some(slot) if slot.state == SlotState::Idle => Some(slot),
+                    Some(_) => None,
+                    None => return Some(Next::Changed(job.id.clone())),
+                },
+                Placement::SharedBuild if shared_claimed => continue,
+                placement => {
+                    shared_claimed |= placement == &Placement::SharedBuild;
+                    workspace
+                        .slots
+                        .iter()
+                        .find(|slot| slot.state == SlotState::Idle)
+                }
+            };
+            if let Some(slot) = slot {
+                if entry.input_policy != git::INPUT_POLICY {
+                    let input = self.store.job(entry).join("input");
+                    if git::verify_pinned_inputs(&input, &input, &workspace.workspace.settings)
+                        .is_err()
+                    {
+                        return Some(Next::Changed(job.id.clone()));
+                    }
+                }
+                return Some(Next::Run(
+                    job.id.clone(),
+                    slot.reference.clone(),
+                    execution.policy,
+                ));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn dispatch(self: &Arc<Self>, runtime: &mut Runtime) {
+        while !runtime.storage_fault {
+            let Some(next) = self.next(&runtime.state) else {
+                return;
+            };
+            let mut state = runtime.state.clone();
+            match next {
+                Next::Changed(id) => {
+                    terminal(
+                        state.jobs.get_mut(&id).expect("queued job"),
+                        JobEnd::ConditionsChanged,
+                        SavedOutput::None,
+                        Vec::new(),
+                        expires(self.retention.results),
+                    );
+                    self.commit_or_fault(runtime, state);
+                }
+                Next::Run(id, slot, policy) => {
+                    let entry = state.jobs.get_mut(&id).expect("queued job");
+                    entry.job.state = JobState::Running;
+                    entry.job.slot = Some(slot);
+                    entry.runner = Some(self.runner.name().to_owned());
+                    entry.policy = Some(policy);
+                    let work = entry.clone();
+                    assigned_slot(&mut state, &work.job).state = SlotState::Leased;
+                    if !self.commit_or_fault(runtime, state) {
+                        return;
+                    }
+                    let stop = StopToken::default();
+                    runtime.active.insert(id.clone(), stop.clone());
+                    let inner = Arc::clone(self);
+                    if thread::Builder::new()
+                        .name(id.0.clone())
+                        .spawn(move || inner.execute(work, stop))
+                        .is_err()
+                    {
+                        runtime.active.remove(&id);
+                        let mut state = runtime.state.clone();
+                        let job = state.jobs[&id].job.clone();
+                        terminal(
+                            state.jobs.get_mut(&id).expect("running job"),
+                            JobEnd::StartFailed,
+                            SavedOutput::None,
+                            Vec::new(),
+                            expires(self.retention.results),
+                        );
+                        release_slot(&mut state, &job, false);
+                        self.commit_or_fault(runtime, state);
+                    }
+                }
+            }
+        }
+    }
+
+    fn execute(self: Arc<Self>, entry: JobEntry, stop: StopToken) {
+        let directory = self.store.job(&entry);
+        let input = directory.join("input");
+        let work = directory.join("work");
+        let output = directory.join("output");
+        let outcome = if stop.reason().is_some() {
+            RunOutcome::Stopped { started: false }
+        } else if self
+            .backend
+            .materialize(&input, &work, entry.command.mode)
+            .is_err()
+        {
+            RunOutcome::StartFailed
+        } else {
+            let cwd = work.join(&entry.command.cwd);
+            let stdout = directory.join(log_name(ArtifactKind::Stdout));
+            let stderr = directory.join(log_name(ArtifactKind::Stderr));
+            self.runner.run(RunContext {
+                job: &entry.job.id,
+                input: &entry.job.input,
+                command: &entry.command,
+                working_tree: &work,
+                cwd: &cwd,
+                scratch: &directory.join("scratch"),
+                stdout: &stdout,
+                stderr: &stderr,
+                stop: &stop,
+            })
+        };
+
+        if let Ok(mut runtime) = self.lock() {
+            let mut state = runtime.state.clone();
+            assigned_slot(&mut state, &entry.job).state = SlotState::Cleaning;
+            self.commit_or_fault(&mut runtime, state);
+        }
+
+        let started = match outcome {
+            RunOutcome::StartFailed | RunOutcome::SandboxUnavailable { .. } => false,
+            RunOutcome::Stopped { started } | RunOutcome::Unknown { started } => started,
+            RunOutcome::Exit(_) | RunOutcome::TimedOut => true,
+        };
+        let unknown = matches!(outcome, RunOutcome::Unknown { .. });
+        let writable = started && entry.command.mode == Mode::Writable;
+        let mut output_saved = false;
+        let mut quarantine = unknown;
+        if !unknown {
+            if writable {
+                output_saved = self.backend.save(&work, &output).is_ok()
+                    && sync_tree(&output).is_ok()
+                    && sync_directory(&directory).is_ok();
+                quarantine = !output_saved;
+            }
+            if !quarantine {
+                quarantine = self.backend.discard(&work).is_err() || !work_removed(&work);
+            }
+        }
+
+        let expires_at = expires(self.retention.results);
+        let collect_logs = started && !unknown;
+        let artifacts = if collect_logs {
+            collect_artifacts(&directory, &entry.job.id, expires_at)
+        } else {
+            Vec::new()
+        };
+        let logs_failed = collect_logs && artifacts.len() != LOG_KINDS.len();
+        let Ok(mut runtime) = self.lock() else { return };
+        let end = match (outcome, stop.reason()) {
+            (RunOutcome::Unknown { .. }, _) => JobEnd::Unknown,
+            (RunOutcome::SandboxUnavailable { os_error }, _) if !quarantine => {
+                JobEnd::SandboxUnavailable { os_error }
+            }
+            (_, Some(StopReason::Cancel)) => JobEnd::Cancelled,
+            (_, Some(StopReason::Close)) => JobEnd::Interrupted,
+            (_, _) if quarantine || logs_failed => JobEnd::SaveFailed,
+            (RunOutcome::Exit(code), _) => JobEnd::Exit(code),
+            (RunOutcome::TimedOut, _) => JobEnd::TimedOut,
+            (
+                RunOutcome::StartFailed
+                | RunOutcome::Stopped { .. }
+                | RunOutcome::SandboxUnavailable { .. },
+                _,
+            ) => JobEnd::StartFailed,
+        };
+
+        let completion = Completion {
+            end,
+            output_saved,
+            writable,
+            artifacts,
+            expires_at,
+            quarantine,
+            execution_applied: started,
+        };
+        // Seal the result after storage and cleanup so a restart can distinguish it
+        // from an execution that may still have been running.
+        if completion.store(&directory).is_err() {
+            runtime.storage_fault = true;
+            self.changed.notify_all();
+            return;
+        }
+        let mut state = runtime.state.clone();
+        completion.apply(&mut state, &entry.job);
+        if quarantine {
+            state.finish_transition(
+                &entry.job.ws,
+                WorkspaceState::Closed,
+                RequestState::Failed(Error::RecoveryRequired),
+            );
+        }
+        runtime.active.remove(&entry.job.id);
+        if self.commit_or_fault(&mut runtime, state) {
+            self.dispatch(&mut runtime);
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Completion {
+    end: JobEnd,
+    output_saved: bool,
+    writable: bool,
+    artifacts: Vec<ArtifactRef>,
+    expires_at: Time,
+    quarantine: bool,
+    #[serde(default)]
+    execution_applied: bool,
+}
+
+impl Completion {
+    fn store(&self, directory: &Path) -> Result<(), Error> {
+        write_json(&directory.join("completion.json"), self)?;
+        sync_directory(directory)?;
+        Ok(())
+    }
+
+    fn load(directory: &Path) -> Option<Self> {
+        let file = File::open(directory.join("completion.json")).ok()?;
+        let completion: Self = serde_json::from_reader(file).ok()?;
+        stored_files(directory, completion.output_saved, &completion.artifacts)
+            .then_some(completion)
+    }
+
+    fn apply(self, state: &mut State, job: &Job) {
+        let output = if self.output_saved {
+            SavedOutput::Snapshot {
+                version: Version {
+                    id: SnapshotId(format!("snapshot-{}", job.id.0)),
+                    ws: job.ws.clone(),
+                    source: Source::JobOutput(job.id.clone()),
+                    base_commit: job.input.base_commit.clone(),
+                    expires_at: self.expires_at,
+                },
+                complete: matches!(self.end, JobEnd::Exit(_)),
+            }
+        } else if self.writable {
+            SavedOutput::Unavailable
+        } else {
+            SavedOutput::None
+        };
+        let entry = state.jobs.get_mut(&job.id).expect("known job");
+        terminal(entry, self.end, output, self.artifacts, self.expires_at);
+        if self.execution_applied {
+            entry.result.as_mut().expect("terminal result").execution =
+                entry.policy.clone().map(|mut policy| {
+                    for report in &mut policy.controls {
+                        if report.status == ControlStatus::Planned {
+                            report.status = ControlStatus::Applied;
+                        }
+                    }
+                    policy.record_process_tree_result(self.end);
+                    policy
+                });
+        }
+        release_slot(state, job, self.quarantine);
+    }
+}
+
+pub(crate) fn retained(job: &JobEntry, directory: &Path) -> bool {
+    job.result.as_ref().is_some_and(|result| {
+        result.output != SavedOutput::Unavailable
+            && stored_files(
+                directory,
+                matches!(result.output, SavedOutput::Snapshot { .. }),
+                &result.artifacts,
+            )
+    })
+}
+
+fn stored_files(directory: &Path, output_saved: bool, artifacts: &[ArtifactRef]) -> bool {
+    (!output_saved
+        || fs::symlink_metadata(directory.join("output")).is_ok_and(|metadata| metadata.is_dir()))
+        && artifacts.iter().all(|artifact| {
+            fs::symlink_metadata(directory.join(log_name(artifact.kind)))
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == artifact.size)
+        })
+}
+
+fn log_name(kind: ArtifactKind) -> &'static str {
+    match kind {
+        ArtifactKind::Stdout => "stdout",
+        ArtifactKind::Stderr => "stderr",
+    }
+}
+
+const LOG_KINDS: [ArtifactKind; 2] = [ArtifactKind::Stdout, ArtifactKind::Stderr];
+
+fn collect_artifacts(directory: &Path, id: &JobId, expires_at: Time) -> Vec<ArtifactRef> {
+    let artifacts = LOG_KINDS
+        .into_iter()
+        .filter_map(|kind| {
+            let name = log_name(kind);
+            let mut file = git::open_regular(directory, Path::new(name)).ok()??;
+            let (size, sha256) = git::hash_file(&mut file).ok()?;
+            sync_file(&directory.join(name)).ok()?;
+            Some(ArtifactRef {
+                id: ArtifactId(format!("{}-{name}", id.0)),
+                kind,
+                size,
+                sha256,
+                expires_at,
+            })
+        })
+        .collect();
+    if sync_directory(directory).is_err() {
+        return Vec::new();
+    }
+    artifacts
+}
+
+fn terminal(
+    entry: &mut JobEntry,
+    end: JobEnd,
+    output: SavedOutput,
+    artifacts: Vec<ArtifactRef>,
+    expires_at: Time,
+) {
+    entry.job.state = match end {
+        JobEnd::Exit(0) => JobState::Succeeded,
+        JobEnd::Cancelled => JobState::Cancelled,
+        JobEnd::Interrupted => JobState::Interrupted,
+        JobEnd::Unknown => JobState::Unknown,
+        _ => JobState::Failed,
+    };
+    entry.result = Some(JobResult {
+        job: entry.job.id.clone(),
+        end,
+        output,
+        artifacts,
+        execution: None,
+        expires_at,
+    });
+}
+
+fn assigned_slot<'a>(state: &'a mut State, job: &Job) -> &'a mut Slot {
+    state
+        .workspaces
+        .get_mut(&job.ws)
+        .expect("workspace exists")
+        .slots
+        .iter_mut()
+        .find(|slot| Some(&slot.reference) == job.slot.as_ref())
+        .expect("assigned slot exists")
+}
+
+fn release_slot(state: &mut State, job: &Job, quarantine: bool) {
+    let slot = assigned_slot(state, job);
+    if quarantine {
+        slot.state = SlotState::Quarantined;
+        state
+            .workspaces
+            .get_mut(&job.ws)
+            .expect("workspace exists")
+            .workspace
+            .state = WorkspaceState::RecoveryRequired;
+    } else {
+        recycle_slot(slot);
+    }
+}
+
+fn recycle_slot(slot: &mut Slot) {
+    slot.reference.generation += 1;
+    slot.state = SlotState::Idle;
+}
+
+fn work_removed(work: &Path) -> bool {
+    matches!(fs::symlink_metadata(work), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub(crate) fn recover(
+    state: &mut State,
+    store: &store::Store,
+    backend: &dyn WorkspaceBackend,
+    runner: &dyn Runner,
+    retention: Retention,
+) -> bool {
+    let mut changed = false;
+    let expires_at = expires(retention.results);
+    let unresolved: Vec<_> = state
+        .jobs
+        .values()
+        .filter(|entry| matches!(entry.job.state, JobState::Running | JobState::Cancelling))
+        .map(|entry| entry.job.clone())
+        .collect();
+    for job in unresolved {
+        let entry = &state.jobs[&job.id];
+        let directory = store.job(entry);
+        let mut completion = Completion::load(&directory).unwrap_or_else(|| Completion {
+            end: JobEnd::Unknown,
+            output_saved: false,
+            writable: entry.command.mode == Mode::Writable,
+            artifacts: Vec::new(),
+            expires_at,
+            quarantine: true,
+            execution_applied: false,
+        });
+        completion.quarantine |= !work_removed(&directory.join("work"));
+        completion.apply(state, &job);
+        changed = true;
+    }
+
+    for entry in state.workspaces.values_mut() {
+        if entry.workspace.state == WorkspaceState::Closed {
+            continue;
+        }
+        let jobs_recovered = |slot: &Slot| {
+            state
+                .jobs
+                .values()
+                .find(|job| {
+                    job.job.ws == entry.workspace.id
+                        && job.job.slot.as_ref() == Some(&slot.reference)
+                })
+                .is_some_and(|job| recover_job(&entry.workspace, job, store, backend, runner))
+        };
+        if entry.opened_with.as_deref() == Some(backend.name())
+            && entry
+                .slots
+                .iter()
+                .filter(|slot| slot.state == SlotState::Quarantined)
+                .all(jobs_recovered)
+            && backend.recover(&entry.workspace).is_ok()
+        {
+            for slot in &mut entry.slots {
+                if slot.state == SlotState::Quarantined {
+                    recycle_slot(slot);
+                }
+            }
+            entry.workspace.state = WorkspaceState::Closed;
+            entry.opened_with = None;
+            changed = true;
+        } else if entry.workspace.state != WorkspaceState::RecoveryRequired {
+            entry.workspace.state = WorkspaceState::RecoveryRequired;
+            changed = true;
+        }
+    }
+    for requests in state.requests.values_mut() {
+        for entry in requests
+            .values_mut()
+            .filter(|entry| entry.record.state == RequestState::Pending)
+        {
+            let workspace = match &entry.operation {
+                Operation::Open(workspace) | Operation::Close(workspace) => {
+                    &state.workspaces[workspace].workspace
+                }
+                _ => continue,
+            };
+            entry.record.state = if workspace.state == WorkspaceState::RecoveryRequired {
+                RequestState::Failed(Error::RecoveryRequired)
+            } else if matches!(entry.operation, Operation::Close(_)) {
+                RequestState::Completed
+            } else {
+                RequestState::Failed(Error::Unavailable)
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn recover_job(
+    workspace: &Workspace,
+    entry: &JobEntry,
+    store: &store::Store,
+    backend: &dyn WorkspaceBackend,
+    runner: &dyn Runner,
+) -> bool {
+    let directory = store.job(entry);
+    let context = JobRecoveryContext {
+        workspace,
+        job: &entry.job,
+        command: &entry.command,
+        working_tree: &directory.join("work"),
+        scratch: &directory.join("scratch"),
+    };
+    // A sealed result can establish termination even when backend cleanup failed.
+    if entry.job.state == JobState::Unknown
+        && (entry.runner.as_deref() != Some(runner.name()) || runner.recover_job(&context).is_err())
+    {
+        return false;
+    }
+    backend.recover_job(&context).is_ok()
+        && work_removed(context.working_tree)
+        && sync_directory(&directory).is_ok()
+}
