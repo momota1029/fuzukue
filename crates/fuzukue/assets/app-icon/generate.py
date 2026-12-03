@@ -14,21 +14,21 @@ ROOT = HERE.parents[3]
 SRC = HERE / "src"
 RES = ROOT / "android/app/src/main/res"
 SVG = (SRC / "icon.svg").read_text(encoding="utf-8")
-TEAL = (19, 152, 166, 255)
+SMALL_SIZES = (16, 20, 24, 32, 40, 48)
 
 
-def raster(svg, size):
+def raster(svg, size, *, background=None):
     scale = 8 if size <= 96 else 2
     data = cairosvg.svg2png(bytestring=svg.encode(), output_width=size * scale,
-                           output_height=size * scale)
+                           output_height=size * scale, background_color=background)
     return Image.open(BytesIO(data)).convert("RGBA").resize((size, size), Image.Resampling.BOX)
 
 
-def chosen(size, logical=None):
-    # Use the optically tuned physical-pixel cuts at every scale.
-    files = {n: f"bold-{n}.png" for n in (16, 20, 24, 32)}
-    name = files.get(size)
-    return Image.open(SRC / name).convert("RGBA") if name else raster(SVG, size)
+def chosen(size):
+    # Use the optically tuned artwork at its native physical pixel size.
+    if size in SMALL_SIZES:
+        return Image.open(SRC / f"small-{size}.png").convert("RGBA")
+    return raster(SVG, size)
 
 
 def save(image, path):
@@ -42,26 +42,9 @@ def png_bytes(image):
     return out.getvalue()
 
 
-def full_bleed(image, mask_name):
-    # Expand the SVG body's original inset to the canvas, then restore the
-    # established small-icon silhouette for the target platform.
-    size = image.width
-    inset = size * 70.46217829 / 1024
-    image = image.resize((size, size), Image.Resampling.LANCZOS,
-                         box=(inset, inset, size - inset, size - inset))
-    opaque = Image.new("RGBA", image.size, TEAL)
-    opaque.alpha_composite(image)
-    mask = Image.open(SRC / mask_name).convert("RGBA").getchannel("A")
-    if mask.size != image.size:
-        mask = mask.resize(image.size, Image.Resampling.LANCZOS)
-    opaque.putalpha(mask)
-    return opaque
-
-
 def ico():
-    sizes = (16, 20, 24, 32, 48, 64, 128, 256)
-    data = [png_bytes(full_bleed(chosen(n), "medium-32.png") if n <= 32
-                      else chosen(n)) for n in sizes]
+    sizes = (*SMALL_SIZES, 64, 128, 256)
+    data = [png_bytes(chosen(n)) for n in sizes]
     offset = 6 + 16 * len(sizes)
     entries = []
     for n, payload in zip(sizes, data):
@@ -79,12 +62,8 @@ def iconset():
              (512, 1): b"ic09", (512, 2): b"ic10"}
     for side in (16, 32, 128, 256, 512):
         for scale in (1, 2):
-            image = chosen(side * scale, side)
-            if side < 128:
-                masks = {(16, 1): "dots-16.png", (16, 2): "dots-16@2x.png",
-                         (32, 1): "medium-32.png", (32, 2): "medium-32@2x.png"}
-                image = full_bleed(image, masks[(side, scale)])
-            else:
+            image = chosen(side * scale)
+            if side >= 128:
                 pixels = side * scale
                 inner = round(pixels * (1 - 2 * 81 / 1024))
                 image = image.resize((inner, inner), Image.Resampling.LANCZOS)
@@ -101,39 +80,48 @@ def iconset():
 
 
 def foreground_svg(mono=False):
-    ns = "{http://www.w3.org/2000/svg}"
     root = ET.fromstring(SVG)
-    for node in list(root):
-        if node.get("id") == "body":
-            root.remove(node)
-    if mono:
-        for parent in root.iter():
-            for node in list(parent):
-                if node.get("id") == "halo":
-                    parent.remove(node)
-                elif node.get("id") in ("pink-desk", "lime"):
-                    node.set("stroke", "#ffffff")
+    for parent in root.iter():
+        for node in list(parent):
+            if node.get("id") == "body":
+                parent.remove(node)
+            elif mono and node.get("id") == "halo":
+                node.set("stroke", "#000000")
+            elif mono:
+                for attr in ("fill", "stroke"):
+                    if node.get(attr) in ("#ffd4e0", "#c0ff00"):
+                        node.set(attr, "#ffffff")
     return ET.tostring(root, encoding="unicode")
 
 
 def android():
-    # Center the motif in the 66dp diameter guaranteed safe circle of a 108dp layer.
-    # A 62% viewport leaves room for stroke antialiasing; verify the actual pixels.
+    # The halo reaches farther above center than the feet do below it. Shift
+    # both layers down together so they fit the same 66 dp safe circle.
     for density, legacy, layer in (("mdpi", 48, 108), ("hdpi", 72, 162),
                                     ("xhdpi", 96, 216), ("xxhdpi", 144, 324),
                                     ("xxxhdpi", 192, 432)):
         dest = RES / f"mipmap-{density}"
         save(chosen(legacy), dest / "ic_launcher.png")
+        inner = 2 * round(layer * 0.55 / 2)
+        offset = (layer - inner) // 2
+        position = (offset, offset + round(layer * 0.03))
+        radius = layer * 33 / 108
         for mono, name in ((False, "foreground"), (True, "monochrome")):
-            inner = round(layer * 0.62)
-            glyph = raster(foreground_svg(mono), inner)
+            if mono:
+                # Black marks the transparent areas, including the halo that
+                # occludes the pink paths beneath the lime stroke.
+                mask = raster(foreground_svg(mono), inner, background="#000000").getchannel("R")
+                glyph = Image.new("RGBA", mask.size, "white")
+                glyph.putalpha(mask)
+            else:
+                glyph = raster(foreground_svg(), inner)
             canvas = Image.new("RGBA", (layer, layer))
-            offset = (layer - inner) // 2
-            canvas.alpha_composite(glyph, (offset, offset))
-            radius = layer * 33 / 108
-            assert all(math.hypot(x + .5 - layer / 2, y + .5 - layer / 2) <= radius
-                       for y in range(layer) for x in range(layer)
-                       if canvas.getpixel((x, y))[3] > 16), "adaptive motif exceeds safe circle"
+            canvas.alpha_composite(glyph, position)
+            alpha = canvas.getchannel("A")
+            assert all(
+                math.hypot(x + 0.5 - layer / 2, y + 0.5 - layer / 2) <= radius
+                for y in range(layer) for x in range(layer) if alpha.getpixel((x, y))
+            ), f"Android {density} {name} exceeds the adaptive safe circle"
             save(canvas, dest / f"ic_launcher_{name}.png")
 
 
