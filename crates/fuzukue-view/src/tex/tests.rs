@@ -30,6 +30,19 @@ fn plain(node: &Node) -> String {
 }
 
 #[test]
+fn manuscript_math_selection_maps_to_literal_tex() {
+    let tex = "Before $a+b+c$ after.\n\n\\[\\frac{bc}{de}\\]";
+    let (display, raw) = super::read_manuscript_tex(tex);
+    assert!(!raw, "{}", display.markdown);
+    for (needle, quote) in [("b+c", "$b+c$"), ("bc", "$bc$"), ("$a+b+c$", "$a+b+c$")] {
+        let start = display.markdown.find(needle).unwrap();
+        let range = display.tex_range(start..start + needle.len()).unwrap();
+        assert_eq!(&tex[range.clone()], needle);
+        assert_eq!(display.math_quote(range).as_deref(), Some(quote));
+    }
+}
+
+#[test]
 fn renders_amsart_opening_in_source_order_without_page_commands() {
     let tex = r"
 \begin{abstract}

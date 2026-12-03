@@ -1,5 +1,4 @@
-//! RaTeX のレイアウトを GPUI の文字描画、矩形、パスで表示する Markdown 拡張。
-//! 選択とコピーは TextView が扱い、式は区切り付きの TeX として選択に含まれる。
+//! RaTeX と SudaRe の数式を GPUI で表示する Markdown 拡張。
 
 mod glyphs;
 mod parse;
@@ -105,7 +104,14 @@ struct MathNode {
     latex: SharedString,
     source: SharedString,
     offset: usize,
-    literal_body: bool,
+    literal_body: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MathSelection {
+    Atomic,
+    Chat,
+    Manuscript,
 }
 
 impl MathNode {
@@ -114,15 +120,15 @@ impl MathNode {
             latex: latex.to_owned().into(),
             source: fuzukue_view::math_markdown(latex, display).into(),
             offset: cx.offset() + node.position().map_or(0, |pos| pos.start.offset),
-            literal_body: cx.node_source(node).is_some_and(|source| {
+            literal_body: cx.node_source(node).and_then(|source| {
                 let body = source.trim_start_matches('$');
-                let body = if display {
-                    body.split_once('\n').map_or("", |(_, body)| body)
-                } else {
-                    body
-                };
-                !latex.is_empty() && body.trim_end().trim_end_matches('$').trim() == latex.trim()
-                    && body.contains(latex)
+                let body = if display { body.split_once('\n')?.1 } else { body };
+                let value = body.trim_end().trim_end_matches('$');
+                if latex.is_empty() || value.trim() != latex.trim() {
+                    return None;
+                }
+                let start = node.position()?.start.offset + source.len() - body.len();
+                Some(cx.offset() + start + value.find(latex)?)
             }),
         }
     }
@@ -162,7 +168,7 @@ const INLINE_MATH: &str = "fuzukue-inline-math";
 struct InlineMath {
     macros: Macros,
     show_unknown: bool,
-    selectable: bool,
+    selection: MathSelection,
 }
 
 impl MarkdownPlugin for InlineMath {
@@ -193,10 +199,14 @@ impl MarkdownPlugin for InlineMath {
     ) -> Option<InlineElement> {
         let math = node.data::<MathNode>()?;
         let size = scaled_size(context.font_size().into(), cx);
-        if self.selectable {
+        if self.selection != MathSelection::Atomic {
             if let Some(formula) = sudare::native(math, &self.macros, size, context.text_style().color, false, window, cx) {
                 let baseline = formula.paint.baseline;
-                return Some(InlineElement::new(formula.element(math, window, cx)).with_baseline(baseline));
+                let element = match self.selection {
+                    MathSelection::Manuscript => formula.manuscript_element(math, cx).into_any_element(),
+                    _ => formula.element(math, window, cx).into_any_element(),
+                };
+                return Some(InlineElement::new(element).with_baseline(baseline));
             }
         }
         let result = rendered(
@@ -230,7 +240,7 @@ impl MarkdownPlugin for InlineMath {
 struct BlockMath {
     macros: Macros,
     show_unknown: bool,
-    selectable: bool,
+    selection: MathSelection,
 }
 
 impl MarkdownPlugin for BlockMath {
@@ -246,21 +256,30 @@ impl MarkdownPlugin for BlockMath {
         let Node::Math(math) = node else { return None };
         let math = MathNode::parse(node, &math.value, true, cx);
         let source = math.source.clone();
-        Some(
-            MarkdownNode::new(self.name(), math)
-                .text(source.clone())
-                .markdown(source)
-                .with_atomic_selection(),
-        )
+        let node = MarkdownNode::new(self.name(), math)
+            .text(source.clone())
+            .markdown(source)
+            .with_atomic_selection();
+        Some(if self.selection == MathSelection::Manuscript {
+            node.with_selection_background()
+        } else {
+            node
+        })
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let math = node.data::<MathNode>().expect("block math plugin node");
         let size = scaled_size(text_size(window) * (17.0 / 16.0), cx);
         let color = cx.theme().foreground;
-        let native = self.selectable.then(|| sudare::native(math, &self.macros, size, color, true, window, cx)).flatten();
+        let native = (self.selection != MathSelection::Atomic)
+            .then(|| sudare::native(math, &self.macros, size, color, true, window, cx)).flatten();
         let (height, element, error) = if let Some(formula) = native {
-            (formula.paint.size.height, formula.element(math, window, cx).into_any_element(), None)
+            let height = formula.paint.size.height;
+            let element = match self.selection {
+                MathSelection::Manuscript => formula.manuscript_element(math, cx).into_any_element(),
+                _ => formula.element(math, window, cx).into_any_element(),
+            };
+            (height, element, None)
         } else {
             let result = rendered(&math.latex, &self.macros, size, color, true, window, cx);
             let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
@@ -325,24 +344,24 @@ pub fn extensions() -> MarkdownExtensions {
 }
 
 pub(super) fn extensions_with_macros(macros: &[MathMacro]) -> MarkdownExtensions {
-    configured_extensions(macros, true, false)
+    configured_extensions(macros, true, MathSelection::Atomic)
 }
 
 pub(super) fn chat_extensions(macros: &[MathMacro]) -> MarkdownExtensions {
-    configured_extensions(macros, true, true)
+    configured_extensions(macros, true, MathSelection::Chat)
 }
 
 pub(super) fn manuscript_extensions() -> MarkdownExtensions {
-    configured_extensions(&[], false, false)
+    configured_extensions(&[], false, MathSelection::Manuscript)
 }
 
-fn configured_extensions(macros: &[MathMacro], show_unknown: bool, selectable: bool) -> MarkdownExtensions {
+fn configured_extensions(macros: &[MathMacro], show_unknown: bool, selection: MathSelection) -> MarkdownExtensions {
     let macros: Macros = Arc::from(macros);
     MarkdownExtensions::default()
         .escape_selection_dollars()
         .inline_spacing(spacing::between)
-        .plugin(InlineMath { macros: macros.clone(), show_unknown, selectable })
-        .plugin(BlockMath { macros, show_unknown, selectable })
+        .plugin(InlineMath { macros: macros.clone(), show_unknown, selection })
+        .plugin(BlockMath { macros, show_unknown, selection })
 }
 
 #[cfg(test)]

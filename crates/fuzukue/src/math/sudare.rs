@@ -1,12 +1,13 @@
-//! Source-backed structural math selection within a read-only chat transcript.
+//! Source-backed selection for rendered formulas.
 use super::{glyphs::HostTextMeasure, Formula, FormulaCache, Macros, MathNode};
+use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, FocusHandle, Hsla,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Window,
 };
 use std::{cell::Cell, rc::Rc};
-use sudare_math::{BoxNode, Selection};
+use sudare_math::{BoxNode, Kind, Selection, SourceRange, source_selection_rects};
 
 pub(super) struct NativeFormula {
     root: BoxNode,
@@ -23,7 +24,7 @@ pub(super) fn native(
     window: &Window,
     cx: &mut App,
 ) -> Option<Rc<NativeFormula>> {
-    if !math.literal_body || !font_size.is_finite() || font_size <= 0. {
+    if math.literal_body.is_none() || !font_size.is_finite() || font_size <= 0. {
         return None;
     }
     super::init(cx);
@@ -67,6 +68,22 @@ pub(super) fn native(
         .clone()
 }
 
+fn range_between(root: &BoxNode, start: Selection, end: Selection) -> Option<SourceRange> {
+    let (start, end) = (start.path(), end.path());
+    let same = start.iter().zip(end).take_while(|(a, b)| a == b).count();
+    let parent = root.at_path(&start[..same])?;
+    // Crossing arguments of a fraction, script, or similar construct selects
+    // that construct. A row can select any contiguous run of its children.
+    if let (Kind::Row | Kind::Text, Some(&a), Some(&b)) =
+        (&parent.kind, start.get(same), end.get(same))
+    {
+        let a = parent.children.get(a)?.span;
+        let b = parent.children.get(b)?.span;
+        return Some(SourceRange::new(a.start.min(b.start), a.end.max(b.end)));
+    }
+    Some(parent.span)
+}
+
 struct MathSelection {
     focus: FocusHandle,
     origin: Cell<Point<Pixels>>,
@@ -74,6 +91,55 @@ struct MathSelection {
 }
 
 impl NativeFormula {
+    pub(super) fn manuscript_element(self: Rc<Self>, math: &MathNode, cx: &App) -> impl IntoElement {
+        let source_start = math.literal_body.expect("native formula has a literal Markdown body");
+        let selection_color = cx.theme().selection;
+        let baseline = point(px((self.font_size / 16.).max(1.)), self.paint.baseline);
+        let dimensions = self.paint.size;
+        let hit = self.clone();
+        let formula = canvas(
+            move |bounds, window, cx| {
+                let origin = bounds.origin + baseline;
+                let hit = hit.clone();
+                TextViewState::register_selection_region(
+                    bounds,
+                    move |start, end| {
+                        let atom = |point: Point<Pixels>| {
+                            let relative = point - origin;
+                            let em = |value: Pixels| f64::from(f32::from(value) / hit.font_size);
+                            Selection::hit(&hit.root, em(relative.x), em(relative.y))
+                        };
+                        let range = range_between(&hit.root, atom(start)?, atom(end)?)?;
+                        Some(source_start + range.start..source_start + range.end)
+                    },
+                    window,
+                    cx,
+                );
+                origin
+            },
+            move |bounds, origin, window, cx| {
+                if let Some(range) = TextViewState::painted_region_range(bounds, cx) {
+                    let range = SourceRange::new(range.start - source_start, range.end - source_start);
+                    let em = |value: f64| px(value as f32 * self.font_size);
+                    for rect in source_selection_rects(&self.root, range) {
+                        window.paint_quad(fill(
+                            Bounds::new(origin + point(em(rect.x), em(rect.y)), size(em(rect.width), em(rect.height))),
+                            selection_color,
+                        ));
+                    }
+                }
+                self.paint.paint(bounds.origin, window, cx);
+            },
+        )
+        .w(dimensions.width)
+        .h(dimensions.height)
+        .flex_shrink_0();
+        let element = div().child(formula);
+        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+        let element = element.id(format!("formula:{}", math.latex.trim()));
+        element
+    }
+
     pub(super) fn element(
         self: Rc<Self>,
         math: &MathNode,

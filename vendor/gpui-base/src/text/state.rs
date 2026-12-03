@@ -473,6 +473,41 @@ impl TextViewState {
         self.parsed_content.document.selected_source_range()
     }
 
+    /// Register a rendered object's source projection during TextView prepaint.
+    /// A drag whose endpoints are both in the object can select part of its
+    /// Markdown source. Other gestures use the normal document selection.
+    pub fn register_selection_region(
+        bounds: Bounds<Pixels>,
+        project: impl Fn(Point<Pixels>, Point<Pixels>) -> Option<Range<usize>> + 'static,
+        window: &Window,
+        cx: &App,
+    ) {
+        if let Some(view) = crate::GlobalState::global(cx).text_view_state() {
+            let state = view.read(cx);
+            if state.is_selectable() {
+                state.selection_adapter.register_selection_region(super::selection_adapter::SelectionRegion {
+                    bounds: bounds.intersect(&window.content_mask().bounds),
+                    project: Box::new(project),
+                });
+            }
+        }
+    }
+
+    /// The object's source range, if it handles the current drag.
+    pub fn selected_region(&self, cx: &App) -> Option<(Bounds<Pixels>, Range<usize>)> {
+        (!self.has_view_selection() && self.has_current_copy_document())
+            .then(|| self.selection_adapter.selected_region(cx, None)).flatten()
+    }
+
+    /// Read the current selection of a rendered object while painting it.
+    pub fn painted_region_range(bounds: Bounds<Pixels>, cx: &App) -> Option<Range<usize>> {
+        let view = crate::GlobalState::global(cx).text_view_state()?;
+        let state = view.read(cx);
+        (!state.has_view_selection() && state.has_current_copy_document())
+            .then(|| state.selection_adapter.selected_region(cx, Some(bounds)))
+            .flatten().map(|(_, range)| range)
+    }
+
     /// Markdown source under a point in the last painted selectable view.
     /// Inline objects such as formulas return the range of the whole object.
     pub fn source_range_at(&self, position: Point<Pixels>) -> Option<Range<usize>> {

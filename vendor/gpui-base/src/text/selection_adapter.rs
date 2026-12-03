@@ -101,9 +101,16 @@ struct PaintedText {
     text_runs: Vec<TextSelectionRun>,
     /// Each with the table cell it painted in, if any.
     copy_projections: Vec<(CopyProjection, Option<Bounds<Pixels>>)>,
+    selection_regions: Vec<SelectionRegion>,
     /// The caret boxes at the first and last selected character painted this
     /// frame, where the touch handles go.
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+}
+
+
+pub(super) struct SelectionRegion {
+    pub bounds: Bounds<Pixels>,
+    pub project: Box<dyn Fn(Point<Pixels>, Point<Pixels>) -> Option<std::ops::Range<usize>>>,
 }
 
 pub(super) enum SourceHit {
@@ -222,6 +229,11 @@ impl TextViewSelectionAdapter {
                 let state = view.read(cx);
                 if !state.has_current_copy_document() {
                     return empty();
+                }
+                if let Some((_, range)) = state.selected_region(cx)
+                    && let Some(text) = state.source().get(range)
+                {
+                    return SelectionCopy::Text(text.to_owned());
                 }
                 // Read the handle itself: event subscribers may not have run
                 // yet when input and Copy arrive in the same App update.
@@ -362,6 +374,38 @@ impl TextViewSelectionAdapter {
         frame.text_runs.clear();
         frame.copy_projections.clear();
         frame.selection_edges = None;
+    }
+
+    pub(super) fn clear_selection_regions(&self) {
+        self.frame.borrow_mut().selection_regions.clear();
+    }
+
+    pub(super) fn register_selection_region(&self, region: SelectionRegion) {
+        if region.bounds.size.width > Pixels::ZERO && region.bounds.size.height > Pixels::ZERO {
+            self.frame.borrow_mut().selection_regions.push(region);
+        }
+    }
+
+    pub(super) fn selected_region(
+        &self, cx: &App, within: Option<Bounds<Pixels>>,
+    ) -> Option<(Bounds<Pixels>, std::ops::Range<usize>)> {
+        let snapshot = self.selection.snapshot(cx)?;
+        let id = Some(self.selection.entity_id());
+        if snapshot.anchor().entity_id() != id || snapshot.cursor().entity_id() != id {
+            return None;
+        }
+        let points = snapshot.window_points()?;
+        let (start, end) = (points.anchor(), points.cursor());
+        let contains = |bounds: Bounds<Pixels>| bounds.contains(&start) && bounds.contains(&end);
+        if start == end || within.is_some_and(|bounds| !contains(bounds)) {
+            return None;
+        }
+        self.frame.borrow().selection_regions.iter().rev().find_map(|region| {
+            if !contains(region.bounds) {
+                return None;
+            }
+            (region.project)(start, end).map(|range| (region.bounds, range))
+        })
     }
 
     /// Records one inline's painted selection ends. Inlines paint in document

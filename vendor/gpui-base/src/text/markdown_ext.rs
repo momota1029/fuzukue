@@ -125,6 +125,7 @@ pub struct MarkdownNode {
     markdown: SharedString,
     accessibility_label: Option<SharedString>,
     pub(crate) atomic_selection: bool,
+    pub(crate) selection_background: bool,
     data: Arc<dyn Any + Send + Sync>,
     pub(crate) span: Option<Span>,
 }
@@ -141,6 +142,7 @@ impl MarkdownNode {
             markdown: SharedString::default(),
             accessibility_label: None,
             atomic_selection: false,
+            selection_background: false,
             data: Arc::new(data),
             span: None,
         }
@@ -222,6 +224,12 @@ impl MarkdownNode {
         self
     }
 
+    /// Paint the custom block's selection behind its contents.
+    pub fn with_selection_background(mut self) -> Self {
+        self.selection_background = true;
+        self
+    }
+
     /// Read typed data.
     pub fn data<T>(&self) -> Option<&T>
     where
@@ -261,6 +269,7 @@ impl PartialEq for MarkdownNode {
             && self.markdown == other.markdown
             && self.accessibility_label == other.accessibility_label
             && self.atomic_selection == other.atomic_selection
+            && self.selection_background == other.selection_background
             && self.span == other.span
     }
 }

@@ -393,7 +393,7 @@ impl Element for InlineObject {
         if let Ok(mut value) = self.selected.lock() {
             *value = selected;
         }
-        if selected {
+        if selected && super::TextViewState::painted_region_range(bounds, cx).is_none() {
             let color = view.as_ref().unwrap().read(cx).text_view_style.selection();
             window.paint_quad(gpui::fill(bounds, color));
         }
