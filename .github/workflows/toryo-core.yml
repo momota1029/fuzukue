@@ -40,6 +40,13 @@ jobs:
         run: cargo build --locked -p toryo-core
       - name: Run core tests
         run: cargo test --locked -p toryo-core
+      - name: Verify Windows public execution controls
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = cargo test --locked -p toryo-core --test platform windows_native::windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output -- --exact --nocapture 2>&1 | Out-String
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0 -or $output -notmatch '1 passed; 0 failed') { exit 1 }
 
   linux-isolation:
     name: Linux real sandbox and unavailable gates
