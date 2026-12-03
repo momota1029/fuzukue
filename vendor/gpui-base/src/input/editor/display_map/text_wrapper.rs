@@ -525,10 +525,12 @@ impl TextWrapper {
         if *self.font_decorations == fonts && self.font_decoration_scale == scale {
             return false;
         }
-        self.font_decorations = Rc::new(fonts);
+        let old = std::mem::replace(&mut self.font_decorations, Rc::new(fonts));
         self.font_decoration_scale = scale;
         if self.is_prepared() {
-            self.update_all(&self.text.clone(), cx);
+            let affected: Vec<_> = old.iter().chain(self.font_decorations.iter())
+                .map(|(range, _)| range.clone()).collect();
+            self.rewrap_source_ranges(&affected, cx);
         }
         true
     }
@@ -737,16 +739,28 @@ impl TextWrapper {
             }
         }
         self.inline_metrics = metrics;
+        self.rewrap_source_ranges(&affected, cx);
+    }
+
+    fn rewrap_source_ranges(&mut self, affected: &[Range<usize>], cx: &mut App) {
         let text = self.text.clone();
-        let mut rows: Vec<usize> = affected
-            .iter()
-            .map(|r| text.offset_to_point(r.start.min(text.len())).row)
-            .collect();
+        let mut rows: Vec<usize> = affected.iter().flat_map(|range| {
+            let first = text.offset_to_point(range.start.min(text.len())).row;
+            let last = text.offset_to_point(range.end.saturating_sub(1).min(text.len())).row;
+            first..=last
+        }).collect();
         rows.sort_unstable();
         rows.dedup();
-        for row in rows {
-            let start = text.line_start_offset(row);
-            let end = text.line_end_offset(row);
+        let mut rows = rows.into_iter().peekable();
+        while let Some(first) = rows.next() {
+            let mut last = first;
+            // Combine nearby changes without rewrapping the intervening
+            // document on a large viewport jump.
+            while rows.peek().is_some_and(|row| *row <= last + 3) {
+                last = rows.next().unwrap();
+            }
+            let start = text.line_start_offset(first);
+            let end = text.line_end_offset(last);
             self.update(
                 &text,
                 &(start..end),

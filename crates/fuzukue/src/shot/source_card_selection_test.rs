@@ -28,7 +28,7 @@ fn manuscript_selection_backward_and_long_press() {
                 runner.update(cx, |view, window, cx| {
                     view.on_tex_resolved(request, vec![TexDocument {
                         root: path.into(), pdf: "selection.pdf".into(), existing_pdf: None, deck: None,
-                    }], None, vec![]);
+                    }], None, vec![], cx);
                     view.prepare_source_card_selection_test(path, window, cx);
                 })?;
                 runner.frame(cx)?;

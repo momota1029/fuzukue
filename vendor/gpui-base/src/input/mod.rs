@@ -38,6 +38,13 @@ mod inline_tokens;
 mod input;
 #[path = "base/token_presentation.rs"]
 mod token_presentation;
+#[path = "base/source_presentation.rs"]
+mod source_presentation;
+pub use source_presentation::{
+    SourceLinkHandler, SourceProjection, SourceSpan, SourceSpanCommand, SourceSpanEditor,
+    SourceSpanNavigator, SourceSpanPainter,
+    SourceSpanPreviewPainter, SourceSpanProvider, SourceViewport,
+};
 pub use inline_tokens::{InlineToken, InlineTokenError, InlineTokenSpan, InputContent};
 pub(crate) use token_presentation::InlineTokenPresentation;
 pub use token_presentation::{

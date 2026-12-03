@@ -413,6 +413,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) replaying_history: bool,
     pub(super) validated_token_edit: bool,
     pub(super) document_revision: u64,
+    pub(super) source_presentation: Option<Box<crate::input::source_presentation::SourcePresentation>>,
     pub(super) token_presentation: super::InlineTokenPresentation,
     pub(super) token_layout_cache: Option<Box<super::token_presentation::TokenLayoutCache>>,
     /// Real per-frame bounds of the placed token elements, keyed by token
@@ -794,6 +795,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if extend {
             self.select_all_cursors_to(|_, _| offset, cx);
         } else {
+            self.source_motion(crate::input::source_presentation::CaretMotion::Step);
             self.move_to(offset, None, cx);
         }
     }
@@ -1009,6 +1011,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             replaying_history: false,
             validated_token_edit: false,
             document_revision: 0,
+            source_presentation: None,
             token_presentation: Default::default(),
             token_bounds: Default::default(),
             hovered_token: None,
@@ -1415,6 +1418,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn reset_selection(&mut self) {
+        self.source_motion(crate::input::source_presentation::CaretMotion::Step);
         self.selections.remove_all_but_active();
 
         // For single-line inputs the caret is placed at the end of the text
@@ -2956,6 +2960,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         let (offset, line_end_affinity, columns_past_line_end) =
             self.resolve_mouse_position(event.position);
 
+        let plain_click = event.button == MouseButton::Left && event.click_count == 1
+            && event.modifiers.number_of_modifiers() == 0;
+        let link = self.press_source_link(event.position, plain_click);
+        if !link && event.button == MouseButton::Left
+            && !event.modifiers.shift && !event.modifiers.alt
+            && let Some(range) = self.source_span_at(event.position).or_else(|| {
+                self.visible_source_span_bounds().iter().find_map(|(_, range)| {
+                    (range.start < offset && offset < range.end).then(|| range.clone())
+                })
+            })
+        {
+            self.set_selected_range(range, cx);
+            return;
+        }
+        self.source_motion(if self.source_click_jumps()
+            || event.modifiers.shift || event.modifiers.alt || event.click_count > 1
+        {
+            crate::input::source_presentation::CaretMotion::Jump
+        } else {
+            crate::input::source_presentation::CaretMotion::Step
+        });
+
         if M::on_click(self, event, offset, window, cx) {
             return;
         }
@@ -3033,6 +3059,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selected_word_range = None;
         self.column_select_start = None;
         self.auto_scroll.stop();
+        if let Some((handler, url)) = self.release_source_link(
+            event.position,
+            event.button == MouseButton::Left && event.modifiers.number_of_modifiers() == 0,
+        ) {
+            handler(&url, window, cx);
+        }
     }
 
     pub(super) fn on_mouse_move(
@@ -3615,6 +3647,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.replay_tokens(&range, text.len(), change.token_delta.as_deref(), undo);
         }
         self.restore_selections(replay.selections);
+        self.source_motion(crate::input::source_presentation::CaretMotion::Jump);
         self.mode
             .restore_auto_closed_pairs(replay.auto_closed_pairs.unwrap_or_default());
         if token_aware {
@@ -3781,6 +3814,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(0, self.text.len());
+        self.source_motion(crate::input::source_presentation::CaretMotion::Jump);
         cx.notify();
     }
 
@@ -3814,6 +3848,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let end = self.text.clip_offset(range.end, end_bias);
 
         let (anchor, head) = if reversed { (end, start) } else { (start, end) };
+        self.source_motion(crate::input::source_presentation::CaretMotion::Jump);
         self.move_to(anchor, None, cx);
         self.active_selection_mut().reversed = false;
         self.selected_word_range = None;
@@ -4042,6 +4077,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         M::clear_inline_completion(self, cx);
+        self.source_motion(crate::input::source_presentation::CaretMotion::Jump);
 
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
@@ -4077,6 +4113,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.pause_blink_cursor(cx);
         self.undo_manager.break_transaction_coalescing();
         M::clear_inline_completion(self, cx);
+        self.source_motion(crate::input::source_presentation::CaretMotion::Jump);
 
         let mut active_affinity = false;
         let new_selections: Vec<CursorSelection> = self
@@ -4915,6 +4952,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+        self.source_motion(crate::input::source_presentation::CaretMotion::Edit(range.start));
 
         // Skip-over as a pure cursor move: a typed closer that already follows
         // the cursor moves past it without touching text or history, so Undo
@@ -5178,6 +5216,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+        self.source_motion(crate::input::source_presentation::CaretMotion::Edit(range.start));
 
         let auto_closed_pairs_before = self.mode.auto_closed_pairs().clone();
         let old_text = self.text.clone();

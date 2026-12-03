@@ -1,0 +1,28 @@
+{
+  "steps": [
+    {"action":"size","width":1440,"height":1000},
+    {"action":"locale","locale":"ja"},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"new_thread"},
+    {"action":"open_paper","deck":"papers/sudare-example"},
+    {"action":"scroll_to_card","id":"lem-example"},
+    {"action":"wait_element","id":"edit-tex-statement-lem-example"},
+    {"action":"screenshot","name":"paper"},
+    {"action":"click","id":"edit-tex-statement-lem-example"},
+    {"action":"wait_element","id":"cancel-paper-card"},
+    {"action":"screenshot","name":"paper-tex-editor"},
+    {"action":"click","id":"cancel-paper-card"},
+    {"action":"click","id":"proof-lem-example"},
+    {"action":"wait_element","id":"edit-tex-proof-lem-example"},
+    {"action":"click","id":"edit-tex-proof-lem-example"},
+    {"action":"wait_element","id":"cancel-paper-card"},
+    {"action":"screenshot","name":"proof-editor"},
+    {"action":"click","id":"cancel-paper-card"},
+    {"action":"click","id":"card-tex-location-lem-example-1"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"wait_element","id":"source-ref-lem-example"},
+    {"action":"assert_editor_math","closed":[],"source":"For the fixture, $x^2 + 1 = 2$.\n","timeout_ms":8000},
+    {"action":"screenshot","name":"statement-file"}
+  ]
+}

@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashMap, rc::Rc};
 use gpui_kit::{
     canvas, fill, font, point, px, size, App, Bounds, FillOptions, FillRule, Font, FontStyle,
     FontWeight, Hsla, IntoElement, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine,
-    Size, Styled, TextAlign, TextRun, Window,
+    SharedString, Size, Styled, TextAlign, TextRun, Window,
 };
 use ratex_layout::{layout, to_display_list, validate_layout, LayoutOptions};
 use ratex_types::{
@@ -69,8 +69,82 @@ fn hsla(color: Color) -> Hsla {
     .into()
 }
 
+pub(super) struct HostTextMeasure<'a> {
+    window: &'a Window,
+    font: Font,
+    font_size: f32,
+    color: Hsla,
+}
+
+impl<'a> HostTextMeasure<'a> {
+    pub(super) fn new(window: &'a Window, font: Font, font_size: f32, color: Hsla) -> Self {
+        Self { window, font, font_size, color }
+    }
+
+    fn shape(&self, text: &str, style: sudare_math::TextStyle, size: f64) -> (ShapedLine, TextRun) {
+        use sudare_math::TextStyle;
+        let mut font = self.font.clone();
+        if matches!(style, TextStyle::Bold | TextStyle::BoldItalic) {
+            font.weight = FontWeight::BOLD;
+        }
+        if matches!(style, TextStyle::Italic | TextStyle::BoldItalic) {
+            font.style = FontStyle::Italic;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: self.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let size = px(size as f32 * self.font_size);
+        let line = self.window.text_system().shape_line(
+            SharedString::from(text.to_owned()),
+            size,
+            std::slice::from_ref(&run),
+            None,
+        );
+        (line, run)
+    }
+}
+
+impl sudare_math::MeasureText for HostTextMeasure<'_> {
+    fn measure(&self, text: &str, style: sudare_math::TextStyle) -> sudare_math::TextMetrics {
+        self.measure_run(text, style, 1., &mut [])
+    }
+
+    fn measure_run(
+        &self,
+        text: &str,
+        style: sudare_math::TextStyle,
+        size: f64,
+        starts: &mut [(usize, f64)],
+    ) -> sudare_math::TextMetrics {
+        let (line, _) = self.shape(text, style, size);
+        let em = |value: Pixels| f64::from(f32::from(value)) / f64::from(self.font_size);
+        let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
+        for (byte, x) in starts {
+            while glyphs.peek().is_some_and(|glyph| glyph.index < *byte) {
+                glyphs.next();
+            }
+            *x = em(glyphs.peek().map_or(line.width(), |glyph| glyph.position.x));
+        }
+        sudare_math::TextMetrics {
+            width: em(line.width()),
+            ascent: em(line.ascent),
+            descent: em(line.descent),
+        }
+    }
+}
+
 enum Draw {
     Glyph(GlyphPaint),
+    HostText {
+        line: ShapedLine,
+        run: TextRun,
+        baseline: Point<Pixels>,
+    },
     Quad(Bounds<Pixels>, Hsla),
     Rule {
         bounds: Bounds<Pixels>,
@@ -78,6 +152,17 @@ enum Draw {
         dashed: bool,
     },
     Path(Path<Pixels>, Hsla),
+}
+
+fn paint_host_text(line: &ShapedLine, baseline: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let _ = line.paint(
+        baseline - point(px(0.), line.ascent),
+        line.ascent + line.descent,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 enum GlyphPaint {
@@ -168,6 +253,16 @@ impl GlyphFont {
         baseline: Point<Pixels>,
         size: Pixels,
     ) -> Option<Path<Pixels>> {
+        self.scaled_outline(character, baseline, size, 1.)
+    }
+
+    fn scaled_outline(
+        &self,
+        character: char,
+        baseline: Point<Pixels>,
+        size: Pixels,
+        x_scale: f32,
+    ) -> Option<Path<Pixels>> {
         let face = self.outline_face.as_ref()?;
         let glyph = face.glyph_index(character)?;
         let unit = size / f32::from(face.units_per_em());
@@ -177,6 +272,7 @@ impl GlyphFont {
             )),
             baseline,
             unit,
+            x_scale,
         };
         face.outline_glyph(glyph, &mut outline)?;
         outline.path.build().ok()
@@ -188,11 +284,12 @@ struct GlyphOutline {
     path: PathBuilder,
     baseline: Point<Pixels>,
     unit: Pixels,
+    x_scale: f32,
 }
 
 impl GlyphOutline {
     fn point(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.baseline + point(self.unit * x, -self.unit * y)
+        self.baseline + point(self.unit * x * self.x_scale, -self.unit * y)
     }
 }
 
@@ -222,6 +319,91 @@ pub(super) struct Formula {
 }
 
 impl Formula {
+    pub(super) fn from_sudare(
+        root: &sudare_math::BoxNode,
+        text_measure: &HostTextMeasure<'_>,
+        fonts: &mut GlyphFonts,
+    ) -> Option<Self> {
+        use sudare_math::Primitive;
+
+        let HostTextMeasure { window, font_size, color, .. } = *text_measure;
+        let em = |value: f64| px(value as f32 * font_size);
+        let padding = px((font_size / 16.).max(1.));
+        let baseline = padding + em(root.ascent);
+        let position = |x, y| point(padding + em(x), baseline + em(y));
+        let mut formula = Self {
+            size: size(em(root.width) + 2. * padding, baseline + em(root.descent) + padding),
+            baseline,
+            draw: Vec::new(),
+        };
+        let mut boxes = vec![root];
+        while let Some(node) = boxes.pop() {
+            boxes.extend(node.children.iter().rev());
+            for primitive in &node.primitives {
+                let draw = match *primitive {
+                    Primitive::Glyph { character, font, size, x_scale, x, baseline } => {
+                        let face = fonts.0.entry(font.to_owned())
+                            .or_insert_with(|| GlyphFont::new(font, window));
+                        let origin = position(x, baseline);
+                        let path = face.scaled_outline(character, origin, em(size), x_scale as f32)?;
+                        Draw::Path(path, color)
+                    }
+                    Primitive::Rule(rect) => Draw::Rule {
+                        bounds: Bounds::new(
+                            position(rect.x, rect.y),
+                            size(em(rect.width), em(rect.height)),
+                        ),
+                        color,
+                        dashed: false,
+                    },
+                    Primitive::HostText { ref text, style, size, x, baseline, .. } => {
+                        let (line, run) = text_measure.shape(text, style, size);
+                        Draw::HostText { line, run, baseline: position(x, baseline) }
+                    }
+                };
+                formula.draw.push(draw);
+            }
+        }
+        (!formula.draw.is_empty()).then_some(formula)
+    }
+
+    /// Paint a Sudare formula into its reserved source footprint.
+    pub(super) fn paint_sudare(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if bounds.size == self.size {
+            self.paint(bounds.origin, window, cx);
+            return;
+        }
+        let scale = f32::from(bounds.size.width) / f32::from(self.size.width);
+        for command in &self.draw {
+            match command {
+                Draw::Path(path, color) => {
+                    let mut path = path.clone();
+                    path.bounds = Bounds::new(path.bounds.origin.map(|coordinate| coordinate * scale), path.bounds.size.map(|dimension| dimension * scale));
+                    for vertex in &mut path.vertices {
+                        vertex.xy_position = vertex.xy_position.map(|coordinate| coordinate * scale) + bounds.origin;
+                    }
+                    path.bounds.origin += bounds.origin;
+                    window.paint_path(path, *color);
+                }
+                Draw::HostText { line, run, baseline } => {
+                    let scaled = window.text_system().shape_line(
+                        line.text.clone(),
+                        line.font_size * scale,
+                        std::slice::from_ref(run),
+                        None,
+                    );
+                    paint_host_text(&scaled, bounds.origin + baseline.map(|value| value * scale), window, cx);
+                }
+                Draw::Rule { bounds: rule, color, .. } => {
+                    let mut rule = Bounds::new(bounds.origin + rule.origin.map(|coordinate| coordinate * scale), rule.size.map(|dimension| dimension * scale));
+                    rule.size.height = rule.size.height.max(px(1. / window.scale_factor()));
+                    window.paint_quad(fill(rule, *color));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn element(self: Rc<Self>) -> impl IntoElement {
         let size = self.size;
         canvas(
@@ -345,7 +527,7 @@ impl Formula {
         Some(formula)
     }
 
-    fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(super) fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for draw in &self.draw {
             match draw {
                 Draw::Glyph(paint) => {
@@ -364,6 +546,9 @@ impl Formula {
                             paint_path(path, origin, *color, window)
                         }
                     }
+                }
+                Draw::HostText { line, baseline, .. } => {
+                    paint_host_text(line, origin + *baseline, window, cx);
                 }
                 Draw::Quad(bounds, color) => {
                     window.paint_quad(fill(
@@ -468,5 +653,96 @@ fn paint_dashes(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
             Bounds::new(point(x, y), size(dash.min(right - x), bounds.size.height)),
             color,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{AppContext, Context, Render};
+    use sudare_math::{Kind, Primitive};
+
+    struct TestView;
+
+    impl Render for TestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::div()
+        }
+    }
+
+    #[test]
+    fn host_text_width_matches_the_paint_line_at_math_and_script_sizes() {
+        crate::test_app::headless().run(|cx| {
+            let window = cx
+                .open_window(
+                    gpui_kit::WindowOptions { show: false, ..Default::default() },
+                    |_, cx| cx.new(|_| TestView),
+                )
+                .unwrap();
+            window
+                .update(cx, |_, window, cx| {
+                    register_fonts(cx);
+                    let font_size = 17.;
+                    let measure = HostTextMeasure::new(
+                        window,
+                        font("sans-serif"),
+                        font_size,
+                        window.text_style().color,
+                    );
+                    for (source, size) in [
+                        (r"\text{AV日本語}", 1.),
+                        (r"x^{\mbox{AV日本語}}", 0.7),
+                        (r"\frac{\textrm{AV日本語}}{2}", 1.),
+                    ] {
+                        let root = sudare_math::layout_with(
+                            &sudare_math::parse(source).unwrap(),
+                            true,
+                            &measure,
+                        )
+                        .unwrap();
+                        let formula =
+                            Formula::from_sudare(&root, &measure, &mut GlyphFonts::default())
+                                .unwrap();
+                        let mut boxes = vec![&root];
+                        let mut measured = None;
+                        let mut japanese = None;
+                        while let Some(node) = boxes.pop() {
+                            boxes.extend(&node.children);
+                            if node.kind == Kind::TextChar('日') {
+                                japanese = Some(node.rect);
+                            }
+                            for primitive in &node.primitives {
+                                if let Primitive::HostText { width, baseline, .. } = primitive {
+                                    assert!(measured.replace((*width, *baseline, node.rect.x)).is_none());
+                                }
+                            }
+                        }
+                        let (width, baseline, left) = measured.unwrap();
+                        let mut paint_lines = formula.draw.iter().filter_map(|command| match command {
+                            Draw::HostText { line, run, baseline } => Some((line, run, baseline)),
+                            _ => None,
+                        });
+                        let (line, run, at) = paint_lines.next().unwrap();
+                        assert!(paint_lines.next().is_none());
+                        assert_eq!(line.text.as_ref(), "AV日本語");
+                        assert_eq!(line.font_size, px(font_size * size));
+                        assert!(width > 0.);
+                        assert!((f64::from(f32::from(line.width())) - width * f64::from(font_size)).abs() < 1e-5);
+                        assert_eq!(at.y, formula.baseline + px(baseline as f32 * font_size));
+
+                        // Selection edges use the same shaped positions as the paint line.
+                        let rect = japanese.unwrap();
+                        let em = |pixels: Pixels| f64::from(f32::from(pixels)) / f64::from(font_size);
+                        assert!((rect.x - left - em(line.x_for_index(2))).abs() < 1e-6);
+                        assert!((rect.x + rect.width - left - em(line.x_for_index(5))).abs() < 1e-6);
+                        assert_eq!(run.font.family.as_ref(), "sans-serif");
+                    }
+                })
+                .unwrap();
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }

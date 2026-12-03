@@ -81,7 +81,7 @@ impl Workbench {
         self.request_tex_resolution(path, None);
     }
 
-    pub(super) fn on_tex_resolved(&mut self, request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<fuzukue_proto::TexCardLink>) {
+    pub(super) fn on_tex_resolved(&mut self, request: u64, roots: Vec<TexDocument>, message: Option<String>, cards: Vec<fuzukue_proto::TexCardLink>, cx: &mut Context<Self>) {
         let Some(path) = self.source.tex.pending.iter()
             .find(|(_, current)| **current == request).map(|(path, _)| path.clone()) else { return };
         self.source.tex.pending.remove(&path);
@@ -89,9 +89,13 @@ impl Workbench {
             timing.mark("tex_root_applied");
         }
         let root = match roots.as_slice() { [document] if message.is_none() => Some(document.root.as_str()), _ => None };
+        let refresh_math = root.is_some_and(|root| self.source.tex.document(&path).is_none_or(|doc| doc.root != root));
         self.manuscript_root_resolved(&path, root, roots.is_empty() || message.is_some());
         if message.is_none() || !self.source.tex.resolved.contains_key(&path) {
-            self.source.tex.resolved.insert(path, Resolution { roots, message, cards });
+            self.source.tex.resolved.insert(path.clone(), Resolution { roots, message, cards });
+        }
+        if refresh_math {
+            self.refresh_source_math(&path, cx);
         }
     }
 

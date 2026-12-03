@@ -27,7 +27,7 @@ pub(super) fn extensions(
     macros: &[MathMacro],
     workbench: WeakEntity<Workbench>,
 ) -> MarkdownExtensions {
-    math::extensions_with_macros(macros)
+    math::chat_extensions(macros)
         .block_renderer(PLUGIN, move |node, window, cx| render_block(&workbench, node, window, cx))
         .block_renderer(interaction::PLUGIN, |node, _, _| interaction::fallback(node))
         .source_blocks(|source, options| source_blocks(source, false, options))

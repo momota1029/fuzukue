@@ -74,6 +74,7 @@ ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 ratex-types = "0.1.16"
+sudare-math = { path = "../../vendor/sudare/crates/sudare-math" }
 ttf-parser = "0.25"
 markdown = "1.0.0"
 serde = { version = "1", features = ["derive"] }
