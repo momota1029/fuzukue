@@ -424,6 +424,14 @@ impl HttpTarget {
         source_file::read(response.into_reader())
     }
 
+    pub(super) fn fetch_preamble_file(&self, path: &str, editor_route: bool, limit: usize) -> Option<String> {
+        let route = if editor_route { "editor" } else { "file" };
+        let response = self.file_response(route, path).ok()?;
+        let bytes = Self::read_bounded(response, limit as u64).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        (!text.contains('\0')).then_some(text)
+    }
+
     pub(super) fn fetch_exploration(&self, deck: &str) -> Result<Vec<fuzukue_proto::ExplorationNode>, String> {
         let response = self.get(&format!("{}/exploration", self.base), &[("deck", deck)]);
         if let Err(ureq::Error::Status(422, response)) = response {

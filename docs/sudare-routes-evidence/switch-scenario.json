@@ -1,0 +1,47 @@
+{
+  "steps": [
+    {
+      "action": "size",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "action": "locale",
+      "locale": "ja"
+    },
+    {
+      "action": "connect"
+    },
+    {
+      "action": "new_thread"
+    },
+    {
+      "action": "open_file_link",
+      "target": "main.tex"
+    },
+    {
+      "action": "wait_element",
+      "id": "source-cards-hide"
+    },
+    {
+      "action": "click",
+      "id": "source-cards-hide"
+    },
+    {
+      "action": "wait_element",
+      "id": "source-editor"
+    },
+    {
+      "action": "screenshot",
+      "name": "route-open"
+    },
+    {
+      "action": "wait",
+      "ms": 5000
+    },
+    {
+      "action": "screenshot",
+      "name": "route-wait"
+    }
+  ]
+}

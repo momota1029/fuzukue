@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {"action":"size","width":1200,"height":760},
+    {"action":"theme","theme":"light"},
+    {"action":"seed_chat_reply","text":"インライン $x^{2}+y$ と、次の分数。\n\n$$\n\\frac{a+b}{c^2}\n$$\n\n未定義コマンドは従来の表示へ $\\sudareUnknown{x}$。"},
+    {"action":"wait_element","id":"sudare-formula:x^{2}+y"},
+    {"action":"wait_element","id":"sudare-formula:\\frac{a+b}{c^2}"},
+    {"action":"wait_element","id":"formula:\\sudareUnknown{x}"},
+    {"action":"click","x":469,"y":66},
+    {"action":"key","key":"Ctrl+c"},
+    {"action":"assert_clipboard_text","text":"x"},
+    {"action":"screenshot","name":"sudare-chat-unit"},
+    {"action":"key","key":"space"},
+    {"action":"key","key":"Ctrl+c"},
+    {"action":"assert_clipboard_text","text":"x^{2}"},
+    {"action":"screenshot","name":"sudare-chat-grown"},
+    {"action":"click","x":746,"y":102},
+    {"action":"key","key":"Ctrl+c"},
+    {"action":"assert_clipboard_text","text":"a"},
+    {"action":"screenshot","name":"sudare-chat-display"}
+  ]
+}

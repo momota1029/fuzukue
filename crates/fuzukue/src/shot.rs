@@ -50,6 +50,7 @@ mod pane_resize_test;
 mod question_card_test;
 mod scroll_regression;
 mod selection_region;
+mod sudare_benchmark;
 mod thread_navigation;
 
 const TIMEOUT_MS: u64 = 15_000;
@@ -162,6 +163,29 @@ enum Step {
         current_thread: bool,
     },
     SeedPromptOutbox,
+    SeedMathEditor {
+        text: String,
+        #[serde(default)] card: bool,
+        #[serde(default)] oversized_formula_bytes: usize,
+    },
+    BenchmarkEditor { bytes: usize, markdown: bool },
+    BenchmarkEditorFormulas,
+    AssertEditorMath {
+        closed: Vec<String>,
+        source: Option<String>,
+        selection: Option<String>,
+        caret: Option<usize>,
+        timeout_ms: Option<u64>,
+        preview: Option<bool>,
+    },
+    ClickEditorMath { source: String },
+    AssertMarkdownMarkers {
+        concealed: Vec<String>,
+        #[serde(default)]
+        composer: bool,
+    },
+    MarkEditorText { text: String },
+    FinishEditorComposition,
     AssertThreadSwitch {
         session: String,
         restore: bool,
@@ -289,12 +313,11 @@ enum Step {
     AssertComposerText {
         text: String,
     },
-    AssertComposerDecorations {
-        styled: usize,
-        dimmed: usize,
-    },
     Key {
         key: String,
+    },
+    AssertClipboardText {
+        text: String,
     },
     Wait {
         ms: u64,
@@ -317,6 +340,14 @@ enum Pane {
     Paper,
     Chat,
     ApprovalDock,
+}
+
+fn math_editor(view: &Workbench) -> Option<&Entity<gpui_kit::component::input::EditorState>> {
+    match view.right {
+        RightPane::Card => view.editing.as_ref().map(|editor| &editor.input),
+        RightPane::Source => view.source.active_editor(),
+        _ => None,
+    }
 }
 
 enum ClickTarget {
@@ -1782,22 +1813,145 @@ impl Runner {
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
+            Step::SeedMathEditor { mut text, card, oversized_formula_bytes } => {
+                if oversized_formula_bytes > 0 {
+                    ensure!(oversized_formula_bytes <= 65_536, "invalid synthetic formula size");
+                    text.push_str(&format!("\nToo large: ${}$\n", "x+".repeat(oversized_formula_bytes / 2) + "x"));
+                }
+                self.update(cx, |view, window, cx| {
+                    if card {
+                        let path = "sudare-card.md";
+                        view.cards = vec![serde_json::from_value(serde_json::json!({
+                            "id":"sudare","kind":"note","title":"Sudare","status":"","path":path,
+                            "links":[],"backlinks":[],"files":[],"body":text,"external":false
+                        })).unwrap()];
+                        view.select("sudare".into(), cx);
+                        view.install_card_file_editor(path.into(), text, window, cx);
+                    } else {
+                        sudare_benchmark::open_source(view, window, cx, "sudare-manuscript.tex", &text);
+                    }
+                })?;
+                self.frame(cx)?;
+            }
+            Step::BenchmarkEditor { bytes, markdown } => {
+                self.benchmark_sudare_editor(cx, bytes, markdown, ["q", "愛"])
+                    .await?;
+            }
+            Step::BenchmarkEditorFormulas => {
+                self.frame(cx)?;
+                self.update(cx, |_, window, cx| math::editor::benchmark_formula_costs(window, cx))?;
+            }
+            Step::AssertEditorMath { closed, source, selection, caret, timeout_ms, preview } => {
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or_default());
+                loop {
+                    self.frame(cx)?;
+                    let result = self.update(cx, |view, window, cx| {
+                        let input = math_editor(view).context("no source or card editor")?.read(cx);
+                        if let Some(preview) = preview {
+                            ensure!(input.source_span_preview(window).is_some() == preview,
+                                "expected formula preview presence = {preview}");
+                        }
+                        let text = input.text().to_string();
+                        if let Some(source) = &source {
+                            ensure!(*source == text, "expected source {source:?}, got {text:?}");
+                        }
+                        let actual: Vec<_> = input.visible_source_span_bounds().iter()
+                            .map(|(_, range)| &text[range.clone()])
+                            .collect();
+                        ensure!(actual == closed, "expected closed math {closed:?}, got {actual:?}");
+                        if let Some(selection) = &selection {
+                            let actual = input.selected_text().to_string();
+                            ensure!(*selection == actual, "expected selection {selection:?}, got {actual:?}");
+                        }
+                        if let Some(caret) = caret {
+                            let range = input.selected_range();
+                            ensure!(range == (caret..caret), "expected caret {caret}, got {range:?}");
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })?;
+                    if result.is_ok() || Instant::now() >= deadline {
+                        result?;
+                        break;
+                    }
+                    pause(cx, 40).await;
+                }
+            }
+            Step::AssertMarkdownMarkers { concealed, composer } => {
+                self.frame(cx)?;
+                self.update(cx, |view, window, cx| {
+                    let (source, ranges) = if composer {
+                        let input = view.input.read(cx);
+                        (input.text(), input.concealed_source_markers(window))
+                    } else {
+                        let input = math_editor(view).context("no source or card editor")?.read(cx);
+                        (input.text(), input.concealed_source_markers(window))
+                    };
+                    let actual = ranges.into_iter().map(|range| source.slice(range).to_string())
+                        .collect::<Vec<_>>();
+                    ensure!(actual == concealed, "expected concealed markers {concealed:?}, got {actual:?}");
+                    Ok::<_, anyhow::Error>(())
+                })??;
+            }
+            Step::ClickEditorMath { source } => {
+                let bounds = self.update(cx, |view, _, cx| {
+                    let input = math_editor(view)?.read(cx);
+                    input.visible_source_span_bounds().iter()
+                        .find(|(_, range)| input.text().slice(range.clone()).to_string() == source)
+                        .map(|(bounds, _)| *bounds)
+                })?.with_context(|| format!("no rendered formula for {source:?}"))?;
+                self.click(cx, ClickTarget::Coordinates {
+                    x: bounds.center().x.into(),
+                    y: bounds.center().y.into(),
+                })?;
+            }
+            Step::MarkEditorText { text } => {
+                use gpui_kit::EntityInputHandler as _;
+                let before = self.update(cx, |view, window, cx| {
+                    let input = math_editor(view).context("no source or card editor")?;
+                    let geometry = input.read(cx).prepaint_caret_geometry().context("no preedit anchor")?;
+                    input.update(cx, |input, cx| {
+                        let end = text.encode_utf16().count();
+                        input.replace_and_mark_text_in_range(None, &text, Some(end..end), window, cx);
+                    });
+                    Ok::<_, anyhow::Error>(geometry.line_height())
+                })??;
+                self.frame(cx)?;
+                self.update(cx, |view, window, cx| {
+                    let input = math_editor(view).unwrap();
+                    input.update(cx, |input, cx| {
+                        let geometry = input.prepaint_caret_geometry().context("no composition anchor")?;
+                        ensure!(geometry.line_height() == before, "composition changed the row height");
+                        let range = input.selected_text_range(false, window, cx).context("no IME caret")?.range;
+                        let bounds = input.bounds_for_range(range, input.input_bounds(), window, cx)
+                            .context("no IME candidate bounds")?;
+                        ensure!(geometry.input_bounds().intersects(&bounds), "candidate anchor is outside the editor");
+                        ensure!((bounds.top() - (geometry.cursor_bounds().top() + geometry.scroll_offset().y)).abs() <= before,
+                            "candidate anchor is on the wrong source row");
+                        Ok::<_, anyhow::Error>(())
+                    })
+                })??;
+            }
+            Step::FinishEditorComposition => {
+                use gpui_kit::EntityInputHandler as _;
+                self.update(cx, |view, window, cx| {
+                    if let Some(input) = math_editor(view) {
+                        input.update(cx, |input, cx| input.unmark_text(window, cx));
+                    }
+                })?;
+            }
             Step::Type { text } => self.type_text(cx, &text)?,
             Step::AssertComposerText { text } => {
                 let actual = self.update(cx, |view, _, cx| view.input.read(cx).value())?;
                 ensure!(actual.as_ref() == text, "expected composer text {text:?}, got {actual:?}");
             }
-            Step::AssertComposerDecorations { styled, dimmed } => {
-                let counts = self.update(cx, |view, _, cx| {
-                    let decorations = view.input.read(cx).decorations();
-                    let dimmed = decorations.iter().filter(|item| item.style.fade_out.is_some()).count();
-                    (decorations.len() - dimmed, dimmed)
-                })?;
-                ensure!(counts == (styled, dimmed),
-                    "expected {styled} styled and {dimmed} dimmed composer spans, got {counts:?}");
-            }
             Step::Key { key } => self.key(cx, &key)?,
             Step::Wait { ms } => pause(cx, ms).await,
+            Step::AssertClipboardText { text } => {
+                let copied = self.update(cx, |_, _, cx| {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                })?;
+                ensure!(copied.as_deref() == Some(text.as_str()), "expected clipboard {text:?}, got {copied:?}");
+            }
             Step::Screenshot { name } => self.screenshot(cx, &name).await?,
         }
         Ok(())
@@ -6831,13 +6985,13 @@ mod tests {
                     r#"{"steps":[
                     {"action":"click","id":"chat-input"},
                     {"action":"type","text":"**太字** と *斜体* と `code`\n二行目"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":6},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":["**","**","*","*","`","`"]},
                     {"action":"key","key":"Up"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":2},
+                    {"action":"assert_composer_text","text":"**太字** と *斜体* と `code`\n二行目"},
                     {"action":"key","key":"Ctrl+Z"},
-                    {"action":"assert_composer_decorations","styled":0,"dimmed":0},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":[]},
                     {"action":"key","key":"Ctrl+Y"},
-                    {"action":"assert_composer_decorations","styled":3,"dimmed":6},
+                    {"action":"assert_markdown_markers","composer":true,"concealed":["**","**","*","*","`","`"]},
                     {"action":"key","key":"Ctrl+Enter"}
                 ]}"#,
                 )

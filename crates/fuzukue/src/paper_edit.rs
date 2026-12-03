@@ -152,6 +152,11 @@ impl Workbench {
         };
         let input =
             cx.new(|cx| editing::editor_state(language, &source.body, window, cx).folding(false));
+        let path = self.cards.iter().find(|card| card.id == part.card).map_or("", |card| {
+            let file = if part.proof { "proof.tex" } else { "statement.tex" };
+            card.tex.iter().find(|path| path.ends_with(file)).unwrap_or(&card.path).as_str()
+        });
+        self.install_editor_math(&input, language, path, &source.body, "", true, cx);
         let observe = cx.observe(&input, |this, _, cx| {
             if let Some(editor) = &mut this.card_editor {
                 if editor.preview.is_some() && editor.preview(cx).is_none() {

@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {"action":"size","width":1280,"height":800},
+    {"action":"locale","locale":"ja"},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"new_thread"},
+    {"action":"key","key":"Ctrl+o"},
+    {"action":"wait_element","id":"workspace-entry-main.tex"},
+    {"action":"click","id":"workspace-entry-main.tex"},
+    {"action":"wait_element","id":"source-cards-hide"},
+    {"action":"screenshot","name":"browser-cards"},
+    {"action":"click","id":"source-cards-hide"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"timeout_ms":8000},
+    {"action":"screenshot","name":"browser-editor"}
+  ]
+}

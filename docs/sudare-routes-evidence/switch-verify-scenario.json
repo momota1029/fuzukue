@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {"action":"size","width":1280,"height":800},
+    {"action":"locale","locale":"ja"},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"new_thread"},
+    {"action":"open_file_link","target":"main.tex"},
+    {"action":"wait_element","id":"source-cards-hide"},
+    {"action":"screenshot","name":"link-cards"},
+    {"action":"click","id":"source-cards-hide"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"timeout_ms":8000},
+    {"action":"screenshot","name":"switch"},
+    {"action":"click","id":"source-editor"},
+    {"action":"key","key":"Ctrl+End"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"source":"\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSudaRe saved edit: $x^2 + 1 = 2$.\n\\end{document}\n","caret":111,"timeout_ms":8000},
+    {"action":"screenshot","name":"last-line"},
+    {"action":"type","text":"% Reopen check.\n"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"source":"\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSudaRe saved edit: $x^2 + 1 = 2$.\n\\end{document}\n% Reopen check.\n","timeout_ms":8000},
+    {"action":"screenshot","name":"edited"},
+    {"action":"key","key":"Ctrl+s"},
+    {"action":"wait_event","event":"source_save_result"},
+    {"action":"click","id":"tex-document-close"},
+    {"action":"open_file_link","target":"main.tex"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"source":"\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSudaRe saved edit: $x^2 + 1 = 2$.\n\\end{document}\n% Reopen check.\n","timeout_ms":8000},
+    {"action":"screenshot","name":"reopen"}
+  ]
+}

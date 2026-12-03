@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {"action":"size","width":1280,"height":800},
+    {"action":"locale","locale":"ja"},
+    {"action":"theme","theme":"light"},
+    {"action":"connect"},
+    {"action":"new_thread"},
+    {"action":"open_file_link","target":"main.tex#L1"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"timeout_ms":8000},
+    {"action":"screenshot","name":"line-link"},
+    {"action":"open_file_link","target":"main.tex#L4"},
+    {"action":"wait_element","id":"source-editor"},
+    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"timeout_ms":8000},
+    {"action":"screenshot","name":"formula-line-link"}
+  ]
+}

@@ -1,7 +1,8 @@
 // Modified by the fuzukue contributors. See VENDORED.md for details.
 use crate::input::InputModeKind;
 use crate::input::{
-    Indent, IndentInline, InputBaseState, Outdent, OutdentInline, RopeExt, cursor::CursorSelection,
+    Indent, IndentInline, InputBaseState, Outdent, OutdentInline, RopeExt, SourceSpanCommand,
+    cursor::CursorSelection,
     element::TextElement, layout::LastLayout, mode::LayoutMode,
 };
 use gpui::{
@@ -213,7 +214,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::accept_inline_completion(self, window, cx) {
             return;
         }
-        self.indent(false, window, cx);
+        if !self.navigate_source_span(SourceSpanCommand::NextSlot, window, cx) {
+            self.indent(false, window, cx);
+        }
     }
 
     pub(super) fn indent_block(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,7 +229,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.outdent(false, window, cx);
+        if !self.navigate_source_span(SourceSpanCommand::PreviousSlot, window, cx) {
+            self.outdent(false, window, cx);
+        }
     }
 
     pub(super) fn outdent_block(
