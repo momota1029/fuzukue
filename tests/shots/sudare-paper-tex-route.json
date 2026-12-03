@@ -22,7 +22,7 @@
     {"action":"click","id":"card-tex-location-lem-example-1"},
     {"action":"wait_element","id":"source-editor"},
     {"action":"wait_element","id":"source-ref-lem-example"},
-    {"action":"assert_editor_math","closed":["$x^2 + 1 = 2$"],"source":"For the fixture, $x^2 + 1 = 2$.\n","timeout_ms":8000},
+    {"action":"assert_editor_math","closed":[],"source":"For the fixture, $x^2 + 1 = 2$.\n","timeout_ms":8000},
     {"action":"screenshot","name":"statement-file"}
   ]
 }

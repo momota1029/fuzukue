@@ -321,11 +321,17 @@ impl SourceDocument {
     }
 }
 
+// TeX source stays literal in the line-numbered editor; manuscript cards
+// and other editors retain their own math rendering.
+fn source_supports_math(language: &str) -> bool {
+    language == "markdown"
+}
+
 impl Workbench {
     pub(super) fn refresh_source_math(&self, path: &str, cx: &mut Context<Self>) {
         let doc = self.source.tabs.iter().chain(&self.source.parked)
             .find(|tab| tab.path == path).and_then(|tab| tab.document.as_ref());
-        let Some(doc) = doc.filter(|doc| crate::math::editor::supports(doc.language)) else { return };
+        let Some(doc) = doc.filter(|doc| source_supports_math(doc.language)) else { return };
         let document = doc.local_file(cx);
         let prefix = doc.focus.as_ref().map_or("", |(range, _)| &document[..range.start]);
         self.install_editor_math(&doc.editor, doc.language, path, &document, prefix, false, cx);
@@ -751,7 +757,9 @@ impl Workbench {
         let path = tab.path.clone();
         let remote = Rc::new(lsp::Remote::new(id, language, self.out.clone(), self.source.lsp_requests.clone()));
         let (editor, subscription, observe) = Self::make_source_editor(id, language, &base, &remote, window, cx);
-        self.install_editor_math(&editor, language, &path, &base, "", false, cx);
+        if source_supports_math(language) {
+            self.install_editor_math(&editor, language, &path, &base, "", false, cx);
+        }
         let mut line_mark = None;
         if let Some(lines) = lines {
             if active {
@@ -1365,7 +1373,7 @@ impl Workbench {
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
-        let math_context = crate::math::editor::supports(doc.language)
+        let math_context = source_supports_math(doc.language)
             .then(|| (doc.language, doc.base.clone(), range.start));
         doc.focus = Some((range, entry.name.clone()));
         doc.lsp_gutter = None;
@@ -1397,7 +1405,7 @@ impl Workbench {
         doc._subscription = subscription;
         doc._observe = observe;
         doc.line_mark = None;
-        let math_context = crate::math::editor::supports(doc.language)
+        let math_context = source_supports_math(doc.language)
             .then(|| (doc.language, doc.base.clone()));
         doc.outline = source_outline::extract(doc.language, &doc.base);
         doc.lsp_gutter = None;
