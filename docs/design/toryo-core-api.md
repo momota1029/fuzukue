@@ -1,6 +1,6 @@
 # toryo-core API 設計案
 
-本書は [Toryo（棟梁）構想](toryo.md) と [分離設計](fuzukue-tebunko-toryo.md) を具体化する提案である。型、操作名、既定値、実装順はすべて案であり、実装済みの仕様を示すものではない。
+本書は [Toryo（棟梁）構想](toryo.md) と [分離設計](fuzukue-tebunko-toryo.md) を具体化する提案である。「決定」と記した入れ子の運用方針を除き、型、操作名、既定値、実装順は案である。決定を含め、実装済みの仕様を示すものではない。
 
 ## 1. 責務と境界
 
@@ -13,7 +13,7 @@
 ```rust
 struct Workspace { id: WorkspaceId, repo: RepoId, root: HostPath, state: WorkspaceState }
 struct Job { id: JobId, ws: WorkspaceId, actor: ActorId, input: SnapshotId,
-             parent: Option<JobId>, slot: Option<SlotLease>,
+             root: JobId, parent: Option<JobId>, slot: Option<SlotLease>,
              state: JobState, result: Option<ResultRef> }
 struct Command { argv: Vec<String>, cwd: RelPath, mode: ReadOnly | Writable,
                  placement: Auto | Slot(SlotId) | SharedBuild,
@@ -27,6 +27,7 @@ enum PermitScope { Once { target: RemoteTarget, commit: CommitId },
                    Auto { target: RemoteTarget } }
 struct Permit { id: PermitId, scope: PermitScope, issuer: ActorId,
                 expires_at: Time, state: PermitState }
+struct JobTree { root: JobId, limits: TreeLimits, used: TreeUsage, state: TreeState }
 struct JobMessage { id: MessageId, job: JobId, sender: ActorId,
                     reply_to: Option<MessageId>, body: MessageKind }
 struct Event { cursor: Cursor, ws: WorkspaceId, cause: Option<RequestId>,
@@ -46,8 +47,10 @@ struct Event { cursor: Cursor, ws: WorkspaceId, cause: Option<RequestId>,
 | `open_workspace` / `close_workspace` | ワークスペース ID | 現在または遷移中の状態 | `SandboxUnavailable`、`RecoveryRequired` |
 | `delete_workspace` | 閉じたワークスペース ID、保持対象の確認 | 登録解除の記録 | `WorkspaceBusy`、`RetainedData`（未解決の書き込みや未退避の成果） |
 | `submit_command` | ワークスペース ID、起点の版、`Command` | 入力を固定した `Job` | `WorkspaceClosed`、`StaleVersion`、`SlotBusy`、`SkillUnavailable` |
-| `start_agent_job` | ワークスペース ID、起点の版、エージェント種別、初回指示、スキル参照、予算、任意の親仕事 ID | 入力・指示・スキルの版を固定した `Job` | `AgentUnavailable`、`BudgetExceeded`、`WorkspaceClosed` |
-| `get_job` / `get_job_result` / `cancel_job` | 仕事 ID、結果取得では必要に応じログ位置 | 状態／終了理由とログ・成果参照／中止要求を受けた状態または先に確定した終状態 | 結果未確定は `Pending`、保持期限切れは `ResultExpired` |
+| `start_agent_job` | ワークスペース ID、起点の版、役割、初回指示、スキル参照、木全体の予算 | 根の `Job` と `JobTree` | `AgentUnavailable`、`BudgetExceeded`、`WorkspaceClosed` |
+| `spawn_child_job` | 親の仕事 ID、工程 ID、役割、起点の版、指示、委譲する権限と予算 | 版を固定した子の `Job` | `DelegationDenied`、`DepthLimitExceeded`、`JobCountLimitExceeded`、`BudgetExceeded`、`DelegationCycle` |
+| `await_children` / `get_job_tree` / `resume_job_tree` | 親の仕事 ID と直接の子 ID 一覧／根の仕事 ID／根の仕事 ID と有効な予算 | 枠を手放した待機状態と再開条件／系譜・状態・上限と消費量／保存地点から再開した木の状態 | `NotAChild`、`CheckpointUnavailable`、`BudgetExceeded`、`RecoveryRequired` |
+| `get_job` / `get_job_result` / `cancel_job` | 仕事 ID、結果取得では必要に応じログ位置 | 状態／終了理由とログ・成果参照／中止要求を受けた仕事または木の状態（先に確定した場合はその終状態） | 結果未確定は `Pending`、保持期限切れは `ResultExpired` |
 | `list_files` / `read_file` / `diff` | ワークスペース ID、参照元と相対パス／比較する二つの版、ページ位置または範囲 | 参照元と版付きの一覧／内容／差分 | `OutsideWorkspace`、`VersionExpired` |
 | `list_changes` / `get_overlap` | ワークスペース ID、観測対象または比較する版の組 | 主体・仕事 ID・変更パス・観測版／パスの重複、試しの統合による行衝突、統合結果の検査状態 | `VersionExpired`。未観測・未検査は応答内で明示 |
 | `save_file` / `apply_result` | ワークスペース ID、相対パス・読み取り時の版・新しい内容／成果 ID・返却形式（差分またはブランチ） | 新しい版、または `Deferred`（衝突箇所・理由と差分またはブランチの参照） | `OutsideWorkspace`、`ResultExpired`、`RecoveryRequired` |
@@ -76,7 +79,7 @@ struct Event { cursor: Cursor, ws: WorkspaceId, cause: Option<RequestId>,
 
 Toryo 内の Codex / Claude Code に、仕事ごとの資格で Toryo の MCP を接続する。tebunko からエージェントには初回指示・追加指示・質問への回答・中止を届ける。初回指示は `start_agent_job` に含め、中止は `cancel_job` で実行状態にも反映する。エージェントから tebunko には進捗・質問・依頼・結果を送る。MCP は認証済みの主体から方向を決め、Toryo は利用者が許したワークスペースと操作の範囲を検査する。エージェントからの依頼はデータとして保存し、依頼を受けた側で新たな実行や認可が必要なら別個に判断する。
 
-エージェント用 MCP では自分の仕事への送信と受信、認可された範囲のファイルと重なりの参照、許可済み検査の実行待ちへの登録と結果照会、自分の成果の取り込み列への投入を許す。push と許可管理の操作は資格の対象外とする。仕事の終端で資格を失効させる。Toryo は親仕事をたどって往復数、子仕事の深さ・数、時間や計算の予算を検査し、上限超過を `BudgetExceeded` で返す。子仕事の起動には tebunko などの認可された主体からの要求を要する。
+エージェント用 MCP では自分の仕事への送信と受信、認可された範囲のファイルと重なりの参照、許可済み検査の実行待ちへの登録と結果照会、自分の成果の取り込み列への投入を許す。push と許可管理の操作は資格の対象外とする。委譲を許可されたエージェントは、自分の仕事を親とする `spawn_child_job` も呼べる。方向別のメッセージ上限を設け、仕事の終端でその資格を失効させる。
 
 Toryo は送信の受理と同時にメッセージを永続化し、tebunko が不在でも保持する。再接続時は受信位置から読み直せる。MCP からはエージェントが読みに行くため、保存・提示済み・応答済みは区別する。実行中の追加指示をいつ提示できるかは、Codex / Claude Code ごとの接続方式で検証する。hooks、app-server、セッション再開を候補とし、実行中に届けられるまでの時間と、中止時の挙動を確認する。
 
@@ -85,12 +88,23 @@ Toryo は送信の受理と同時にメッセージを永続化し、tebunko が
 - **A. Toryo 側の認証付き中継。** エージェントは中継にモデル呼び出しを依頼し、Toryo が認証を付ける。Git とモデルの認証情報を命令の隔離領域の外に置ける構成を第一候補とする。サブスクリプション型ログインで両クライアントがこの経路を使えるか、供給元が認める方式かは要検証。
 - **B. エージェント本体と命令の二段隔離。** エージェント本体にだけモデル認証を渡す。エージェントが起動する命令は内側のサンドボックスを必ず通し、環境変数・ファイル・プロセス・接続を通じた認証情報へのアクセスを遮断する。Git 認証は外側のエージェントにも渡さない。中継が使えない場合に限って候補とし、両クライアントで命令経路を強制できることを検証してから有効にする。
 
+### 入れ子の仕事
+
+**決定（未実装）。** Toryo 内のエージェントから Toryo のエージェントを子仕事として起動できる。既定は深さ 2（根 → 子 → 孫）、木全体で 16 件（根を含む）、同時に動くエージェントは木全体で 4 件とする。必要に応じて Toryo の設定で引き上げ、ホスト側の上限に従う。深さに加え、木全体の合計予算、仕事数、同時実行数を制限する。子に渡す権限は親の許可範囲の一部とし、予算は親の残りから割り当てる。親は子を待つ間、エージェント枠と計算枠を手放す。役割とモデルの対応は設定に置き、中止と中断は木単位で扱う。
+
+**API 案。** 子仕事は親と同じワークスペースで実行する。子に予算を確保すると親と兄弟が使える残量が減り、未使用分は終了時に戻す。深さ・件数・予算の超過は型付きエラーで返し、同時実行枠が埋まっている場合は待機理由を状態に付ける。工程 ID と仕事の系譜を記録し、祖先と同じ工程の再入を `DelegationCycle` として返す。同じ親の同じ工程を同じ入力で再送した場合は既存の子 ID を返し、入力が異なれば `RequestConflict` を返す。利用量の上限に達したら木全体を中断し、系譜・消費量・会話の再開位置・成果を保存する。認可と予算の確認後に保存地点から再開し、完了済みの工程は再実行しない。
+
+親が `await_children` を呼ぶと、再開に必要な状態を保存し、両方の枠を解放してから子の終了を待つ。必要な子が終了すると、親は枠を取り直して再開する。木に属する仕事への中止要求は根にひも付け、親から子孫へ中止を伝える。中止後に残った成果も参照できる。
+
+スキルは工程と役割（設計・執筆・推敲など）を記述し、モデルを指定できる範囲は設定で許された集合に限る。本の例では一つのまとめ役が Sol に設計、Luna に執筆、Terra に推敲を順に委譲すれば、深さ 1 で足りる。子の成果は基準コミット付きの差分かコミットとして親に返し、順番のある工程では前の成果から作った版を次の起点にする。並列の子が同じ箇所を変更した場合は、親が差分を照合して解消する。
+
 ## 5. 状態遷移と回復
 
 | 対象 | 遷移案 |
 | --- | --- |
 | ワークスペース | `Closed → Opening → Open → Closing → Closed`。開くときに隔離を確認し、閉じると新規受付を止め、受付済みの待機分を保留し、実行を停止する。未完の成果を退避して資源を返し、保留分は次の開操作で再評価する。登録解除は閉じてから行い、利用者のディレクトリは保持する。 |
-| 仕事 | `Queued → Running → Succeeded / Failed`。待機中の中止は `Cancelled`。実行中は `Cancelling` を経てプロセス群の終了を確認し、先に確定した結果があればそれを返す。強制終了の結果を確認できた停止は `Interrupted`、照合不能は `Unknown`。 |
+| 仕事 | `Queued → Running → Succeeded / Failed`。子を待つ親は `WaitingForChildren` を経て再び `Queued` に入る。木の中断中は `Paused`。待機中の中止は `Cancelled`。実行中は `Cancelling` を経てプロセス群の終了を確認し、先に確定した結果があればそれを返す。強制終了の結果を確認できた停止は `Interrupted`、照合不能は `Unknown`。 |
+| 仕事の木 | `Active → Pausing → Paused → Active`、中止は `Cancelling → Cancelled`。すべての仕事が確定すれば `Finished`。再開時に未確定の実行は第 5 節の照合に従う。 |
 | 作業枠 | `Idle → Leased → Cleaning → Idle`。成果を保存して残留プロセスと一時データを回収してから世代を更新する。照合できない枠は `Quarantined` に置く。 |
 | 取り込み項目 | `Queued → Checking → Verified → Publishing → Published`。失敗・除外は記録を残して列から外す。候補を作り直すと世代を進めて `Queued` に戻り、旧世代の検査応答を破棄する。反映先を照合できない間は `Reconciling` で対象の列を止める。 |
 
@@ -111,7 +125,7 @@ push の応答が失われた場合は認証済みの経路で実際の remote r
 | 1 | core の登録・開閉と単一枠の隔離実行 | 重複登録を拒否し、指定版で実行して終了理由を取得できる。登録ディレクトリ、ほかの枠、認証情報に命令から書き込めず、範囲外リンクをたどれない。閉じると子プロセスまで止まる。 |
 | 2 | 複数枠・共有ビルド・成果照会と反映 | 未指定の要求は順番を守り、枠指定の競合は型付きで返る。保存済みの変更と主体が見え、競合のない条件付き反映と、外部保存が競合した場合の差分返却を確かめる。 |
 | 3 | 永続化、単独・内蔵と CLI / MCP の最小経路 | 同じ要求に同じ意味の応答が返り、切断・再送しても実行は一件である。停止点を変え、イベント再開、結果不明、成果保全を確かめる。スキルの版検証と権限の据え置きも確認する。 |
-| 4 | 仕事ごとのエージェント用 MCP とメッセージ | 両クライアントで追加指示の到達点を確認し、tebunko 停止中のメッセージを再取得できる。方向違い、他の仕事への操作、権限拡大、上限超過を拒み、命令からモデル認証にアクセスできないことを確かめる。 |
+| 4 | 仕事ごとのエージェント用 MCP とメッセージ | 両クライアントで追加指示の到達点を確認し、tebunko 停止中のメッセージを再取得できる。方向違い、他の仕事への操作、権限拡大、上限超過を拒み、命令からモデル認証にアクセスできないことを確かめる。親の待機で子が枠を確保できること、予算・権限の共有上限、木単位の中止と保存・再開も検証する。 |
 | 5 | 取り込み列と許可付き push | ローカルのテスト用 remote で先行失敗時の後続再検査、先端の外部更新、許可の範囲違いと失効、応答消失後の照合を再現する。実際に採用・送信したコミットが検査したものと一致する。 |
 
 ## 8. 利用者に決めてほしい点
