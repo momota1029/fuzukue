@@ -42,6 +42,7 @@ if [[ $mode == seatbelt ]]; then
     printf 'Fixture dynamic dependencies\n'
     /usr/bin/otool -L "$root/probe"
     profile="$source_dir/macos.sb"
+    bash "$source_dir/macos-launch-diagnostic.sh" "$root" "$source_dir"
     launch() {
         /usr/bin/env -i PATH=/usr/bin:/bin TORYO_PROBE_ALLOWED=visible \
             /usr/bin/sandbox-exec -D "ROOT=$root" -D "OMIT=$1" -f "$profile" \
