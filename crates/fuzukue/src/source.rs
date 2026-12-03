@@ -1798,6 +1798,8 @@ impl Workbench {
             pane = pane.child(
                 h_flex()
                     .id("source-refs")
+                    // Keep the scroll wrapper at the row's natural height.
+                    .h_auto()
                     .overflow_x_scrollbar()
                     .px_2()
                     .py_1()
