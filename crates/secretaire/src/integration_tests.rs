@@ -10234,7 +10234,8 @@ async fn change_history_round_trips_over_websocket() -> Result<()> {
     let program = project.path().join("history-claude");
     fs::write(&program, r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"history-session"}'
-IFS= read -r line
+# The one-shot title generator launches this fixture with no stdin.
+IFS= read -r line || exit 0
 printf 'agent edit\n' > note.txt
 printf '%s\n' '{"type":"assistant","message":{"id":"history-reply","content":[{"type":"text","text":"Edited the note.\nSecond line."}]}}'
 printf '%s\n' '{"type":"result","is_error":false}'
