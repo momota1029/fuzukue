@@ -393,7 +393,7 @@ pub struct RequestRecord {
     pub state: RequestState,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Error, PartialEq, Serialize, Deserialize)]
 pub enum Error {
     #[error("invalid input")]
     InvalidInput,
@@ -417,6 +417,9 @@ pub enum Error {
     RepositoryAlreadyRegistered,
     #[error("required command isolation is unavailable")]
     SandboxUnavailable,
+    /// A runner reported a startup prerequisite failure before command admission.
+    #[error("required command isolation is unavailable: {0}")]
+    SandboxUnavailableWithReason(String),
     #[error("workspace needs recovery")]
     RecoveryRequired,
     #[error("workspace is busy")]

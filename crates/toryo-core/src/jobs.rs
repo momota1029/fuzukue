@@ -63,7 +63,7 @@ impl ToryoCore {
         }
         let execution = self.inner.workspace_execution(entry, command.mode);
         if !execution.allows() {
-            return Err(Error::SandboxUnavailable);
+            return Err(self.inner.sandbox_unavailable());
         }
         if command.argv.first().is_none_or(String::is_empty)
             || command.argv.iter().any(|arg| arg.contains('\0'))

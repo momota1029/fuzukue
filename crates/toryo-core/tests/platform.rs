@@ -50,12 +50,28 @@ fn result(core: &ToryoCore, owner: &ActorId, job: &JobId) -> JobResult {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_does_not_allow_a_process_runner_fallback() {
+    check_linux_admission(None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_admission_error_keeps_the_bubblewrap_startup_reason() {
+    check_linux_admission(Some(
+        "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted",
+    ));
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_admission(startup_failure: Option<&'static str>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     // Change only the advertised capabilities to exercise both admission gates
     // without depending on Bubblewrap being installed on the test host.
-    struct AdmissionRunner(AtomicBool);
+    struct AdmissionRunner {
+        available: AtomicBool,
+        startup_failure: Option<&'static str>,
+    }
 
     impl Runner for AdmissionRunner {
         fn name(&self) -> &'static str {
@@ -63,7 +79,7 @@ fn linux_does_not_allow_a_process_runner_fallback() {
         }
 
         fn isolation(&self) -> IsolationCapabilities {
-            let available = self.0.load(Ordering::SeqCst);
+            let available = self.available.load(Ordering::SeqCst);
             IsolationCapabilities {
                 filesystem_isolation: available,
                 read_only_enforcement: available,
@@ -72,6 +88,12 @@ fn linux_does_not_allow_a_process_runner_fallback() {
                 process_tree_isolation: available,
                 ..ProcessRunner.isolation()
             }
+        }
+
+        fn unavailable(&self) -> Option<String> {
+            self.startup_failure
+                .filter(|_| !self.available.load(Ordering::SeqCst))
+                .map(str::to_owned)
         }
 
         fn run(&self, context: RunContext<'_>) -> RunOutcome {
@@ -83,7 +105,10 @@ fn linux_does_not_allow_a_process_runner_fallback() {
     let root = temp.path().join("repo");
     repo(&root);
     let management = temp.path().join("management");
-    let runner = Arc::new(AdmissionRunner(AtomicBool::new(false)));
+    let runner = Arc::new(AdmissionRunner {
+        available: AtomicBool::new(false),
+        startup_failure,
+    });
     let service = ToryoCore::with_components(
         &management,
         Arc::new(CopyBackend),
@@ -107,10 +132,14 @@ fn linux_does_not_allow_a_process_runner_fallback() {
         service.approve_weak_isolation(&owner, &"approve".into(), &ws, &execution.policy),
         Err(Error::SandboxUnavailable)
     );
-    assert_eq!(
-        service.open_workspace(&owner, &"unavailable-open".into(), &ws),
-        Err(Error::SandboxUnavailable)
-    );
+    let open_error = service
+        .open_workspace(&owner, &"unavailable-open".into(), &ws)
+        .unwrap_err();
+    let expected = startup_failure.map_or(Error::SandboxUnavailable, |reason| {
+        assert!(open_error.to_string().contains(reason));
+        Error::SandboxUnavailableWithReason(reason.into())
+    });
+    assert_eq!(open_error, expected);
     assert_eq!(
         service.get_workspace(&owner, &ws).unwrap().state,
         WorkspaceState::Closed
@@ -118,10 +147,10 @@ fn linux_does_not_allow_a_process_runner_fallback() {
 
     // Simulate isolation disappearing after a successful open. The command's first
     // action would create a host-side marker if it ran via the process fallback.
-    runner.0.store(true, Ordering::SeqCst);
+    runner.available.store(true, Ordering::SeqCst);
     service.open_workspace(&owner, &"open".into(), &ws).unwrap();
     let version = service.observe_workspace(&owner, &ws).unwrap();
-    runner.0.store(false, Ordering::SeqCst);
+    runner.available.store(false, Ordering::SeqCst);
     let marker = temp.path().join("child-started");
     let request = "unavailable-submit".into();
     assert_eq!(
@@ -144,7 +173,7 @@ fn linux_does_not_allow_a_process_runner_fallback() {
                 timeout: 2_000,
             },
         ),
-        Err(Error::SandboxUnavailable)
+        Err(expected)
     );
     assert!(
         !marker.try_exists().unwrap(),
@@ -992,7 +1021,9 @@ fn windows_reports_missing_local_appdata_before_approval() {
         );
         assert_eq!(
             core.open_workspace(&owner, &"open".into(), &workspace),
-            Err(Error::SandboxUnavailable)
+            Err(Error::SandboxUnavailableWithReason(
+                execution.policy.unavailable.unwrap()
+            ))
         );
         return;
     }

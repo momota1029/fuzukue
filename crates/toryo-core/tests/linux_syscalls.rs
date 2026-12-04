@@ -604,9 +604,15 @@ fn linux_runner_fails_closed_when_the_system_call_filter_cannot_be_installed() {
         .unwrap()
         .accepted
         .id;
+    let reason = core
+        .workspace_execution(&owner, &workspace, Mode::Writable)
+        .unwrap()
+        .policy
+        .unavailable
+        .unwrap();
     assert_eq!(
         core.open_workspace(&owner, &"open".into(), &workspace),
-        Err(Error::SandboxUnavailable)
+        Err(Error::SandboxUnavailableWithReason(reason))
     );
     core.set_workspace_network_access(&owner, &"set-full".into(), &workspace, NetworkAccess::Full)
         .unwrap();

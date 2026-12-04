@@ -189,6 +189,13 @@ fn wait_for_job(
             return RunOutcome::Unknown { started: true };
         }
         if unsafe { info.si_pid() } == pid {
+            // Keep the observed status even if signaling or reaping fails.
+            let status = unsafe { info.si_status() };
+            trace.status = match info.si_code {
+                libc::CLD_EXITED => Some(status),
+                libc::CLD_KILLED | libc::CLD_DUMPED => Some(-status),
+                _ => None,
+            };
             return match stop_group(pid, trace) {
                 Ok(code) => RunOutcome::Exit(code),
                 Err(_) => RunOutcome::Unknown { started: true },
@@ -219,6 +226,7 @@ fn finish(
 fn stop_group(pid: libc::pid_t, trace: &mut StartupTrace) -> io::Result<i32> {
     // Signal both the group and the unreaped leader in case it changed groups.
     let group = signal(-pid).or_else(|error| {
+        trace.cleanup_group_errno = error.raw_os_error();
         // Darwin skips zombies when signaling a group and can return EPERM
         // for a group containing only its unreaped leader. Verify membership
         // before reaping, while the group ID still belongs to this job.
@@ -399,9 +407,11 @@ mod tests {
             let outcome = wait_for_job(pid, &StopToken::default(), HANDSHAKE_TIMEOUT, &mut trace);
             assert!(
                 matches!(outcome, RunOutcome::Exit(code) if code == expected),
-                "{outcome:?}, expected {expected} (stage={:?}, errno={:?})",
+                "{outcome:?}, expected {expected} (stage={:?}, status={:?}, errno={:?}, cleanup_group_errno={:?})",
                 trace.stage,
-                trace.errno
+                trace.status,
+                trace.errno,
+                trace.cleanup_group_errno
             );
         }
     }

@@ -6,6 +6,13 @@ const PROCESS_TREE_CONTAINMENT: &str = "process tree containment";
 const PROCESS_TREE_TERMINATION: &str = "process tree termination";
 
 impl Inner {
+    pub(crate) fn sandbox_unavailable(&self) -> Error {
+        self.runner.unavailable().map_or(
+            Error::SandboxUnavailable,
+            Error::SandboxUnavailableWithReason,
+        )
+    }
+
     pub(crate) fn workspace_execution(
         &self,
         entry: &WorkspaceEntry,

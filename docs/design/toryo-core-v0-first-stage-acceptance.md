@@ -90,6 +90,12 @@
 
 終了結果を照合する記録は、データを保存し掃除を確認した後に確定する。その記録の確定前に停止して実行結果を確認できない仕事は `Unknown` として保持する。差分、イベント、サーバーと MCP の切断・再接続、エージェント実行の検証は後段に回す。保存成果とログの認可済み読み取りの検査は上記の受け入れ条件に含む。
 
+## Ubuntu の起動前拒否と CI の実行条件
+
+Ubuntu のカーネルや AppArmor の制限で Bubblewrap の起動前検査が失敗した場合、Toryo は命令の開始を拒否する。公開 API の `SandboxUnavailableWithReason` には検査時の Bubblewrap の標準エラー出力の抜粋が含まれる。管理者が選べるホスト全体の sysctl と、Bubblewrap に適用範囲を絞った AppArmor プロファイルは [API v0 契約](toryo-core-api-v0.md#ubuntu-で-bubblewrap-が起動できない場合)を参照。Toryo 自体は設定を変更しない。
+
+実 Bubblewrap を検証する CI では、GitHub ホスト型 Linux runner の実行中に限り、存在する対象 sysctl を必要に応じて変更する。両キーの変更前後の値は `linux-user-namespaces.log` に残す。この構成での合格が示す範囲は、記録された runner 設定の下での動作まで。制限の有無にかかわらず、既定設定のままの Ubuntu での動作は個別に検証する。開始前拒否ゲートは runner の隔離能力を制御して実行し、子の開始、受付記録、仕事ディレクトリがいずれも発生しないことを確認する。
+
 ## Linux のネットワーク許可の検証
 
 `TORYO_REQUIRE_BUBBLEWRAP=1 cargo test -p toryo-core --test linux_syscalls -- --nocapture` で、Bubblewrap を実際に起動して検証する。この設定では Bubblewrap の起動前検査に失敗した場合もテストが失敗する。標準ではホストの IPv4 loopback 上で試験所有の TCP listener に接続する。ホストのインターフェースに割り当てられた IPv4 アドレスを `TORYO_TEST_NETWORK_ADDRESS` に指定すれば、そのアドレスでも同じ検証を行える。接続できた仕事からは試験用のバイト列を受信し、拒否された仕事からの接続は listener に現れないことを確かめる。
@@ -121,6 +127,10 @@
 - filter は拒否する呼び出しを列挙する方式で、ほかのアドレスファミリーとシステムコールは通る。Codex が通信を禁止する構成で追加して拒否する `ptrace`、`process_vm_readv`、`process_vm_writev` は含まない。`request_key` の試験は、callout に null を渡して存在しないキーを検索し、戻り値だけを確認する。host の helper の起動や service への接続は試験の対象外とする。
 - 32-bit の実行ファイルと、io_uring や `request_key` を代替なしで必要とする program は仕事内で動かない。
 - 呼び出し側が組み込む独自の `Runner` と `ProcessRunner` には、この filter がない。
+
+## macOS の起動前検査とプロセス群の掃除
+
+[CI run 47241475874](https://github.com/momota1029/fuzukue/actions/runs/47241475874) では、シェルの準備完了後に子の終了状態を取得できなかった。現時点で最も証拠に合う仮説は、終了済みでまだ回収していないリーダーしかいないプロセス群にシグナルを送り、Darwin が `EPERM` を返したこと。失敗時の掃除の errno はその実行に残っておらず、この原因と修正の効果は macOS 実機で未確認。次の native CI で起動前検査が失敗した場合は、`macos-startup-diagnostics.log` に掃除の段階、errno、プロセス群へのシグナルの errno、および観測できた子の終了状態を残す。[XNU のプロセス群へのシグナル処理](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.140.69/bsd/kern/kern_sig.c#L1690-L1713)
 
 ## 先行証拠と候補のゲート
 

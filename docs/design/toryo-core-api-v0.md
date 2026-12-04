@@ -181,11 +181,17 @@ network namespace は VM socket（`AF_VSOCK`）を区切らず、io_uring は `s
 | ほかの architecture の呼び出し口（x86_64 上の 32-bit x86、aarch64 上の 32-bit Arm） | process を `SIGSYS` で終了する。32-bit の実行ファイルは仕事内で動かない |
 | 上記以外のアドレスファミリーとシステムコール | この filter は制限しない |
 
-filter は Bubblewrap を起動する直前に導入し、サンドボックス内の全 process が引き継ぐ。導入できなければ何も実行しない。runner の起動前検査で失敗する host では隔離を提供できず、開く操作は `SandboxUnavailable` となる。検査後の起動で失敗した仕事は `StartFailed` となる。filter なしの実行には移らない。対象は x86_64 と little-endian の 64-bit aarch64 で、ほかの architecture では起動しない。適用した制約は `system call filter` として実行方針と結果に記録する。
+filter は Bubblewrap を起動する直前に導入し、サンドボックス内の全 process が引き継ぐ。導入できなければ何も実行しない。runner の起動前検査に失敗するホストでは隔離を提供できず、開く操作は `SandboxUnavailable` 系のエラーとなる。検査後の起動で失敗した仕事は `StartFailed` となる。filter なしの実行には移らない。対象は x86_64 と little-endian の 64-bit aarch64 で、ほかの architecture では起動しない。適用した制約は `system call filter` として実行方針と結果に記録する。
 
 既定と `Full` の両方で `AF_VSOCK`、io_uring、`request_key` を拒否する。これらの制約はホストの network namespace を共有しても適用される。
 
 規則は [Codex の `seccomp.rs`](https://github.com/openai/codex/blob/b5f14a17b37bfe554022d900ba130227377fc5f1/codex-rs/linux-sandbox/src/seccomp.rs)（Apache-2.0）の `VmSocketRestricted` から VM socket と io_uring の部分を移植した。実測した範囲と残る制限は[受け入れチェック](toryo-core-v0-first-stage-acceptance.md#linux-のシステムコール境界の実測)に記録する。
+
+#### Ubuntu で Bubblewrap が起動できない場合
+
+Ubuntu のカーネル設定や AppArmor が非特権ユーザー名前空間の利用を制限し、Bubblewrap の起動前検査が失敗すると、Toryo は命令を開始しない。Rust API の `open_workspace` と、開いているワークスペースでの `submit_command` は、runner に起動不能の理由がある場合に `Error::SandboxUnavailableWithReason` を返す。エラーの表示と `workspace_execution` の `policy.unavailable` には、起動前検査で得た Bubblewrap の標準エラー出力の抜粋が含まれる。たとえば、ループバックの設定が拒否された場合は `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` が表示される。
+
+管理者はホストの方針に合わせて、実際に使う Bubblewrap の実行ファイルに適用する AppArmor プロファイルに `userns,` を許可できる。この許可はそのプロファイルの対象に限られる。カーネル自体が非特権ユーザー名前空間の作成を禁止している場合は、該当するキーがあるホストで `kernel.unprivileged_userns_clone=1` を選べる。AppArmor によるこの制限をホスト全体で解除する選択肢は `kernel.apparmor_restrict_unprivileged_userns=0`。いずれの sysctl も対象ホスト全体に作用する。Toryo は sysctl や AppArmor プロファイルを変更しない。管理者が設定を変更した場合は、Toryo Core を開き直すと起動前検査が再実行される。[Ubuntu 24.04 LTS リリースノート](https://documentation.ubuntu.com/release-notes/24.04/)
 
 ### macOS と Windows の接続範囲
 

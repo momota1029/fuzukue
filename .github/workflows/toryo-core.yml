@@ -57,6 +57,34 @@ jobs:
       - name: Install Bubblewrap and Python on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap python3
+      # Match the Linux namespace setup used by openai/codex-action on hosted runners.
+      - &enable-linux-user-namespaces
+        name: Enable Linux user namespaces for Bubblewrap
+        if: ${{ runner.os == 'Linux' && runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          configure_setting() {
+            local name="$1" wanted="$2" before after status=0
+            before="$(sysctl -n "$name" 2>/dev/null || true)"
+            printf 'before %s=%s\n' "$name" "${before:-unavailable}"
+            if [[ -n "$before" && "$before" != "$wanted" ]]; then
+              sudo sysctl -w "$name=$wanted" || status=$?
+            fi
+            after="$(sysctl -n "$name" 2>/dev/null || true)"
+            printf 'after  %s=%s\n' "$name" "${after:-unavailable}"
+            if [[ -n "$before" && "$after" != "$wanted" ]]; then
+              status=1
+            fi
+            return "$status"
+          }
+
+          {
+            status=0
+            configure_setting kernel.unprivileged_userns_clone 1 || status=1
+            configure_setting kernel.apparmor_restrict_unprivileged_userns 0 || status=1
+            exit "$status"
+          } 2>&1 | tee evidence/linux-user-namespaces.log
       - name: Build core
         shell: pwsh
         run: |
@@ -66,6 +94,9 @@ jobs:
         if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         shell: pwsh
         run: |
+          if ($env:RUNNER_OS -eq 'Linux' -and '${{ runner.environment }}' -eq 'github-hosted') {
+            $env:TORYO_REQUIRE_BUBBLEWRAP = '1'
+          }
           cargo test --locked -p toryo-core --no-fail-fast -- --nocapture 2>&1 | Tee-Object -FilePath evidence/tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows public execution controls
@@ -190,6 +221,7 @@ jobs:
             namespace_probe 'mapped user namespace' --user --map-root-user
             namespace_probe 'mapped user and network namespaces' --user --map-root-user --net
           } 2>&1 | tee evidence/linux-host-diagnostics.log
+      - *enable-linux-user-namespaces
       - name: Observe Linux startup and job-local loopback before acceptance
         if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         continue-on-error: true

@@ -426,7 +426,7 @@ impl ToryoCore {
             .into_iter()
             .any(|mode| self.inner.workspace_execution(entry, mode).allows())
         {
-            return Err(Error::SandboxUnavailable);
+            return Err(self.inner.sandbox_unavailable());
         }
         Ok(())
     }

@@ -10,6 +10,8 @@ pub(crate) struct StartupTrace {
     pub(crate) stage: Option<&'static str>,
     pub(crate) status: Option<i32>,
     pub(crate) errno: Option<i32>,
+    #[cfg(target_os = "macos")]
+    pub(crate) cleanup_group_errno: Option<i32>,
 }
 
 // Only use this with fixed system executables and a cleared environment. Job
@@ -41,11 +43,23 @@ pub(crate) fn run(
         _ => trace.status,
     };
     let captured = summarize_stderr(reader).unwrap_or_else(|_| "<unavailable>".into());
-    Err(format!(
-        "stage={} outcome={outcome:?} status={status:?} errno={:?} stderr={captured}",
+    let mut report = format!(
+        "stage={} outcome={outcome:?} status={status:?} errno={:?}",
         trace.stage.unwrap_or("prepare"),
         trace.errno,
-    ))
+    );
+    #[cfg(target_os = "macos")]
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            report,
+            " cleanup_group_errno={:?}",
+            trace.cleanup_group_errno
+        );
+    }
+    report.push_str(" stderr=");
+    report.push_str(&captured);
+    Err(report)
 }
 
 fn summarize_stderr(source: impl Read) -> io::Result<String> {
@@ -78,6 +92,10 @@ mod tests {
         let report = run(|trace, mut stderr| {
             trace.stage = Some("ready");
             trace.status = Some(-6);
+            #[cfg(target_os = "macos")]
+            {
+                trace.cleanup_group_errno = Some(libc::EPERM);
+            }
             write!(
                 stderr,
                 "launcher error\n::warning::\x1b{}",
@@ -88,6 +106,8 @@ mod tests {
         .unwrap_err();
 
         assert!(report.contains("stage=ready outcome=StartFailed status=Some(-6)"));
+        #[cfg(target_os = "macos")]
+        assert!(report.contains(&format!("cleanup_group_errno=Some({})", libc::EPERM)));
         assert!(report.contains(r"launcher error\n\x3a\x3awarning\x3a\x3a\u{1b}"));
         assert!(report.ends_with("(truncated)"));
         assert_eq!(report.lines().count(), 1);
