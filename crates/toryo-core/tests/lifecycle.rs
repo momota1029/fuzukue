@@ -2412,3 +2412,93 @@ fn mcp_configuration_is_pinned_to_job_and_request() {
     )
     .is_err());
 }
+
+#[test]
+fn saved_jobs_restore_legacy_defaults_and_pinned_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, started) = core(&management);
+    let ws = register(&core, &root, "register-saved-jobs", 1);
+    open(&core, &ws, "open-saved-jobs");
+    let version = core.observe_workspace(&owner(), &ws).unwrap();
+    let cmd = command(Mode::ReadOnly, Placement::Auto);
+
+    let legacy_request = "legacy-job".into();
+    let legacy = core
+        .submit_command(&owner(), &legacy_request, &ws, &version.id, cmd.clone())
+        .unwrap()
+        .accepted
+        .id;
+    let run = started.recv_timeout(WAIT).unwrap();
+    run.finish.send(RunOutcome::Exit(0)).unwrap();
+    result(&core, &legacy);
+
+    let content = "Pinned skill content";
+    let skills = SkillSnapshot::new(vec![PinnedSkill {
+        extension_id: "publisher.extension".into(),
+        distribution_version: "1".into(),
+        distribution_digest: "digest".into(),
+        element_id: "guide".into(),
+        content: content.into(),
+        content_sha256: PinnedSkill::hash_content(content),
+    }])
+    .unwrap();
+    let mcp = McpSnapshot::new(vec![McpServer {
+        name: "example".into(),
+        command: "/example/server".into(),
+        args: vec!["--stdio".into()],
+        env: [("EXAMPLE_MODE".into(), "test".into())].into(),
+    }])
+    .unwrap();
+    let modern_request = "configured-job".into();
+    let configured = core
+        .submit_command_with_configuration(
+            &owner(),
+            &modern_request,
+            &ws,
+            &version.id,
+            cmd.clone(),
+            skills.clone(),
+            mcp.clone(),
+        )
+        .unwrap()
+        .accepted
+        .id;
+    let run = started.recv_timeout(WAIT).unwrap();
+    run.finish.send(RunOutcome::Exit(0)).unwrap();
+    result(&core, &configured);
+    drop(core);
+
+    // Use the pre-configuration state format for the legacy job only.
+    let path = management.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let legacy_entry = state["jobs"][&legacy.0].as_object_mut().unwrap();
+    legacy_entry.remove("skills").unwrap();
+    legacy_entry.remove("mcp").unwrap();
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let (reopened, _) = self::core(&management);
+    assert_eq!(
+        reopened.get_job_skills(&owner(), &legacy).unwrap(),
+        SkillSnapshot::default()
+    );
+    assert_eq!(
+        reopened.get_job_mcp(&owner(), &legacy).unwrap(),
+        McpSnapshot::default()
+    );
+    assert_eq!(
+        reopened.get_job_skills(&owner(), &configured).unwrap(),
+        skills
+    );
+    assert_eq!(reopened.get_job_mcp(&owner(), &configured).unwrap(), mcp);
+    assert_eq!(
+        reopened
+            .submit_command(&owner(), &legacy_request, &ws, &version.id, cmd)
+            .unwrap()
+            .accepted
+            .id,
+        legacy
+    );
+}
