@@ -22,6 +22,30 @@ Both routes require an owner key. Set `owner_key_file` to a file path, or to
 `'-'` to supply one line on standard input when starting tebunko. Relative
 paths resolve from the configured tebunko home.
 
+### Try the mini client
+
+Put `toryo-server.exe`, `toryo.exe`, `tebunko.exe`, and `mini-fuzukue.exe`
+in one directory. The mini client is the `mini-fuzukue` binary and feature
+in `crates/fuzukue/Cargo.toml`. From Windows PowerShell, run the launcher
+with the path to that directory.
+
+```powershell
+.\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin
+```
+
+Each launch creates a new desk, Git project, conversation home, and Toryo
+management directory under `%LOCALAPPDATA%\Fuzukue-Stage3\runs`. The launcher
+accepts the native runner's weak-isolation policy for those workspaces and
+removes the temporary owner key before starting tebunko. It uses the Windows
+user's signed-in Codex session. Use `-DisposableProject` to work on an existing
+disposable Git clone. Use `-Port` or `-Model` to override the defaults
+(`127.0.0.1:49943`, `gpt-6.2-sol`).
+
+Enter a thread title, press Enter, type a message, and click **Send**. **Get
+result** opens the project job's saved result. Edits are saved in Toryo's output
+snapshot. Close the client to stop tebunko, then press Ctrl+C in the separate
+Toryo console to stop Toryo.
+
 ## WSL route
 
 Use the `toryo-server` binary from candidate `65b3b77` on
