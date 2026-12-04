@@ -352,6 +352,7 @@ mod compatibility_tests {
             },
             skills: SkillSnapshot::default(),
             mcp: McpSnapshot::default(),
+            agent: None,
             directory: "job-old".into(),
             input_policy: 0,
             runner: None,

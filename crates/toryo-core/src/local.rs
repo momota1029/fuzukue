@@ -7,11 +7,13 @@ pub use pipe::{connect_pipe, LocalServer};
 mod agent;
 pub use agent::AgentCall;
 
+#[cfg(unix)]
+use crate::{ActorId, ToryoCore};
 use crate::{
-    ActorId, AgentInputReceipt, AgentPermissionRevision, AgentProgress, AgentResult, AgentStatus,
+    AgentInputReceipt, AgentPermissionRevision, AgentProgress, AgentResult, AgentStatus,
     ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId,
-    JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version,
-    Workspace, WorkspaceExecution, WorkspaceId,
+    JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
+    WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
