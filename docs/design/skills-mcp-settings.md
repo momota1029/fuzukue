@@ -37,10 +37,19 @@
 - 口調設定は受付役だけが読み、利用者に見せる返答へ適用する。命令役や worker には渡さず、英語でやり取りさせる。toryo は設定を転送しない。
 - 設定は Codex や Claude Code が自動で読む各ツールのグローバル設定やリポジトリの `AGENTS.md` に置かない。リポジトリの `AGENTS.md` はプロジェクト事項を記す。
 - 会話中の最初の例では、口調の希望を `~/.tebunko/AGENTS.md` に記す案が挙がった。この例は受付役の口調設定を置く場所としてではなく、全役共通の指示を置く場所として読み替える。
-- 本の執筆では `tebunko:front desk:Sonnet → tebunko:command:Sol → toryo:planning:Sol → toryo:execution:Luna` の流れを想定する。モデル名は将来設定可能にし、tebunko と toryo が仕事の種類（大量実行・高度な実行・計画・命令など）に応じてモデルを割り当てる構想である。
-- 会話中の提案（未決）として、仕事の種類を仮に `front`、`command`、`plan`、`execute-bulk`、`execute-hard`、`review` と分け、種類ごとに provider、model、effort、任意の Fast 要求を割り当てる。skill はモデル名でなく仕事の種類を指定する。
-- tebunko は役ごとの設定と希望を持ち、toryo は機械ごとの既定値を持つ。toryo はその機械で利用可能かつログイン済みのモデルを把握する。優先順位案は、明示された仕事の指示、プロジェクト設定、tebunko の利用者設定、toryo の既定値の順とする。
-- 指定モデルが使えない場合は黙って代替せず、その旨を伝える。仕事ごとに実際に使ったモデルを記録し、失敗した仕事はより強い種類へ引き上げられるようにする。
+- モデル割当の会話中の提案（未決）として、tebunko の設定（仮に `~/.tebunko/config.toml`）では `[models]` に tebunko 自身の `front`、`command` を、`[toryo.models]` に toryo へ渡す `plan`、`execute.bulk`、`execute.hard` の割当を書く。後者は記載したキーだけ toryo の既定値を上書きし、省略したキーは既定値を使う。toryo 自身の設定では `[models]` をマシンごとの既定値とする。
+
+  ```toml
+  [models]
+  front = "Sonnet"
+  command = "Sol"
+
+  [toryo.models]
+  plan = "Sol"
+  execute.bulk = "Luna"
+  ```
+
+  モデル名は例示用の表示名で、モデル ID の確認はしていない。
 - 二つの計画役の境界案として、command はプロジェクト単位の仕事・順序・途中で利用者に見せる内容を決め、toryo planning は workspace を読んで一単位を実行可能な手順へ分ける。小さな仕事は planning を省略できる。
 - 原稿などの成果物には会話用の口調を適用しない。
 - Windows と WSL を併用する場合、設定ファイルは tebunko が動作する側のマシンに置く。
