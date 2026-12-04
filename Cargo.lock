@@ -2923,6 +2923,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
+name = "tebunko"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tebunko-protocol",
+]
+
+[[package]]
+name = "tebunko-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

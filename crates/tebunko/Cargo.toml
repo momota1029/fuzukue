@@ -1,0 +1,10 @@
+[package]
+name = "tebunko"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tebunko-protocol = { path = "../tebunko-protocol" }
+serde.workspace = true
+serde_json.workspace = true

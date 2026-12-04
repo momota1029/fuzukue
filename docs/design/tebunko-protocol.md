@@ -1,0 +1,108 @@
+# tebunko protocol and first fixture
+
+2026-12-04. The user decided that tebunko owns thread IDs and runs on Windows,
+mini fuzukue is its first GUI, the first execution route is Codex in WSL, and a
+real interactive console comes later. Toryo remains a separate service. This
+slice starts independently of pilot fixes. The protocol and fixture are a
+starting contract, not a Toryo integration or a finished production server.
+
+## Wire contract
+
+`tebunko-protocol` defines UTF-8 JSON objects, one per line. Connect to the
+fixture at TCP 127.0.0.1:7878. Requests and responses use `op` and `type`
+tags respectively; types in the shared crate are authoritative. A connection
+may issue sequential requests. `subscribe` dedicates its connection to event
+delivery; use another for commands. `get_thread` returns the full event
+history and pending prompt, and `list_threads` returns summaries. Server IDs
+are opaque to clients.
+
+`post_message` requires a nonempty client-generated request ID unique within
+the thread. Repeating the same ID and text returns the original acceptance
+cursor, including after restart; reuse with different text is a conflict. One
+turn may be active per thread; a different request while active returns busy.
+An accepted command and its observable state must be persisted before its
+acknowledgement. A question or approval includes a prompt ID; answer or decide
+that pending prompt once. Stale or duplicate decisions return conflict. Cancel
+acts on the active turn and produces a terminal event; disconnect never
+cancels work. Real cancellation requires confirmation from Toryo before a
+terminal outcome; the fixture completes cancellation immediately.
+
+Event cursors are per-thread, strictly increasing integers starting at 1.
+`subscribe {thread_id, after}` replays events strictly after the supplied
+cursor, then follows new events; 0 means from the beginning. On reconnect the
+client supplies its last *applied* cursor and discards duplicate cursors. A
+cursor ahead of history is an error; the fixture retains all events. Production
+retention, paging, and cursor expiration must be specified before pruning.
+A server must atomically bridge replay to live events without gaps. Durable
+`job_linked` and `result_linked` events identify the Toryo host, job and
+result; the job link must be recorded before acknowledging job creation, and
+survive failure and reconnect. Job start needs a stable idempotency key or
+reconciliation across the two stores; this fixture does not solve that
+cross-process atomicity. Relative filesystem paths are not durable identities.
+
+## Fixture
+
+Run `bash scripts/worker-cargo.sh run -p tebunko -- /path/to/fixture-state.json`.
+The state path must be writable. This unauthenticated loopback fixture is for
+local development only. It saves a JSON snapshot before responding; it is not
+a production database, power-loss guarantee, or concurrent multi-process
+store. Scripted messages emit a fake job, progress and reply chunks, then a fake
+result. Include `[question]` or `[approval]` to pause until the corresponding
+response or cancellation. No provider or Toryo is invoked. Stop and restart
+with the same state path to exercise replay and idempotence.
+
+Example request lines, each followed by Enter:
+
+```json
+{"op":"create_thread","title":"Example"}
+{"op":"post_message","thread_id":"thread-1","client_request_id":"example-1","text":"hello [question]"}
+{"op":"get_thread","thread_id":"thread-1"}
+{"op":"answer","thread_id":"thread-1","prompt_id":"question-1","text":"yes"}
+```
+
+On a second connection send `{"op":"subscribe","thread_id":"thread-1","after":0}`.
+The GUI can render `reply_delta`, `progress`, prompts, links and
+`turn_finished` directly. The fixture does not implement mini fuzukue itself.
+
+## Windows to WSL channel and probe
+
+Proposed minimal first connection: Windows tebunko starts a fixed WSL bridge
+with `wsl.exe --exec`, using inherited stdin/stdout pipes to exchange framed
+requests. The Windows process selects the distribution and WSL user explicitly;
+the WSL service must expose its real job operations to that bridge under the
+same user. The OS process/pipe handles are the local access boundary, not an
+unauthenticated WSL TCP listener. A per-launch random secret and challenge on
+the inherited pipe bind the bridge handshake to that launched process; never
+put the secret on the command line or in logs. This does not independently
+authenticate an already-running Toryo service, and a hostile same-user
+process or compromised WSL account is outside this minimal boundary. The
+bridge-to-service peer identity and reconnect mechanism still need design;
+a successful probe is not evidence that Toryo is authenticated or reachable.
+
+Run `py scripts/tebunko-wsl-probe.py` on Windows with WSL and Python 3
+installed in the selected default distribution. It starts a WSL child, sends
+a random secret and challenge only through stdin, and verifies its HMAC on
+stdout. Run `python3 scripts/tebunko-wsl-probe.py --local` to exercise the
+same handshake entirely in the current environment. The probe does not change
+accounts or settings and does not contact the running server. Windows launch,
+distribution/user selection, real Toryo handshake, service restart, and
+disconnect/reconnect remain to be verified on the Windows machine. On 2026-12-04
+the local-only command passed in Linux/WSL; the Windows command was not run.
+
+## Gaps against [skills and MCP settings](skills-mcp-settings.md)
+
+- Provider: implement the Codex-in-WSL adapter, streaming, failure and job
+  recovery, and explicit model/role configuration. The fixture has no model.
+- Skills: Windows tebunko selects project/user skill folders (project wins),
+  sends complete OS-labelled skill snapshots with the job, and Toryo pins
+  them for retries and deletes them with the job. None is wired here; tone
+  instructions stay outside those snapshots.
+- Job-scoped MCP: define how registered servers and credentials are made
+  available to an individual Toryo job without exposing unrelated tools.
+  Registration location and approval authority remain undecided and are not
+  prerequisites for this fixture. Existing approval events do not settle them.
+- Console: a real interactive console is deferred; it needs separate session,
+  input, resize, output and lifetime semantics. Reply/progress events are not
+  an interactive terminal.
+- Workspace selection and durable project records remain open work; thread to
+  workspace is many-to-many and the selected job workspace needs recording.
