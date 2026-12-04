@@ -1,18 +1,30 @@
-//! One newline-delimited JSON request per authenticated Unix socket connection.
+//! One newline-delimited JSON request per authenticated local connection.
 
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{connect_pipe, LocalServer};
+
+#[cfg(unix)]
+use crate::{ActorId, ToryoCore};
 use crate::{
-    ActorId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId, JobProgress,
-    JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
+    ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId,
+    JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
+#[cfg(unix)]
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -63,6 +75,10 @@ pub enum Request {
     Result {
         job: JobId,
     },
+    ReadLog {
+        artifact: ArtifactId,
+        bytes: u64,
+    },
     Cancel {
         request: RequestId,
         job: JobId,
@@ -80,10 +96,12 @@ pub enum Response {
     Accepted(Receipt<Job>),
     Progress(JobProgress),
     Result(JobResult),
+    Log(Vec<u8>),
     End,
     Error(Error),
 }
 
+#[cfg(unix)]
 /// A local listener that trusts peers with the owner's effective Unix UID.
 ///
 /// The socket has a private parent directory. Each connection's kernel-reported
@@ -96,6 +114,7 @@ pub struct LocalServer {
     _directory: TempDir,
 }
 
+#[cfg(unix)]
 impl LocalServer {
     pub fn bind(core: ToryoCore, actor: ActorId) -> io::Result<Self> {
         let directory = tempfile::Builder::new()
@@ -126,8 +145,9 @@ impl LocalServer {
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted?;
                     let session = self.session.clone();
-                    let uid = self.uid;
-                    connections.spawn(serve_connection(stream, uid, session));
+                    let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid);
+                    let (reader, writer) = stream.into_split();
+                    connections.spawn(serve_connection(reader, writer, authorized, session));
                 }
                 // Connection failures are independent of jobs and of other peers.
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -137,12 +157,11 @@ impl LocalServer {
 }
 
 async fn serve_connection(
-    stream: UnixStream,
-    uid: libc::uid_t,
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    authorized: bool,
     session: CommandSession,
 ) -> io::Result<()> {
-    let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == uid);
-    let (reader, mut writer) = stream.into_split();
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
@@ -226,6 +245,9 @@ async fn serve_request(
             .map(Response::Accepted),
         Request::Status { job } => session.status(job).await.map(Response::Progress),
         Request::Result { job } => session.result(job).await.map(Response::Result),
+        Request::ReadLog { artifact, bytes } => {
+            session.read_log(artifact, bytes).await.map(Response::Log)
+        }
         Request::Cancel { request, job } => {
             session.cancel(request, job).await.map(Response::Accepted)
         }

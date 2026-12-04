@@ -87,6 +87,8 @@ toml = "0.8"
 anyhow = "1"
 base64 = "0.23.1"
 tungstenite = "0.26"
+toryo-core = { path = "../toryo-core" }
+tokio = { version = "1", features = ["io-util", "process", "rt", "time"] }
 futures = "0.3"
 dirs = "6"
 sys-locale = "=0.3.2"

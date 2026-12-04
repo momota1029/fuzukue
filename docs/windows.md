@@ -22,9 +22,10 @@
 必要なパッケージを WSL のターミナルで入れてから続行する。WSL に Cargo がなければ、確認を経て
 rustup をインストールする。現在のサーバーは Rustls を使うため、通常は `libssl-dev` は不要。
 
-WSL 側では `~/fuzukue` を clone または fast-forward 更新し、`target/release/secretaire` を作る。
-Windows 側では `%LOCALAPPDATA%\fuzukue\target\release\fuzukue.exe` を作り、
+WSL 側では `~/fuzukue` を clone または fast-forward 更新し、`target/release/` に `secretaire` と `toryo-server` を作る。
+Windows 側では `%LOCALAPPDATA%\fuzukue\target\release\` に `fuzukue.exe` と `toryo-server.exe` を作り、
 `settings.toml` の `[server]` を設定する（設定ファイルの場所は下記）。
+Toryo の起動とデスクトップからの実行は [Toryo ジョブの手順](design/toryo-windows-desktop.md)を参照する。
 `-Shortcut` を指定した場合は、スタートメニューの「fuzukue」から開ける。
 再実行でビルドと設定を更新できる。セットアップ中はクライアントを閉じておく。
 

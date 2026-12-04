@@ -1,4 +1,4 @@
-//! In-process Toryo workspace and command management.
+//! Toryo server core for workspace and command management.
 //!
 //! Commands use pinned Git working-tree inputs. Linux requires a working sandbox.
 //! Windows and macOS require explicit workspace approval when the selected runner
@@ -10,7 +10,7 @@ mod git;
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod local;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -117,7 +117,7 @@ impl ToryoCore {
         )
     }
 
-    /// Install a workspace backend and runner supplied by the embedding application.
+    /// Install a workspace backend and runner supplied by the caller.
     /// The caller trusts these components to uphold their advertised guarantees.
     pub fn with_components(
         management: impl AsRef<Path>,

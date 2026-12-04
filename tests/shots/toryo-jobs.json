@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {"action": "size", "width": 1280, "height": 900},
+    {"action": "locale", "locale": "en"},
+    {"action": "connect"},
+    {"action": "key", "key": "Ctrl+k"},
+    {"action": "type", "text": "toryo"},
+    {"action": "wait_element", "id": "palette-0"},
+    {"action": "click", "id": "palette-0"},
+    {"action": "wait_element", "id": "toryo-host-wsl"},
+    {"action": "screenshot", "name": "toryo-windows"},
+    {"action": "click", "id": "toryo-host-wsl"},
+    {"action": "screenshot", "name": "toryo-wsl"}
+  ]
+}

@@ -1,0 +1,14 @@
+toryo-jobs-title = Toryo ジョブ
+toryo-jobs-pipe = Windows のパイプ
+toryo-jobs-distro = WSL ディストリビューション（省略可）
+toryo-jobs-bridge = WSL 内の toryo-server のパス
+toryo-jobs-socket = WSL のソケット
+toryo-jobs-workspace = Git 作業ツリーのパスまたはワークスペース ID
+toryo-jobs-prepare = ワークスペースを確認
+toryo-jobs-change = ワークスペースを変更
+toryo-jobs-approve = この実行ポリシーを承認
+toryo-jobs-argv = コマンドと引数（JSON 配列）
+toryo-jobs-run = 読み取り専用ジョブを実行
+toryo-jobs-id = ジョブ ID
+toryo-jobs-result = 結果を取得
+toryo-jobs-waiting = Toryo の応答を待っています…
