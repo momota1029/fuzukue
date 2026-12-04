@@ -131,6 +131,7 @@ struct Caches {
     transcript_dirty_bytes: usize,
     transcript_unsaved_bytes: usize,
     transcript_evictable_bytes: usize,
+    transcript_oversized_evictable_bytes: usize,
     transcript_entries: usize,
     history_pages: usize,
     timeline_offset_capacity_bytes: usize,
@@ -170,6 +171,7 @@ impl Caches {
                     caches.transcript_dirty_bytes += size.transcript_dirty_bytes;
                     caches.transcript_unsaved_bytes += size.transcript_unsaved_bytes;
                     caches.transcript_evictable_bytes += size.transcript_evictable_bytes;
+                    caches.transcript_oversized_evictable_bytes += size.transcript_oversized_evictable_bytes;
                     caches.transcript_entries += size.transcript_entries;
                     caches.history_pages += size.history_pages;
                     caches.timeline_offset_capacity_bytes += size.timeline_offset_capacity_bytes;

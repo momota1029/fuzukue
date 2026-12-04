@@ -1233,8 +1233,11 @@ impl Hub {
 
     pub(crate) fn trim_idle_transcripts(&self, idle: std::time::Duration) {
         if let Ok(mut inner) = self.inner.try_lock() {
-            if let Some(threads) = &mut inner.threads {
-                threads.trim_idle_transcripts(idle);
+            let Inner { threads, running, compactions, payload_holds, .. } = &mut *inner;
+            if let Some(threads) = threads {
+                threads.trim_idle_transcripts(idle, |id| {
+                    running.contains(id) || compactions.contains_key(id) || payload_holds.contains_key(id)
+                });
             }
         }
     }

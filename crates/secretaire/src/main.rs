@@ -662,8 +662,6 @@ impl Workspace {
             loop {
                 tick.tick().await;
                 let Some(workspace) = workspace.upgrade() else { break };
-                workspace.trim_idle_caches(Duration::from_secs(2 * 60));
-                workspace.hub.migrate_idle_payloads(Duration::from_secs(2 * 60)).await;
                 let hub = workspace.hub.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Err(error) = hub.flush_dirty_transcripts(true) {
@@ -671,6 +669,9 @@ impl Workspace {
                     }
                     hub.recover_thread_metadata(None);
                 }).await;
+                let cache_idle = Duration::from_secs(2 * 60);
+                workspace.trim_idle_caches(cache_idle);
+                workspace.hub.migrate_idle_payloads(cache_idle).await;
                 {
                     let mut slot = workspace.codex.lock().await;
                     if slot.as_ref().is_some_and(|codex| Arc::strong_count(codex) == 1 && codex.idle_for(IDLE))
