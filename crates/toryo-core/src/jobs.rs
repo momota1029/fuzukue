@@ -458,7 +458,13 @@ impl Inner {
         if !input.join(cwd).is_dir() {
             return Err(Error::OutsideWorkspace);
         }
-        sync_tree(&input)?;
+        self.finish_pin(staging, observed.version.clone())
+    }
+
+    pub(crate) fn finish_pin(&self, staging: tempfile::TempDir, version: Version)
+        -> Result<(tempfile::TempDir, String, Version), Error>
+    {
+        sync_tree(&staging.path().join("input"))?;
         sync_directory(staging.path())?;
         sync_directory(&self.store.root.join("jobs"))?;
         let directory = staging
@@ -467,7 +473,7 @@ impl Inner {
             .and_then(|name| name.to_str())
             .ok_or(Error::Unavailable)?
             .to_owned();
-        Ok((staging, directory, observed.version.clone()))
+        Ok((staging, directory, version))
     }
 
     fn next(&self, state: &State) -> Option<Next> {
@@ -583,6 +589,9 @@ impl Inner {
                         &self.store,
                         &work.job.ws,
                     );
+                    if matches!(work.job.input.source, Source::IntegrationTrial(_)) {
+                        investigation = None;
+                    }
                     if let Some(note) = investigation.as_mut().filter(|_| work.agent.is_some()) {
                         if let Some(thread) = note.conversation.thread_id.take() {
                             // Only one active job may use a recovered conversation.

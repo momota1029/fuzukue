@@ -12,6 +12,7 @@ use tokio::io::AsyncWrite;
 pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
+    Repair { item: String },
     IntegrateNext { workspace: crate::WorkspaceId, target: String },
     CheckSettings {
         model: String,
@@ -75,6 +76,7 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::Repair { item } => session.call(move |core, actor| core.repair(actor, &item)).await.map(|item| Response::Queue(vec![item])),
         AgentCall::Enqueue { job, target, test } => session.call(move |core, actor| core.enqueue(actor, &job, target, test)).await.map(|item| Response::Queue(vec![item])),
         AgentCall::Queue { workspace, target } => session.call(move |core, actor| core.queue(actor, &workspace, &target)).await.map(Response::Queue),
         AgentCall::IntegrateNext { workspace, target } => session.call(move |core, actor| core.integrate_next(actor, &workspace, &target)).await.map(|item| Response::Queue(item.into_iter().collect())),
@@ -85,7 +87,7 @@ pub(super) async fn serve(
             .await
             .map(Response::Accepted),
         AgentCall::Develop { request, input, test } => session.call(move |core, actor| {
-            core.submit_configured_agent(actor, &request, input, Default::default(), None, Some(test))
+            core.submit_configured_agent(actor, &request, input, Default::default(), None, Some(test), None)
         }).await.map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)

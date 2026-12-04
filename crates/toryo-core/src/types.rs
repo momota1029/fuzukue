@@ -218,6 +218,7 @@ pub struct Command {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Registered,
+    IntegrationTrial(String),
     JobOutput(JobId),
 }
 

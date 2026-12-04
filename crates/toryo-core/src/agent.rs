@@ -248,7 +248,7 @@ pub struct AgentResult {
 pub(crate) struct AgentEntry {
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
-    request: AgentRequest,
+    pub(crate) request: AgentRequest,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_thread_id: Option<String>,
@@ -502,12 +502,13 @@ impl ToryoCore {
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
-        self.submit_configured_agent(actor, request, input, skills, connection, None)
+        self.submit_configured_agent(actor, request, input, skills, connection, None, None)
     }
 
     pub(crate) fn submit_configured_agent(
         &self, actor: &ActorId, request: &RequestId, mut input: AgentRequest,
         skills: SkillSnapshot, connection: Option<AgentMcpConnection>, test: Option<TestSpec>,
+        repair: Option<(&str, &CommitId)>,
     ) -> Result<Receipt<Job>, Error> {
         if let Some(test) = &test {
             test.validate()?;
@@ -523,7 +524,9 @@ impl ToryoCore {
             return Err(Error::InvalidInput);
         }
         input.model = input.model.trim().to_owned();
-        let operation = if let Some(test) = &test {
+        let operation = if let Some((id, commit)) = repair {
+            Operation::Repair(id.to_owned(), commit.clone())
+        } else if let Some(test) = &test {
             Operation::Develop(input.clone(), test.clone())
         } else if skills.skills().is_empty() {
             Operation::SubmitAgent(input.clone())
@@ -583,9 +586,22 @@ impl ToryoCore {
         {
             return Err(self.inner.sandbox_unavailable());
         }
-        let (staging, directory, version) =
-            self.inner
-                .pin_input(&runtime.state, workspace, &input.snapshot, Path::new("."))?;
+        let (staging, directory, version) = if let Some((id, commit)) = repair {
+            let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
+            if item.workspace != input.workspace || !item.can_repair()
+                || item.attempts.last().map(|t| &t.git.commit) != Some(commit) {
+                return Err(Error::StaleVersion);
+            }
+            let staging = self.inner.store.new_job()?;
+            queue::materialize(workspace, commit, &staging.path().join("input"))?;
+            let version = Version {
+                id: input.snapshot.clone(), ws: input.workspace.clone(), source: Source::IntegrationTrial(id.to_owned()),
+                base_commit: Some(commit.clone()), expires_at: expires(self.inner.retention.versions),
+            };
+            self.inner.finish_pin(staging, version)?
+        } else {
+            self.inner.pin_input(&runtime.state, workspace, &input.snapshot, Path::new("."))?
+        };
         let mut state = runtime.state.clone();
         let job = Job {
             id: JobId(state.allocate("agent")),
@@ -597,6 +613,12 @@ impl ToryoCore {
             state: JobState::Queued,
         };
         let job_id = job.id.clone();
+        if let Some((id, _)) = repair {
+            let item = state.queue.get_mut(id).expect("validated queue item");
+            item.repair_job = Some(job_id.clone());
+            item.status = QueueStatus::Repairing;
+            item.message.clear();
+        }
         state.jobs.insert(
             job.id.clone(),
             JobEntry {

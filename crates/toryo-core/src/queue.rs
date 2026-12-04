@@ -15,6 +15,8 @@ pub enum QueueStatus {
     Conflict,
     Failed,
     Promoted,
+    Repairing,
+    Returned,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,10 +35,29 @@ pub struct QueueItem {
     pub target: String,
     pub job: JobId,
     pub candidate: CommitId,
+    #[serde(default)]
+    pub repair_job: Option<JobId>,
+    #[serde(default)]
+    pub resolution: Option<CommitId>,
     pub test: TestSpec,
     pub status: QueueStatus,
     pub attempts: Vec<Trial>,
     pub message: String,
+}
+
+impl QueueItem {
+    pub(crate) fn can_repair(&self) -> bool {
+        matches!(self.status, QueueStatus::Conflict | QueueStatus::Failed)
+            && self.repair_job.is_none()
+    }
+
+    fn on_failure(&self, status: QueueStatus) -> QueueStatus {
+        if self.repair_job.is_some() {
+            QueueStatus::Returned
+        } else {
+            status
+        }
+    }
 }
 
 impl ToryoCore {
@@ -87,6 +108,8 @@ impl ToryoCore {
             workspace: entry.job.ws.clone(),
             target,
             candidate: git.commit.clone(),
+            repair_job: None,
+            resolution: None,
             test,
             status: QueueStatus::Pending,
             attempts: Vec::new(),
@@ -138,7 +161,7 @@ impl ToryoCore {
                 .find(|q| {
                     &q.workspace == workspace
                         && q.target == target
-                        && q.status == QueueStatus::Pending
+                        && matches!(q.status, QueueStatus::Pending | QueueStatus::Repairing)
                 })
                 .cloned()
             else {
@@ -173,6 +196,10 @@ impl ToryoCore {
         let root = &ws.workspace.root;
         git::verify(root, &ws.identity)?;
         let reference = format!("refs/heads/{}", item.target);
+        if item.status == QueueStatus::Repairing && !self.collect_repair(ws, item)? {
+            return Ok(());
+        }
+        let candidate = item.resolution.as_ref().unwrap_or(&item.candidate);
         let base = tip(root, &reference)?;
         if let Some(trial) = item
             .attempts
@@ -200,7 +227,7 @@ impl ToryoCore {
                 "--write-tree",
                 "--messages",
                 &base.0,
-                &item.candidate.0,
+                &candidate.0,
             ])
             .output()?;
         fs::write(directory.join("merge.stdout"), &merge.stdout)?;
@@ -208,7 +235,7 @@ impl ToryoCore {
         let conflict = merge.status.code() == Some(1);
         if !merge.status.success() && !conflict {
             item.message = format!("Git merge failed. See {}", directory.display());
-            item.status = QueueStatus::Failed;
+            item.status = item.on_failure(QueueStatus::Failed);
             return self.record_queue(item);
         }
         let tree = std::str::from_utf8(
@@ -233,8 +260,8 @@ impl ToryoCore {
             "-p",
             &base.0,
         ]);
-        if item.candidate != base {
-            cmd.args(["-p", &item.candidate.0]);
+        if *candidate != base {
+            cmd.args(["-p", &candidate.0]);
         }
         let commit = CommitId(oid(cmd
             .arg("-m")
@@ -258,7 +285,7 @@ impl ToryoCore {
         });
         item.message.clear();
         if conflict {
-            item.status = QueueStatus::Conflict;
+            item.status = item.on_failure(QueueStatus::Conflict);
             item.message = "Merge conflict. The trial contains Git's conflict result.".into();
         }
         self.record_queue(item)?;
@@ -279,7 +306,7 @@ impl ToryoCore {
         let passed = report.passed;
         item.attempts.last_mut().unwrap().test = Some(report);
         if !passed {
-            item.status = QueueStatus::Failed;
+            item.status = item.on_failure(QueueStatus::Failed);
             item.message = "Trial tests failed.".into();
         }
         self.record_queue(item)?;

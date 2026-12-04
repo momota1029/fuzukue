@@ -26,6 +26,7 @@ mod mcp;
 mod paths;
 mod policy;
 mod queue;
+mod merge_agent;
 pub use queue::{QueueItem, QueueStatus, Trial};
 mod runner;
 mod skills;
