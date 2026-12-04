@@ -77,10 +77,11 @@ async fn terminal_windows_close_rejects_further_input_and_resize() {
 #[ignore = "requires WSL and a distro with a POSIX-style default shell"]
 async fn terminal_wsl_uses_distribution_directory_and_forwards_resize() {
     let distribution = std::env::var("FUZUKUE_TEST_WSL_DISTRIBUTION").ok();
+    let directory = WslTestDirectory::new(distribution.clone());
     let session = TerminalSession::open(
         TerminalTarget::Wsl {
             distribution,
-            working_directory: "/tmp".into(),
+            working_directory: directory.path.clone(),
         },
         TerminalSize::default(),
     )
@@ -97,7 +98,10 @@ async fn terminal_wsl_uses_distribution_directory_and_forwards_resize() {
             .unwrap();
     };
     let (output, exit) = run_to_exit(&session, commands).await;
-    assert!(output.contains("cwd=/tmp"), "{output:?}");
+    assert!(
+        output.contains(&format!("cwd={}", directory.path)),
+        "{output:?}"
+    );
     assert!(output.contains("size=36 132"), "{output:?}");
     assert_eq!(exit, 23);
 }
@@ -144,11 +148,7 @@ async fn terminal_wsl_close_hangs_up_the_linux_shell() {
     .expect("WSL terminal I/O timed out");
     session.close();
 
-    let mut probe = std::process::Command::new("wsl.exe");
-    if let Some(distribution) = distribution {
-        probe.args(["--distribution", &distribution]);
-    }
-    let result = probe
+    let result = wsl(distribution.as_deref())
         .args([
             "--cd",
             "/",
@@ -165,6 +165,58 @@ async fn terminal_wsl_close_hangs_up_the_linux_shell() {
         result.status.success(),
         "WSL shell {pid} survived close: {result:?}"
     );
+}
+
+struct WslTestDirectory {
+    distribution: Option<String>,
+    parent: String,
+    path: String,
+}
+
+impl WslTestDirectory {
+    fn new(distribution: Option<String>) -> Self {
+        let output = wsl(distribution.as_deref())
+            .args([
+                "--exec",
+                "mktemp",
+                "-d",
+                "/var/tmp/fuzukue-terminal.XXXXXXXX",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let parent = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned();
+        let directory = Self {
+            distribution,
+            path: format!(r"{parent}/作業 & notes\"),
+            parent,
+        };
+        assert!(wsl(directory.distribution.as_deref())
+            .args(["--exec", "mkdir", "--", &directory.path])
+            .status()
+            .unwrap()
+            .success());
+        directory
+    }
+}
+
+impl Drop for WslTestDirectory {
+    fn drop(&mut self) {
+        let _ = wsl(self.distribution.as_deref())
+            .args(["--exec", "rmdir", "--", &self.path, &self.parent])
+            .status();
+    }
+}
+
+fn wsl(distribution: Option<&str>) -> std::process::Command {
+    let mut command = std::process::Command::new("wsl.exe");
+    if let Some(distribution) = distribution {
+        command.args(["--distribution", distribution]);
+    }
+    command
 }
 
 async fn enter_posix_shell(session: &TerminalSession) {

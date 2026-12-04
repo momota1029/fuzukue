@@ -17,6 +17,10 @@ pub enum TerminalTarget {
     /// An absolute Windows filesystem path for PowerShell.
     Native { working_directory: PathBuf },
     /// An absolute Linux path in the named or default WSL distribution.
+    ///
+    /// The distribution name must be a single token. The working directory
+    /// can contain spaces and backslashes. Double quotes are unsupported by
+    /// the `wsl.exe --cd` parser.
     Wsl {
         distribution: Option<String>,
         working_directory: String,

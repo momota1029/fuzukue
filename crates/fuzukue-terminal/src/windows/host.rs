@@ -1,5 +1,5 @@
 use crate::{
-    launch::{push_windows_argument, wsl_arguments},
+    launch::{push_windows_argument, push_wsl_arguments},
     TerminalSize, TerminalTarget,
 };
 use std::{
@@ -40,7 +40,7 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn new(target: TerminalTarget) -> io::Result<Self> {
-        let (executable, args, directory) = match target {
+        let (executable, directory) = match &target {
             TerminalTarget::Native { working_directory } => {
                 if !working_directory.is_absolute() {
                     return Err(io::Error::new(
@@ -50,25 +50,29 @@ impl Launch {
                 }
                 (
                     r"WindowsPowerShell\v1.0\powershell.exe",
-                    vec!["-NoLogo".into(), "-NoProfile".into()],
                     Some(wide_string(working_directory.as_os_str())?),
                 )
             }
-            TerminalTarget::Wsl {
-                distribution,
-                working_directory,
-            } => (
-                "wsl.exe",
-                wsl_arguments(distribution.as_deref(), &working_directory)?,
-                None,
-            ),
+            TerminalTarget::Wsl { .. } => ("wsl.exe", None),
         };
         let path = system_directory()?.join(executable);
         let program = wide_string(path.as_os_str())?;
         let mut command_line = Vec::new();
         push_windows_argument(&mut command_line, path.as_os_str().encode_wide());
-        for arg in args {
-            push_windows_argument(&mut command_line, arg.encode_utf16());
+        match target {
+            TerminalTarget::Native { .. } => {
+                for arg in ["-NoLogo", "-NoProfile"] {
+                    push_windows_argument(&mut command_line, arg.encode_utf16());
+                }
+            }
+            TerminalTarget::Wsl {
+                distribution,
+                working_directory,
+            } => push_wsl_arguments(
+                &mut command_line,
+                distribution.as_deref(),
+                &working_directory,
+            )?,
         }
         command_line.push(0);
         Ok(Self {

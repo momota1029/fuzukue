@@ -1,32 +1,46 @@
 use std::io;
 
-pub(super) fn wsl_arguments(
+pub(super) fn push_wsl_arguments(
+    command_line: &mut Vec<u16>,
     distribution: Option<&str>,
     directory: &str,
-) -> io::Result<Vec<String>> {
+) -> io::Result<()> {
     if !directory.starts_with('/') || directory.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a WSL terminal requires an absolute Linux working directory",
         ));
     }
-    let mut args = Vec::new();
+    if directory.contains('"') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wsl.exe --cd cannot forward double quotes in a working directory",
+        ));
+    }
     if let Some(distribution) = distribution {
-        if distribution.trim().is_empty() || distribution.contains('\0') {
+        if distribution.is_empty()
+            || distribution
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"')
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the WSL distribution name is invalid",
             ));
         }
-        args.extend(["--distribution".into(), distribution.into()]);
+        command_line.extend(" --distribution ".encode_utf16());
+        command_line.extend(distribution.encode_utf16());
     }
-    args.extend(["--cd".into(), directory.into()]);
-    Ok(args)
+
+    // wsl.exe parses --cd from the raw command line. It removes the outer
+    // quotes without interpreting backslashes as escapes.
+    command_line.extend(" --cd \"".encode_utf16());
+    command_line.extend(directory.encode_utf16());
+    command_line.push(b'"' as u16);
+    Ok(())
 }
 
-// WSL parses flags from the raw command line, so leave simple arguments
-// unquoted. For quoted arguments, escape quotes and their leading backslashes
-// according to the Win32 argument rules.
+// Encode an argument according to the usual Win32 parsing rules.
 pub(super) fn push_windows_argument(
     command_line: &mut Vec<u16>,
     arg: impl Iterator<Item = u16> + Clone,
@@ -71,23 +85,39 @@ mod tests {
 
     #[test]
     fn terminal_wsl_passes_the_distribution_and_directory_as_arguments() {
+        let mut line = "wsl.exe".encode_utf16().collect();
+        push_wsl_arguments(&mut line, Some("Ubuntu-26.04"), r"/home/me/作業 & notes\").unwrap();
         assert_eq!(
-            wsl_arguments(Some("Distro One"), "/home/me/作業 & notes").unwrap(),
-            [
-                "--distribution",
-                "Distro One",
-                "--cd",
-                "/home/me/作業 & notes"
-            ]
+            String::from_utf16(&line).unwrap(),
+            r#"wsl.exe --distribution Ubuntu-26.04 --cd "/home/me/作業 & notes\""#
         );
-        assert_eq!(wsl_arguments(None, "/").unwrap(), ["--cd", "/"]);
-        for invalid in ["", "relative", r"C:\project", "/bad\0path"] {
+
+        let mut line = "wsl.exe".encode_utf16().collect();
+        push_wsl_arguments(&mut line, None, "/").unwrap();
+        assert_eq!(String::from_utf16(&line).unwrap(), r#"wsl.exe --cd "/""#);
+
+        for invalid in ["", "relative", r"C:\project", "/bad\0path", "/bad\"path"] {
             assert_eq!(
-                wsl_arguments(None, invalid).unwrap_err().kind(),
+                push_wsl_arguments(&mut line, None, invalid)
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::InvalidInput
             );
         }
-        assert!(wsl_arguments(Some(""), "/").is_err());
+        for invalid in [
+            "",
+            "Distro One",
+            "Distro\tOne",
+            "Distro\"One",
+            "Distro\0One",
+        ] {
+            assert_eq!(
+                push_wsl_arguments(&mut line, Some(invalid), "/")
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 
     #[test]
