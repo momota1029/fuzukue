@@ -1,4 +1,4 @@
-//! The stdio bridge provided by the Toryo server candidate at 65b3b77.
+//! Owner and agent requests over a WSL stdio bridge or a native Windows pipe.
 
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fmt, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    process::{Child, Command},
     time::timeout,
 };
 
@@ -57,18 +57,36 @@ impl fmt::Display for RemoteError {
 impl std::error::Error for RemoteError {}
 
 pub struct Session {
-    _child: Child,
-    _input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    _child: Option<Child>,
+    _input: Box<dyn AsyncWrite + Unpin + Send>,
+    output: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
 }
 
 impl Session {
+    async fn start(
+        reader: impl AsyncRead + Unpin + Send + 'static,
+        mut writer: impl AsyncWrite + Unpin + Send + 'static,
+        child: Option<Child>,
+        frame: &[u8],
+    ) -> Result<Self> {
+        let mut output = BufReader::new(Box::new(reader) as Box<dyn AsyncRead + Unpin + Send>);
+        read(&mut output).await?.expect("authenticated")?;
+        writer.write_all(frame).await?;
+        writer.flush().await?;
+        // Input EOF detaches the caller, including while following job events.
+        Ok(Self {
+            _child: child,
+            _input: Box::new(writer),
+            output,
+        })
+    }
+
     pub async fn next(&mut self) -> Result<Reply> {
         read(&mut self.output).await
     }
 }
 
-async fn read(output: &mut BufReader<ChildStdout>) -> Result<Reply> {
+async fn read(output: &mut BufReader<impl AsyncRead + Unpin>) -> Result<Reply> {
     let mut frame = Vec::new();
     output.take(MAX_FRAME).read_until(b'\n', &mut frame).await?;
     ensure!(
@@ -109,15 +127,20 @@ impl Toryo {
     }
 
     async fn connect(&self, scope: &str, call: Value) -> Result<Session> {
-        let key = tokio::fs::read_to_string(&self.owner_key_file)
-            .await
-            .with_context(|| {
-                format!(
-                    "Read the Toryo owner key file {}",
-                    self.owner_key_file.display()
-                )
-            })?;
-        let key = key.trim();
+        let from_file;
+        let key = if let Some(key) = self.stdin_owner_key.as_deref() {
+            key
+        } else {
+            from_file = tokio::fs::read_to_string(&self.owner_key_file)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Read the Toryo owner key file {}",
+                        self.owner_key_file.display()
+                    )
+                })?;
+            from_file.trim_start_matches('\u{feff}').trim()
+        };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let request = match scope {
             "agent" => json!({"op":"agent", "owner_key":key, "call":call}),
@@ -129,6 +152,14 @@ impl Toryo {
             frame.len() as u64 <= MAX_FRAME,
             "Toryo request exceeds its 1 MiB frame limit"
         );
+
+        #[cfg(windows)]
+        if let Some(directory) = &self.management_directory {
+            use toryo_core::local::{connect_pipe, discover_pipe};
+            let path = discover_pipe(directory)?;
+            let (reader, writer) = tokio::io::split(connect_pipe(&path).await?);
+            return Session::start(reader, writer, None, &frame).await;
+        }
 
         #[cfg(windows)]
         let mut command = {
@@ -155,17 +186,8 @@ impl Toryo {
             .kill_on_drop(true)
             .spawn()
             .context("Start the Toryo bridge")?;
-        let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
-        read(&mut output).await?.expect("authenticated")?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        input.write_all(&frame).await?;
-        input.flush().await?;
-        // Keep stdin open until the response or event stream ends. The Unix
-        // listener treats its input EOF as the caller detaching.
-        Ok(Session {
-            _child: child,
-            _input: input,
-            output,
-        })
+        let output = child.stdout.take().expect("piped stdout");
+        let input = child.stdin.take().expect("piped stdin");
+        Session::start(output, input, Some(child), &frame).await
     }
 }

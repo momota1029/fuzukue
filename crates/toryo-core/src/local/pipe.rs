@@ -185,6 +185,15 @@ fn listen(path: &Path, security: &LocalAllocation, first: bool) -> io::Result<Na
     }
 }
 
+/// Read the current named pipe address published by this management store.
+pub fn discover_pipe(management: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    let path = management.join(WINDOWS_ENDPOINT_FILE);
+    let endpoint = std::fs::read_to_string(&path)
+        .with_context(|| format!("Cannot read Toryo endpoint from {}", path.display()))?;
+    Ok(PathBuf::from(endpoint.trim_end()))
+}
+
 /// Connect to a local Toryo pipe and verify its owner before sending requests.
 pub async fn connect_pipe(path: &Path) -> io::Result<NamedPipeClient> {
     let valid = path

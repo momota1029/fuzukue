@@ -42,10 +42,7 @@ impl Endpoint {
     /// Read the named pipe published by a native server in its management directory.
     #[cfg(windows)]
     pub fn windows_discover(management: &Path) -> Result<Self> {
-        let path = management.join(crate::local::WINDOWS_ENDPOINT_FILE);
-        let endpoint = std::fs::read_to_string(&path)
-            .with_context(|| format!("Cannot read Toryo endpoint from {}", path.display()))?;
-        Ok(Self::Windows(PathBuf::from(endpoint.trim_end())))
+        Ok(Self::Windows(crate::local::discover_pipe(management)?))
     }
 
     pub fn wsl(distro: String, bridge: String, socket: String) -> Result<Self> {

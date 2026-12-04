@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
-pub use pipe::{connect_pipe, LocalServer};
+pub use pipe::{connect_pipe, discover_pipe, LocalServer};
 mod agent;
 pub use agent::AgentCall;
 

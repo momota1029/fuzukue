@@ -1,7 +1,7 @@
 # Windows tebunko server
 
-The first server runs on Windows and calls the Toryo Codex agent API in one WSL
-distribution. Build `tebunko` from the workspace with the Windows Rust toolchain.
+The Windows server calls the Toryo Codex agent API on Windows or in WSL.
+Build `tebunko` from the workspace with the Windows Rust toolchain.
 Start it with `tebunko.exe serve` or point it at an isolated directory with
 `tebunko.exe serve --home DIRECTORY`. The positional JSON fixture invocation
 documented in [the protocol contract](tebunko-protocol.md) is still available.
@@ -12,7 +12,17 @@ fresh database or one it recognizes as its own. Thread IDs are assigned by
 tebunko. Reuse the same home to recover threads, subscriptions, pending
 conversation questions, and in-flight jobs after restarting tebunko.
 
-## Set up one route
+## Native Windows route
+
+Set `toryo.management_directory` to the directory passed to the native
+`toryo-server.exe`. Omit the four WSL fields (`distro`, `user`, `bridge`,
+and `socket`). Tebunko reads the published endpoint on each connection and
+checks the local pipe owner using the same client code as `toryo.exe`.
+Both routes require an owner key. Set `owner_key_file` to a file path, or to
+`'-'` to supply one line on standard input when starting tebunko. Relative
+paths resolve from the configured tebunko home.
+
+## WSL route
 
 Use the `toryo-server` binary from candidate `65b3b77` on
 `integration/secretaire-toryo` in WSL. Start Toryo as the selected WSL user.

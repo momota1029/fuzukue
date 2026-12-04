@@ -3049,6 +3049,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "toryo-core",
 ]
 
 [[package]]

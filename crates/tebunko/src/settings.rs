@@ -32,11 +32,18 @@ pub struct Models {
 #[serde(deny_unknown_fields)]
 pub struct Toryo {
     pub host: String,
+    pub management_directory: Option<PathBuf>,
+    #[serde(default)]
     pub distro: String,
+    #[serde(default)]
     pub user: String,
+    #[serde(default)]
     pub bridge: String,
+    #[serde(default)]
     pub socket: String,
     pub owner_key_file: PathBuf,
+    #[serde(skip)]
+    pub stdin_owner_key: Option<String>,
     pub desk_workspace: String,
     pub project_workspace: String,
     pub project_model: String,
@@ -63,8 +70,6 @@ impl Settings {
         let route = &mut settings.toryo;
         for value in [
             &route.host,
-            &route.distro,
-            &route.user,
             &route.desk_workspace,
             &route.project_workspace,
             &route.project_model,
@@ -76,15 +81,40 @@ impl Settings {
                 "Toryo route and model fields must be nonempty"
             );
         }
-        ensure!(
-            route.bridge.starts_with('/') && route.socket.starts_with('/'),
-            "Use absolute WSL bridge and socket paths"
-        );
+        if let Some(directory) = &mut route.management_directory {
+            ensure!(cfg!(windows), "Native Toryo requires Windows");
+            ensure!(
+                !directory.as_os_str().is_empty()
+                    && [&route.distro, &route.user, &route.bridge, &route.socket]
+                        .iter()
+                        .all(|field| field.is_empty()),
+                "Specify the native Toryo management directory without WSL fields"
+            );
+            *directory = home.join(&*directory);
+        } else {
+            ensure!(
+                !route.distro.trim().is_empty()
+                    && !route.user.trim().is_empty()
+                    && route.bridge.starts_with('/')
+                    && route.socket.starts_with('/'),
+                "Specify a WSL distro, user and absolute bridge and socket paths"
+            );
+        }
         ensure!(
             route.desk_workspace != route.project_workspace,
             "Use a separate Toryo workspace for the desk roles"
         );
-        route.owner_key_file = home.join(&route.owner_key_file);
+        if route.owner_key_file == Path::new("-") {
+            let mut line = String::new();
+            io::stdin()
+                .read_line(&mut line)
+                .context("Read Toryo owner key from stdin")?;
+            let key = line.trim_start_matches('\u{feff}').trim();
+            ensure!(!key.is_empty(), "Empty Toryo owner key on stdin");
+            route.stdin_owner_key = Some(key.to_owned());
+        } else {
+            route.owner_key_file = home.join(&route.owner_key_file);
+        }
         if let Some(path) = &mut route.project_skills {
             *path = home.join(&*path);
         }
