@@ -139,10 +139,7 @@ impl Endpoint {
                 bridge,
                 socket,
             } => {
-                let mut command = tokio::process::Command::new("wsl.exe");
-                if !distro.is_empty() {
-                    command.args(["-d", distro]);
-                }
+                let mut command = wsl_command(distro);
                 let mut child = command
                     .args(["--exec", bridge, "--bridge", socket])
                     .stdin(Stdio::piped())
@@ -295,4 +292,28 @@ async fn read_response(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> R
         "Toryo closed before sending a complete reply"
     );
     Ok(serde_json::from_slice(&frame)?)
+}
+
+fn wsl_command(distro: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("wsl.exe");
+    if !distro.is_empty() {
+        command.args(["-d", distro]);
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_distribution_uses_windows_default() {
+        let default = wsl_command("");
+        assert_eq!(default.as_std().get_args().count(), 0);
+        let named = wsl_command("Ubuntu-26.04");
+        assert_eq!(
+            named.as_std().get_args().collect::<Vec<_>>(),
+            ["-d", "Ubuntu-26.04"]
+        );
+    }
 }
