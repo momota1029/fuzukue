@@ -101,6 +101,8 @@ async fn standalone_codex_client_interactive_smoke() {
         developer_instructions: None,
         effort: None,
         mcp_tools: None,
+        mcp_auto_approve: Vec::new(),
+        plan: false,
         fast: false,
         permissions: AgentPermissions {
             mode: Mode::ReadOnly,

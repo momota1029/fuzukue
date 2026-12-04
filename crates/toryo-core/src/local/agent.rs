@@ -10,6 +10,11 @@ use tokio::io::AsyncWrite;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
+    CheckSettings {
+        model: String,
+        effort: Option<String>,
+        fast: bool,
+    },
     Submit {
         request: RequestId,
         input: AgentRequest,
@@ -51,6 +56,8 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::CheckSettings { model, effort, fast } => session
+            .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
         AgentCall::Submit { request, input } => session
             .submit_agent(request, input)
             .await

@@ -59,6 +59,7 @@ for line in sys.stdin:
                     "url": servers["fuzukue"]["url"],
                     "http_headers": {"Authorization": "Bearer fixture-secret"},
                     "enabled_tools": ["fs_read"],
+                    "tools": {"fs_read": {"approval_mode": "approve"}},
                 }}
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
@@ -85,6 +86,11 @@ for line in sys.stdin:
             assert params["threadId"] == "thread"
             assert params["input"][0]["type"] == "text"
             text = params["input"][0]["text"]
+            if scoped:
+                assert params["collaborationMode"] == {"mode": "plan", "settings": {
+                    "model": "fixture-ordinary", "reasoning_effort": None, "developer_instructions": None}}
+            else:
+                assert "collaborationMode" not in params
             if text == "effort-high":
                 assert params["effort"] == "high"
             else:

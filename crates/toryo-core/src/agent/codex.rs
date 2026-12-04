@@ -327,10 +327,13 @@ async fn execute_turn(
             }}
         });
         if let (Some(connection), Some(tools)) = (connection.as_ref(), request.mcp_tools.as_ref()) {
+            let approved: serde_json::Map<String, Value> = request.mcp_auto_approve.iter()
+                .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
             params["config"]["mcp_servers"] = json!({"fuzukue": {
                 "url": connection.url,
                 "http_headers": {"Authorization": format!("Bearer {}", connection.bearer)},
-                "enabled_tools": tools
+                "enabled_tools": tools,
+                "tools": approved
             }});
         }
         let instructions = [developer_instructions, request.developer_instructions.as_deref()]
@@ -401,8 +404,15 @@ async fn execute_turn(
     let mut params = json!({
         "threadId":thread_id, "input":[{"type":"text","text":command.text,"text_elements":[]}]
     });
-    if let Some(effort) = run.settings().0.effort.as_deref() {
+    let request = run.settings().0;
+    if let Some(effort) = request.effort.as_deref() {
         params["effort"] = json!(effort);
+    }
+    if request.plan {
+        params["collaborationMode"] = json!({
+            "mode":"plan",
+            "settings":{"model":model, "reasoning_effort":request.effort, "developer_instructions":null}
+        });
     }
     let started = rpc.call("turn/start", params, None).await.map_err(Failure::Turn)?;
     effective.model = Some(model);

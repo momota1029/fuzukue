@@ -33,6 +33,8 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         developer_instructions: None,
         effort: None,
         mcp_tools: None,
+        mcp_auto_approve: Vec::new(),
+        plan: false,
         fast: false,
         permissions: grant(Mode::Writable),
     };
@@ -242,13 +244,28 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
     input.instruction = "scoped".into();
+    input.permissions = grant(Mode::ReadOnly);
+    input.plan = true;
     input.developer_instructions = Some("Scoped job rules".into());
     input.mcp_tools = Some(vec!["fs_read".into()]);
+    input.mcp_auto_approve = vec!["fs_read".into()];
     let connection = AgentMcpConnection {
         url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
         bearer: "fixture-secret".into(),
     };
     let session = CommandSession::new(core.clone(), owner());
+    let mut invalid_plan = input.clone();
+    invalid_plan.permissions = grant(Mode::Writable);
+    assert!(matches!(
+        session.submit_agent_scoped("writable-plan".into(), invalid_plan, connection.clone()).await,
+        Err(Error::InvalidInput)
+    ));
+    let mut excess = input.clone();
+    excess.mcp_auto_approve.push("outside_ceiling".into());
+    assert!(matches!(
+        session.submit_agent_scoped("excess-approval".into(), excess, connection.clone()).await,
+        Err(Error::InvalidInput)
+    ));
     assert!(matches!(
         session.submit_agent("missing-connection".into(), input.clone()).await,
         Err(Error::InvalidInput)
@@ -284,6 +301,9 @@ async fn codex_effort_is_optional_checked_and_forwarded() {
     assert_eq!(serde_json::from_value::<AgentRequest>(json).unwrap(), input);
 
     let session = CommandSession::new(core.clone(), owner());
+    assert_eq!(session.check_codex_settings("ordinary".into(), Some("high".into()), false).await.unwrap(), "fixture-ordinary");
+    assert!(matches!(session.check_codex_settings("ordinary".into(), Some("unsupported".into()), false).await,
+        Err(Error::AgentSettings(_))));
     input.effort = Some("unsupported".into());
     assert!(matches!(
         session.submit_agent("unsupported-effort".into(), input.clone()).await,

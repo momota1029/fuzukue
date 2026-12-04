@@ -113,6 +113,7 @@ pub enum Response {
     Progress(JobProgress),
     Result(JobResult),
     Log(Vec<u8>),
+    AgentModel(String),
     AgentInput(Receipt<AgentInputReceipt>),
     AgentPermissions(Receipt<AgentPermissionRevision>),
     AgentProgress(AgentProgress),

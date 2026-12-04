@@ -35,6 +35,12 @@ pub struct AgentRequest {
     /// The allowed tools for the job-scoped MCP server. Connection details are transient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_tools: Option<Vec<String>>,
+    /// Tools explicitly authorized for automatic MCP approval by the embedding host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_auto_approve: Vec<String>,
+    /// Use Codex plan collaboration mode with read-only permissions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
@@ -421,6 +427,18 @@ fn validate_mcp(tools: Option<&[String]>, connection: Option<&AgentMcpConnection
 }
 
 impl ToryoCore {
+    /// Check Codex catalog settings without accepting or launching an agent job.
+    pub fn check_codex_settings(&self, model: String, effort: Option<String>, fast: bool) -> Result<String, Error> {
+        let input = AgentRequest {
+            workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
+            adapter: AgentAdapter::Codex, model, instruction: String::new(),
+            developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
+            plan: false, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
+        };
+        if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
+        self.inner.codex.validate(&self.inner.store.root, &input)
+    }
+
     /// Accept a Codex job on a pinned workspace version. The actor comes from the
     /// embedding host's authenticated user session.
     pub fn submit_agent(
@@ -441,6 +459,12 @@ impl ToryoCore {
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
         validate_mcp(input.mcp_tools.as_deref(), connection.as_ref())?;
+        let approved: std::collections::BTreeSet<_> = input.mcp_auto_approve.iter().collect();
+        if approved.len() != input.mcp_auto_approve.len()
+            || input.mcp_auto_approve.iter().any(|name| !input.mcp_tools.as_ref().is_some_and(|tools| tools.contains(name)))
+        {
+            return Err(Error::InvalidInput);
+        }
         input.model = input.model.trim().to_owned();
         let operation = Operation::SubmitAgent(input.clone());
         {
@@ -454,7 +478,8 @@ impl ToryoCore {
                 return Ok(receipt);
             }
         }
-        if input.model.is_empty() || input.instruction.trim().is_empty() {
+        if input.model.is_empty() || input.instruction.trim().is_empty()
+            || input.plan && (input.permissions.mode != Mode::ReadOnly || input.permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
         if input.adapter != AgentAdapter::Codex {
@@ -630,6 +655,9 @@ impl ToryoCore {
             return Err(Error::AgentInputClosed);
         }
         allowed(&workspace.workspace, permissions)?;
+        if current.request.plan && (permissions.mode != Mode::ReadOnly || permissions.allow_network) {
+            return Err(Error::InvalidInput);
+        }
         if !self
             .inner
             .workspace_execution(workspace, permissions.mode)

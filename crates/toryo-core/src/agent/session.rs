@@ -8,6 +8,12 @@ use tokio::sync::watch;
 // These entry points require a CommandSession created for the authenticated user.
 // Give agent-facing tools narrower capabilities instead of a CommandSession.
 impl CommandSession {
+    pub async fn check_codex_settings(
+        &self, model: String, effort: Option<String>, fast: bool,
+    ) -> Result<String, Error> {
+        self.call(move |core, _actor| core.check_codex_settings(model, effort, fast)).await
+    }
+
     pub async fn submit_agent(
         &self,
         request: RequestId,
