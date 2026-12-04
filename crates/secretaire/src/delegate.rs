@@ -1206,7 +1206,8 @@ async fn launch_assignment(
                 return Ok((timer, result, None));
             }
             let session_mode = app.worker_permission(&session, input.job.external_approval);
-            let permission_mode = if read_only || restoring_toryo { PermissionMode::Plan } else { session_mode };
+            let job_read_only = read_only || restoring_toryo;
+            let permission_mode = if job_read_only { PermissionMode::Plan } else { session_mode };
             let approval = crate::codex::codex_approval(session_mode);
             if toryo_requested && !restoring_toryo && (permission_mode != PermissionMode::Plan
                 || model.selection.backend != AgentBackend::Codex || model.selection.model.is_none()) {
@@ -1447,7 +1448,7 @@ async fn launch_assignment(
                                 #[cfg(not(target_os = "linux"))]
                                 { anyhow::bail!("Toryo delegation is supported on Linux/WSL") }
                             }
-                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover, read_only.then_some(approval)).await,
+                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover, job_read_only, read_only.then_some(approval)).await,
                             AgentBackend::Claude => claude::run_worker(&app, cwd, &session, &job, settings, &task, &mut input, &launch, &processes, &mut metadata, on_model).await,
                         }
                     };

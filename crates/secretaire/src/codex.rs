@@ -35,6 +35,7 @@ struct ThreadInfo {
     parent_tool_use: Option<String>,
     read_only: bool,
     worker_mode: Option<PermissionMode>,
+    worker_read_only: bool,
     worker_external_approval: bool,
     bounded_edit: bool,
     worker_external_message: Arc<std::sync::atomic::AtomicBool>,
@@ -760,6 +761,7 @@ impl Codex {
         steering: &mut crate::delegate::JobInput, launch: &crate::delegate::WorkerLaunch,
         metadata: &mut RunMetadata, on_model: impl Fn(&RunMetadata) + Send, resume: Option<&str>,
         bounded_edit: bool,
+        read_only: bool,
         approval: Option<toryo_core::CodexApproval>,
     ) -> Result<String> {
         anyhow::ensure!(launch.scope.is_some(), "worker filesystem scope is missing");
@@ -769,6 +771,7 @@ impl Codex {
             cwd, session, Some(job.into()), false, Some(settings), resume, Some(launch), "", approval,
         ).await?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&thread) {
+            thread.worker_read_only = read_only;
             thread.worker_external_approval = steering.external_approval();
             thread.bounded_edit = bounded_edit;
             thread.worker_external_message = steering.external_message();
@@ -1151,6 +1154,7 @@ impl Codex {
                 parent_tool_use,
                 read_only,
                 worker_mode: None,
+                worker_read_only: false,
                 worker_external_approval: false,
                 bounded_edit: false,
                 worker_external_message: Default::default(),
@@ -1640,7 +1644,10 @@ impl Codex {
             self.request_unsupported(method, id, thread_id, None, false);
             return;
         }
-        let (plan, allow_all) = self.threads.lock().unwrap().get(thread_id).map_or((false, false), |thread| {
+        let (plan, allow_all, worker_read_only) = self.threads.lock().unwrap().get(thread_id).map_or((false, false, false), |thread| {
+            if thread.worker_read_only {
+                return (true, false, true);
+            }
             let fallback = thread.partner.as_ref().map(PartnerOptions::mode).or(thread.worker_mode);
             let mode = fallback.map(|launch| crate::full_approval::request_mode(launch,
                 self.hub.role_settings(&thread.session).map(|(settings, _)| settings.permission_mode)));
@@ -1651,10 +1658,10 @@ impl Codex {
             };
             let allow_all = !thread.read_only && trusted && !self.hub.external_approval_input(&thread.session)
                 && mode.is_some_and(PermissionMode::host_access);
-            (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all)
+            (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all, false)
         });
         let thread = self.thread_context(thread_id);
-        let attachment_inspection = if let ("item/commandExecution/requestApproval", Some((session, _, false))) = (method, &thread) {
+        let attachment_inspection = if let (false, "item/commandExecution/requestApproval", Some((session, _, false))) = (worker_read_only, method, &thread) {
             crate::attachment_approval::codex(&self.hub, session, p).await
         } else {
             false
