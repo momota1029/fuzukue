@@ -3,10 +3,14 @@
 use std::{
     collections::HashSet,
     fs,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Instant,
 };
+
+#[cfg(test)]
+use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
 use fuzukue_proto::{
@@ -17,6 +21,10 @@ use fuzukue_proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
+
+#[path = "approval_store_disk.rs"]
+mod disk;
+use disk::{Changes, Records, ToolItem, key};
 
 const FILE: &str = "async-approvals.json";
 const FULL_MODE_FILE: &str = "full-approval-mode.json";
@@ -38,9 +46,10 @@ pub(crate) enum FullAuthorization {
     AlreadyConsumed,
 }
 
+
 /// The producer resolves tool defaults and normalizes the execution scope before registration.
 /// JSON object member order and whitespace are immaterial. String contents remain exact.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Action {
     pub tool: String,
     pub args: Value,
@@ -100,6 +109,28 @@ enum AuditEvent {
 }
 
 impl Record {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn heap_bytes(&self) -> usize {
+        use crate::threads::json_heap_bytes;
+
+        let s = &self.summary;
+        s.approval_id.capacity() + s.workspace.capacity() + s.owner.thread.capacity()
+            + s.owner.job.capacity() + s.owner.requester.capacity() + s.reason.capacity()
+            + s.tool_item.as_ref().map_or(0, String::capacity)
+            + s.anchor_item.as_ref().map_or(0, String::capacity)
+            + s.action.tool.capacity() + json_heap_bytes(&s.action.args) + json_heap_bytes(&s.action.scope)
+            + self.action.tool.capacity() + json_heap_bytes(&self.action.args) + json_heap_bytes(&self.action.scope)
+            + self.binding.as_ref().map_or(0, String::capacity)
+            + self.history.capacity() * size_of::<AuditEntry>()
+            + self.history.iter().map(|entry| {
+                entry.principal.capacity() + entry.reason.as_ref().map_or(0, String::capacity)
+                    + match &entry.event {
+                        AuditEvent::Granted { full_mode_id: Some(id), .. } => id.capacity(),
+                        _ => 0,
+                    }
+            }).sum::<usize>()
+    }
+
     fn audit(&mut self, at: i64, principal: &str, reason: Option<String>, event: AuditEvent) {
         self.history.push(AuditEntry {
             at,
@@ -166,26 +197,50 @@ struct ModeState {
     active: Option<ActiveMode>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Default)]
 struct Store {
-    records: Vec<Record>,
-    // Absent in queue files written before the mode and grants shared a transaction.
-    #[serde(default)]
+    records: Records,
     full_mode: Option<ModeState>,
-    #[serde(default)]
     folder_sweep: Vec<FolderGrant>,
+    // An error from syncing the directory can follow a successful rename.
+    // Reload before consulting any offsets or decisions from the old file.
+    reload: bool,
 }
 
 impl Store {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn heap_bytes(&self) -> usize {
+        self.records.heap_bytes()
+            + self.folder_sweep.capacity() * size_of::<FolderGrant>()
+            + self.folder_sweep.iter().map(|grant| {
+                grant.id.capacity() + grant.session.capacity() + grant.path.capacity() + grant.granted_by.capacity()
+            }).sum::<usize>()
+            + self.full_mode.as_ref().and_then(|mode| mode.active.as_ref())
+                .map_or(0, |mode| mode.id.capacity() + mode.settings.enabled_by.capacity())
+    }
+
     fn active_mode(&self, now: i64) -> Option<&ActiveMode> {
         self.full_mode.as_ref()?.active.as_ref()
             .filter(|mode| mode.settings.expires_at.is_none_or(|deadline| now < deadline))
     }
 
-    fn grant_pending(&mut self, now: i64, mode: &ActiveMode, eligible: impl Fn(&ApprovalOwner) -> bool) -> Vec<ApprovalSummary> {
+    fn was_operation_granted(
+        &self, changes: &Changes, owner: &ApprovalOwner, action: &Action,
+    ) -> Result<bool> {
+        if changes.records.values().chain(&changes.added).any(|record| {
+            record.was_granted() && record.same_operation(owner, action)
+        }) {
+            return Ok(true);
+        }
+        Ok(self.records.find_operation(owner, action, Record::was_granted)?.is_some())
+    }
+
+    fn grant_pending(
+        &self, changes: &mut Changes, now: i64, mode: &ActiveMode,
+        eligible: impl Fn(&ApprovalOwner) -> bool,
+    ) -> Result<Vec<ApprovalSummary>> {
         let mut changed = Vec::new();
-        for index in 0..self.records.len() {
-            let record = &self.records[index];
+        for (index, record) in self.records.live() {
             let summary = &record.summary;
             if summary.state != ApprovalState::Pending || summary.expires_at <= now
                 || !eligible(&summary.owner)
@@ -193,10 +248,8 @@ impl Store {
             {
                 continue;
             }
-            let duplicate = self.records.iter().any(|previous| {
-                previous.same_operation(&summary.owner, &record.action) && previous.was_granted()
-            });
-            let record = &mut self.records[index];
+            let duplicate = self.was_operation_granted(changes, &summary.owner, &record.action)?;
+            let record = changes.edit(self, index)?;
             if duplicate {
                 record.summary.state = ApprovalState::Withdrawn;
                 record.summary.updated_at = now;
@@ -206,7 +259,7 @@ impl Store {
             }
             changed.push(record.summary.clone());
         }
-        changed
+        Ok(changed)
     }
 }
 
@@ -214,56 +267,51 @@ pub(crate) struct Queue {
     workspace: String,
     dir: PathBuf,
     // The same lock covers deadline checks, durable changes and update publication.
-    store: Mutex<Option<Store>>,
+    store: Mutex<Store>,
     mode_changes: tokio::sync::watch::Sender<()>,
     updates: broadcast::Sender<ApprovalSummary>,
 }
 
 impl Queue {
-    pub(crate) fn new(workspace: String, dir: &Path) -> Self {
-        Self {
+    pub(super) fn open(workspace: String, dir: &Path) -> Result<Self> {
+        let store = Self::load(dir, &workspace)?;
+        Ok(Self {
             workspace,
             dir: dir.into(),
-            store: Mutex::new(None),
+            store: Mutex::new(store),
             mode_changes: tokio::sync::watch::channel(()).0,
             updates: broadcast::channel(128).0,
-        }
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub(crate) fn try_cache_size(&self) -> Option<(usize, usize)> {
+        let store = self.store.try_lock().ok()?;
+        Some((store.records.index.len(), store.heap_bytes()))
     }
 
     pub(crate) fn state_dir(&self) -> &Path {
         &self.dir
     }
 
-    fn load(&self) -> Result<Store> {
-        let bytes = match fs::read(self.dir.join(FILE)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Store::default()),
-            Err(error) => return Err(error).context("could not read the approval queue"),
-        };
-        let mut store: Store =
-            serde_json::from_slice(&bytes).context("could not decode the approval queue")?;
-        for record in &mut store.records {
-            record.summary.automatic |= record.was_granted_by_full_mode();
+    fn load(dir: &Path, workspace: &str) -> Result<Store> {
+        let mut loaded = disk::load(&dir.join(FILE), workspace)?;
+        if loaded.full_mode.is_none() {
+            loaded.full_mode = Self::load_full_mode(dir)?.map(|mode| ModeState { active: Some(mode) });
         }
-        ensure!(
-            store
-                .records
-                .iter()
-                .all(|record| record.summary.workspace == self.workspace),
-            "approval queue belongs to another workspace"
-        );
-        Ok(store)
+        Ok(loaded)
     }
 
-    fn save(&self, next: &Store) -> Result<()> {
-        self.write_json(FILE, next)
-    }
 
+    #[cfg(test)]
     fn write_json(&self, name: &str, value: &impl Serialize) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
         // Use a private file in the same directory for atomic replacement.
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
+        let start = Instant::now();
+        let bytes = serde_json::to_vec(value)?;
+        tracing::debug!(serialized_bytes = bytes.len(), serialize_us = start.elapsed().as_micros() as u64, "approval queue serialization");
+        file.write_all(&bytes)?;
         crate::durable::persist(file, self.dir.join(name))?;
         Ok(())
     }
@@ -274,8 +322,8 @@ impl Queue {
         })
     }
 
-    fn load_full_mode(&self) -> Result<Option<ActiveMode>> {
-        let bytes = match fs::read(self.dir.join(FULL_MODE_FILE)) {
+    fn load_full_mode(dir: &Path) -> Result<Option<ActiveMode>> {
+        let bytes = match fs::read(dir.join(FULL_MODE_FILE)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("could not read full approval settings"),
@@ -286,8 +334,8 @@ impl Queue {
     pub(super) fn sweep_restored_mode(&self, eligible: impl Fn(&ApprovalOwner) -> bool) -> Result<()> {
         self.with_store(now, |store, at| {
             let Some(mode) = store.active_mode(at).cloned() else { return Ok(()) };
-            let mut next = store.clone();
-            let changed = next.grant_pending(at, &mode, eligible);
+            let mut next = Changes::default();
+            let changed = store.grant_pending(&mut next, at, &mode, eligible)?;
             if !changed.is_empty() {
                 self.commit(store, next, changed)?;
             }
@@ -335,25 +383,26 @@ impl Queue {
                     })
                 }
             };
-            let mut next = store.clone();
+            let mut next = Changes::default();
             let mut changed = Vec::new();
             let mut granted = HashSet::new();
             if let Some(mode) = &active {
-                changed = next.grant_pending(at, mode, eligible);
+                changed = store.grant_pending(&mut next, at, mode, eligible)?;
                 for (id, mut registration) in legacy {
-                    if next.records.iter().any(|previous| {
-                        previous.same_operation(&registration.owner, &registration.action) && previous.was_granted()
-                    }) {
+                    if store.was_operation_granted(&next, &registration.owner, &registration.action)? {
                         continue;
                     }
                     registration.expires_at = at + HOUR_MS;
                     let mut record = self.new_record(id.clone(), registration, at);
                     record.grant_full(at, mode);
                     record.consume(at);
-                    next.records.push(record);
+                    next.added.push(record);
                     granted.insert(id);
                 }
-                next.folder_sweep.extend(folders.into_iter().filter(|grant| granted.contains(&grant.id)));
+                let mut sweep = folders.into_iter().filter(|grant| granted.contains(&grant.id)).peekable();
+                if sweep.peek().is_some() {
+                    next.folder_sweep.get_or_insert_with(|| store.folder_sweep.clone()).extend(sweep);
+                }
             }
             next.full_mode = Some(ModeState { active: active.clone() });
             self.commit(store, next, changed)?;
@@ -372,9 +421,11 @@ impl Queue {
                 (THREAD_MODE_PRINCIPAL, THREAD_MODE_PRINCIPAL),
                 |mode| (FULL_MODE_PRINCIPAL, mode.id.as_str()),
             );
-            let mut next = store.clone();
+            let mut next = Changes::default();
             for mut grant in folders {
-                if next.records.iter().any(|record| record.summary.approval_id == grant.id) {
+                if store.records.by_id(&grant.id).is_some()
+                    || next.added.iter().any(|record| record.summary.approval_id == grant.id)
+                {
                     continue;
                 }
                 let registration = super::folder_grants::full_registration(
@@ -384,8 +435,8 @@ impl Queue {
                 record.grant_automatic(at, principal, mode_id);
                 record.consume(at);
                 grant.granted_by = principal.into();
-                next.records.push(record);
-                next.folder_sweep.push(grant);
+                next.added.push(record);
+                next.folder_sweep.get_or_insert_with(|| store.folder_sweep.clone()).push(grant);
             }
             self.commit(store, next, [])
         })
@@ -396,9 +447,7 @@ impl Queue {
             if store.folder_sweep.is_empty() {
                 return Ok(());
             }
-            let mut next = store.clone();
-            next.folder_sweep.clear();
-            self.commit(store, next, [])
+            self.commit(store, Changes { folder_sweep: Some(Vec::new()), ..Changes::default() }, [])
         })
     }
 
@@ -406,40 +455,42 @@ impl Queue {
         self.with_store(now, |store, now| {
             let active = store.active_mode(now).map(|mode| mode.settings.clone());
             let mut counts = std::collections::BTreeMap::new();
-            let mut audit = Vec::new();
-            for record in &store.records {
-                for entry in &record.history {
-                    if !matches!(entry.event, AuditEvent::Granted { full_mode_id: Some(_), .. }) {
-                        continue;
+            let mut events = Vec::new();
+            for (index, record) in store.records.index.iter().enumerate() {
+                let Some(audit) = &record.automatic else { continue };
+                for &(at, event) in &audit.events {
+                    if at >= now - 24 * HOUR_MS {
+                        *counts.entry(&*audit.tool).or_insert(0) += 1;
                     }
-                    let summary = &record.summary;
-                    if entry.at >= now - 24 * HOUR_MS {
-                        *counts.entry(summary.action.tool.clone()).or_insert(0) += 1;
-                    }
-                    audit.push(FullApprovalAudit {
-                        approval_id: summary.approval_id.clone(),
-                        at: entry.at,
-                        granted_by: entry.principal.clone(),
-                        thread: summary.owner.thread.clone(),
-                        job: summary.owner.job.clone(),
-                        risk: summary.risk,
-                        action: ApprovalDisplayAction {
-                            // Never expose raw arguments, including display data from legacy producers.
-                            args: Value::String("[redacted]".into()),
-                            ..summary.action.clone()
-                        },
-                    });
+                    events.push((at, index, event));
                 }
             }
-            audit.sort_by_key(|entry| entry.at);
-            let end = before.unwrap_or(audit.len()).min(audit.len());
+            events.sort_unstable();
+            let end = before.unwrap_or(events.len()).min(events.len());
             let start = end.saturating_sub(AUDIT_PAGE);
-            let audit = audit.drain(start..end).rev().collect();
+            let audit = events[start..end].iter().rev().map(|&(at, index, event)| {
+                let record = store.records.get(index)?;
+                let summary = &record.summary;
+                Ok(FullApprovalAudit {
+                    approval_id: summary.approval_id.clone(),
+                    at,
+                    granted_by: record.history[event].principal.clone(),
+                    thread: summary.owner.thread.clone(),
+                    job: summary.owner.job.clone(),
+                    risk: summary.risk,
+                    action: ApprovalDisplayAction {
+                        // Never expose raw arguments, including display data from legacy producers.
+                        args: Value::String("[redacted]".into()),
+                        tool: summary.action.tool.clone(),
+                        scope: summary.action.scope.clone(),
+                    },
+                })
+            }).collect::<Result<_>>()?;
             Ok(FullApprovalSettings {
                 active,
                 audit,
                 next_before: (start > 0).then_some(start),
-                last_24_hours_by_tool: counts,
+                last_24_hours_by_tool: counts.into_iter().map(|(tool, count)| (tool.into(), count)).collect(),
             })
         })
     }
@@ -447,12 +498,13 @@ impl Queue {
     fn commit(
         &self,
         store: &mut Store,
-        next: Store,
+        next: Changes,
         changed: impl IntoIterator<Item = ApprovalSummary>,
     ) -> Result<()> {
-        self.save(&next)
-            .context("could not save the approval queue")?;
-        *store = next;
+        if let Err(error) = disk::save(&self.dir.join(FILE), store, next) {
+            store.reload = true;
+            return Err(error).context("could not save the approval queue");
+        }
         for summary in changed {
             let _ = self.updates.send(summary);
         }
@@ -465,17 +517,12 @@ impl Queue {
         run: impl FnOnce(&mut Store, i64) -> Result<T>,
     ) -> Result<T> {
         let mut store = self.store.lock().unwrap();
-        let now = clock();
-        if store.is_none() {
-            let mut loaded = self.load()?;
-            if loaded.full_mode.is_none() {
-                loaded.full_mode = self.load_full_mode()?.map(|mode| ModeState { active: Some(mode) });
-            }
-            *store = Some(loaded);
+        if store.reload {
+            *store = Self::load(&self.dir, &self.workspace)?;
         }
-        let store = store.as_mut().unwrap();
-        self.close_matching(store, now, |record| record.deadline() <= now, None)?;
-        run(store, now)
+        let now = clock();
+        self.close_matching(&mut store, now, |record| record.deadline() <= now, None)?;
+        run(&mut store, now)
     }
 
     fn close_matching(
@@ -485,20 +532,10 @@ impl Queue {
         matches: impl Fn(&Record) -> bool,
         withdrawal: Option<(&str, &str)>,
     ) -> Result<()> {
-        if !store
-            .records
-            .iter()
-            .any(|record| record.unstarted() && matches(record))
-        {
-            return Ok(());
-        }
-        let mut next = store.clone();
+        let mut next = Changes::default();
         let mut changed = Vec::new();
-        for record in next
-            .records
-            .iter_mut()
-            .filter(|record| record.unstarted() && matches(record))
-        {
+        for (index, _) in store.records.live().filter(|(_, record)| matches(record)) {
+            let record = next.edit(store, index)?;
             record.summary.updated_at = now;
             if let Some((principal, reason)) = withdrawal {
                 record.summary.state = ApprovalState::Withdrawn;
@@ -508,6 +545,9 @@ impl Queue {
                 record.audit(now, "server", None, AuditEvent::Expired);
             }
             changed.push(record.summary.clone());
+        }
+        if changed.is_empty() {
+            return Ok(());
         }
         self.commit(store, next, changed)
     }
@@ -527,20 +567,21 @@ impl Queue {
     }
 
     pub(crate) fn binding(&self, id: &str) -> Result<Option<String>> {
-        self.with_store(now, |store, _| Ok(store.records.iter()
-            .find(|record| record.summary.approval_id == id)
-            .and_then(|record| record.binding.clone())))
+        self.with_store(now, |store, _| {
+            let Some(index) = store.records.by_id(id) else { return Ok(None) };
+            Ok(store.records.get(index)?.binding.clone())
+        })
     }
 
     /// Withdraw the owner's request only while no decision has been made.
     pub(crate) fn withdraw_pending(&self, id: &str, owner: &ApprovalOwner, reason: &str) -> Result<bool> {
         self.with_store(now, |store, now| {
-            let Some(index) = store.records.iter().position(|record| {
+            let Some((index, _)) = store.records.live().find(|(_, record)| {
                 let summary = &record.summary;
                 summary.approval_id == id && summary.owner == *owner && summary.state == ApprovalState::Pending
             }) else { return Ok(false) };
-            let mut next = store.clone();
-            let record = &mut next.records[index];
+            let mut next = Changes::default();
+            let record = next.edit(store, index)?;
             record.summary.state = ApprovalState::Withdrawn;
             record.summary.updated_at = now;
             record.audit(now, &owner.requester, Some(reason.into()), AuditEvent::Withdrawn);
@@ -586,42 +627,47 @@ impl Queue {
             // A grant's operation identity outlives its lease and process. A
             // finalized grant stops replay even if its original deadline passed.
             // A deferred request needs a new decision once an earlier one is final.
-            let replayed = binding.is_none().then(|| store.records.iter().position(|record| {
-                record.same_operation(&request.owner, &request.action)
-                    && (record.was_granted_by_full_mode() || mode.is_some() && record.was_granted())
-            })).flatten();
-            if let Some(index) = replayed {
-                let record = &store.records[index];
+            let replayed = if binding.is_none() {
+                store.records.find_operation(&request.owner, &request.action, |record| {
+                    record.was_granted_by_full_mode() || mode.is_some() && record.was_granted()
+                })?
+            } else {
+                None
+            };
+            if let Some((index, record)) = replayed {
                 let id = record.summary.approval_id.clone();
                 if !live {
                     return Ok((id, FullAuthorization::Human));
                 }
                 if !eligible || record.summary.state != ApprovalState::Granted
                     || record.summary.grant_scope != Some(ApprovalGrantScope::Once)
-                    || store.records.iter().any(|other| {
-                        other.same_operation(&request.owner, &request.action) && other.summary.consumed_at.is_some()
-                    })
+                    || store.records.find_operation(&request.owner, &request.action, |other| {
+                        other.summary.consumed_at.is_some()
+                    })?.is_some()
                 {
                     return Ok((id, FullAuthorization::AlreadyConsumed));
                 }
-                let mut next = store.clone();
-                next.records[index].consume(now);
-                let summary = next.records[index].summary.clone();
+                let mut next = Changes::default();
+                let record = next.edit(store, index)?;
+                record.consume(now);
+                let summary = record.summary.clone();
                 self.commit(store, next, [summary])?;
                 return Ok((id, FullAuthorization::Granted));
             }
             if live && mode.is_none() {
                 return Ok((String::new(), FullAuthorization::Human));
             }
-            let mut next = store.clone();
-            if let Some(record) = next.records.iter_mut().rev().find(|record| {
+            let mut next = Changes::default();
+            let pending = store.records.live().rev().find(|(_, record)| {
                 let summary = &record.summary;
                 summary.state == ApprovalState::Pending
                     && record.same_operation(&request.owner, &request.action)
                     && summary.risk == request.risk
                     && summary.unattended == request.unattended
                     && record.binding.is_some() == binding.is_some()
-            }) {
+            }).map(|(index, _)| index);
+            if let Some(index) = pending {
+                let record = next.edit(store, index)?;
                 let id = record.summary.approval_id.clone();
                 record.audit(now, &request.owner.requester, None, AuditEvent::Deduplicated);
                 let mut changed = None;
@@ -637,15 +683,22 @@ impl Queue {
                 self.commit(store, next, changed)?;
                 return Ok((id, authorization));
             }
-            if request.action.tool.starts_with("mcp/") && request.tool_item.is_some()
-                && store.records.iter().any(|record| record.summary.owner == request.owner
-                    && record.summary.tool_item == request.tool_item)
-            {
-                request.tool_item = None;
+            if let Some(item) = request.tool_item.as_ref().filter(|_| request.action.tool.starts_with("mcp/")) {
+                let item_key = key(item);
+                let thread = key(&request.owner.thread);
+                for candidate in store.records.matching(|entry| {
+                    entry.thread == thread && entry.tool_item == ToolItem::Bound(item_key)
+                }) {
+                    let (_, record) = candidate?;
+                    if record.summary.owner == request.owner && record.summary.tool_item.as_ref() == Some(item) {
+                        request.tool_item = None;
+                        break;
+                    }
+                }
             }
             let approval_id = legacy_id.map(str::to_owned).unwrap_or_else(|| loop {
                 let id = format!("apr_{:032x}", rand::random::<u128>());
-                if next.records.iter().all(|record| record.summary.approval_id != id) {
+                if store.records.by_id(&id).is_none() {
                     break id;
                 }
             });
@@ -660,7 +713,7 @@ impl Queue {
                 }
             }
             let summary = record.summary.clone();
-            next.records.push(record);
+            next.added.push(record);
             self.commit(store, next, [summary])?;
             Ok((approval_id, authorization))
         })
@@ -701,35 +754,54 @@ impl Queue {
 
     /// Take the snapshot and subscribe at the same point in the mutation order.
     pub(super) fn transcript_receipts(&self, session: &str) -> Result<Vec<fuzukue_proto::ApprovalReceipt>> {
-        self.with_store(now, |store, _| Ok(store.records.iter()
-            .filter(|record| record.summary.owner.thread == session)
-            .filter_map(|record| record.summary.receipt())
-            .collect()))
+        self.with_store(now, |store, _| {
+            let mut receipts = Vec::new();
+            for candidate in store.records.matching(|entry| entry.has_receipt && entry.thread == key(session)) {
+                let (_, record) = candidate?;
+                if record.summary.owner.thread == session {
+                    receipts.extend(record.summary.receipt());
+                }
+            }
+            Ok(receipts)
+        })
     }
 
     pub(super) fn bind_mcp_tool(
-        &self, thread: &str, job: &str, name: &str, input: &Value, item: &str, previous: Option<&str>,
+        &self, thread: &str, job: &str, name: &str, input: &Value, item: &str, previous: &str,
     ) -> Result<()> {
-        let Some(previous) = previous else { return Ok(()) };
         let fingerprint = crate::full_approval::fingerprint(input);
         self.with_store(now, |store, _| {
-            if store.records.iter().any(|record| record.summary.owner.thread == thread
-                && record.summary.tool_item.as_deref() == Some(item))
-            {
-                return Ok(());
+            let thread_key = key(thread);
+            let item_key = key(item);
+            for candidate in store.records.matching(|entry| {
+                entry.thread == thread_key && entry.tool_item == ToolItem::Bound(item_key)
+            }) {
+                let (_, record) = candidate?;
+                if record.summary.owner.thread == thread && record.summary.tool_item.as_deref() == Some(item) {
+                    return Ok(());
+                }
             }
-            let Some(index) = store.records.iter().position(|record| {
+            let mut target = None;
+            let binding_key = key((job, previous));
+            for candidate in store.records.matching(|entry| {
+                entry.thread == thread_key && entry.tool_item == ToolItem::Bindable(binding_key)
+            }) {
+                let (index, record) = candidate?;
                 let summary = &record.summary;
-                summary.owner.thread == thread && summary.owner.job == job
-                    && summary.tool_item.is_none() && summary.anchor_item.as_deref() == Some(previous)
-                    && summary.state == ApprovalState::Granted
-                    && record.action.tool.starts_with("mcp/")
+                if summary.owner.thread == thread && summary.owner.job == job
+                    && summary.anchor_item.as_deref() == Some(previous)
                     && record.action.args["fingerprint"].as_str() == Some(fingerprint.as_str())
                     && fuzukue_view::chat::approval_matches_tool(&record.action.tool, name)
-            }) else { return Ok(()) };
-            let mut next = store.clone();
-            next.records[index].summary.tool_item = Some(item.into());
-            let summary = next.records[index].summary.clone();
+                {
+                    target = Some(index);
+                    break;
+                }
+            }
+            let Some(index) = target else { return Ok(()) };
+            let mut next = Changes::default();
+            let record = next.edit(store, index)?;
+            record.summary.tool_item = Some(item.to_owned());
+            let summary = record.summary.clone();
             self.commit(store, next, [summary])
         })
     }
@@ -740,9 +812,9 @@ impl Queue {
         self.with_store(now, |store, _| {
             let pending = store
                 .records
-                .iter()
-                .filter(|record| record.summary.state == ApprovalState::Pending)
-                .map(|record| record.summary.clone())
+                .live()
+                .filter(|(_, record)| record.summary.state == ApprovalState::Pending)
+                .map(|(_, record)| record.summary.clone())
                 .collect();
             Ok((pending, self.updates.subscribe()))
         })
@@ -750,21 +822,21 @@ impl Queue {
 
     /// The current summary of one request and its exact server-side action.
     pub(crate) fn lookup(&self, id: &str) -> Result<Option<(ApprovalSummary, Action)>> {
-        self.with_store(now, |store, _| Ok(store.records.iter()
-            .find(|record| record.summary.approval_id == id)
-            .map(|record| (record.summary.clone(), record.action.clone()))))
+        self.with_store(now, |store, _| {
+            let Some(index) = store.records.by_id(id) else { return Ok(None) };
+            let record = store.records.get(index)?.into_owned();
+            Ok(Some((record.summary, record.action)))
+        })
     }
 
     /// Bound requests that still need a saved snapshot before they can run.
     pub(super) fn deferred_recovery_ids(&self, tools: &[&str]) -> Result<Vec<String>> {
         self.with_store(now, |store, _| {
-            let ids = store.records.iter()
-                .filter(|record| {
-                    record.binding.is_some()
-                        && record.unstarted()
-                        && tools.contains(&record.action.tool.as_str())
+            let ids = store.records.live()
+                .filter(|(_, record)| {
+                    record.binding.is_some() && tools.contains(&record.action.tool.as_str())
                 })
-                .map(|record| record.summary.approval_id.clone())
+                .map(|(_, record)| record.summary.approval_id.clone())
                 .collect();
             Ok(ids)
         })
@@ -810,10 +882,9 @@ impl Queue {
         self.with_store(now, |store, now| {
             let index = store
                 .records
-                .iter()
-                .position(|record| record.summary.approval_id == id)
+                .by_id(id)
                 .context("approval request does not exist")?;
-            let previous = &store.records[index];
+            let previous = store.records.get(index)?;
             ensure!(
                 owner.is_none_or(|owner| previous.summary.owner == *owner),
                 "approval request does not exist"
@@ -843,8 +914,8 @@ impl Queue {
                 ),
                 _ => anyhow::bail!("approval request has already been decided or consumed"),
             };
-            let mut next = store.clone();
-            let record = &mut next.records[index];
+            let mut next = Changes::default();
+            let record = next.edit(store, index)?;
             record.summary.state = state;
             record.summary.grant_scope = scope;
             record.summary.updated_at = now;
@@ -891,30 +962,26 @@ impl Queue {
         clock: impl FnOnce() -> i64,
     ) -> Result<bool> {
         self.with_store(clock, |store, now| {
-            let Some(index) = store.records.iter().position(|record| {
+            let Some((index, record)) = store.records.live().find(|(_, record)| {
                 let summary = &record.summary;
                 summary.approval_id == id
                     && summary.owner == *owner
                     && record.action == *action
                     && summary.state == ApprovalState::Granted
                     && summary.grant_scope == Some(ApprovalGrantScope::Once)
-                    && summary.consumed_at.is_none()
             }) else {
                 return Ok(false);
             };
             // Old servers could persist multiple full-mode grants across leases.
-            let mut full_grant = false;
-            let mut consumed = false;
-            for record in store.records.iter().filter(|record| record.same_operation(owner, action)) {
-                full_grant |= record.was_granted_by_full_mode();
-                consumed |= record.summary.consumed_at.is_some();
-            }
             // A deferred request is a new human decision and its record is consumed once.
-            if full_grant && consumed && store.records[index].binding.is_none() {
+            if record.binding.is_none()
+                && store.records.find_operation(owner, action, Record::was_granted_by_full_mode)?.is_some()
+                && store.records.find_operation(owner, action, |record| record.summary.consumed_at.is_some())?.is_some()
+            {
                 return Ok(false);
             }
-            let mut next = store.clone();
-            let record = &mut next.records[index];
+            let mut next = Changes::default();
+            let record = next.edit(store, index)?;
             record.consume(now);
             let summary = record.summary.clone();
             self.commit(store, next, [summary])?;

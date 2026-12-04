@@ -196,7 +196,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
         let hub = Hub::with_timeline(state.path());
-        hub.init_approval_queue("fixture".into(), state.path());
+        hub.init_approval_queue("fixture".into(), state.path())?;
         hub.load_threads(project.path(), state.path());
         let owner = hub.edit_threads(|threads| threads.create(None))?;
         let other = hub.edit_threads(|threads| threads.create(None))?;
