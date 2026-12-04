@@ -110,11 +110,22 @@ impl Toryo {
     }
 
     async fn call(&self, scope: &str, call: Value, reply: &str) -> Result<Value> {
-        timeout(DEADLINE, async {
-            self.connect(scope, call).await?.next().await?.expect(reply)
-        })
-        .await
-        .context("Timed out waiting for Toryo")?
+        // On Windows these calls copy and fingerprint the full working tree.
+        // Keep the connection deadline short while allowing that disk work to finish.
+        let copies_tree = self.management_directory.is_some()
+            && matches!(call["op"].as_str(), Some("observe_workspace" | "submit"));
+        let mut session = timeout(DEADLINE, self.connect(scope, call))
+            .await
+            .context("Timed out connecting to Toryo")??;
+        let deadline = if copies_tree {
+            Duration::from_secs(600)
+        } else {
+            DEADLINE
+        };
+        timeout(deadline, session.next())
+            .await
+            .context("Timed out waiting for Toryo")??
+            .expect(reply)
     }
 
     pub async fn events(&self, job: &str, after: Option<u64>) -> Result<Session> {
