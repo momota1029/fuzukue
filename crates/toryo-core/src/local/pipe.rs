@@ -78,7 +78,11 @@ impl LocalServer {
         if self.owner_key.is_none() {
             self.owner_key = Some(std::sync::Arc::new(super::agent::OwnerKey::generate()?));
         }
-        Ok(self.owner_key.as_deref().expect("owner key enabled").expose())
+        Ok(self
+            .owner_key
+            .as_deref()
+            .expect("owner key enabled")
+            .expose())
     }
 
     pub async fn serve(mut self) -> io::Result<()> {

@@ -1,14 +1,14 @@
+use crate::local::{Request, Response};
+use crate::{
+    Command, Error, ExecutionPolicy, JobId, JobResult, Mode, Placement, RequestId, RunSettings,
+    WorkspaceExecution, WorkspaceId,
+};
 use anyhow::{bail, Context as _, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use crate::local::{Request, Response};
-use crate::{
-    Command, Error, ExecutionPolicy, JobId, JobResult, Mode, Placement, RequestId, RunSettings,
-    WorkspaceExecution, WorkspaceId,
-};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const RESULT_TIMEOUT: Duration = Duration::from_secs(75);
@@ -16,6 +16,8 @@ const LOG_PREVIEW_BYTES: u64 = 8192;
 
 #[derive(Clone)]
 pub enum Endpoint {
+    /// Connect directly to a local Unix-domain socket.
+    Unix(PathBuf),
     Windows(PathBuf),
     Wsl {
         distro: String,
@@ -61,7 +63,7 @@ impl Endpoint {
 
     pub async fn prepare(self, input: String) -> Result<Workspace> {
         let is_path = match &self {
-            Self::Windows(_) => Path::new(&input).is_absolute(),
+            Self::Unix(_) | Self::Windows(_) => Path::new(&input).is_absolute(),
             Self::Wsl { .. } => input.starts_with('/'),
         };
         let id = if is_path {
@@ -105,6 +107,39 @@ impl Endpoint {
         Ok(execution)
     }
 
+    /// Send a command using the owner key printed by `toryo-server --agent-owner`.
+    pub async fn owner_call(&self, owner_key: &str, command: Request) -> Result<Response> {
+        self.call(Request::OwnerCommand {
+            owner_key: owner_key.to_owned(),
+            command: Box::new(command),
+        })
+        .await
+    }
+
+    /// Send an agent operation using the server's owner key.
+    pub async fn agent_call(
+        &self,
+        owner_key: &str,
+        call: crate::local::AgentCall,
+    ) -> Result<Response> {
+        let timeout = if matches!(
+            call,
+            crate::local::AgentCall::Result { .. } | crate::local::AgentCall::Events { .. }
+        ) {
+            RESULT_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
+        self.call_value(
+            serde_json::to_value(Request::Agent {
+                owner_key: owner_key.to_owned(),
+                call,
+            })?,
+            timeout,
+        )
+        .await
+    }
+
     async fn call(&self, request: Request) -> Result<Response> {
         self.call_value(serde_json::to_value(request)?, CALL_TIMEOUT)
             .await
@@ -122,6 +157,18 @@ impl Endpoint {
 
     async fn exchange(&self, request: Value) -> Result<Response> {
         match self {
+            Self::Unix(path) => {
+                #[cfg(unix)]
+                {
+                    let stream = tokio::net::UnixStream::connect(path)
+                        .await
+                        .with_context(|| format!("Cannot connect to {}", path.display()))?;
+                    let (reader, writer) = stream.into_split();
+                    exchange(reader, writer, request).await
+                }
+                #[cfg(not(unix))]
+                bail!("Unix sockets require Unix ({})", path.display());
+            }
             Self::Windows(path) => {
                 #[cfg(windows)]
                 {

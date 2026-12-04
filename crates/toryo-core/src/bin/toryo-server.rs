@@ -39,7 +39,10 @@ async fn serve(
         return Err("actor ID must be nonempty".into());
     }
     let core = ToryoCore::open(&management).map_err(|error| {
-        io::Error::other(format!("cannot open management directory {}: {error}", management.display()))
+        io::Error::other(format!(
+            "cannot open management directory {}: {error}",
+            management.display()
+        ))
     })?;
     let mut server = LocalServer::bind(core.clone(), ActorId(actor))?;
     let owner_key = if owner_flag.is_some() {

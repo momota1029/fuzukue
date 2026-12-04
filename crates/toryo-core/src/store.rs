@@ -365,7 +365,11 @@ mod compatibility_tests {
         let old = saved["jobs"][&id.0].as_object_mut().unwrap();
         assert!(old.remove("skills").is_some());
         assert!(old.remove("mcp").is_some());
-        fs::write(dir.path().join("state.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        fs::write(
+            dir.path().join("state.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
         let (_store, loaded) = Store::open(dir.path()).unwrap();
         let job = &loaded.jobs[&id];
         assert_eq!(job.skills, SkillSnapshot::default());
