@@ -1,0 +1,925 @@
+#[path = "../chat_ui.rs"]
+mod chat_ui;
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+mod shot;
+mod transcript;
+mod wire;
+
+use std::{collections::HashMap, net::SocketAddr, time::Duration};
+
+use anyhow::{bail, Context as _, Result};
+use gpui_kit::{
+    base::{input::Enter, Disableable as _, Selectable as _},
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState, TextareaState},
+        text::TextView,
+        v_flex, ActiveTheme as _, Sizable as _,
+    },
+    div,
+    prelude::*,
+    px, relative, rems, size, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
+    WindowBounds, WindowOptions,
+};
+use tebunko_protocol::{EventBody, PromptKind, Request, Response, ThreadSummary};
+
+use crate::{
+    chat_ui::{composer_textarea, composing, style_user_bubble},
+    transcript::{Role, Transcript},
+};
+
+struct Draft {
+    input: Entity<TextareaState>,
+    post: Option<Post>,
+    error: Option<String>,
+    action_pending: bool,
+}
+
+struct Post {
+    id: String,
+    text: String,
+    sending: bool,
+}
+
+struct Mini {
+    address: SocketAddr,
+    threads: Vec<ThreadSummary>,
+    selected: Option<String>,
+    transcript: Option<Transcript>,
+    drafts: HashMap<String, Draft>,
+    title: Entity<InputState>,
+    scroll: ScrollHandle,
+    watch: Option<Task<()>>,
+    fetching: bool,
+    list_error: Option<String>,
+    stream_error: Option<String>,
+    results: HashMap<(String, String), String>,
+}
+
+impl Mini {
+    fn new(address: SocketAddr, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Thread title"));
+        cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.create_thread(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let mut mini = Self {
+            address,
+            title,
+            threads: Vec::new(),
+            selected: None,
+            transcript: None,
+            drafts: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            watch: None,
+            fetching: false,
+            list_error: None,
+            stream_error: None,
+            results: HashMap::new(),
+        };
+        mini.load_threads(None, window, cx);
+        mini
+    }
+
+    fn create_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if composing(&self.title, window, cx) {
+            return;
+        }
+        let title = self.title.read(cx).value().trim().to_owned();
+        if !title.is_empty() {
+            self.load_threads(Some(title), window, cx);
+        }
+    }
+
+    fn load_threads(&mut self, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fetching {
+            return;
+        }
+        self.fetching = true;
+        self.list_error = None;
+        cx.notify();
+        let address = self.address;
+        cx.spawn_in(window, async move |view, cx| {
+            let mut created = None;
+            let result = async {
+                if let Some(title) = &title {
+                    let request = Request::CreateThread {
+                        title: title.clone(),
+                    };
+                    match wire::command(address, &request).await? {
+                        Response::Thread { thread } => created = Some(thread),
+                        response => return Err(unexpected(response)),
+                    }
+                }
+                match wire::command(address, &Request::ListThreads).await? {
+                    Response::Threads { threads } => Ok(threads),
+                    response => Err(unexpected(response)),
+                }
+            }
+            .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.fetching = false;
+                if let Some(thread) = &created {
+                    if title.as_deref() == Some(this.title.read(cx).value().trim()) {
+                        this.title
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    this.threads.push(ThreadSummary {
+                        id: thread.id.clone(),
+                        title: thread.title.clone(),
+                        active: thread.active,
+                    });
+                }
+                match result {
+                    Ok(threads) => this.threads = threads,
+                    Err(err) => this.list_error = Some(err.to_string()),
+                }
+                let target = created.map(|thread| thread.id).or_else(|| {
+                    if this
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| this.threads.iter().any(|t| &t.id == id))
+                    {
+                        None
+                    } else {
+                        this.threads.first().map(|thread| thread.id.clone())
+                    }
+                });
+                if let Some(id) = target {
+                    this.select(id, window, cx);
+                } else if this.threads.is_empty() && this.list_error.is_none() {
+                    this.watch = None;
+                    this.selected = None;
+                    this.transcript = None;
+                    this.stream_error = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.drafts.entry(id.clone()).or_insert_with(|| {
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 7)
+                    .placeholder("Write a message")
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            Draft {
+                input,
+                post: None,
+                error: None,
+                action_pending: false,
+            }
+        });
+        draft.input.read(cx).focus_handle(cx).focus(window, cx);
+        self.selected = Some(id.clone());
+        self.transcript = None;
+        self.stream_error = None;
+        self.scroll = ScrollHandle::new();
+        let address = self.address;
+        // Dropping the old task closes its dedicated connection and discards its queued updates.
+        self.watch = Some(cx.spawn_in(window, async move |view, cx| {
+            let mut cursor = None;
+            loop {
+                let result: Result<()> = async {
+                    if cursor.is_none() {
+                        let request = Request::GetThread {
+                            thread_id: id.clone(),
+                        };
+                        let history = match wire::command(address, &request).await? {
+                            Response::Thread { thread } if thread.id == id => thread,
+                            response => return Err(unexpected(response)),
+                        };
+                        let received_at = history.events.last().map_or(0, |event| event.cursor);
+                        view.update_in(cx, |this, window, cx| {
+                            for event in &history.events {
+                                if let EventBody::UserMessage {
+                                    client_request_id, ..
+                                } = &event.body
+                                {
+                                    this.confirm_post(&id, client_request_id, window, cx);
+                                }
+                            }
+                            this.transcript = Some(Transcript::from_history(history));
+                            this.stream_error = None;
+                            this.scroll.scroll_to_bottom();
+                            cx.notify();
+                        })?;
+                        cursor = Some(received_at);
+                    }
+                    let request = Request::Subscribe {
+                        thread_id: id.clone(),
+                        after: cursor.unwrap_or(0),
+                    };
+                    let mut stream = wire::Connection::open(address, &request).await?;
+                    view.update_in(cx, |this, _, cx| {
+                        this.stream_error = None;
+                        cx.notify();
+                    })?;
+                    loop {
+                        match stream.receive().await? {
+                            Response::Event { thread_id, event } if thread_id == id => {
+                                if cursor.is_some_and(|last| event.cursor <= last) {
+                                    continue;
+                                }
+                                if Some(event.cursor - 1) != cursor {
+                                    cursor = None;
+                                    bail!("Gap in Tebunko event history");
+                                }
+                                let applied_cursor = event.cursor;
+                                view.update_in(cx, |this, window, cx| {
+                                    if let EventBody::UserMessage {
+                                        client_request_id, ..
+                                    } = &event.body
+                                    {
+                                        this.confirm_post(&id, client_request_id, window, cx);
+                                    }
+                                    if let Some(transcript) = &mut this.transcript {
+                                        transcript.apply(event);
+                                    }
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })?;
+                                cursor = Some(applied_cursor);
+                            }
+                            Response::Error { code, message } if code == "invalid_cursor" => {
+                                cursor = None;
+                                bail!("{message}");
+                            }
+                            response => return Err(unexpected(response)),
+                        }
+                    }
+                }
+                .await;
+                if let Err(err) = result {
+                    if view
+                        .update_in(cx, |this, _, cx| {
+                            this.stream_error = Some(err.to_string());
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                smol::Timer::after(Duration::from_millis(600)).await;
+            }
+        }));
+        cx.notify();
+    }
+
+    fn can_send(&self, draft: &Draft) -> bool {
+        self.stream_error.is_none()
+            && self.transcript.as_ref().is_some_and(|transcript| {
+                !transcript.active
+                    || transcript
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.kind == PromptKind::Question)
+            })
+            && !draft.action_pending
+            && draft.post.as_ref().is_none_or(|post| !post.sending)
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let draft = &self.drafts[&id];
+        if !self.can_send(draft) || composing(&draft.input, window, cx) {
+            return;
+        }
+        if self
+            .transcript
+            .as_ref()
+            .and_then(|t| t.pending.as_ref())
+            .is_some_and(|p| p.kind == PromptKind::Question)
+        {
+            self.answer(window, cx);
+            return;
+        }
+        let text = draft.input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let draft = self.drafts.get_mut(&id).expect("selected draft");
+        let request_id = draft
+            .post
+            .as_ref()
+            .filter(|post| post.text == text)
+            .map_or_else(
+                || format!("{:032x}", rand::random::<u128>()),
+                |post| post.id.clone(),
+            );
+        draft.post = Some(Post {
+            id: request_id.clone(),
+            text: text.clone(),
+            sending: true,
+        });
+        draft.error = None;
+        let address = self.address;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = wire::command(
+                address,
+                &Request::PostMessage {
+                    thread_id: id.clone(),
+                    client_request_id: request_id.clone(),
+                    text,
+                },
+            )
+            .await;
+            let _ = view.update(cx, |this, cx| {
+                let draft = this.drafts.get_mut(&id).expect("posted draft");
+                let Some(post) = draft.post.as_mut().filter(|post| post.id == request_id) else {
+                    return;
+                };
+                match result {
+                    Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
+                        // Keep the draft until the server's UserMessage arrives or is replayed.
+                        return;
+                    }
+                    Ok(response @ Response::Error { .. }) => {
+                        draft.post = None;
+                        draft.error = Some(unexpected(response).to_string());
+                    }
+                    other => {
+                        post.sending = false;
+                        draft.error = Some(match other {
+                            Ok(response) => unexpected(response).to_string(),
+                            Err(err) => err.to_string(),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(pending) = self.transcript.as_ref().and_then(|t| t.pending.as_ref()) else {
+            return;
+        };
+        if pending.kind != PromptKind::Question {
+            return;
+        }
+        let text = self.drafts[&id].input.read(cx).value().to_string();
+        if text.trim().is_empty() || composing(&self.drafts[&id].input, window, cx) {
+            return;
+        }
+        let request = Request::Answer {
+            thread_id: id.clone(),
+            prompt_id: pending.id.clone(),
+            text: text.clone(),
+        };
+        self.action(id, request, Some(text), window, cx);
+    }
+
+    fn decide(&mut self, approved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(pending) = self.transcript.as_ref().and_then(|t| t.pending.as_ref()) else {
+            return;
+        };
+        if pending.kind != PromptKind::Approval {
+            return;
+        }
+        let request = Request::Approve {
+            thread_id: id.clone(),
+            prompt_id: pending.id.clone(),
+            approved,
+        };
+        self.action(id, request, None, window, cx);
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !self.transcript.as_ref().is_some_and(|t| t.active) {
+            return;
+        }
+        self.action(
+            id.clone(),
+            Request::Cancel { thread_id: id },
+            None,
+            window,
+            cx,
+        );
+    }
+
+    fn action(
+        &mut self,
+        id: String,
+        request: Request,
+        answer: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.drafts.get_mut(&id).expect("selected draft");
+        if draft.action_pending || self.stream_error.is_some() {
+            return;
+        }
+        draft.action_pending = true;
+        draft.error = None;
+        let address = self.address;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = wire::command(address, &request).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                let draft = this.drafts.get_mut(&id).expect("action draft");
+                draft.action_pending = false;
+                match result {
+                    Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
+                        if let Some(text) = answer {
+                            if draft.input.read(cx).value().as_ref() == text
+                                && !composing(&draft.input, window, cx)
+                            {
+                                draft
+                                    .input
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
+                    }
+                    Ok(response) => draft.error = Some(unexpected(response).to_string()),
+                    Err(err) => draft.error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_post(
+        &mut self,
+        id: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.drafts.get_mut(id).expect("watched draft");
+        if draft
+            .post
+            .as_ref()
+            .is_some_and(|post| post.id == request_id)
+        {
+            let post = draft.post.take().expect("matching post");
+            if draft.input.read(cx).value().as_ref() == post.text
+                && !composing(&draft.input, window, cx)
+            {
+                draft
+                    .input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            draft.error = None;
+        }
+    }
+
+    fn get_result(
+        &mut self,
+        thread_id: String,
+        result_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread_id.clone(), result_id.clone());
+        self.results.insert(key.clone(), "Loading result…".into());
+        cx.notify();
+        let address = self.address;
+        cx.spawn_in(window, async move |view, cx| {
+            let response = wire::command(
+                address,
+                &Request::GetResult {
+                    thread_id,
+                    result_id,
+                },
+            )
+            .await;
+            let text = match response {
+                Ok(Response::Result { result }) => {
+                    serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())
+                }
+                Ok(Response::Error { code, message }) => format!("{code}: {message}"),
+                Ok(response) => unexpected(response).to_string(),
+                Err(error) => error.to_string(),
+            };
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.results.insert(key, text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let can_create = !self.fetching && !self.title.read(cx).value().trim().is_empty();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let sidebar = theme.sidebar;
+        v_flex()
+            .w(px(245.))
+            .flex_none()
+            .h_full()
+            .bg(sidebar)
+            .border_r_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .h(px(60.))
+                    .px_4()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("Threads"),
+                    )
+                    .child(
+                        Button::new("refresh-threads")
+                            .label("Refresh")
+                            .ghost()
+                            .xsmall()
+                            .disabled(self.fetching)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.load_threads(None, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("threads")
+                    .px_2()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(self.threads.iter().map(|thread| {
+                        let id = thread.id.clone();
+                        Button::new(format!("thread-{id}"))
+                            .label(thread.title.clone())
+                            .selected(self.selected.as_ref() == Some(&id))
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.selected.as_ref() != Some(&id) {
+                                    this.select(id.clone(), window, cx);
+                                }
+                            }))
+                    })),
+            )
+            .children(self.list_error.as_ref().map(|error| {
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(error.clone())
+            }))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        Input::new(&self.title)
+                            .small()
+                            .disabled(self.fetching)
+                            .aria_label("Thread title"),
+                    )
+                    .child(
+                        Button::new("new-thread")
+                            .label("New thread")
+                            .small()
+                            .disabled(!can_create)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.create_thread(window, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title = self
+            .threads
+            .iter()
+            .find(|thread| self.selected.as_ref() == Some(&thread.id))
+            .map(|thread| thread.title.as_str())
+            .unwrap_or("mini fuzukue");
+        let background = theme.background;
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let bubble = theme.secondary;
+        let status = if self.stream_error.is_some() {
+            Some("Reconnecting")
+        } else {
+            match &self.transcript {
+                Some(transcript) if transcript.pending.is_some() => {
+                    Some("Waiting for a response in Tebunko")
+                }
+                Some(transcript) if transcript.active => Some("Replying"),
+                None if self.selected.is_some() => Some("Loading history"),
+                _ => None,
+            }
+        };
+
+        let transcript = v_flex()
+            .id("history")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(700.))
+                    .mx_auto()
+                    .px_6()
+                    .py_5()
+                    .gap_5()
+                    .children(
+                        self.transcript
+                            .iter()
+                            .flat_map(|t| t.lines.iter())
+                            .enumerate()
+                            .map(|(index, line)| {
+                                let text = line.text.clone();
+                                match line.role {
+                                    Role::User => div().flex().justify_end().child(
+                                        style_user_bubble(
+                                            div().max_w(relative(0.82)).px_4().py_3().bg(bubble),
+                                            rems(0.75),
+                                        )
+                                        .child(text),
+                                    ),
+                                    Role::Reply => div()
+                                        .child(TextView::markdown(format!("reply-{index}"), text)),
+                                    Role::Status => {
+                                        let mut row = div().text_sm().text_color(muted).child(text);
+                                        if let (Some(thread_id), Some(result_id)) =
+                                            (self.selected.clone(), line.result_id.clone())
+                                        {
+                                            let key = (thread_id.clone(), result_id.clone());
+                                            let content = self.results.get(&key).cloned();
+                                            row = row.child(
+                                                Button::new(format!("result-{index}"))
+                                                    .label("Get result")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.get_result(
+                                                                thread_id.clone(),
+                                                                result_id.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            );
+                                            if let Some(content) = content {
+                                                row = row.child(div().child(content));
+                                            }
+                                        }
+                                        row
+                                    }
+                                }
+                            }),
+                    )
+                    .when(
+                        self.selected.is_none() && !self.fetching && self.list_error.is_none(),
+                        |view| {
+                            view.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child("Create a thread to start chatting."),
+                            )
+                        },
+                    ),
+            );
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(background)
+            .child(
+                h_flex()
+                    .h(px(60.))
+                    .flex_shrink_0()
+                    .gap_4()
+                    .px_6()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_lg()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
+                    .children(status.map(|text| div().text_sm().text_color(muted).child(text))),
+            )
+            .child(transcript)
+            .children(self.selected.as_ref().and_then(|id| {
+                let draft = &self.drafts[id];
+                let transcript = self.transcript.as_ref()?;
+                let enabled = self.stream_error.is_none() && !draft.action_pending;
+                let approval = transcript
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == PromptKind::Approval);
+                Some(
+                    h_flex()
+                        .gap_2()
+                        .px_6()
+                        .pb_2()
+                        .when(approval, |row| {
+                            row.child(
+                                Button::new("approve")
+                                    .label("Approve")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.decide(true, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("decline")
+                                    .label("Decline")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.decide(false, window, cx)
+                                    })),
+                            )
+                        })
+                        .when(transcript.active, |row| {
+                            row.child(
+                                Button::new("cancel")
+                                    .label("Cancel job")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                    ),
+                            )
+                        }),
+                )
+            }))
+            .children(self.selected.as_ref().map(|id| {
+                let draft = &self.drafts[id];
+                let input = draft.input.clone();
+                let enabled = self.can_send(draft) && !input.read(cx).value().trim().is_empty();
+                let sending = draft.post.as_ref().is_some_and(|post| post.sending);
+                let label = if sending {
+                    "Sending"
+                } else if self
+                    .transcript
+                    .as_ref()
+                    .and_then(|t| t.pending.as_ref())
+                    .is_some_and(|p| p.kind == PromptKind::Question)
+                {
+                    "Answer"
+                } else {
+                    "Send"
+                };
+                v_flex()
+                    .w_full()
+                    .max_w(px(700.))
+                    .mx_auto()
+                    .gap_2()
+                    .px_6()
+                    .pb_5()
+                    .children(
+                        self.stream_error
+                            .as_ref()
+                            .or(draft.error.as_ref())
+                            .map(|error| div().text_sm().text_color(muted).child(error.clone())),
+                    )
+                    .child(
+                        h_flex()
+                            .items_end()
+                            .gap_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(border)
+                            .p_2()
+                            .pl_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .capture_action(cx.listener(
+                                        move |this, action: &Enter, window, cx| {
+                                            if composing(&input, window, cx) {
+                                                cx.stop_propagation();
+                                            } else if action.secondary && !action.shift {
+                                                this.send(window, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                                    .child(composer_textarea(&draft.input, "Message")),
+                            )
+                            .child(
+                                Button::new("send")
+                                    .label(label)
+                                    .primary()
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
+                                    ),
+                            ),
+                    )
+            }))
+    }
+}
+
+impl Render for Mini {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let foreground = cx.theme().foreground;
+        h_flex()
+            .size_full()
+            .text_color(foreground)
+            .child(self.sidebar(cx))
+            .child(self.conversation(cx))
+    }
+}
+
+fn unexpected(response: Response) -> anyhow::Error {
+    match response {
+        Response::Error { message, .. } => anyhow::anyhow!("{message}"),
+        _ => anyhow::anyhow!("Unexpected response from Tebunko"),
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    let capture = if args.next_if(|arg| arg == "--headless-shot").is_some() {
+        Some((
+            args.next()
+                .context("Expected capture output directory")?
+                .into(),
+            args.next().context("Expected fixture address")?,
+        ))
+    } else {
+        None
+    };
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    if let Some((output, port)) = capture {
+        return shot::run(output, port);
+    }
+
+    let address = args
+        .next()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "127.0.0.1:7878".into())
+        .parse::<SocketAddr>()
+        .context("Expected a TCP address such as 127.0.0.1:7878")?;
+    if args.next().is_some() {
+        bail!("Usage: mini-fuzukue [ADDRESS]");
+    }
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+            gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                window.set_window_title("mini fuzukue");
+                cx.new(|cx| Mini::new(address, window, cx))
+            })
+            .expect("open mini fuzukue window");
+        });
+    Ok(())
+}
+
+fn window_options(cx: &gpui_kit::App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(980.), px(690.)),
+            cx,
+        ))),
+        ..Default::default()
+    }
+}

@@ -1,0 +1,48 @@
+use std::{net::SocketAddr, time::Duration};
+
+use anyhow::{bail, Context, Result};
+use smol::{
+    future::race,
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpStream,
+    Timer,
+};
+use tebunko_protocol::{Request, Response};
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) struct Connection(BufReader<TcpStream>);
+
+impl Connection {
+    pub(crate) async fn open(address: SocketAddr, request: &Request) -> Result<Self> {
+        let stream = bounded(TcpStream::connect(address))
+            .await?
+            .with_context(|| format!("Connecting to {address}"))?;
+        let mut connection = Self(BufReader::new(stream));
+        let mut line = serde_json::to_vec(request)?;
+        line.push(b'\n');
+        bounded(connection.0.get_mut().write_all(&line)).await??;
+        Ok(connection)
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Response> {
+        let mut line = String::new();
+        if self.0.read_line(&mut line).await? == 0 {
+            bail!("Tebunko closed the connection");
+        }
+        serde_json::from_str(&line).context("Reading a Tebunko response")
+    }
+}
+
+pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Response> {
+    let mut connection = Connection::open(address, request).await?;
+    bounded(connection.receive()).await?
+}
+
+async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {
+    race(async { Ok(future.await) }, async {
+        Timer::after(COMMAND_TIMEOUT).await;
+        bail!("Tebunko did not respond in time")
+    })
+    .await
+}

@@ -5,10 +5,11 @@ set -euo pipefail
 usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
+    echo "       scripts/shot.sh --mini [out-dir]" >&2
     exit 2
 }
 
-[[ $# -ge 2 ]] || usage
+[[ $# -ge 1 ]] || usage
 project=
 second_project=
 mode=fixture
@@ -18,6 +19,12 @@ review_shot=
 workshop_fixture=false
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --mini)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=mini
+            shift
+            break
+            ;;
         --workspace)
             [[ $# -ge 4 && -z $second_project ]] || usage
             second_project=$(realpath -e -- "$2")
@@ -37,23 +44,29 @@ while [[ $# -gt 0 ]]; do
         *) break ;;
     esac
 done
-if [[ $1 == --url ]]; then
-    [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-    url=$2
-    mode=read-only
-    shift 2
+if [[ $mode == mini ]]; then
+    [[ $# -le 1 ]] || usage
+    stem=mini
 else
-    [[ $# -ge 2 ]] || usage
-    project=$(realpath -e -- "$1")
-    [[ -d $project ]] || usage
+    if [[ ${1:-} == --url ]]; then
+        [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+        url=$2
+        mode=read-only
+        shift 2
+    else
+        [[ $# -ge 2 ]] || usage
+        project=$(realpath -e -- "$1")
+        [[ -d $project ]] || usage
+        shift
+    fi
+    [[ $# -ge 1 && $# -le 2 ]] || usage
+    scenario=$(realpath -e -- "$1")
+    [[ -f $scenario ]] || usage
+    stem=${scenario##*/}
     shift
 fi
-[[ $# -ge 1 && $# -le 2 ]] || usage
-scenario=$(realpath -e -- "$1")
-[[ -f $scenario ]] || usage
-stem=${scenario##*/}
 temp_root=$(realpath -m -- "${TMPDIR:-/tmp}")
-out=$(realpath -m -- "${2:-$temp_root/lab-shots/${stem%.json}}")
+out=$(realpath -m -- "${1:-$temp_root/lab-shots/${stem%.json}}")
 for source in "$project" "$second_project"; do
     [[ -n $source ]] || continue
     if [[ $out == "$source" || $out == "${source%/}/"* ]]; then
@@ -80,7 +93,7 @@ import socket
 import sys
 
 try:
-    if sys.argv[1] == "fixture":
+    if sys.argv[1] in ("fixture", "mini"):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -237,9 +250,23 @@ target_directory() {
 }
 client_manifest=$root/crates/fuzukue/Cargo.toml
 client_target=$(target_directory "$client_manifest")
-RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-    cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" --features headless-shot >&2
-client=$client_target/debug/fuzukue
+client_bin=fuzukue
+client_features=headless-shot
+if [[ $mode == mini ]]; then
+    client_bin=mini-fuzukue
+    client_features+=,mini-fuzukue
+fi
+if [[ $mode == mini ]]; then
+    client_target="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../target/worker-shared"
+    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
+            --features "$client_features" --bin "$client_bin" >&2
+else
+    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" \
+            --features "$client_features" --bin "$client_bin" >&2
+fi
+client=$client_target/debug/$client_bin
 
 if [[ $mode == fixture ]]; then
     server_manifest=$root/Cargo.toml
@@ -262,6 +289,16 @@ if [[ $mode == fixture ]]; then
         "$server_bin" "$run/home/project" >"$run/server.log" 2>&1 &
     server=$!
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
+elif [[ $mode == mini ]]; then
+    server_target=$client_target
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p tebunko >&2
+    env TEBUNKO_FIXTURE_ADDRESS=127.0.0.1:0 TEBUNKO_FIXTURE_EVENT_INTERVAL_MS=400 \
+        "$server_target/debug/tebunko" "$run/state/tebunko.json" >"$run/server.log" 2>&1 &
+    server=$!
+    server_group=$server
+fi
+
+if [[ -n $server ]]; then
     address=
     for _ in {1..150}; do
         address=$(sed -nE 's/.*listening on (127\.0\.0\.1:[0-9]+).*/\1/p' "$run/server.log")
@@ -294,7 +331,12 @@ fi
     export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
     capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp"
         sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display
-        "$client" --headless-shot "$scenario" "$out" "$url" "$mode")
+        "$client" --headless-shot)
+    if [[ $mode == mini ]]; then
+        capture+=("$out" "$address")
+    else
+        capture+=("$scenario" "$out" "$url" "$mode")
+    fi
     if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then
         "${capture[@]}" >"$FUZUKUE_SHOT_CLIENT_LOG" 2>&1
     else

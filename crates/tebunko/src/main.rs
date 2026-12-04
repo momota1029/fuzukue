@@ -31,10 +31,21 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
-        Q::GetResult { .. } => R::Error {
-            code: "not_found".into(),
-            message: "Result not found".into(),
-        },
+        Q::GetResult {
+            thread_id,
+            result_id,
+        } => {
+            let linked = s.threads.iter().find(|t| t.id == thread_id).is_some_and(|t|
+                t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
+            );
+            if linked && result_id == "fixture-result" {
+                R::Result {
+                    result: serde_json::json!({"content": "Fixture result content"}),
+                }
+            } else {
+                error("not_found", "Result not found")
+            }
+        }
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
@@ -233,7 +244,11 @@ fn finish(t: &mut Thread, _cursor: u64, outcome: &str) {
             E::ResultLinked {
                 toryo_host: "fixture".into(),
                 job_id,
-                result_id: "fixture-result".into(),
+                result_id: if t.events.iter().any(|e| matches!(&e.body, E::UserMessage { text, .. } if text.contains("[missing-result]"))) {
+                    "missing-result".into()
+                } else {
+                    "fixture-result".into()
+                },
             },
         );
     }
@@ -259,7 +274,30 @@ fn send(w: &mut TcpStream, response: &R) -> io::Result<()> {
     w.write_all(b"\n")?;
     w.flush()
 }
-fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io::Result<()> {
+fn subscriber_closed(stream: &mut TcpStream, wait: Duration) -> io::Result<bool> {
+    use std::io::Read as _;
+
+    stream.set_read_timeout(Some(wait))?;
+    match stream.read(&mut [0]) {
+        Ok(_) => Ok(true),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn client(
+    mut stream: TcpStream,
+    state: Arc<Mutex<State>>,
+    path: PathBuf,
+    event_interval: Duration,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
@@ -305,8 +343,14 @@ fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io:
                             event,
                         },
                     )?;
+                    if !event_interval.is_zero() && subscriber_closed(&mut stream, event_interval)?
+                    {
+                        return Ok(());
+                    }
                 }
-                thread::sleep(Duration::from_millis(100));
+                if subscriber_closed(&mut stream, Duration::from_millis(100))? {
+                    return Ok(());
+                }
             }
         }
         let mut s = state.lock().unwrap();
@@ -344,9 +388,19 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
-    let listener = TcpListener::bind("127.0.0.1:7878")?;
+    let address =
+        std::env::var("TEBUNKO_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let event_interval = std::env::var("TEBUNKO_FIXTURE_EVENT_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?
+        .map(Duration::from_millis)
+        .unwrap_or_default();
+    let listener = TcpListener::bind(&address)?;
     eprintln!(
-        "fixture listening on 127.0.0.1:7878; state: {}",
+        "fixture listening on {}; state: {}",
+        listener.local_addr()?,
         path.display()
     );
     let state = Arc::new(Mutex::new(state));
@@ -355,7 +409,7 @@ fn fixture() -> io::Result<()> {
         let state = state.clone();
         let path = path.clone();
         thread::spawn(move || {
-            let _ = client(stream, state, path);
+            let _ = client(stream, state, path, event_interval);
         });
     }
     Ok(())
@@ -388,7 +442,7 @@ mod tests {
                 let state = state.clone();
                 let path = saved.clone();
                 thread::spawn(move || {
-                    let _ = client(stream.unwrap(), state, path);
+                    let _ = client(stream.unwrap(), state, path, Duration::ZERO);
                 });
             }
         });

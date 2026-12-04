@@ -21,7 +21,6 @@ use gpui_kit::base::text::{MarkdownExtensions, TextViewState};
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
-    input::Textarea,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::ProgressCircle,
@@ -58,6 +57,7 @@ use super::chat_question::QuestionCard;
 use super::composer_markdown::{command_candidates, continue_line, CommandKey};
 use super::icons::Symbol;
 use super::settings_file;
+use super::chat_ui::{composer_textarea, style_user_bubble};
 use super::{composing, scroll_list_by_key, Workbench};
 #[cfg(test)]
 use super::math;
@@ -3612,25 +3612,6 @@ fn copy_message_action(id: &str, text: &str) -> Option<Button> {
     })
 }
 
-// Clockwise from the top left, matching the physical right-aligned bubble.
-fn user_bubble_radii(radius: Rems) -> [Rems; 4] {
-    [radius, radius, rems(0.), radius]
-}
-
-fn style_user_bubble<E: Styled>(bubble: E, radius: Rems) -> E {
-    let [top_left, top_right, bottom_right, bottom_left] = user_bubble_radii(radius);
-    bubble.rounded_tl(top_left).rounded_tr(top_right)
-        .rounded_br(bottom_right).rounded_bl(bottom_left)
-}
-
-#[cfg(test)]
-#[test]
-fn user_bubbles_only_square_the_bottom_right_corner() {
-    for radius in [rems(0.75), rems(0.5)] {
-        assert_eq!(user_bubble_radii(radius), [radius, radius, rems(0.), radius]);
-    }
-}
-
 fn inline_button(id: impl Into<gpui_kit::ElementId>) -> Button {
     Button::new(id).ghost().xsmall().rounded(px(8.)).flex_none()
         .line_height(UI_LINE_HEIGHT)
@@ -5525,17 +5506,11 @@ impl Workbench {
     }
 
     fn render_composer_input(&self, cx: &Context<Self>) -> impl IntoElement {
-        let input = Textarea::new(&self.input)
+        let input = composer_textarea(&self.input, tr!("chat-enter-a-message"))
             .on_paste({
                 let workbench = cx.weak_entity();
                 move |item, _, cx| workbench.update(cx, |this, cx| this.paste_attachment(item, cx)).unwrap_or(false)
             })
-            .appearance(false)
-            .xsmall()
-            .pl_0()
-            .pr(px(6.))
-            .aria_label(tr!("chat-enter-a-message"))
-            .text_base()
             .line_height(UI_LINE_HEIGHT);
         // Centre one line against the buttons without adding space between wrapped lines.
         let input_padding = (COMPOSER_BUTTON_SIZE - ui_line_height_in_rems(rems(1.))) * 0.5;
