@@ -292,9 +292,14 @@ fn save_log(source: File, path: &Path) -> io::Result<()> {
 pub(crate) fn save_working_tree(work: &Path, output: &Path) -> io::Result<()> {
     use std::ffi::CString;
 
+    let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged_output = staging.path().join("output");
     let source = CString::new(work.as_os_str().as_bytes())?;
+    let staged = CString::new(staged_output.as_os_str().as_bytes())?;
     let destination = CString::new(output.as_os_str().as_bytes())?;
-    // Copy the tree without following symlinks or replacing any existing output.
+    // Recursive copyfile can copy into an existing directory even with COPYFILE_EXCL.
+    // Copy to a private, nonexistent path, then publish it with an exclusive rename.
     let flags = libc::COPYFILE_DATA
         | libc::COPYFILE_STAT
         | libc::COPYFILE_XATTR
@@ -304,11 +309,16 @@ pub(crate) fn save_working_tree(work: &Path, output: &Path) -> io::Result<()> {
     let result = unsafe {
         libc::copyfile(
             source.as_ptr(),
-            destination.as_ptr(),
+            staged.as_ptr(),
             std::ptr::null_mut(),
             flags,
         )
     };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result =
+        unsafe { libc::renamex_np(staged.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
         Ok(())
     } else {
