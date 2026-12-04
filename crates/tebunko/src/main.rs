@@ -1,0 +1,523 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+use tebunko_protocol::{
+    Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
+};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct State {
+    next_id: u64,
+    threads: Vec<Thread>,
+}
+
+fn emit(t: &mut Thread, body: E) -> u64 {
+    let cursor = t.events.len() as u64 + 1;
+    t.events.push(Event { cursor, body });
+    cursor
+}
+fn error(code: &str, message: &str) -> R {
+    R::Error {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+fn handle(s: &mut State, q: Q) -> R {
+    match q {
+        Q::GetResult { .. } => R::Error {
+            code: "not_found".into(),
+            message: "Result not found".into(),
+        },
+        Q::ListThreads => R::Threads {
+            threads: s
+                .threads
+                .iter()
+                .map(|t| ThreadSummary {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    active: t.active,
+                })
+                .collect(),
+        },
+        Q::CreateThread { title } => {
+            s.next_id += 1;
+            let t = Thread {
+                id: format!("thread-{}", s.next_id),
+                title,
+                active: false,
+                pending: None,
+                events: vec![],
+            };
+            s.threads.push(t.clone());
+            R::Thread { thread: t }
+        }
+        Q::GetThread { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
+            Some(t) => R::Thread { thread: t.clone() },
+            None => error("not_found", "thread not found"),
+        },
+        Q::Subscribe { .. } => error(
+            "invalid_request",
+            "subscribe requires a dedicated connection",
+        ),
+        other => {
+            let id = match &other {
+                Q::PostMessage { thread_id, .. }
+                | Q::Answer { thread_id, .. }
+                | Q::Approve { thread_id, .. }
+                | Q::Cancel { thread_id } => thread_id,
+                _ => unreachable!(),
+            };
+            let Some(t) = s.threads.iter_mut().find(|t| &t.id == id) else {
+                return error("not_found", "thread not found");
+            };
+            match other {
+                Q::PostMessage {
+                    client_request_id,
+                    text,
+                    ..
+                } => {
+                    if client_request_id.is_empty() {
+                        return error("invalid_request", "client_request_id is required");
+                    }
+                    if let Some(e) = t.events.iter().find(|e| matches!(&e.body, E::UserMessage { client_request_id: id, .. } if id == &client_request_id)) {
+                        return match &e.body {
+                            E::UserMessage { text: old, .. } if old == &text => R::Accepted { thread_id: t.id.clone(), cursor: e.cursor },
+                            _ => error("conflict", "client_request_id already used with different text")
+                        };
+                    }
+                    if t.active {
+                        return error("busy", "thread already has an active turn");
+                    }
+                    let cursor = emit(
+                        t,
+                        E::UserMessage {
+                            client_request_id,
+                            text: text.clone(),
+                        },
+                    );
+                    t.active = true;
+                    emit(
+                        t,
+                        E::JobLinked {
+                            toryo_host: "fixture".into(),
+                            job_id: format!("job-{}-{}", t.id, cursor),
+                        },
+                    );
+                    emit(
+                        t,
+                        E::Progress {
+                            text: "Fixture started".into(),
+                        },
+                    );
+                    emit(
+                        t,
+                        E::ReplyDelta {
+                            text: "Fixture reply: ".into(),
+                        },
+                    );
+                    emit(t, E::ReplyDelta { text: text.clone() });
+                    if text.contains("[question]") {
+                        let id = format!("question-{}", cursor);
+                        t.pending = Some(Pending {
+                            id: id.clone(),
+                            kind: PromptKind::Question,
+                        });
+                        emit(
+                            t,
+                            E::Question {
+                                prompt_id: id,
+                                text: "Continue?".into(),
+                            },
+                        );
+                    } else if text.contains("[approval]") {
+                        let id = format!("approval-{}", cursor);
+                        t.pending = Some(Pending {
+                            id: id.clone(),
+                            kind: PromptKind::Approval,
+                        });
+                        emit(
+                            t,
+                            E::Approval {
+                                prompt_id: id,
+                                text: "Approve fixture action?".into(),
+                            },
+                        );
+                    } else {
+                        finish(t, cursor, "completed");
+                    }
+                    R::Accepted {
+                        thread_id: t.id.clone(),
+                        cursor,
+                    }
+                }
+                Q::Answer {
+                    prompt_id, text, ..
+                } => {
+                    if !matches!(&t.pending, Some(p) if p.id == prompt_id && p.kind == PromptKind::Question)
+                    {
+                        return error("conflict", "question is not pending");
+                    }
+                    t.pending = None;
+                    let cursor = emit(t, E::Answered { prompt_id, text });
+                    finish(t, cursor, "completed");
+                    R::Accepted {
+                        thread_id: t.id.clone(),
+                        cursor,
+                    }
+                }
+                Q::Approve {
+                    prompt_id,
+                    approved,
+                    ..
+                } => {
+                    if !matches!(&t.pending, Some(p) if p.id == prompt_id && p.kind == PromptKind::Approval)
+                    {
+                        return error("conflict", "approval is not pending");
+                    }
+                    t.pending = None;
+                    let cursor = emit(
+                        t,
+                        E::ApprovalDecided {
+                            prompt_id,
+                            approved,
+                        },
+                    );
+                    finish(t, cursor, if approved { "completed" } else { "denied" });
+                    R::Accepted {
+                        thread_id: t.id.clone(),
+                        cursor,
+                    }
+                }
+                Q::Cancel { .. } => {
+                    if !t.active {
+                        return error("conflict", "no active turn");
+                    }
+                    t.pending = None;
+                    t.active = false;
+                    let cursor = emit(
+                        t,
+                        E::TurnFinished {
+                            outcome: "cancelled".into(),
+                        },
+                    );
+                    R::Accepted {
+                        thread_id: t.id.clone(),
+                        cursor,
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+fn finish(t: &mut Thread, _cursor: u64, outcome: &str) {
+    if outcome == "completed" {
+        let job_id = t
+            .events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.body {
+                E::JobLinked { job_id, .. } => Some(job_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        emit(
+            t,
+            E::ResultLinked {
+                toryo_host: "fixture".into(),
+                job_id,
+                result_id: "fixture-result".into(),
+            },
+        );
+    }
+    t.active = false;
+    emit(
+        t,
+        E::TurnFinished {
+            outcome: outcome.into(),
+        },
+    );
+}
+fn persist(path: &Path, s: &State) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut f = fs::File::create(&tmp)?;
+    serde_json::to_writer(&mut f, s)?;
+    f.flush()?;
+    f.sync_all()?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+fn send(w: &mut TcpStream, response: &R) -> io::Result<()> {
+    serde_json::to_writer(&mut *w, response)?;
+    w.write_all(b"\n")?;
+    w.flush()
+}
+fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        let q: Q = match serde_json::from_str(&line) {
+            Ok(q) => q,
+            Err(e) => {
+                send(&mut stream, &error("invalid_request", &e.to_string()))?;
+                line.clear();
+                continue;
+            }
+        };
+        if let Q::Subscribe {
+            thread_id,
+            mut after,
+        } = q
+        {
+            loop {
+                let batch = {
+                    let s = state.lock().unwrap();
+                    let Some(t) = s.threads.iter().find(|t| t.id == thread_id) else {
+                        send(&mut stream, &error("not_found", "thread not found"))?;
+                        return Ok(());
+                    };
+                    if after > t.events.len() as u64 {
+                        send(
+                            &mut stream,
+                            &error("invalid_cursor", "cursor is ahead of history"),
+                        )?;
+                        return Ok(());
+                    }
+                    t.events
+                        .iter()
+                        .filter(|e| e.cursor > after)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                for event in batch {
+                    after = event.cursor;
+                    send(
+                        &mut stream,
+                        &R::Event {
+                            thread_id: thread_id.clone(),
+                            event,
+                        },
+                    )?;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let mut s = state.lock().unwrap();
+        let mut next = s.clone();
+        let response = handle(&mut next, q);
+        if !matches!(response, R::Error { .. }) {
+            if let Err(e) = persist(&path, &next) {
+                send(&mut stream, &error("storage", &e.to_string()))?;
+                line.clear();
+                continue;
+            }
+            *s = next;
+        }
+        send(&mut stream, &response)?;
+        line.clear();
+    }
+    Ok(())
+}
+fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
+        return tebunko::service::run();
+    }
+    fixture()?;
+    Ok(())
+}
+
+fn fixture() -> io::Result<()> {
+    let path = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .unwrap_or_else(|| "tebunko-fixture.json".into()),
+    );
+    let state: State = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+        Err(e) => return Err(e),
+    };
+    let listener = TcpListener::bind("127.0.0.1:7878")?;
+    eprintln!(
+        "fixture listening on 127.0.0.1:7878; state: {}",
+        path.display()
+    );
+    let state = Arc::new(Mutex::new(state));
+    for stream in listener.incoming() {
+        let stream = stream?;
+        let state = state.clone();
+        let path = path.clone();
+        thread::spawn(move || {
+            let _ = client(stream, state, path);
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn post(s: &mut State, id: &str, key: &str, text: &str) -> R {
+        handle(
+            s,
+            Q::PostMessage {
+                thread_id: id.into(),
+                client_request_id: key.into(),
+                text: text.into(),
+            },
+        )
+    }
+    #[test]
+    fn wire_reconnect_replays_persisted_events() {
+        use std::net::TcpListener;
+        let path = std::env::temp_dir().join(format!("tebunko-wire-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let saved = path.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let state = state.clone();
+                let path = saved.clone();
+                thread::spawn(move || {
+                    let _ = client(stream.unwrap(), state, path);
+                });
+            }
+        });
+        let mut commands = TcpStream::connect(addr).unwrap();
+        commands
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(commands.try_clone().unwrap());
+        fn request(w: &mut TcpStream, r: &mut BufReader<TcpStream>, q: &Q) -> R {
+            serde_json::to_writer(&mut *w, q).unwrap();
+            w.write_all(b"\n").unwrap();
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        let R::Thread { thread } = request(
+            &mut commands,
+            &mut reader,
+            &Q::CreateThread {
+                title: "wire".into(),
+            },
+        ) else {
+            panic!()
+        };
+        let id = thread.id;
+        let ack = request(
+            &mut commands,
+            &mut reader,
+            &Q::PostMessage {
+                thread_id: id.clone(),
+                client_request_id: "wire-1".into(),
+                text: "[question]".into(),
+            },
+        );
+        assert!(matches!(ack, R::Accepted { cursor: 1, .. }));
+        let restored: State = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(restored.threads[0].active);
+        let mut sub = TcpStream::connect(addr).unwrap();
+        sub.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        serde_json::to_writer(
+            &mut sub,
+            &Q::Subscribe {
+                thread_id: id.clone(),
+                after: 2,
+            },
+        )
+        .unwrap();
+        sub.write_all(b"\n").unwrap();
+        let mut sub_reader = BufReader::new(sub);
+        let mut line = String::new();
+        sub_reader.read_line(&mut line).unwrap();
+        let R::Event { event, .. } = serde_json::from_str(&line).unwrap() else {
+            panic!()
+        };
+        assert_eq!(event.cursor, 3);
+        drop(sub_reader);
+        let prompt = restored.threads[0].pending.as_ref().unwrap().id.clone();
+        assert!(matches!(
+            request(
+                &mut commands,
+                &mut reader,
+                &Q::Answer {
+                    thread_id: id,
+                    prompt_id: prompt,
+                    text: "yes".into()
+                }
+            ),
+            R::Accepted { .. }
+        ));
+        let restored: State = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(!restored.threads[0].active);
+        assert!(matches!(
+            restored.threads[0].events.last().unwrap().body,
+            E::TurnFinished { .. }
+        ));
+        let _ = fs::remove_file(path);
+    }
+    #[test]
+    fn retry_busy_and_prompt_flow() {
+        let mut s = State::default();
+        let R::Thread { thread } = handle(
+            &mut s,
+            Q::CreateThread {
+                title: "test".into(),
+            },
+        ) else {
+            panic!()
+        };
+        let id = thread.id;
+        assert!(matches!(
+            post(&mut s, &id, "a", "[question]"),
+            R::Accepted { cursor: 1, .. }
+        ));
+        assert!(matches!(
+            post(&mut s, &id, "a", "[question]"),
+            R::Accepted { cursor: 1, .. }
+        ));
+        assert!(
+            matches!(post(&mut s, &id, "a", "other"), R::Error { code, .. } if code == "conflict")
+        );
+        assert!(matches!(post(&mut s, &id, "b", "other"), R::Error { code, .. } if code == "busy"));
+        let prompt = s.threads[0].pending.as_ref().unwrap().id.clone();
+        assert!(matches!(
+            handle(
+                &mut s,
+                Q::Answer {
+                    thread_id: id.clone(),
+                    prompt_id: prompt,
+                    text: "yes".into()
+                }
+            ),
+            R::Accepted { .. }
+        ));
+        assert!(!s.threads[0].active);
+        assert!(s.threads[0]
+            .events
+            .iter()
+            .any(|e| matches!(e.body, E::ResultLinked { .. })));
+        let json = serde_json::to_string(&s).unwrap();
+        let restored: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.threads[0].events.len(), s.threads[0].events.len());
+        assert!(matches!(
+            post(&mut s, &id, "b", "[approval]"),
+            R::Accepted { .. }
+        ));
+        assert!(matches!(
+            handle(&mut s, Q::Cancel { thread_id: id }),
+            R::Accepted { .. }
+        ));
+        assert!(!s.threads[0].active);
+    }
+}
