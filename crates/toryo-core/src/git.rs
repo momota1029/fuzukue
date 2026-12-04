@@ -1,0 +1,441 @@
+use crate::paths::{git_path, relative};
+use crate::{CommitId, Error, RunSettings};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Identity {
+    #[serde(with = "crate::paths")]
+    pub(crate) common: PathBuf,
+    root_key: EntryKey,
+    common_key: EntryKey,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct EntryKey {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
+}
+
+impl EntryKey {
+    fn of(metadata: Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            }
+        }
+        #[cfg(windows)]
+        Self {
+            created: metadata.created().ok(),
+        }
+    }
+}
+
+impl Identity {
+    pub(crate) fn shares_repository(&self, other: &Self) -> bool {
+        if self.common == other.common {
+            return true;
+        }
+        #[cfg(unix)]
+        return self.common_key == other.common_key;
+        #[cfg(windows)]
+        false
+    }
+}
+
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+pub(crate) fn identify(input: &Path) -> Result<(PathBuf, Identity), Error> {
+    identify_inner(input).map_err(|_| Error::InvalidRoot)
+}
+
+fn identify_inner(input: &Path) -> Result<(PathBuf, Identity), Error> {
+    if !input.is_absolute() {
+        return Err(Error::InvalidRoot);
+    }
+    let input: PathBuf = input.components().collect();
+    if !fs::symlink_metadata(&input)?.file_type().is_dir() {
+        return Err(Error::InvalidRoot);
+    }
+    let root = input.canonicalize()?;
+    let top = git_line(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+    )?;
+    if git_path(top)?.canonicalize()? != root {
+        return Err(Error::InvalidRoot);
+    }
+    let common = git_line(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = git_path(common)?.canonicalize()?;
+    let identity = Identity {
+        root_key: EntryKey::of(fs::metadata(&root)?),
+        common_key: EntryKey::of(fs::metadata(&common)?),
+        common,
+    };
+    Ok((root, identity))
+}
+
+pub(crate) fn verify(root: &Path, expected: &Identity) -> Result<(), Error> {
+    let (actual_root, actual) = identify(root)?;
+    if root != actual_root || expected != &actual {
+        return Err(Error::InvalidRoot);
+    }
+    Ok(())
+}
+
+pub(crate) fn has_unmerged(root: &Path) -> Result<bool, Error> {
+    Ok(!git_bytes(root, &["ls-files", "--unmerged", "-z"])?.is_empty())
+}
+
+fn git(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<Output> {
+    let mut command = Command::new("git");
+    command
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .args(["-c", "core.fsmonitor=false", "--literal-pathspecs"])
+        .args(args)
+        .args(paths);
+    for (name, _) in
+        std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
+    {
+        command.env_remove(name);
+    }
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    command.output()
+}
+
+fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let output = git(root, args, &[])?;
+    if !output.status.success() {
+        return Err(Error::InvalidRoot);
+    }
+    Ok(output.stdout)
+}
+
+fn git_line(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let mut bytes = git_bytes(root, args)?;
+    if bytes.pop() != Some(b'\n') {
+        return Err(Error::InvalidRoot);
+    }
+    #[cfg(windows)]
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    Ok(bytes)
+}
+
+fn base_commit(root: &Path) -> Result<Option<CommitId>, Error> {
+    let output = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"], &[])?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(Error::InvalidRoot);
+    }
+    let hash = String::from_utf8(output.stdout).map_err(|_| Error::InvalidRoot)?;
+    Ok(Some(CommitId(hash.trim_end().to_owned())))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Fingerprint {
+    pub(crate) base: Option<CommitId>,
+    digest: [u8; 32],
+}
+
+#[derive(Eq, PartialEq)]
+pub(crate) struct Capture {
+    pub(crate) fingerprint: Fingerprint,
+    files: Vec<FileStamp>,
+}
+
+#[derive(Eq, PartialEq)]
+struct FileStamp {
+    entry: EntryKey,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    len: u64,
+}
+
+impl FileStamp {
+    fn of(metadata: Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            len: metadata.len(),
+            entry: EntryKey::of(metadata),
+        }
+    }
+}
+
+#[cfg(test)]
+type CaptureHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_CAPTURE_FILE: std::cell::RefCell<Option<CaptureHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Capture Git's tracked and eligible untracked working files, without its metadata.
+pub(crate) fn capture(
+    root: &Path,
+    settings: &RunSettings,
+    destination: &Path,
+) -> Result<Capture, Error> {
+    let base = base_commit(root)?;
+    let listed = git_bytes(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let mut files = BTreeSet::new();
+    add_paths(&mut files, &listed)?;
+    if !settings.allowed_ignored_inputs.is_empty() {
+        let ignored = git(
+            root,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+                "--",
+            ],
+            &settings.allowed_ignored_inputs,
+        )?;
+        if !ignored.status.success() {
+            return Err(Error::InvalidRoot);
+        }
+        add_paths(&mut files, &ignored.stdout)?;
+    }
+
+    let mut digest = Sha256::new();
+    let mut stamps = Vec::new();
+    for (name, path) in files {
+        if excluded_input(settings, &path) {
+            continue;
+        }
+        let Some(mut source) = open_regular(root, &path)? else {
+            continue;
+        };
+        let metadata = source.metadata()?;
+        let mode = file_mode(&metadata);
+        let stamp = FileStamp::of(metadata);
+        let target = destination.join(&path);
+        fs::create_dir_all(target.parent().ok_or(Error::OutsideWorkspace)?)?;
+        let copied = io::copy(&mut source, &mut File::create_new(&target)?)?;
+        if copied != stamp.len || FileStamp::of(source.metadata()?) != stamp {
+            return Err(Error::StaleVersion);
+        }
+        stamps.push(stamp);
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update(mode.to_le_bytes());
+        digest.update(copied.to_le_bytes());
+        io::copy(&mut File::open(&target)?, &mut digest)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o777))?;
+        }
+        #[cfg(test)]
+        AFTER_CAPTURE_FILE.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(&path);
+            }
+        });
+    }
+
+    if base != base_commit(root)? {
+        return Err(Error::StaleVersion);
+    }
+    Ok(Capture {
+        fingerprint: Fingerprint {
+            base,
+            digest: digest.finalize().into(),
+        },
+        files: stamps,
+    })
+}
+
+// Increment when a change to the exclusion rules needs to be checked against older pins.
+pub(crate) const INPUT_POLICY: u32 = 1;
+
+fn excluded_input(settings: &RunSettings, path: &Path) -> bool {
+    settings
+        .excluded_inputs
+        .iter()
+        .any(|excluded| path.starts_with(excluded))
+        || sensitive(path)
+}
+
+pub(crate) fn verify_pinned_inputs(
+    root: &Path,
+    directory: &Path,
+    settings: &RunSettings,
+) -> Result<(), Error> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| Error::OutsideWorkspace)?;
+        if excluded_input(settings, relative) {
+            return Err(Error::OutsideWorkspace);
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            verify_pinned_inputs(root, &path, settings)?;
+        } else if !kind.is_file() {
+            return Err(Error::OutsideWorkspace);
+        }
+    }
+    Ok(())
+}
+
+// Exclude common credential locations even when Git or an ignored-input rule includes them.
+fn sensitive(path: &Path) -> bool {
+    let mut components = path
+        .iter()
+        .map(|component| component.to_string_lossy().to_ascii_lowercase());
+    while let Some(name) = components.next() {
+        match name.as_str() {
+            ".env" | ".gitconfig" | ".git-credentials" | ".netrc" | "_netrc" | ".npmrc"
+            | ".pypirc" | ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" => return true,
+            ".codex" | ".claude" | ".docker" => {
+                if components.clone().next().is_some_and(|child| {
+                    matches!(
+                        child.as_str(),
+                        "auth.json" | "credentials.json" | ".credentials.json" | "config.json"
+                    )
+                }) {
+                    return true;
+                }
+            }
+            _ if name.starts_with(".env.") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn add_paths(files: &mut BTreeSet<(Vec<u8>, PathBuf)>, bytes: &[u8]) -> Result<(), Error> {
+    for name in bytes
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let path = git_path(name.to_vec())?;
+        if !relative(&path) {
+            return Err(Error::OutsideWorkspace);
+        }
+        files.insert((name.to_vec(), path));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn open_regular(root: &Path, path: &Path) -> Result<Option<File>, Error> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+
+    let mut directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let mut parts = path.components().peekable();
+    while let Some(std::path::Component::Normal(name)) = parts.next() {
+        let name = CString::new(name.as_bytes()).map_err(|_| Error::OutsideWorkspace)?;
+        let last = parts.peek().is_none();
+        let flags =
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+        let flags = if last {
+            flags
+        } else {
+            flags | libc::O_DIRECTORY
+        };
+        // Open each component relative to an already opened directory. A concurrent
+        // rename cannot turn it into a symlink traversal.
+        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) => Ok(None),
+                Some(libc::ELOOP | libc::ENOTDIR) => Err(Error::OutsideWorkspace),
+                _ => Err(error.into()),
+            };
+        }
+        let opened = unsafe { File::from_raw_fd(fd) };
+        if last {
+            if !opened.metadata()?.is_file() {
+                return Err(Error::OutsideWorkspace);
+            }
+            return Ok(Some(opened));
+        }
+        directory = opened;
+    }
+    Err(Error::OutsideWorkspace)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_regular(root: &Path, path: &Path) -> Result<Option<File>, Error> {
+    let mut current = root.to_owned();
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        current.push(part);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if parts.peek().is_none() && metadata.is_file() {
+            return Ok(Some(File::open(&current)?));
+        }
+        if !metadata.is_dir() || parts.peek().is_none() {
+            return Err(Error::OutsideWorkspace);
+        }
+    }
+    Err(Error::OutsideWorkspace)
+}
+
+fn file_mode(metadata: &Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode()
+    }
+    #[cfg(windows)]
+    u32::from(metadata.permissions().readonly())
+}
+
+pub(crate) fn hash_file(file: &mut File) -> io::Result<(u64, [u8; 32])> {
+    let mut digest = Sha256::new();
+    let size = io::copy(file, &mut digest)?;
+    Ok((size, digest.finalize().into()))
+}

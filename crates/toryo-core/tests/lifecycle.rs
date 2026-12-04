@@ -1,0 +1,2188 @@
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
+use toryo_core::*;
+
+mod common;
+use common::{assert_log_references, job_dir};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn git(root: &Path, args: &[&str]) {
+    let output = process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn repo(root: &Path) {
+    fs::create_dir(root).unwrap();
+    git(root, &["init", "-q"]);
+    fs::write(root.join("source.txt"), "original").unwrap();
+    git(root, &["add", "source.txt"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Toryo Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    );
+}
+
+fn owner() -> ActorId {
+    "owner".into()
+}
+
+fn command(mode: Mode, placement: Placement) -> Command {
+    Command {
+        argv: vec!["controlled".into()],
+        cwd: PathBuf::new(),
+        mode,
+        placement,
+        timeout: 20_000,
+    }
+}
+
+struct Started {
+    job: JobId,
+    input: String,
+    version: SnapshotId,
+    stop: StopToken,
+    finish: mpsc::Sender<RunOutcome>,
+}
+
+struct Controlled(mpsc::Sender<Started>);
+
+impl Runner for Controlled {
+    fn name(&self) -> &'static str {
+        "test-runner"
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        IsolationCapabilities {
+            filesystem_isolation: true,
+            read_only_enforcement: true,
+            credential_isolation: true,
+            network_isolation: true,
+            process_tree_isolation: true,
+            ..IsolationCapabilities::default()
+        }
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        let input = fs::read_to_string(context.working_tree.join("source.txt")).unwrap();
+        fs::write(context.stdout, &input).unwrap();
+        fs::write(context.stderr, b"runner stderr").unwrap();
+        if context.command.mode == Mode::Writable {
+            fs::write(context.working_tree.join("saved.txt"), &context.job.0).unwrap();
+        }
+        let (finish, result) = mpsc::channel();
+        self.0
+            .send(Started {
+                job: context.job.clone(),
+                input,
+                version: context.input.id.clone(),
+                stop: context.stop.clone(),
+                finish,
+            })
+            .unwrap();
+        result
+            .recv()
+            .unwrap_or(RunOutcome::Unknown { started: true })
+    }
+}
+
+fn core(path: &Path) -> (ToryoCore, mpsc::Receiver<Started>) {
+    with_backend(path, Arc::new(CopyBackend), Retention::default())
+}
+
+fn with_backend(
+    path: &Path,
+    backend: Arc<dyn WorkspaceBackend>,
+    retention: Retention,
+) -> (ToryoCore, mpsc::Receiver<Started>) {
+    let (send, receive) = mpsc::channel();
+    let core =
+        ToryoCore::with_components(path, backend, Arc::new(Controlled(send)), retention).unwrap();
+    (core, receive)
+}
+
+fn register(core: &ToryoCore, path: &Path, request: &str, slots: u32) -> WorkspaceId {
+    core.register_workspace(
+        &owner(),
+        &request.into(),
+        path,
+        RunSettings {
+            slots: NonZeroU32::new(slots).unwrap(),
+            ..RunSettings::default()
+        },
+    )
+    .unwrap()
+    .accepted
+    .id
+}
+
+fn open(core: &ToryoCore, workspace: &WorkspaceId, request: &str) {
+    let request = request.into();
+    core.open_workspace(&owner(), &request, workspace).unwrap();
+    assert_eq!(
+        core.get_request(&owner(), &request).unwrap().state,
+        RequestState::Completed
+    );
+    assert_eq!(
+        core.get_workspace(&owner(), workspace).unwrap().state,
+        WorkspaceState::Open
+    );
+}
+
+fn submit(
+    core: &ToryoCore,
+    workspace: &WorkspaceId,
+    version: &Version,
+    request: &str,
+    mode: Mode,
+    placement: Placement,
+) -> JobId {
+    let receipt = core
+        .submit_command(
+            &owner(),
+            &request.into(),
+            workspace,
+            &version.id,
+            command(mode, placement),
+        )
+        .unwrap();
+    assert_eq!(receipt.accepted.state, JobState::Queued);
+    receipt.accepted.id
+}
+
+fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "condition did not become true");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn result(core: &ToryoCore, job: &JobId) -> JobResult {
+    until(|| match core.get_job_result(&owner(), job) {
+        Ok(result) => Some(result),
+        Err(Error::Pending) => None,
+        Err(error) => panic!("{error}"),
+    })
+}
+
+#[test]
+fn network_permissions_default_off_for_new_and_legacy_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (first, _) = core(&management);
+    let ws = first
+        .register_workspace(&owner(), &"register".into(), &root, RunSettings::default())
+        .unwrap()
+        .accepted;
+    assert!(!ws.settings.allow_network && !ws.settings.allow_local_connections);
+    drop(first);
+
+    let path = management.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let settings = state["workspaces"][&ws.id.0]["workspace"]["settings"]
+        .as_object_mut()
+        .unwrap();
+    assert!(settings.remove("allow_network").is_some());
+    assert!(settings.remove("allow_local_connections").is_some());
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let (reopened, _) = core(&management);
+    let stored = reopened.get_workspace(&owner(), &ws.id).unwrap();
+    assert_eq!(stored.settings, RunSettings::default());
+    let policy = reopened
+        .workspace_execution(&owner(), &ws.id, Mode::ReadOnly)
+        .unwrap()
+        .policy;
+    drop(reopened);
+
+    for (legacy, expected) in [
+        (serde_json::json!(false), false),
+        (serde_json::json!(true), true),
+        (serde_json::json!("Denied"), false),
+        (serde_json::json!("Full"), true),
+    ] {
+        state["workspaces"][&ws.id.0]["workspace"]["settings"]["network_access"] = legacy.clone();
+        fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let (reopened, _) = core(&management);
+        let settings = reopened.get_workspace(&owner(), &ws.id).unwrap().settings;
+        assert_eq!(settings.allow_network, expected);
+        assert!(!settings.allow_local_connections);
+        assert!(
+            !reopened
+                .workspace_execution(&owner(), &ws.id, Mode::ReadOnly)
+                .unwrap()
+                .approved
+        );
+
+        let mut saved_policy = serde_json::to_value(&policy).unwrap();
+        saved_policy
+            .as_object_mut()
+            .unwrap()
+            .remove("allow_network");
+        saved_policy["network_access"] = legacy;
+        let restored: ExecutionPolicy = serde_json::from_value(saved_policy).unwrap();
+        assert_eq!(restored.allow_network, expected);
+        assert!(!restored.allow_local_connections);
+    }
+}
+
+struct ReportingRunner {
+    controlled: Controlled,
+    reports: Vec<ControlReport>,
+}
+
+impl Runner for ReportingRunner {
+    fn name(&self) -> &'static str {
+        self.controlled.name()
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        self.controlled.isolation()
+    }
+
+    fn controls(&self, _: Mode) -> Vec<ControlReport> {
+        self.reports.clone()
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.controlled.run(context)
+    }
+}
+
+#[test]
+fn restart_rejects_queued_jobs_when_execution_policy_changes() {
+    let seccomp = ControlReport {
+        control: "system call filter".into(),
+        status: ControlStatus::Applied,
+        reason: "The filter denies restricted system calls.".into(),
+    };
+    let mut revised_reason = seccomp.clone();
+    revised_reason.reason = "Restricted system calls are denied by the filter.".into();
+    let mut renamed_control = seccomp.clone();
+    renamed_control.control = "seccomp system call filter".into();
+
+    for (case, before, after, changed) in [
+        ("control added", vec![], vec![seccomp.clone()], true),
+        (
+            "reason only",
+            vec![seccomp.clone()],
+            vec![revised_reason],
+            true,
+        ),
+        (
+            "control name only",
+            vec![seccomp.clone()],
+            vec![renamed_control],
+            true,
+        ),
+        ("identical", vec![seccomp.clone()], vec![seccomp], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let management = dir.path().join("management");
+        let root = dir.path().join("repo");
+        repo(&root);
+        let create_core = |reports| {
+            let (send, receive) = mpsc::channel();
+            let runner = ReportingRunner {
+                controlled: Controlled(send),
+                reports,
+            };
+            let core = ToryoCore::with_components(
+                &management,
+                Arc::new(CopyBackend),
+                Arc::new(runner),
+                Retention::default(),
+            )
+            .unwrap();
+            (core, receive)
+        };
+        let (first, starts) = create_core(before);
+        let workspace = register(&first, &root, "register", 1);
+        open(&first, &workspace, "open");
+        let version = first.observe_workspace(&owner(), &workspace).unwrap();
+        let blocker = submit(
+            &first,
+            &workspace,
+            &version,
+            "blocker",
+            Mode::Writable,
+            Placement::Auto,
+        );
+        let running = starts.recv_timeout(WAIT).unwrap();
+        assert_eq!(running.job, blocker, "{case}");
+        let queued = submit(
+            &first,
+            &workspace,
+            &version,
+            "queued",
+            Mode::Writable,
+            Placement::Auto,
+        );
+        assert_eq!(
+            first.get_job(&owner(), &queued).unwrap().state,
+            JobState::Queued,
+            "{case}"
+        );
+
+        let closing_core = first.clone();
+        let closing_workspace = workspace.clone();
+        let closer = thread::spawn(move || {
+            closing_core.close_workspace(&owner(), &"close".into(), &closing_workspace)
+        });
+        until(|| (running.stop.reason() == Some(StopReason::Close)).then_some(()));
+        running
+            .finish
+            .send(RunOutcome::Stopped { started: true })
+            .unwrap();
+        closer.join().unwrap().unwrap();
+        assert_eq!(result(&first, &blocker).end, JobEnd::Interrupted, "{case}");
+        assert!(starts.try_recv().is_err(), "{case}");
+        drop(first);
+
+        fs::write(root.join("source.txt"), "changed after acceptance").unwrap();
+        let (restarted, starts) = create_core(after);
+        let slots = restarted.list_slots(&owner(), &workspace).unwrap();
+        assert_eq!(
+            restarted.get_workspace(&owner(), &workspace).unwrap().state,
+            WorkspaceState::Closed,
+            "{case}"
+        );
+        assert_eq!(
+            restarted.get_job(&owner(), &queued).unwrap().state,
+            JobState::Queued,
+            "{case}"
+        );
+        assert_eq!(
+            restarted.get_job_result(&owner(), &queued),
+            Err(Error::Pending),
+            "{case}"
+        );
+        assert!(starts.try_recv().is_err(), "{case}");
+        open(&restarted, &workspace, "reopen");
+
+        if changed {
+            let completed = result(&restarted, &queued);
+            let job = restarted.get_job(&owner(), &queued).unwrap();
+            assert_eq!(job.state, JobState::Failed, "{case}");
+            assert!(job.slot.is_none(), "{case}");
+            assert_eq!(
+                restarted.list_slots(&owner(), &workspace).unwrap(),
+                slots,
+                "{case}"
+            );
+            assert_eq!(completed.end, JobEnd::ConditionsChanged, "{case}");
+            assert_eq!(completed.output, SavedOutput::None, "{case}");
+            assert!(completed.artifacts.is_empty(), "{case}");
+            assert!(completed.execution.is_none(), "{case}");
+        } else {
+            let resumed = starts.recv_timeout(WAIT).unwrap();
+            assert_eq!(resumed.job, queued, "{case}");
+            assert_eq!(resumed.version, version.id, "{case}");
+            assert_eq!(resumed.input, "original", "{case}");
+            resumed.finish.send(RunOutcome::Exit(0)).unwrap();
+            assert_eq!(result(&restarted, &queued).end, JobEnd::Exit(0), "{case}");
+            assert_eq!(
+                restarted.get_job(&owner(), &queued).unwrap().state,
+                JobState::Succeeded,
+                "{case}"
+            );
+        }
+        assert!(
+            matches!(starts.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn registration_replay_authorization_and_deletion_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let register_request = "register".into();
+    let (first, _) = core(&management);
+    let ws = first
+        .register_workspace(&owner(), &register_request, &root, RunSettings::default())
+        .unwrap();
+    assert_eq!(ws.accepted.state, WorkspaceState::Closed);
+    assert_eq!(
+        ToryoCore::open(&management).err(),
+        Some(Error::AlreadyInUse)
+    );
+    drop(first);
+
+    let (core, _) = core(&management);
+    assert_eq!(
+        core.register_workspace(&owner(), &register_request, &root, RunSettings::default()),
+        Ok(ws.clone())
+    );
+    let id = &ws.accepted.id;
+    let other = "other".into();
+    assert_eq!(core.get_workspace(&other, id), Err(Error::Forbidden));
+    assert_eq!(
+        core.get_request(&other, &register_request),
+        Err(Error::NotFound)
+    );
+    let page = PageArgs {
+        after: None,
+        limit: NonZeroU32::MIN,
+    };
+    assert!(core
+        .list_workspaces(&other, page.clone())
+        .unwrap()
+        .items
+        .is_empty());
+    assert_eq!(
+        core.list_workspaces(&owner(), page.clone()).unwrap().items,
+        vec![ws.accepted.clone()]
+    );
+    assert_eq!(
+        core.open_workspace(&owner(), &register_request, id),
+        Err(Error::RequestConflict)
+    );
+
+    assert_eq!(
+        core.open_workspace(&other, &"forbidden-open".into(), id),
+        Err(Error::Forbidden)
+    );
+    assert_eq!(
+        core.register_workspace(&other, &"duplicate".into(), &root, RunSettings::default()),
+        Err(Error::RootOverlap)
+    );
+    let other_root = dir.path().join("other");
+    repo(&other_root);
+    let other_receipt = core
+        .register_workspace(
+            &other,
+            &register_request,
+            &other_root,
+            RunSettings::default(),
+        )
+        .unwrap();
+    assert_ne!(other_receipt.accepted.id, *id);
+    assert_eq!(
+        core.get_request(&owner(), &register_request)
+            .unwrap()
+            .receipt
+            .accepted,
+        Accepted::Register(ws.accepted.clone())
+    );
+
+    let nested = root.join("nested");
+    repo(&nested);
+    assert_eq!(
+        core.register_workspace(&other, &"nested".into(), &nested, RunSettings::default()),
+        Err(Error::RootOverlap)
+    );
+    let linked = dir.path().join("linked");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        core.register_workspace(&owner(), &"linked".into(), &linked, RunSettings::default()),
+        Err(Error::RepositoryAlreadyRegistered)
+    );
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("symlink");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(
+            core.register_workspace(&owner(), &"symlink".into(), &link, RunSettings::default()),
+            Err(Error::InvalidRoot)
+        );
+    }
+    assert_eq!(
+        core.register_workspace(
+            &owner(),
+            &"invalid".into(),
+            dir.path(),
+            RunSettings::default()
+        ),
+        Err(Error::InvalidRoot)
+    );
+    assert_eq!(
+        core.delete_workspace(
+            &owner(),
+            &"delete".into(),
+            id,
+            DeleteConfirmation {
+                confirm_unregister: false
+            }
+        ),
+        Err(Error::InvalidInput)
+    );
+    fs::write(root.join("source.txt"), "user edit").unwrap();
+    let confirmation = DeleteConfirmation {
+        confirm_unregister: true,
+    };
+    let deleted = core
+        .delete_workspace(&owner(), &"delete".into(), id, confirmation)
+        .unwrap();
+    assert_eq!(
+        core.delete_workspace(&owner(), &"delete".into(), id, confirmation),
+        Ok(deleted)
+    );
+    assert_eq!(core.get_workspace(&owner(), id), Err(Error::NotFound));
+    assert!(core
+        .list_workspaces(&owner(), page)
+        .unwrap()
+        .items
+        .is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("source.txt")).unwrap(),
+        "user edit"
+    );
+}
+
+#[test]
+fn closes_running_work_and_resumes_only_queued_fixed_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, events) = core(&management);
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    let slot = service
+        .list_slots(&owner(), &ws)
+        .unwrap()
+        .remove(0)
+        .reference;
+    let running = submit(
+        &service,
+        &ws,
+        &v,
+        "running",
+        Mode::Writable,
+        Placement::Slot(slot.clone()),
+    );
+    let first = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(first.job, running);
+    assert_eq!(
+        service.get_job_result(&owner(), &running),
+        Err(Error::Pending)
+    );
+    assert_eq!(first.version, v.id);
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"busy".into(),
+            &ws,
+            &v.id,
+            command(Mode::ReadOnly, Placement::Slot(slot.clone()))
+        ),
+        Err(Error::SlotBusy)
+    );
+    let queued = submit(&service, &ws, &v, "queued", Mode::Writable, Placement::Auto);
+    let cancel_queued = submit(
+        &service,
+        &ws,
+        &v,
+        "cancel-queued",
+        Mode::ReadOnly,
+        Placement::Auto,
+    );
+    assert_eq!(
+        service
+            .cancel_job(&owner(), &"cancel-waiting".into(), &cancel_queued)
+            .unwrap()
+            .accepted
+            .state,
+        JobState::Cancelled
+    );
+    assert_eq!(result(&service, &cancel_queued).output, SavedOutput::None);
+    let lost = submit(
+        &service,
+        &ws,
+        &v,
+        "lost-input",
+        Mode::ReadOnly,
+        Placement::Auto,
+    );
+    let later = submit(&service, &ws, &v, "later", Mode::ReadOnly, Placement::Auto);
+    fs::write(root.join("source.txt"), "changed after acceptance").unwrap();
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"stale".into(),
+            &ws,
+            &v.id,
+            command(Mode::ReadOnly, Placement::Auto)
+        ),
+        Err(Error::StaleVersion)
+    );
+
+    let closing_core = service.clone();
+    let closing_ws = ws.clone();
+    let closer =
+        thread::spawn(move || closing_core.close_workspace(&owner(), &"close".into(), &closing_ws));
+    until(|| (first.stop.reason() == Some(StopReason::Close)).then_some(()));
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Closing
+    );
+    assert_eq!(
+        service.open_workspace(&owner(), &"reverse".into(), &ws),
+        Err(Error::WorkspaceBusy)
+    );
+    assert_eq!(
+        service
+            .close_workspace(&owner(), &"also-close".into(), &ws)
+            .unwrap()
+            .accepted
+            .state,
+        WorkspaceState::Closing
+    );
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"closing".into(),
+            &ws,
+            &v.id,
+            command(Mode::ReadOnly, Placement::Auto)
+        ),
+        Err(Error::WorkspaceClosed)
+    );
+    first
+        .finish
+        .send(RunOutcome::Stopped { started: true })
+        .unwrap();
+    closer.join().unwrap().unwrap();
+    assert_eq!(
+        service
+            .get_request(&owner(), &"also-close".into())
+            .unwrap()
+            .state,
+        RequestState::Completed
+    );
+    assert_eq!(
+        service.get_job(&owner(), &queued).unwrap().state,
+        JobState::Queued
+    );
+    assert_eq!(result(&service, &running).end, JobEnd::Interrupted);
+    assert!(matches!(
+        result(&service, &running).output,
+        SavedOutput::Snapshot {
+            complete: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        service.delete_workspace(
+            &owner(),
+            &"delete-queued".into(),
+            &ws,
+            DeleteConfirmation {
+                confirm_unregister: true
+            }
+        ),
+        Err(Error::RetainedData)
+    );
+    fs::remove_dir_all(job_dir(&management, &lost).join("input")).unwrap();
+    drop(service);
+
+    let (service, events) = until(|| {
+        let (send, receive) = mpsc::channel();
+        match ToryoCore::with_components(
+            &management,
+            Arc::new(CopyBackend),
+            Arc::new(Controlled(send)),
+            Retention::default(),
+        ) {
+            Ok(service) => Some((service, receive)),
+            Err(Error::AlreadyInUse) => None,
+            Err(error) => panic!("{error}"),
+        }
+    });
+    open(&service, &ws, "reopen");
+    let next = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(next.job, queued);
+    assert_eq!(result(&service, &lost).end, JobEnd::ConditionsChanged);
+    assert_eq!(
+        service.get_job(&owner(), &later).unwrap().state,
+        JobState::Queued
+    );
+    assert_eq!(next.input, "original");
+    assert_eq!(next.version, v.id);
+    let updated = service.observe_workspace(&owner(), &ws).unwrap();
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"old-slot".into(),
+            &ws,
+            &updated.id,
+            command(Mode::ReadOnly, Placement::Slot(slot))
+        ),
+        Err(Error::StaleSlot)
+    );
+    next.finish.send(RunOutcome::Exit(0)).unwrap();
+    let last = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(last.job, later);
+    assert_eq!(last.version, v.id);
+    last.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&service, &later).end, JobEnd::Exit(0));
+    let output = result(&service, &queued);
+    assert!(matches!(
+        output.output,
+        SavedOutput::Snapshot { complete: true, .. }
+    ));
+    for job in [&running, &queued] {
+        assert_eq!(
+            fs::read(job_dir(&management, job).join("output/saved.txt")).unwrap(),
+            job.0.as_bytes()
+        );
+        assert_log_references(&result(&service, job));
+    }
+    assert_eq!(
+        service.get_job_result(&"other".into(), &queued),
+        Err(Error::Forbidden)
+    );
+    assert!(!root.join("saved.txt").exists());
+    service
+        .close_workspace(&owner(), &"close-again".into(), &ws)
+        .unwrap();
+    let confirmation = DeleteConfirmation {
+        confirm_unregister: true,
+    };
+    service
+        .delete_workspace(&owner(), &"delete".into(), &ws, confirmation)
+        .unwrap();
+    assert_eq!(result(&service, &queued), output);
+    assert_eq!(
+        service
+            .get_request(&owner(), &"queued".into())
+            .unwrap()
+            .receipt
+            .accepted,
+        Accepted::Submit(Job {
+            id: queued,
+            ws,
+            actor: owner(),
+            input: v,
+            placement: Placement::Auto,
+            slot: None,
+            state: JobState::Queued,
+        })
+    );
+}
+
+#[test]
+fn parallel_outputs_and_running_cancellation_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let management = dir.path().join("management");
+    let (service, events) = core(&management);
+    let ws = register(&service, &root, "register", 2);
+    open(&service, &ws, "open");
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    let first = submit(&service, &ws, &v, "one", Mode::Writable, Placement::Auto);
+    let second = submit(&service, &ws, &v, "two", Mode::Writable, Placement::Auto);
+    let a = events.recv_timeout(WAIT).unwrap();
+    let b = events.recv_timeout(WAIT).unwrap();
+    let (a, b) = if a.job == first { (a, b) } else { (b, a) };
+    assert_eq!(a.job, first);
+    assert_eq!(b.job, second);
+    let cancel = service
+        .cancel_job(&owner(), &"cancel".into(), &first)
+        .unwrap();
+    assert_eq!(cancel.accepted.state, JobState::Cancelling);
+    assert_eq!(a.stop.reason(), Some(StopReason::Cancel));
+    assert_eq!(b.stop.reason(), None);
+
+    b.finish.send(RunOutcome::Exit(3)).unwrap();
+    a.finish
+        .send(RunOutcome::Stopped { started: true })
+        .unwrap();
+    assert_eq!(result(&service, &second).end, JobEnd::Exit(3));
+    let cancelled = result(&service, &first);
+    assert_eq!(cancelled.end, JobEnd::Cancelled);
+    assert!(matches!(
+        cancelled.output,
+        SavedOutput::Snapshot {
+            complete: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        service.cancel_job(&owner(), &"cancel".into(), &first),
+        Ok(cancel)
+    );
+    assert_eq!(
+        service
+            .cancel_job(&owner(), &"cancel-finished".into(), &second)
+            .unwrap()
+            .accepted
+            .state,
+        JobState::Failed
+    );
+    for job in [&first, &second] {
+        assert_eq!(
+            fs::read(job_dir(&management, job).join("output/saved.txt")).unwrap(),
+            job.0.as_bytes()
+        );
+        assert_log_references(&result(&service, job));
+    }
+}
+
+#[test]
+fn job_result_reports_launch_containment_and_termination_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, events) = core(&dir.path().join("management"));
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let version = service.observe_workspace(&owner(), &ws).unwrap();
+
+    let job = submit(
+        &service,
+        &ws,
+        &version,
+        "unknown",
+        Mode::ReadOnly,
+        Placement::Auto,
+    );
+    events
+        .recv_timeout(WAIT)
+        .unwrap()
+        .finish
+        .send(RunOutcome::Unknown { started: true })
+        .unwrap();
+    let recorded = result(&service, &job);
+    assert_eq!(recorded.end, JobEnd::Unknown);
+    let execution = recorded.execution.unwrap();
+    let containment = execution
+        .controls
+        .iter()
+        .find(|report| report.control == "process tree containment")
+        .unwrap();
+    assert_eq!(containment.status, ControlStatus::Applied);
+    assert_eq!(
+        containment.reason,
+        "The command started inside the runner's process containment boundary."
+    );
+    assert!(execution.controls.iter().any(|report| {
+        report.control == "process tree termination" && report.status == ControlStatus::Unverified
+    }));
+}
+
+#[test]
+fn shared_build_is_exclusive_across_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    repo(&first);
+    repo(&second);
+    let (service, events) = core(&dir.path().join("management"));
+    let a = register(&service, &first, "register-a", 2);
+    let b = register(&service, &second, "register-b", 2);
+    open(&service, &a, "open-a");
+    open(&service, &b, "open-b");
+    let av = service.observe_workspace(&owner(), &a).unwrap();
+    let bv = service.observe_workspace(&owner(), &b).unwrap();
+    let running = submit(
+        &service,
+        &a,
+        &av,
+        "a",
+        Mode::ReadOnly,
+        Placement::SharedBuild,
+    );
+    let pending = submit(
+        &service,
+        &b,
+        &bv,
+        "b",
+        Mode::ReadOnly,
+        Placement::SharedBuild,
+    );
+    let later = submit(
+        &service,
+        &a,
+        &av,
+        "c",
+        Mode::ReadOnly,
+        Placement::SharedBuild,
+    );
+    let automatic = submit(&service, &b, &bv, "auto", Mode::ReadOnly, Placement::Auto);
+    assert_eq!(
+        service.get_job(&owner(), &pending).unwrap().state,
+        JobState::Queued
+    );
+    assert_eq!(
+        service.get_job(&owner(), &later).unwrap().state,
+        JobState::Queued
+    );
+    let one = events.recv_timeout(WAIT).unwrap();
+    let two = events.recv_timeout(WAIT).unwrap();
+    let (shared, auto) = if one.job == running {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(auto.job, automatic);
+    auto.finish.send(RunOutcome::Exit(0)).unwrap();
+    shared.finish.send(RunOutcome::Exit(0)).unwrap();
+    let next = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(next.job, pending);
+    next.finish.send(RunOutcome::TimedOut).unwrap();
+    let last = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(last.job, later);
+    last.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&service, &pending).end, JobEnd::TimedOut);
+    assert_eq!(result(&service, &later).end, JobEnd::Exit(0));
+}
+
+enum RestartBackend {
+    FailCleanup,
+    LeaveWork,
+    RemoveWork,
+}
+
+impl WorkspaceBackend for RestartBackend {
+    fn separate_working_tree(&self) -> bool {
+        true
+    }
+
+    fn recover(&self, workspace: &Workspace) -> Result<(), BackendError> {
+        CopyBackend.recover(workspace)
+    }
+
+    fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
+        match self {
+            Self::FailCleanup => Err(BackendError::RecoveryRequired),
+            Self::LeaveWork => Ok(()),
+            Self::RemoveWork => CopyBackend
+                .discard(context.working_tree)
+                .map_err(|_| BackendError::RecoveryRequired),
+        }
+    }
+
+    fn materialize(&self, input: &Path, work: &Path, mode: Mode) -> std::io::Result<()> {
+        CopyBackend.materialize(input, work, mode)
+    }
+
+    fn save(&self, work: &Path, output: &Path) -> std::io::Result<()> {
+        CopyBackend.save(work, output)
+    }
+
+    fn discard(&self, work: &Path) -> std::io::Result<()> {
+        CopyBackend.discard(work)
+    }
+}
+
+struct RecoveringRunner(Controlled);
+
+impl Runner for RecoveringRunner {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        self.0.isolation()
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.0.run(context)
+    }
+
+    fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
+        assert_eq!(context.job.state, JobState::Unknown);
+        assert_eq!(context.workspace.id, context.job.ws);
+        // The fixture runs on core threads and never creates a child process.
+        Ok(())
+    }
+}
+
+fn recovering_core(
+    path: &Path,
+    backend: impl WorkspaceBackend,
+) -> (ToryoCore, mpsc::Receiver<Started>) {
+    let (send, receive) = mpsc::channel();
+    let core = ToryoCore::with_components(
+        path,
+        Arc::new(backend),
+        Arc::new(RecoveringRunner(Controlled(send))),
+        Retention::default(),
+    )
+    .unwrap();
+    (core, receive)
+}
+
+#[test]
+fn crash_fixture() {
+    let Some(root) = std::env::var_os("TORYO_TEST_CRASH_FIXTURE") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let use_copy = std::env::var_os("TORYO_TEST_CRASH_COPY").is_some();
+    let backend: Arc<dyn WorkspaceBackend> = if use_copy {
+        Arc::new(CopyBackend)
+    } else {
+        Arc::new(RestartBackend::RemoveWork)
+    };
+    let (service, events) = with_backend(&root.join("management"), backend, Retention::default());
+    let ws = register(&service, &root.join("repo"), "register", 1);
+    open(&service, &ws, "open");
+    let version = service.observe_workspace(&owner(), &ws).unwrap();
+    let saved = submit(
+        &service,
+        &ws,
+        &version,
+        "saved",
+        Mode::Writable,
+        Placement::Auto,
+    );
+    events
+        .recv_timeout(WAIT)
+        .unwrap()
+        .finish
+        .send(RunOutcome::Exit(0))
+        .unwrap();
+    assert_eq!(result(&service, &saved).end, JobEnd::Exit(0));
+    let unknown = submit(
+        &service,
+        &ws,
+        &version,
+        "unknown",
+        Mode::Writable,
+        Placement::SharedBuild,
+    );
+    let crash = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(crash.job, unknown);
+    submit(
+        &service,
+        &ws,
+        &version,
+        "queued",
+        Mode::Writable,
+        Placement::SharedBuild,
+    );
+    submit(
+        &service,
+        &ws,
+        &version,
+        "legacy",
+        Mode::Writable,
+        Placement::SharedBuild,
+    );
+    process::exit(61);
+}
+
+#[test]
+fn restart_preserves_receipts_and_results_and_quarantines_uncertain_work() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(&dir.path().join("repo"));
+    let status = process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash_fixture", "--nocapture"])
+        .env("TORYO_TEST_CRASH_FIXTURE", dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(61));
+    let management = dir.path().join("management");
+    let (service, events) = with_backend(
+        &management,
+        Arc::new(RestartBackend::RemoveWork),
+        Retention::default(),
+    );
+    let accepted = |request| {
+        service
+            .get_request(&owner(), &RequestId::from(request))
+            .unwrap()
+            .receipt
+            .accepted
+    };
+    let job = |request| match accepted(request) {
+        Accepted::Submit(job) => job,
+        _ => panic!("expected job"),
+    };
+    let saved = job("saved");
+    let unknown = job("unknown");
+    let queued = job("queued");
+    let legacy = job("legacy");
+    let completed = result(&service, &saved.id);
+    assert_eq!(completed.end, JobEnd::Exit(0));
+    assert_log_references(&completed);
+    assert_eq!(
+        fs::read(job_dir(&dir.path().join("management"), &saved.id).join("output/saved.txt"))
+            .unwrap(),
+        saved.id.0.as_bytes()
+    );
+    assert_eq!(result(&service, &unknown.id).end, JobEnd::Unknown);
+    assert_eq!(
+        result(&service, &unknown.id).output,
+        SavedOutput::Unavailable
+    );
+    assert_eq!(
+        service.get_job(&owner(), &queued.id).unwrap().state,
+        JobState::Queued
+    );
+    assert_eq!(
+        service.get_workspace(&owner(), &queued.ws).unwrap().state,
+        WorkspaceState::RecoveryRequired
+    );
+    assert_eq!(
+        service.list_slots(&owner(), &queued.ws).unwrap()[0].state,
+        SlotState::Quarantined
+    );
+    assert_eq!(
+        service.open_workspace(&owner(), &"reopen".into(), &queued.ws),
+        Err(Error::RecoveryRequired)
+    );
+    assert_eq!(
+        service
+            .submit_command(
+                &owner(),
+                &"unknown".into(),
+                &unknown.ws,
+                &unknown.input.id,
+                command(Mode::Writable, Placement::SharedBuild)
+            )
+            .unwrap()
+            .accepted
+            .id,
+        unknown.id
+    );
+    assert!(events.try_recv().is_err());
+    let unresolved = result(&service, &unknown.id);
+    let work = job_dir(&management, &unknown.id).join("work");
+    let quarantined = service.list_slots(&owner(), &queued.ws).unwrap()[0].clone();
+    drop(service);
+
+    // Represent a queued pin captured before repository-local Git config was excluded.
+    let legacy_input = job_dir(&management, &legacy.id).join("input/.gitconfig");
+    fs::write(&legacy_input, "synthetic-legacy-credential").unwrap();
+    let state_path = management.join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["jobs"][&legacy.id.0]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_policy");
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    for backend in [RestartBackend::FailCleanup, RestartBackend::LeaveWork] {
+        let (service, events) = recovering_core(&management, backend);
+        assert_eq!(
+            service.get_workspace(&owner(), &queued.ws).unwrap().state,
+            WorkspaceState::RecoveryRequired
+        );
+        assert_eq!(
+            service.list_slots(&owner(), &queued.ws).unwrap(),
+            std::slice::from_ref(&quarantined)
+        );
+        assert!(work.is_dir());
+        assert!(events.try_recv().is_err());
+    }
+
+    fs::write(
+        dir.path().join("repo/source.txt"),
+        "changed after acceptance",
+    )
+    .unwrap();
+    let (service, events) = recovering_core(&management, RestartBackend::RemoveWork);
+    assert_eq!(
+        service.get_workspace(&owner(), &queued.ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+    let slots = service.list_slots(&owner(), &queued.ws).unwrap();
+    assert_eq!(slots[0].state, SlotState::Idle);
+    assert_eq!(
+        slots[0].reference.generation,
+        quarantined.reference.generation + 1
+    );
+    assert!(!work.exists());
+    assert_eq!(result(&service, &saved.id), completed);
+    assert_eq!(result(&service, &unknown.id), unresolved);
+    assert!(events.try_recv().is_err());
+
+    open(&service, &queued.ws, "reopen");
+    let resumed = events.recv_timeout(WAIT).unwrap();
+    assert_eq!(resumed.job, queued.id);
+    assert_eq!(resumed.version, queued.input.id);
+    assert_eq!(resumed.input, "original");
+    resumed.finish.send(RunOutcome::Exit(0)).unwrap();
+    let resumed = result(&service, &queued.id);
+    assert_eq!(resumed.end, JobEnd::Exit(0));
+    let incompatible = result(&service, &legacy.id);
+    assert_eq!(incompatible.end, JobEnd::ConditionsChanged);
+    assert!(incompatible.artifacts.is_empty());
+    assert_eq!(incompatible.output, SavedOutput::None);
+    assert_eq!(
+        fs::read_to_string(&legacy_input).unwrap(),
+        "synthetic-legacy-credential"
+    );
+    assert!(events.try_recv().is_err());
+    service
+        .close_workspace(&owner(), &"close".into(), &queued.ws)
+        .unwrap();
+    drop(service);
+
+    let (service, events) = recovering_core(&management, RestartBackend::FailCleanup);
+    open(&service, &queued.ws, "open-again");
+    assert_eq!(result(&service, &saved.id), completed);
+    assert_eq!(result(&service, &unknown.id), unresolved);
+    assert_eq!(result(&service, &queued.id), resumed);
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn copy_recovery_removes_unknown_job_work_before_recycling_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(&dir.path().join("repo"));
+    let status = process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash_fixture", "--nocapture"])
+        .env("TORYO_TEST_CRASH_FIXTURE", dir.path())
+        .env("TORYO_TEST_CRASH_COPY", "1")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(61));
+
+    let management = dir.path().join("management");
+    let (service, _) = core(&management);
+    let Accepted::Submit(Job { id: job, ws, .. }) = service
+        .get_request(&owner(), &"unknown".into())
+        .unwrap()
+        .receipt
+        .accepted
+    else {
+        panic!("expected job");
+    };
+    let unknown = result(&service, &job);
+    assert_eq!(unknown.end, JobEnd::Unknown);
+    let slots = service.list_slots(&owner(), &ws).unwrap();
+    assert_eq!(slots[0].state, SlotState::Quarantined);
+    let generation = slots[0].reference.generation;
+    let directory = job_dir(&management, &job);
+    let work = directory.join("work");
+    assert!(work.join("saved.txt").is_file());
+    drop(service);
+
+    let (service, events) = recovering_core(&management, CopyBackend);
+    assert_eq!(
+        fs::symlink_metadata(&work).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let slots = service.list_slots(&owner(), &ws).unwrap();
+    assert_eq!(slots[0].state, SlotState::Idle);
+    assert_eq!(slots[0].reference.generation, generation + 1);
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+    assert_eq!(result(&service, &job), unknown);
+    assert!(directory.join("input/source.txt").is_file());
+    assert!(events.try_recv().is_err());
+}
+
+struct BlockingOpen {
+    entered: mpsc::Sender<()>,
+    release: std::sync::Mutex<mpsc::Receiver<Result<(), BackendError>>>,
+}
+
+impl WorkspaceBackend for BlockingOpen {
+    fn separate_working_tree(&self) -> bool {
+        true
+    }
+
+    fn open(&self, _workspace: &Workspace) -> Result<(), BackendError> {
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(WAIT).unwrap()
+    }
+
+    fn materialize(&self, input: &Path, work: &Path, mode: Mode) -> std::io::Result<()> {
+        CopyBackend.materialize(input, work, mode)
+    }
+
+    fn save(&self, work: &Path, output: &Path) -> std::io::Result<()> {
+        CopyBackend.save(work, output)
+    }
+
+    fn discard(&self, work: &Path) -> std::io::Result<()> {
+        CopyBackend.discard(work)
+    }
+}
+
+#[test]
+fn open_exposes_intermediate_state_and_records_backend_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (entered, ready) = mpsc::channel();
+    let (release, barrier) = mpsc::channel();
+    let backend = BlockingOpen {
+        entered,
+        release: std::sync::Mutex::new(barrier),
+    };
+    let (events, _) = mpsc::channel();
+    let service = ToryoCore::with_components(
+        dir.path().join("management"),
+        Arc::new(backend),
+        Arc::new(Controlled(events)),
+        Retention::default(),
+    )
+    .unwrap();
+    let ws = register(&service, &root, "register", 1);
+    let opener = service.clone();
+    let opening = ws.clone();
+    let task = thread::spawn(move || opener.open_workspace(&owner(), &"open".into(), &opening));
+    ready.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Opening
+    );
+    assert_eq!(
+        service.get_request(&owner(), &"open".into()).unwrap().state,
+        RequestState::Pending
+    );
+    assert_eq!(
+        service.close_workspace(&owner(), &"opposite".into(), &ws),
+        Err(Error::WorkspaceBusy)
+    );
+    assert_eq!(
+        service
+            .open_workspace(&owner(), &"also-open".into(), &ws)
+            .unwrap()
+            .accepted
+            .state,
+        WorkspaceState::Opening
+    );
+    release.send(Err(BackendError::Clean)).unwrap();
+    task.join().unwrap().unwrap();
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+    for request in ["open", "also-open"] {
+        assert_eq!(
+            service
+                .get_request(&owner(), &request.into())
+                .unwrap()
+                .state,
+            RequestState::Failed(Error::SandboxUnavailable)
+        );
+    }
+
+    let opener = service.clone();
+    let opening = ws.clone();
+    let task =
+        thread::spawn(move || opener.open_workspace(&owner(), &"recoverable".into(), &opening));
+    ready.recv_timeout(WAIT).unwrap();
+    release.send(Err(BackendError::RecoveryRequired)).unwrap();
+    task.join().unwrap().unwrap();
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::RecoveryRequired
+    );
+    assert_eq!(
+        service.delete_workspace(
+            &owner(),
+            &"delete".into(),
+            &ws,
+            DeleteConfirmation {
+                confirm_unregister: true
+            }
+        ),
+        Err(Error::RetainedData)
+    );
+}
+
+#[test]
+fn opening_rechecks_registration_identity_and_expired_ids_stay_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (event, _) = mpsc::channel();
+    let service = ToryoCore::with_components(
+        &management,
+        Arc::new(CopyBackend),
+        Arc::new(Controlled(event)),
+        Retention {
+            requests: Duration::ZERO,
+            ..Retention::default()
+        },
+    )
+    .unwrap();
+    let ws = register(&service, &root, "register", 1);
+    assert_eq!(
+        service.get_request(&owner(), &"register".into()),
+        Err(Error::RequestExpired)
+    );
+    fs::rename(&root, dir.path().join("original")).unwrap();
+    repo(&root);
+    assert_eq!(
+        service.open_workspace(&owner(), &"open".into(), &ws),
+        Err(Error::InvalidRoot)
+    );
+    drop(service);
+
+    let (service, _) = core(&management);
+    assert_eq!(
+        service.register_workspace(&owner(), &"register".into(), &root, RunSettings::default()),
+        Err(Error::RequestExpired)
+    );
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+}
+
+#[test]
+fn restart_uses_only_the_backend_that_opened_a_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (events, _) = mpsc::channel();
+    let (entered, ready) = mpsc::channel();
+    let (release, barrier) = mpsc::channel();
+    let backend = BlockingOpen {
+        entered,
+        release: std::sync::Mutex::new(barrier),
+    };
+    let service = ToryoCore::with_components(
+        &management,
+        Arc::new(backend),
+        Arc::new(Controlled(events)),
+        Retention::default(),
+    )
+    .unwrap();
+    let ws = register(&service, &root, "register", 1);
+    release.send(Ok(())).unwrap();
+    open(&service, &ws, "open");
+    ready.recv_timeout(WAIT).unwrap();
+    drop(service);
+
+    let (service, _) = core(&management);
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::RecoveryRequired
+    );
+}
+
+// Model a backend with separate lower, merged and private paths. Saving leaves the
+// merged tree in place until discard, as it would for a mounted working tree.
+struct StagingBackend {
+    cleaning: mpsc::Sender<PathBuf>,
+    resume: std::sync::Mutex<mpsc::Receiver<()>>,
+}
+
+impl WorkspaceBackend for StagingBackend {
+    fn separate_working_tree(&self) -> bool {
+        true
+    }
+
+    fn recover(&self, _workspace: &Workspace) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn materialize(&self, input: &Path, work: &Path, mode: Mode) -> std::io::Result<()> {
+        fs::create_dir(work.with_file_name("upper"))?;
+        CopyBackend.materialize(input, work, mode)
+    }
+
+    fn save(&self, work: &Path, output: &Path) -> std::io::Result<()> {
+        CopyBackend.materialize(work, output, Mode::Writable)
+    }
+
+    fn discard(&self, work: &Path) -> std::io::Result<()> {
+        self.cleaning.send(work.to_owned()).unwrap();
+        self.resume.lock().unwrap().recv_timeout(WAIT).unwrap();
+        CopyBackend.discard(work)?;
+        CopyBackend.discard(&work.with_file_name("upper"))
+    }
+}
+
+fn staging_backend() -> (
+    Arc<StagingBackend>,
+    mpsc::Receiver<PathBuf>,
+    mpsc::Sender<()>,
+) {
+    let (cleaning, work) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let backend = StagingBackend {
+        cleaning,
+        resume: std::sync::Mutex::new(gate),
+    };
+    (Arc::new(backend), work, resume)
+}
+
+#[test]
+fn publishes_both_log_references_only_after_storage_and_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (backend, cleaning, resume) = staging_backend();
+    let (service, events) = with_backend(
+        &dir.path().join("management"),
+        backend,
+        Retention::default(),
+    );
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    for (request, mode) in [("read", Mode::ReadOnly), ("write", Mode::Writable)] {
+        let job = submit(&service, &ws, &v, request, mode, Placement::Auto);
+        let started = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(started.version, v.id);
+        let running = service.get_job(&owner(), &job).unwrap();
+        assert_eq!(running.state, JobState::Running);
+        assert_eq!(
+            service.list_slots(&owner(), &ws).unwrap()[0].state,
+            SlotState::Leased
+        );
+
+        started.finish.send(RunOutcome::Exit(0)).unwrap();
+        let work = cleaning.recv_timeout(WAIT).unwrap();
+        let directory = work.parent().unwrap();
+        assert_eq!(
+            service.list_slots(&owner(), &ws).unwrap()[0].state,
+            SlotState::Cleaning
+        );
+        assert!(directory.join("stdout").is_file());
+        assert!(directory.join("stderr").is_file());
+        assert!(!directory.join("completion.json").exists());
+        assert_eq!(service.get_job_result(&owner(), &job), Err(Error::Pending));
+        assert_eq!(directory.join("output").exists(), mode == Mode::Writable);
+
+        resume.send(()).unwrap();
+        let completed = result(&service, &job);
+        assert_eq!(completed.end, JobEnd::Exit(0));
+        assert_log_references(&completed);
+        assert!(directory.join("completion.json").is_file());
+        assert!(!work.exists());
+        assert!(!directory.join("upper").exists());
+        assert_eq!(
+            fs::read(directory.join("input/source.txt")).unwrap(),
+            b"original"
+        );
+        match mode {
+            Mode::ReadOnly => assert_eq!(completed.output, SavedOutput::None),
+            Mode::Writable => {
+                assert!(matches!(
+                    completed.output,
+                    SavedOutput::Snapshot { complete: true, .. }
+                ));
+                assert_eq!(
+                    fs::read(directory.join("output/saved.txt")).unwrap(),
+                    job.0.as_bytes()
+                );
+            }
+        }
+        let idle = &service.list_slots(&owner(), &ws).unwrap()[0];
+        assert_eq!(idle.state, SlotState::Idle);
+        assert_eq!(
+            idle.reference.generation,
+            running.slot.unwrap().generation + 1
+        );
+    }
+    assert!(!root.join("saved.txt").exists());
+}
+
+#[test]
+fn restart_recovers_sealed_output_when_the_job_state_commit_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let management = dir.path().join("management");
+    repo(&root);
+    let (backend, cleaning, resume) = staging_backend();
+    let (service, events) = with_backend(&management, backend.clone(), Retention::default());
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    let job = submit(&service, &ws, &v, "run", Mode::Writable, Placement::Auto);
+    let started = events.recv_timeout(WAIT).unwrap();
+    started.finish.send(RunOutcome::Exit(0)).unwrap();
+    let work = cleaning.recv_timeout(WAIT).unwrap();
+
+    let state = management.join("state.json");
+    let backup = management.join("state-before-publication.json");
+    fs::rename(&state, &backup).unwrap();
+    fs::create_dir(&state).unwrap();
+    resume.send(()).unwrap();
+    until(|| {
+        let result = service.get_job_result(&owner(), &job);
+        if result == Err(Error::Pending) {
+            return None;
+        }
+        assert_eq!(result, Err(Error::Unavailable));
+        Some(())
+    });
+    assert!(work.with_file_name("completion.json").is_file());
+    drop(service);
+
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&backup, &state).unwrap();
+    let (send, events) = mpsc::channel();
+    let service = until(|| {
+        match ToryoCore::with_components(
+            &management,
+            backend.clone(),
+            Arc::new(Controlled(send.clone())),
+            Retention::default(),
+        ) {
+            Ok(service) => Some(service),
+            Err(Error::AlreadyInUse) => None,
+            Err(error) => panic!("{error}"),
+        }
+    });
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::Closed
+    );
+    assert_eq!(
+        service.get_job(&owner(), &job).unwrap().state,
+        JobState::Succeeded
+    );
+    let recovered = result(&service, &job);
+    assert_eq!(recovered.end, JobEnd::Exit(0));
+    assert_log_references(&recovered);
+    assert!(matches!(
+        recovered.output,
+        SavedOutput::Snapshot { complete: true, .. }
+    ));
+    assert_eq!(
+        fs::read(work.with_file_name("output").join("saved.txt")).unwrap(),
+        job.0.as_bytes()
+    );
+
+    open(&service, &ws, "reopen");
+    let replay = service
+        .submit_command(
+            &owner(),
+            &"run".into(),
+            &ws,
+            &v.id,
+            command(Mode::Writable, Placement::Auto),
+        )
+        .unwrap();
+    assert_eq!(replay.accepted.id, job);
+    assert_eq!(replay.accepted.state, JobState::Queued);
+    assert_eq!(result(&service, &job), recovered);
+    assert!(events.try_recv().is_err());
+}
+
+const OPTION_A_EXCLUDED: &[&str] = &[
+    ".gitconfig",
+    ".git-credentials",
+    ".codex/auth.json",
+    "nested/.ssh/id_ed25519",
+    ".env",
+    "private.txt",
+    "local/private/settings",
+    "untracked-secret.txt",
+    "ignored-by-default.txt",
+    "ignored/.npmrc",
+    "ignored/measurements.txt",
+];
+
+const OPTION_A_INCLUDED: &[&str] = &[
+    "source.txt",
+    ".codex/project.md",
+    "local/private-notes/settings",
+    "ignored/notes.txt",
+    "ordinary-untracked.txt",
+];
+
+struct OptionARunner {
+    paths: mpsc::Sender<Vec<(&'static str, bool)>>,
+    artifact: Vec<u8>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Runner for OptionARunner {
+    fn name(&self) -> &'static str {
+        "option-a-fixture"
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        IsolationCapabilities {
+            filesystem_isolation: true,
+            read_only_enforcement: true,
+            credential_isolation: true,
+            network_isolation: true,
+            process_tree_isolation: true,
+            ..IsolationCapabilities::default()
+        }
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        let paths = OPTION_A_EXCLUDED
+            .iter()
+            .chain(OPTION_A_INCLUDED)
+            .map(|&path| (path, context.working_tree.join(path).try_exists().unwrap()))
+            .collect();
+        self.paths.send(paths).unwrap();
+        fs::write(context.working_tree.join("ordinary.bin"), &self.artifact).unwrap();
+        fs::write(context.stdout, &self.stdout).unwrap();
+        fs::write(context.stderr, &self.stderr).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(context.stdout, context.working_tree.join("log-link")).unwrap();
+        RunOutcome::Exit(0)
+    }
+}
+
+#[test]
+fn option_a_excludes_inputs_and_authorizes_durable_output_and_log_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    fs::write(
+        root.join(".gitignore"),
+        ".env\n/local/private/\n/ignored-by-default.txt\n/ignored/\n",
+    )
+    .unwrap();
+    for path in OPTION_A_EXCLUDED
+        .iter()
+        .chain(OPTION_A_INCLUDED)
+        .filter(|&&path| path != "source.txt")
+    {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"synthetic fixture input").unwrap();
+    }
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "--",
+            ".gitconfig",
+            ".git-credentials",
+            ".codex/auth.json",
+            "nested/.ssh/id_ed25519",
+            "private.txt",
+        ],
+    );
+
+    let marker = tempfile::Builder::new()
+        .prefix("ghp_")
+        .rand_bytes(36)
+        .tempfile_in(dir.path())
+        .unwrap();
+    let marker = marker.path().file_name().unwrap().as_encoded_bytes();
+    let payload = |label: &[u8]| [label, marker, b"\0\xff\r\n"].concat();
+    let artifact = payload(b"artifact=");
+    let stdout = payload(b"stdout=");
+    let stderr = payload(b"stderr=");
+    let (send, paths) = mpsc::channel();
+    let service = ToryoCore::with_components(
+        &management,
+        Arc::new(CopyBackend),
+        Arc::new(OptionARunner {
+            paths: send,
+            artifact: artifact.clone(),
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+        }),
+        Retention::default(),
+    )
+    .unwrap();
+    let ws = service
+        .register_workspace(
+            &owner(),
+            &"register".into(),
+            &root,
+            RunSettings {
+                allowed_ignored_inputs: vec![
+                    ".env".into(),
+                    "local/private".into(),
+                    "ignored".into(),
+                ],
+                excluded_inputs: vec![
+                    "private.txt".into(),
+                    "local/private".into(),
+                    "untracked-secret.txt".into(),
+                    "ignored/measurements.txt".into(),
+                ],
+                ..RunSettings::default()
+            },
+        )
+        .unwrap()
+        .accepted
+        .id;
+    open(&service, &ws, "open");
+    let version = service.observe_workspace(&owner(), &ws).unwrap();
+    for path in OPTION_A_EXCLUDED {
+        fs::write(root.join(path), b"changed excluded fixture input").unwrap();
+    }
+    let job = submit(
+        &service,
+        &ws,
+        &version,
+        "run",
+        Mode::Writable,
+        Placement::Auto,
+    );
+    for (path, exists) in paths.recv_timeout(WAIT).unwrap() {
+        assert_eq!(exists, OPTION_A_INCLUDED.contains(&path), "{path}");
+    }
+    let saved = result(&service, &job);
+    assert_eq!(saved.end, JobEnd::Exit(0));
+    let SavedOutput::Snapshot {
+        version,
+        complete: true,
+    } = &saved.output
+    else {
+        panic!("expected a committed output snapshot");
+    };
+    assert_log_references(&saved);
+    assert!(!root.join("ordinary.bin").try_exists().unwrap());
+    drop(service);
+
+    let reopened = until(|| match ToryoCore::open(&management) {
+        Ok(service) => Some(service),
+        Err(Error::AlreadyInUse) => None,
+        Err(error) => panic!("{error}"),
+    });
+    let other = ActorId::from("other");
+    assert_eq!(reopened.get_job_result(&owner(), &job), Ok(saved.clone()));
+    assert_eq!(
+        reopened.get_job_result(&other, &job).err(),
+        Some(Error::Forbidden)
+    );
+
+    let path = Path::new("ordinary.bin");
+    let bytes = reopened
+        .read_saved_file(&owner(), &version.id, path)
+        .unwrap();
+    assert!(bytes == artifact, "committed output bytes differ");
+    for path in OPTION_A_EXCLUDED {
+        assert_eq!(
+            reopened
+                .read_saved_file(&owner(), &version.id, Path::new(path))
+                .err(),
+            Some(Error::NotFound),
+            "{path} reached the saved output"
+        );
+    }
+    let allowed = reopened
+        .read_saved_file(&owner(), &version.id, Path::new("ignored/notes.txt"))
+        .unwrap();
+    assert!(allowed == b"synthetic fixture input");
+    assert_eq!(
+        reopened.read_saved_file(&other, &version.id, path).err(),
+        Some(Error::Forbidden)
+    );
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("../stdout"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+
+    #[cfg(unix)]
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("log-link"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        reopened
+            .read_saved_file(&owner(), &version.id, Path::new("ordinary.bin::$DATA"))
+            .err(),
+        Some(Error::OutsideWorkspace)
+    );
+
+    for (reference, expected) in saved.artifacts.iter().zip([stdout, stderr]) {
+        assert_eq!(reference.size, expected.len() as u64);
+        let expected_hash: [u8; 32] = Sha256::digest(&expected).into();
+        assert_eq!(reference.sha256, expected_hash);
+        let log = reopened
+            .get_artifact(&owner(), &reference.id, None)
+            .unwrap();
+        assert_eq!(&log.reference, reference);
+        assert_eq!(
+            log.range,
+            ByteRange {
+                start: 0,
+                end: reference.size
+            }
+        );
+        assert!(log.bytes == expected, "{:?} bytes differ", reference.kind);
+        assert_eq!(
+            reopened.get_artifact(&other, &reference.id, None).err(),
+            Some(Error::Forbidden)
+        );
+
+        let marker_range = ByteRange {
+            start: b"stdout=".len() as u64,
+            end: (b"stdout=".len() + marker.len()) as u64,
+        };
+        let log = reopened
+            .get_artifact(&owner(), &reference.id, Some(marker_range))
+            .unwrap();
+        assert_eq!(&log.reference, reference);
+        assert_eq!(log.range, marker_range);
+        assert!(
+            log.bytes == marker,
+            "{:?} range bytes differ",
+            reference.kind
+        );
+        for range in [
+            ByteRange { start: 0, end: 0 },
+            ByteRange {
+                start: reference.size,
+                end: reference.size,
+            },
+        ] {
+            let empty = reopened
+                .get_artifact(&owner(), &reference.id, Some(range))
+                .unwrap();
+            assert!(empty.bytes.is_empty());
+            assert_eq!(empty.range, range);
+            assert_eq!(empty.reference, *reference);
+        }
+        let reversed = ByteRange { start: 1, end: 0 };
+        assert_eq!(
+            reopened
+                .get_artifact(&owner(), &reference.id, Some(reversed))
+                .err(),
+            Some(Error::InvalidRange)
+        );
+        let outside = ByteRange {
+            start: 0,
+            end: reference.size + 1,
+        };
+        assert_eq!(
+            reopened
+                .get_artifact(&owner(), &reference.id, Some(outside))
+                .err(),
+            Some(Error::InvalidRange)
+        );
+        assert_eq!(
+            reopened
+                .get_artifact(&other, &reference.id, Some(outside))
+                .err(),
+            Some(Error::Forbidden)
+        );
+    }
+}
+
+#[test]
+fn missing_invalid_and_empty_stderr_have_distinct_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, events) = core(&management);
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let version = service.observe_workspace(&owner(), &ws).unwrap();
+    let mut results = Vec::new();
+    for mode in [Mode::ReadOnly, Mode::Writable] {
+        for fixture in ["missing", "invalid", "empty"] {
+            let request = format!("{mode:?}-{fixture}");
+            let job = submit(&service, &ws, &version, &request, mode, Placement::Auto);
+            let started = events.recv_timeout(WAIT).unwrap();
+            assert_eq!(started.job, job);
+            let directory = job_dir(&management, &job);
+            let stderr = directory.join("stderr");
+            fs::remove_file(&stderr).unwrap();
+            match fixture {
+                "missing" => {}
+                "invalid" => fs::create_dir(&stderr).unwrap(),
+                "empty" => fs::write(&stderr, []).unwrap(),
+                _ => unreachable!(),
+            }
+            started.finish.send(RunOutcome::Exit(0)).unwrap();
+            let completed = result(&service, &job);
+            assert_eq!(completed.artifacts[0].kind, ArtifactKind::Stdout);
+            assert_eq!(completed.artifacts[0].size, b"original".len() as u64);
+            assert_eq!(completed.artifacts[0].expires_at, completed.expires_at);
+            if fixture == "empty" {
+                assert_eq!(completed.end, JobEnd::Exit(0));
+                assert_log_references(&completed);
+                assert_eq!(completed.artifacts[1].size, 0);
+            } else {
+                assert_eq!(completed.end, JobEnd::SaveFailed);
+                assert_eq!(completed.artifacts.len(), 1);
+            }
+            if mode == Mode::Writable {
+                assert!(matches!(
+                    completed.output,
+                    SavedOutput::Snapshot { complete, .. } if complete == (fixture == "empty")
+                ));
+            } else {
+                assert_eq!(completed.output, SavedOutput::None);
+            }
+            results.push((job, completed));
+        }
+    }
+    service
+        .close_workspace(&owner(), &"close".into(), &ws)
+        .unwrap();
+    drop(service);
+
+    let (service, _) = core(&management);
+    for (job, completed) in results {
+        assert_eq!(result(&service, &job), completed);
+    }
+}
+
+#[test]
+fn start_and_output_storage_failures_report_distinct_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let management = dir.path().join("management");
+    repo(&root);
+    let (service, events) = core(&management);
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+
+    let start = submit(&service, &ws, &v, "start", Mode::Writable, Placement::Auto);
+    let fixture = events.recv_timeout(WAIT).unwrap();
+    fixture.finish.send(RunOutcome::StartFailed).unwrap();
+    let failed = result(&service, &start);
+    assert_eq!(failed.end, JobEnd::StartFailed);
+    assert_eq!(failed.output, SavedOutput::None);
+    assert!(failed.artifacts.is_empty());
+    assert_eq!(
+        service.get_job(&owner(), &start).unwrap().state,
+        JobState::Failed
+    );
+
+    let save = submit(&service, &ws, &v, "save", Mode::Writable, Placement::Auto);
+    let fixture = events.recv_timeout(WAIT).unwrap();
+    let output = job_dir(&management, &save).join("output");
+    fs::create_dir(&output).unwrap();
+    fs::write(output.join("blocked"), b"fixture").unwrap();
+    fixture.finish.send(RunOutcome::Exit(0)).unwrap();
+    let failed = result(&service, &save);
+    assert_eq!(failed.end, JobEnd::SaveFailed);
+    assert_eq!(failed.output, SavedOutput::Unavailable);
+    assert_log_references(&failed);
+    assert_eq!(
+        service.get_job(&owner(), &save).unwrap().state,
+        JobState::Failed
+    );
+    assert_eq!(
+        service.list_slots(&owner(), &ws).unwrap()[0].state,
+        SlotState::Quarantined
+    );
+    assert_eq!(
+        service.get_workspace(&owner(), &ws).unwrap().state,
+        WorkspaceState::RecoveryRequired
+    );
+}
+
+#[test]
+fn expired_inputs_and_results_have_distinct_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, events) = with_backend(
+        &dir.path().join("versions"),
+        Arc::new(CopyBackend),
+        Retention {
+            versions: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"expired".into(),
+            &ws,
+            &v.id,
+            command(Mode::ReadOnly, Placement::Auto)
+        ),
+        Err(Error::VersionExpired)
+    );
+    assert_eq!(
+        service.get_request(&owner(), &"expired".into()),
+        Err(Error::NotFound)
+    );
+    assert!(events.try_recv().is_err());
+    drop(service);
+
+    let (service, events) = with_backend(
+        &dir.path().join("results"),
+        Arc::new(CopyBackend),
+        Retention {
+            results: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    let ws = register(&service, &root, "register", 1);
+    let v = service.observe_workspace(&owner(), &ws).unwrap();
+    assert_eq!(
+        service.submit_command(
+            &owner(),
+            &"run".into(),
+            &ws,
+            &v.id,
+            command(Mode::ReadOnly, Placement::Auto)
+        ),
+        Err(Error::WorkspaceClosed)
+    );
+    open(&service, &ws, "open");
+    let job = submit(&service, &ws, &v, "run", Mode::ReadOnly, Placement::Auto);
+    events
+        .recv_timeout(WAIT)
+        .unwrap()
+        .finish
+        .send(RunOutcome::Exit(0))
+        .unwrap();
+    until(|| {
+        service
+            .get_job(&owner(), &job)
+            .unwrap()
+            .state
+            .is_terminal()
+            .then_some(())
+    });
+    assert_eq!(
+        service.get_job_result(&owner(), &job),
+        Err(Error::ResultExpired)
+    );
+}
