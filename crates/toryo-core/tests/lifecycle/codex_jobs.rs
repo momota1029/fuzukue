@@ -30,7 +30,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         adapter: AgentAdapter::Codex,
         model: "fast".into(),
         instruction: "ask".into(),
-        fast: true,
+        fast: false,
         permissions: grant(Mode::Writable),
     };
     (core, input)
@@ -40,7 +40,7 @@ fn fixture(root: &Path) -> CodexAdapter {
     let executable = root.join("codex-fixture");
     fs::write(&executable, include_str!("codex_fixture.py")).unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    CodexAdapter::new(executable)
+    CodexAdapter::new(executable).with_developer_instructions("Toryo fixture host instruction")
 }
 
 fn grant(mode: Mode) -> AgentPermissions {
@@ -173,7 +173,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
             command.effective,
             EffectiveAgentSettings {
                 model: Some("fixture-fast".into()),
-                fast: Some(true)
+                fast: None
             }
         );
     }
@@ -236,6 +236,7 @@ async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
     let session = CommandSession::new(core.clone(), owner());
+    input.fast = true;
     input.model = "ordinary".into();
     assert!(matches!(
         session.submit_agent("unsupported".into(), input.clone()).await,
@@ -243,6 +244,16 @@ async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
     ));
     assert_eq!(
         core.get_request(&owner(), &"unsupported".into()),
+        Err(Error::NotFound)
+    );
+
+    input.model = "fast".into();
+    assert!(matches!(
+        session.submit_agent("unverifiable-fast".into(), input.clone()).await,
+        Err(Error::AgentSettings(reason)) if reason.contains("requires provider tier confirmation")
+    ));
+    assert_eq!(
+        core.get_request(&owner(), &"unverifiable-fast".into()),
         Err(Error::NotFound)
     );
 
@@ -290,7 +301,7 @@ async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
         result.commands[0].reason.as_deref(),
         Some("native turn failed")
     );
-    assert_eq!(result.commands[0].effective.fast, Some(false));
+    assert_eq!(result.commands[0].effective.fast, None);
 
     input.instruction = "reroute".into();
     let job = session
@@ -608,7 +619,7 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
 }
 
 #[tokio::test]
-#[ignore = "requires an authenticated Codex CLI and makes two model requests"]
+#[ignore = "requires an authenticated Codex CLI; standard mode makes two model requests"]
 async fn codex_job_live_app_server_start_and_resume() {
     let temp = tempfile::tempdir().unwrap();
     let executable = std::env::var_os("TORYO_CODEX_SMOKE_BIN").map(PathBuf::from);
@@ -618,12 +629,26 @@ async fn codex_job_live_app_server_start_and_resume() {
     input.fast = std::env::var_os("TORYO_CODEX_SMOKE_FAST").is_some();
     input.instruction = "Reply with only FIRST. Do not use any tools.".into();
     let session = CommandSession::new(core.clone(), owner());
-    let job = session
-        .submit_agent("live".into(), input.clone())
-        .await
-        .unwrap()
-        .accepted
-        .id;
+    let submitted = timeout(
+        Duration::from_secs(15),
+        session.submit_agent("live".into(), input.clone()),
+    )
+    .await
+    .expect("live admission timed out");
+    if input.fast {
+        assert!(matches!(
+            submitted,
+            Err(Error::AgentSettings(reason))
+                if reason.contains("requires provider tier confirmation")
+        ));
+        assert_eq!(
+            core.get_request(&owner(), &"live".into()),
+            Err(Error::NotFound)
+        );
+        core.shutdown().unwrap();
+        return;
+    }
+    let job = submitted.unwrap().accepted.id;
     let mut events = session.agent_events(job.clone(), None);
     while !matches!(
         event(&mut events).await.event,
@@ -643,9 +668,9 @@ async fn codex_job_live_app_server_start_and_resume() {
         .set_agent_permissions("read-only".into(), job.clone(), grant(Mode::ReadOnly))
         .await
         .unwrap();
-    let result = timeout(Duration::from_secs(120), session.agent_result(job))
+    let result = timeout(Duration::from_secs(30), session.agent_result(job.clone()))
         .await
-        .unwrap()
+        .expect("live turns timed out")
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
     assert_eq!(result.commands.len(), 2);
@@ -662,7 +687,20 @@ async fn codex_job_live_app_server_start_and_resume() {
             command.effective.model.as_deref(),
             Some(input.model.as_str())
         );
-        assert_eq!(command.effective.fast, Some(input.fast));
+        assert_eq!(command.effective.fast, None);
     }
+    let mut replay = session.agent_events(job, None);
+    let mut replies = Vec::new();
+    while let Some(progress) = timeout(WAIT, replay.next()).await.unwrap().unwrap() {
+        if let AgentEvent::Native {
+            method, details, ..
+        } = progress.event
+        {
+            if method == "item/completed" && details["item"]["type"] == "agentMessage" {
+                replies.push(details["item"]["text"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(replies, ["FIRST", "SECOND"]);
     core.shutdown().unwrap();
 }

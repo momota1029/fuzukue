@@ -117,8 +117,9 @@ pub enum InputDelivery {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EffectiveAgentSettings {
-    /// A missing value means Codex did not confirm it.
+    /// The model confirmed by the native harness, when available.
     pub model: Option<String>,
+    /// The provider's confirmed Fast status, when available.
     pub fast: Option<bool>,
 }
 

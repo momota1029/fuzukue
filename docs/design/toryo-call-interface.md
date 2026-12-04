@@ -118,6 +118,8 @@ Linux と macOS では `cargo run -p toryo-core --bin toryo-server -- <管理デ
 
 Linux と macOS の単独サーバーは `toryo-server <管理ディレクトリ> <ActorId> --agent-owner` でエージェント仕事を有効にする。標準出力の1行目がソケットパス、2行目がサーバーの稼働中に使う利用者側のキーになる。キーは tebunko にだけ渡す。認証の挨拶を受信し、たとえば `{"op":"agent","owner_key":"…","call":{"op":"events","job":"agent-…","after":2}}` を送る。登録や観測など第1段階の操作は `{"op":"owner_command","owner_key":"…","command":{…}}` で包む。起動時のキーは再起動ごとに変わる。
 
-Codex CLI 0.173.0 の app-server を対象とする。モデル候補は `model/list` から取得し、Fast は `priority`、通常速度は `default` を指定する。命令ごとに app-server を開き、`thread/start` または `thread/resume` の応答で作業場所、モデル、速度、サンドボックスと承認方針を照合した後、`turn/start` の利用者入力を送る。命令の結果に記録するモデルと速度は Codex が応答で報告した設定である。照合時点で未対応の設定が判明した命令は理由付きで失敗する。
+Codex CLI 0.173.0 の app-server を対象とする。モデル候補は `model/list` から取得する。命令ごとに app-server を開き、`thread/start` または `thread/resume` の応答で作業場所、モデル、通常速度（`default`）、サンドボックスと承認方針を照合した後、`turn/start` の利用者入力を送る。照合に失敗した命令には理由を記録する。
+
+`gpt-6-luna` の実機確認では、app-server が開始・再開時に `priority` を返した一方、利用トークンを含むプロバイダーの完了応答では両命令とも `default` だった。`turn/start` に速度を明示した場合も同じだった。app-server の通常の進捗・終結果にはプロバイダーの実効速度が含まれないため、このアダプターでは Fast の要求をエラーとして返す。通常速度を要求した命令の結果には、ハーネスが確認したモデルを記録し、実効速度は確認不能（`null`）とする。
 
 構造化された通常の質問と、コマンド実行・ファイル変更のネイティブ承認要求を扱う。秘密入力などを受け取る経路がない要求には理由を返す。内部 MCP 中継には仕事専用の認可が必要なため、現段階では Codex の MCP 一覧が空であることを命令開始前に確かめる。

@@ -241,15 +241,18 @@ async fn native_model(
             .iter()
             .find(|model| model["id"] == requested || model["model"] == requested)
         {
-            if fast
-                && !model["serviceTiers"]
+            if fast {
+                let advertises_fast = model["serviceTiers"]
                     .as_array()
                     .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
-                && !model["additionalSpeedTiers"]
-                    .as_array()
-                    .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"))
-            {
-                return Err(format!("Codex model {requested} does not advertise Fast"));
+                    || model["additionalSpeedTiers"]
+                        .as_array()
+                        .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"));
+                if !advertises_fast {
+                    return Err(format!("Codex model {requested} does not advertise Fast"));
+                }
+                // Codex 0.173.0 can echo priority and still use the provider's default tier.
+                return Err("Codex Fast requires provider tier confirmation, which this app-server protocol does not expose".into());
             }
             return model["model"]
                 .as_str()
@@ -303,9 +306,8 @@ async fn execute_turn(
             Mode::ReadOnly => "read-only",
             Mode::Writable => "workspace-write",
         };
-        let tier = if request.fast { "priority" } else { "default" };
         let mut params = json!({
-            "model":model, "serviceTier":tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
+            "model":model, "serviceTier":"default", "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
             "approvalPolicy":"on-request", "approvalsReviewer":"user", "sandbox":sandbox,
             "config": {"sandbox_workspace_write": {
                 "writable_roots": [], "network_access": grant.allow_network,
@@ -323,7 +325,7 @@ async fn execute_turn(
             params["allowProviderModelFallback"] = json!(false);
             rpc.call("thread/start", params, Some(run.stop)).await?
         };
-        verify_thread(&opened, thread.as_deref(), &model, tier, cwd, command)?;
+        verify_thread(&opened, thread.as_deref(), &model, cwd, command)?;
         let id = opened["thread"]["id"]
             .as_str()
             .ok_or("Codex omitted the thread ID")?
@@ -343,9 +345,9 @@ async fn execute_turn(
             return Err("Codex has MCP servers outside the Toryo job's grants".into());
         }
         *thread = Some(id.clone());
-        Ok((id, model, tier))
+        Ok((id, model))
     };
-    let (thread_id, model, tier) = plan.await.map_err(|error| {
+    let (thread_id, model) = plan.await.map_err(|error| {
         if run.stop.reason().is_some() {
             Failure::Stopped
         } else {
@@ -362,7 +364,7 @@ async fn execute_turn(
         "threadId":thread_id, "input":[{"type":"text","text":command.text,"text_elements":[]}]
     }), None).await.map_err(Failure::Turn)?;
     effective.model = Some(model);
-    effective.fast = Some(tier == "priority");
+    // A thread setting does not identify the provider's serving tier.
     let turn_id = started["turn"]["id"]
         .as_str()
         .ok_or_else(|| Failure::Turn("Codex omitted the turn ID".into()))?;
@@ -376,13 +378,12 @@ fn verify_thread(
     opened: &Value,
     resumed: Option<&str>,
     model: &str,
-    tier: &str,
     cwd: &str,
     command: &AgentCommand,
 ) -> Result<(), String> {
-    if opened["model"] != model || opened["serviceTier"] != tier {
+    if opened["model"] != model || opened["serviceTier"] != "default" {
         return Err(format!(
-            "Codex did not confirm model {model} and service tier {tier}"
+            "Codex did not confirm model {model} and the default service tier"
         ));
     }
     let roots = opened["runtimeWorkspaceRoots"].as_array();
