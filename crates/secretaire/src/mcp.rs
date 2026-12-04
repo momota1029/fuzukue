@@ -3297,6 +3297,18 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
 
 #[cfg(test)]
 #[test]
+fn delegate_read_only_is_optional() -> Result<()> {
+    let omitted: DelegateArgs = parse_args(&json!({"prompt": "Inspect"}))?;
+    assert!(!omitted.read_only);
+    for read_only in [false, true] {
+        let explicit: DelegateArgs = parse_args(&json!({"prompt": "Inspect", "read_only": read_only}))?;
+        assert_eq!(explicit.read_only, read_only);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn mcp_dispatch_fits_default_worker_stack() -> Result<()> {
     const MAX_FUTURE_BYTES: usize = 16 * 1024;
 

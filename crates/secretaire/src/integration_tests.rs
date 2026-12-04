@@ -2168,7 +2168,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
             ("attention_patterns", "array"), ("attention_marked_lines", "boolean"), ("sources", "array"),
             ("route", "string"), ("operation_id", "string"), ("event", "object")],
             &["action"]),
-        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("touches", "array"),
+        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("touches", "array"), ("read_only", "boolean"),
             ("isolation", "string"), ("backend", "string"), ("model", "string"), ("effort", "string"), ("artifacts", "array")], &["prompt"]),
         ("plan", &[("goal", "string"), ("context", "string"), ("long_running", "boolean"), ("pace", "string"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("include_history", "boolean")],
             &["goal", "context"]),

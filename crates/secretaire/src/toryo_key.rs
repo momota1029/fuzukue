@@ -20,7 +20,7 @@ pub(crate) fn get() -> Option<&'static str> {
     OWNER_KEY.get().map(String::as_str)
 }
 
-/// Take the credential before starting threads or launching any workers.
+/// Load the credential and clear its startup environment before launching any workers.
 pub(crate) fn take() -> Result<()> {
     let file = std::env::var_os(FILE_ENV);
     let fd = std::env::var_os(FD_ENV);
@@ -43,7 +43,6 @@ pub(crate) fn take() -> Result<()> {
             let meta = file.metadata()?;
             ensure!(meta.is_file() && meta.permissions().mode() & 0o177 == 0,
                 "invalid Toryo owner key file");
-            std::fs::remove_file(&path).context("remove Toryo owner key file")?;
             let mut key = String::new();
             file.read_to_string(&mut key)?;
             key
@@ -133,12 +132,8 @@ mod tests {
                 return Ok(());
             }
 
-            let key_file = std::env::var_os(FILE_ENV);
             take()?;
             assert!(get() == Some(KEY));
-            if let Some(path) = key_file {
-                assert!(!std::path::Path::new(&path).exists());
-            }
             assert!(child("worker").status()?.success());
             if let Some(next) = match stage.as_str() {
                 "server" => Some("supervisor"),
@@ -153,6 +148,7 @@ mod tests {
             OpenOptions::new().write(true).create_new(true).mode(0o600)
                 .open(&path)?.write_all(KEY.as_bytes())?;
             assert!(child("server").env(FILE_ENV, &path).status()?.success());
+            assert!(child("restart").env(FILE_ENV, &path).status()?.success());
             assert!(child("server").env(KEY_ENV, KEY).status()?.success());
         }
         Ok(())
