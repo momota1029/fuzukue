@@ -68,6 +68,7 @@ fn command(mode: Mode, placement: Placement) -> Command {
 
 struct Started {
     job: JobId,
+    interruption: Option<String>,
     input: String,
     version: SnapshotId,
     skills: SkillSnapshot,
@@ -105,6 +106,7 @@ impl Runner for Controlled {
         self.0
             .send(Started {
                 job: context.job.clone(),
+                interruption: context.interruption.map(|(note, _)| note.to_owned()),
                 input,
                 version: context.input.id.clone(),
                 skills: context.skills.clone(),
@@ -781,12 +783,15 @@ fn closes_running_work_and_resumes_only_queued_fixed_input() {
         JobState::Queued
     );
     assert_eq!(result(&service, &running).end, JobEnd::Interrupted);
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(result(&service, &running).output, SavedOutput::None);
+        assert!(job_dir(&management, &running).join("interrupted/saved.txt").is_file());
+    }
+    #[cfg(not(target_os = "linux"))]
     assert!(matches!(
         result(&service, &running).output,
-        SavedOutput::Snapshot {
-            complete: false,
-            ..
-        }
+        SavedOutput::Snapshot { complete: false, .. }
     ));
     assert_eq!(
         service.delete_workspace(
@@ -847,9 +852,14 @@ fn closes_running_work_and_resumes_only_queued_fixed_input() {
         output.output,
         SavedOutput::Snapshot { complete: true, .. }
     ));
-    for job in [&running, &queued] {
+    let interrupted_file = if cfg!(target_os = "linux") {
+        "interrupted/saved.txt"
+    } else {
+        "output/saved.txt"
+    };
+    for (job, path) in [(&running, interrupted_file), (&queued, "output/saved.txt")] {
         assert_eq!(
-            fs::read(job_dir(&management, job).join("output/saved.txt")).unwrap(),
+            fs::read(job_dir(&management, job).join(path)).unwrap(),
             job.0.as_bytes()
         );
         assert_log_references(&result(&service, job));
@@ -1348,6 +1358,7 @@ fn restart_preserves_receipts_and_results_and_quarantines_uncertain_work() {
     assert!(events.try_recv().is_err());
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn copy_recovery_removes_unknown_job_work_before_recycling_slot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1395,6 +1406,135 @@ fn copy_recovery_removes_unknown_job_work_before_recycling_slot() {
     assert_eq!(result(&service, &job), unknown);
     assert!(directory.join("input/source.txt").is_file());
     assert!(events.try_recv().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupted_copy_recovery_gates_same_or_unknown_boot_and_recovers_after_new_boot() {
+    for boot in ["same", "unknown", "new"] {
+        let dir = tempfile::tempdir().unwrap();
+        repo(&dir.path().join("repo"));
+        let status = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash_fixture"])
+            .env("TORYO_TEST_CRASH_FIXTURE", dir.path())
+            .env("TORYO_TEST_CRASH_COPY", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(61));
+        let management = dir.path().join("management");
+        let state_path = management.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        let job = state["requests"][&owner().0]["unknown"]["record"]["receipt"]["accepted"]["Submit"]["id"]
+            .as_str().unwrap().to_owned();
+        if boot != "same" {
+            state["jobs"][&job]["boot_id"] = if boot == "new" {
+                serde_json::json!("simulated previous boot")
+            } else {
+                serde_json::Value::Null
+            };
+            fs::write(state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+
+        let job = JobId::from(job.as_str());
+        let (service, starts) = core(&management);
+        let ws = service.get_job(&owner(), &job).unwrap().ws;
+        let directory = job_dir(&management, &job);
+        let copy = directory.join("interrupted");
+        assert_eq!(result(&service, &job).end, JobEnd::Interrupted);
+        assert!(starts.try_recv().is_err());
+        if boot == "new" {
+            assert_eq!(service.get_workspace(&owner(), &ws).unwrap().state, WorkspaceState::Closed);
+            assert!(copy.is_dir());
+        } else {
+            assert_eq!(service.get_workspace(&owner(), &ws).unwrap().state, WorkspaceState::RecoveryRequired);
+            assert!(directory.join("work/saved.txt").is_file());
+            assert!(!copy.exists());
+            assert_eq!(
+                service.open_workspace(&"other".into(), &"open".into(), &ws),
+                Err(Error::Forbidden)
+            );
+        }
+
+        open(&service, &ws, "owner-reopen");
+        assert!(!directory.join("work").exists());
+        assert_eq!(fs::read_to_string(copy.join("saved.txt")).unwrap(), job.0);
+        let resumed = starts.recv_timeout(WAIT).unwrap();
+        assert_eq!(resumed.input, "original");
+        let note = resumed.interruption.unwrap();
+        for expected in [job.0.as_str(), copy.to_str().unwrap(), "stdout", "stderr",
+            "Logs may be incomplete", "external effects", "investigate"] {
+            assert!(note.contains(expected), "{expected:?} missing from {note:?}");
+        }
+        resumed.finish.send(RunOutcome::Exit(0)).unwrap();
+        assert_eq!(result(&service, &resumed.job).end, JobEnd::Exit(0));
+        let following = starts.recv_timeout(WAIT).unwrap();
+        assert!(following.interruption.is_none());
+        following.finish.send(RunOutcome::Exit(0)).unwrap();
+        assert_eq!(result(&service, &following.job).end, JobEnd::Exit(0));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupted_copy_retention_keeps_changes_and_preserves_uncomparable_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, starts) = core(&management);
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let snapshot = service.observe_workspace(&owner(), &ws).unwrap();
+
+    let interrupt = |request: &str, mode, blocked: Option<&str>| {
+        let job = submit(&service, &ws, &snapshot, request, mode, Placement::Auto);
+        let running = starts.recv_timeout(WAIT).unwrap();
+        assert_eq!(running.job, job);
+        let directory = job_dir(&management, &job);
+        match blocked {
+            Some("input") => fs::remove_dir_all(directory.join("input")).unwrap(),
+            Some("retention") => fs::write(directory.join("interrupted"), "blocked").unwrap(),
+            _ => {}
+        }
+        thread::scope(|scope| {
+            let closer = scope.spawn(|| {
+                service.close_workspace(&owner(), &format!("close-{request}").as_str().into(), &ws)
+            });
+            until(|| (running.stop.reason() == Some(StopReason::Close)).then_some(()));
+            running.finish.send(RunOutcome::Stopped { started: true }).unwrap();
+            closer.join().unwrap().unwrap();
+        });
+        assert_eq!(result(&service, &job).end, JobEnd::Interrupted);
+        open(&service, &ws, &format!("reopen-{request}"));
+        (job, directory)
+    };
+
+    let (first_job, first) = interrupt("changed", Mode::Writable, None);
+    assert!(first.join("interrupted/saved.txt").is_file());
+    let (unchanged_job, unchanged) = interrupt("unchanged", Mode::ReadOnly, None);
+    assert!(!unchanged.join("work").exists());
+    assert!(!unchanged.join("interrupted").exists());
+    assert!(first.join("interrupted/saved.txt").is_file());
+
+    let next = submit(&service, &ws, &snapshot, "inspect", Mode::ReadOnly, Placement::Auto);
+    let inspection = starts.recv_timeout(WAIT).unwrap();
+    let note = inspection.interruption.unwrap();
+    assert!(note.contains(&unchanged_job.0));
+    assert!(note.contains(&first_job.0));
+    assert!(note.contains(first.join("interrupted").to_str().unwrap()));
+    assert!(!job_dir(&management, &next).join("work/saved.txt").exists());
+    inspection.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&service, &next).end, JobEnd::Exit(0));
+
+    let (_, failed) = interrupt("uncomparable", Mode::Writable, Some("input"));
+    let (_, blocked) = interrupt("blocked", Mode::Writable, Some("retention"));
+    assert!(first.join("interrupted/saved.txt").is_file());
+    let (_, latest) = interrupt("latest", Mode::Writable, None);
+    assert!(latest.join("interrupted/saved.txt").is_file());
+    assert!(!first.join("interrupted").exists());
+    assert!(failed.join("work/saved.txt").is_file());
+    assert!(blocked.join("work/saved.txt").is_file());
 }
 
 struct BlockingOpen {

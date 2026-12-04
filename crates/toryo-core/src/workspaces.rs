@@ -71,6 +71,7 @@ impl ToryoCore {
                 identity,
                 opened_with: None,
                 approvals: Vec::new(),
+                pending_interruptions: Vec::new(),
                 slots,
             },
         );
@@ -289,7 +290,16 @@ impl ToryoCore {
         }
 
         let current = entry.workspace.state;
+        let acknowledge = current == WorkspaceState::RecoveryRequired
+            && opening
+            && self.inner.backend.preserves_interruptions()
+            && !entry.pending_interruptions.is_empty()
+            && !runtime
+                .active
+                .keys()
+                .any(|job| runtime.state.jobs[job].job.ws == *id);
         let start = match current {
+            WorkspaceState::RecoveryRequired if acknowledge => true,
             WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
             state if state == target || state == intermediate => false,
             WorkspaceState::Open | WorkspaceState::Closed => true,
@@ -305,6 +315,9 @@ impl ToryoCore {
             workspace.state = intermediate;
         }
         let mut state = runtime.state.clone();
+        if acknowledge {
+            self.inner.acknowledge_interruption(&mut state, id)?;
+        }
         let entry = state.workspaces.get_mut(id).expect("workspace exists");
         entry.workspace = workspace.clone();
         if start && opening {
@@ -329,6 +342,9 @@ impl ToryoCore {
             expires(self.inner.retention.requests),
         );
         self.inner.commit(&mut runtime, state)?;
+        if acknowledge {
+            interrupted::prune(&runtime.state, &self.inner.store, id);
+        }
         if !start {
             return Ok(receipt.workspace());
         }

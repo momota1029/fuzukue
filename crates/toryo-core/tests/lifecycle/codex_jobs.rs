@@ -73,6 +73,124 @@ async fn question(events: &mut AgentSubscription) -> (EventCursor, AgentQuestion
     }
 }
 
+async fn wait_for_fixture_turn(events: &mut AgentSubscription) {
+    loop {
+        if let AgentEvent::Native { method, details, .. } = event(events).await.event {
+            if method == "item/agentMessage/delta" && details["delta"] == "waiting" {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn codex_interrupted_conversation_resumes_or_starts_fresh_with_current_grants() {
+    for available in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+        input.instruction = "wait with recovery evidence".into();
+        input.developer_instructions = Some("Scoped job rules".into());
+        input.mcp_tools = Some(vec!["fs_read".into()]);
+        input.mcp_auto_approve = vec!["fs_read".into()];
+        let session = CommandSession::new(core.clone(), owner());
+        let previous = session
+            .submit_agent_scoped("previous".into(), input.clone(), AgentMcpConnection {
+                url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
+                bearer: "fixture-secret".into(),
+            })
+            .await
+            .unwrap()
+            .accepted
+            .id;
+        wait_for_fixture_turn(&mut session.agent_events(previous.clone(), None)).await;
+        core.shutdown().unwrap();
+        assert_eq!(session.agent_result(previous.clone()).await.unwrap().job.end, JobEnd::Interrupted);
+        drop(session);
+        drop(core);
+
+        let (sender, _receiver) = mpsc::channel();
+        let management = temp.path().join("management");
+        let core = ToryoCore::with_codex_adapter(
+            &management,
+            Arc::new(CopyBackend),
+            Arc::new(Controlled(sender)),
+            Retention::default(),
+            fixture(temp.path()),
+        )
+        .unwrap();
+        open(&core, &input.workspace, "reopen");
+        input.instruction = "new task after investigation".into();
+        input.developer_instructions = Some(if available {
+            "Available recovery conversation".into()
+        } else {
+            "Missing recovery conversation".into()
+        });
+        input.permissions = grant(Mode::ReadOnly);
+        input.mcp_tools = None;
+        input.mcp_auto_approve.clear();
+        let session = CommandSession::new(core.clone(), owner());
+        let job = session.submit_agent("next".into(), input).await.unwrap().accepted.id;
+        let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+        assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+        assert_eq!(result.commands.len(), 1);
+        assert_eq!(result.commands[0].permissions.permissions, grant(Mode::ReadOnly));
+
+        let mut events = session.agent_events(job.clone(), None);
+        let mut recovery_events = Vec::new();
+        let mut text = Vec::new();
+        while let Some(item) = timeout(WAIT, events.next()).await.unwrap().unwrap() {
+            if let AgentEvent::Native { method, details, .. } = item.event {
+                match method.as_str() {
+                    "toryo/conversation_recovery" => recovery_events.push(details),
+                    "item/agentMessage/delta" => text.push(details["delta"].clone()),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(text, [serde_json::json!("new task after investigation")]);
+        assert_eq!(recovery_events.len(), 1);
+        let recovery = &recovery_events[0];
+        assert_eq!(recovery["interruptedJob"], previous.0);
+        assert_eq!(recovery["outcome"], if available { "resumed" } else { "fresh" });
+        if !available {
+            assert!(recovery["reason"].as_str().unwrap().contains("could not resume"));
+        }
+        let saved = fs::read_to_string(management.join("state.json")).unwrap();
+        assert!(!saved.contains("fixture-secret"));
+        assert!(!saved.contains("127.0.0.1:1234"));
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            saved["jobs"][&job.0]["agent"]["codex_thread_id"],
+            if available { "thread" } else { "fresh-thread" }
+        );
+        core.shutdown().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn codex_thread_id_is_saved_while_the_turn_is_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session
+        .submit_agent("persist-thread".into(), input)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+    let state: serde_json::Value = serde_json::from_reader(
+        fs::File::open(temp.path().join("management/state.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["jobs"][&job.0]["job"]["state"], "Running");
+    assert_eq!(state["jobs"][&job.0]["agent"]["codex_thread_id"], "thread");
+    session.cancel("cancel".into(), job).await.unwrap();
+    core.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command() {
     let temp = tempfile::tempdir().unwrap();
@@ -290,6 +408,86 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
     let state = fs::read_to_string(temp.path().join("management/state.json")).unwrap();
     assert!(!state.contains("fixture-secret"));
     assert!(!state.contains("127.0.0.1:1234"));
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_scoped_job_pins_skill_and_replays_only_the_same_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "scoped with skill".into();
+    input.permissions = grant(Mode::ReadOnly);
+    input.plan = true;
+    input.developer_instructions = Some("Scoped job rules".into());
+    input.mcp_tools = Some(vec!["fs_read".into()]);
+    input.mcp_auto_approve = vec!["fs_read".into()];
+    let connection = AgentMcpConnection {
+        url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
+        bearer: "fixture-secret".into(),
+    };
+    let content = "Read the pinned fixture.";
+    let skill = PinnedSkill {
+        extension_id: "fixture".into(),
+        distribution_version: "1".into(),
+        distribution_digest: "fixture-distribution".into(),
+        element_id: "smoke".into(),
+        content: content.into(),
+        content_sha256: PinnedSkill::hash_content(content),
+    };
+    let mut invalid = serde_json::to_value(&skill).unwrap();
+    invalid["content"] = serde_json::json!("Modified without updating the digest");
+    let invalid_call = serde_json::json!({
+        "op": "submit_with_skills",
+        "request": "pinned",
+        "input": &input,
+        "skills": {"skills": [invalid]},
+        "connection": &connection,
+    });
+    assert!(serde_json::from_value::<AgentCall>(invalid_call).is_err());
+
+    let submit = |skill| AgentCall::SubmitWithSkills {
+        request: "pinned".into(),
+        input: input.clone(),
+        skills: SkillSnapshot::new(vec![skill]).unwrap(),
+        connection: Some(connection.clone()),
+    };
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let endpoint = toryo_core::client::Endpoint::Unix(server.socket_path().to_owned());
+    let key = server.enable_agent_access().unwrap().to_owned();
+    let server = tokio::spawn(server.serve());
+    let accepted = endpoint
+        .agent_call(&key, submit(skill.clone()))
+        .await
+        .unwrap();
+    let Response::Accepted(receipt) = &accepted else {
+        panic!("expected an accepted job");
+    };
+    assert_eq!(
+        endpoint.agent_call(&key, submit(skill.clone())).await.unwrap(),
+        accepted
+    );
+    let mut different = skill;
+    different.content = "A different valid revision.".into();
+    different.content_sha256 = PinnedSkill::hash_content(&different.content);
+    let error = endpoint.agent_call(&key, submit(different)).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<Error>(), Some(&Error::RequestConflict));
+
+    let job = receipt.accepted.id.clone();
+    let Response::AgentResult(result) = endpoint
+        .agent_call(&key, AgentCall::Result { job })
+        .await
+        .unwrap()
+    else {
+        panic!("expected agent result");
+    };
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert_eq!(result.requested.instruction, input.instruction);
+    let state = fs::read_to_string(temp.path().join("management/state.json")).unwrap();
+    assert!(state.contains(content));
+    assert!(!state.contains("fixture-secret"));
+    assert!(!state.contains("127.0.0.1:1234"));
+
+    server.abort();
     core.shutdown().unwrap();
 }
 

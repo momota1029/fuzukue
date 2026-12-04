@@ -15,13 +15,14 @@ def result(request, **value):
 
 
 def notify(method, **params):
-    emit(method=method, params={"threadId": "thread", **params})
+    emit(method=method, params={"threadId": thread_id, **params})
 
 
 def complete(status="completed", error=None):
     notify("turn/completed", turn={"id": "turn", "status": status, "error": error})
 
 
+thread_id = "thread"
 sandbox = None
 scoped = False
 pending = None
@@ -76,7 +77,21 @@ for line in sys.stdin:
                 scoped_rules = {"untrusted": "Untrusted scoped job rules",
                                 "on-request": "Scoped job rules"}
                 expected_instructions += "\n\n" + (scoped_rules[approval] if isinstance(approval, str) else "Plan scoped job rules")
-            assert instructions == expected_instructions
+            if instructions.endswith(("Available recovery conversation", "Missing recovery conversation")):
+                assert instructions.startswith("Before starting your task, investigate")
+                assert "Retained changed copy from agent-" in instructions
+                assert sandbox == "read-only"
+                assert params["config"]["mcp_servers"] == {}
+                assert not pathlib.Path("recovery-evidence").exists()
+                if instructions.endswith("Available recovery conversation"):
+                    assert request["method"] == "thread/resume" and params["excludeTurns"] is True
+                elif request["method"] == "thread/resume":
+                    emit(id=request["id"], error={"code": -32602, "message": "conversation missing"})
+                    continue
+                else:
+                    thread_id = "fresh-thread"
+            else:
+                assert instructions == expected_instructions
             fast_models = {"fixture-fast", "fast-bad-echo"}
             expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
@@ -85,7 +100,7 @@ for line in sys.stdin:
             if sandbox == "workspace-write":
                 policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
                           "excludeSlashTmp": True, "excludeTmpdirEnvVar": True}
-            result(request, thread={"id": "thread"}, cwd=params["cwd"],
+            result(request, thread={"id": thread_id}, cwd=params["cwd"],
                    runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                    model="fallback" if params["model"] == "bad-echo" else params["model"],
                    serviceTier=acknowledged_tier, approvalPolicy=approval,
@@ -93,10 +108,18 @@ for line in sys.stdin:
         case "mcpServerStatus/list":
             result(request, data=[{"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
         case "turn/start":
-            assert params["threadId"] == "thread"
-            assert params["input"][0]["type"] == "text"
-            text = params["input"][0]["text"]
-            if scoped:
+            assert params["threadId"] == thread_id
+            assert all(item["type"] == "text" for item in params["input"])
+            text = params["input"][-1]["text"]
+            if text == "scoped with skill":
+                assert params["input"][:-1] == [{
+                    "type": "text",
+                    "text": "Selected job skill (fixture/smoke):\n\nRead the pinned fixture.",
+                    "text_elements": [],
+                }]
+            else:
+                assert len(params["input"]) == 1
+            if scoped and text != "wait with recovery evidence":
                 assert params["collaborationMode"] == {"mode": "plan", "settings": {
                     "model": "fixture-ordinary", "reasoning_effort": None, "developer_instructions": None}}
             else:
@@ -140,13 +163,16 @@ for line in sys.stdin:
                 assert pathlib.Path("artifact.txt").read_text() == "first-command"
                 notify("item/agentMessage/delta", turnId="turn", delta="read-only resumed")
                 complete()
-            elif text == "wait for interrupt":
+            elif text in {"wait for interrupt", "wait with recovery evidence"}:
+                if text == "wait with recovery evidence":
+                    assert sandbox == "workspace-write" and scoped
+                    pathlib.Path("recovery-evidence").write_text("interrupted work")
                 notify("item/agentMessage/delta", turnId="turn", delta="waiting")
             else:
                 notify("item/agentMessage/delta", turnId="turn", delta=text)
                 complete()
         case "turn/interrupt":
-            assert params == {"threadId": "thread", "turnId": "turn"}
+            assert params == {"threadId": thread_id, "turnId": "turn"}
             result(request)
             complete("interrupted")
         case None:

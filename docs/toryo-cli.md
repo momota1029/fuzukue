@@ -1,0 +1,39 @@
+# WSL で Toryo に直接ジョブを送る
+
+WSL 内で起動した `toryo-server` に、`toryo` から Unix ソケットで接続します。CLI は標準入力から既存の Toryo ローカルプロトコルの JSON を 1 件読み、標準出力に応答を 1 件返します。操作種別はワークスペースの登録やオープンなら `owner`、エージェントジョブの提出や結果取得なら `agent` です。
+
+```text
+toryo <socket> <owner-key-file|-> <owner|agent>
+```
+
+`-` を指定すると、標準入力の 1 行目から owner key を読み、その後に JSON を読みます。下のスモークテストはジョブを提出する前にキーのファイルを削除し、ダンプを無効化したプロセスのメモリとローカルのソケットペアを使ってキーを渡します。同じ UID で読み取りアクセスが可能な作業役のために、実行中にキーのファイルを残さないようにします。
+
+## 実際の Codex と MCP を使ったスモークテスト
+
+WSL の作業ツリーで実行します。認証済みの `codex`、Python 3、Git、Toryo が利用できる Linux の分離機能が必要です。`gpt-6.2-sol` はこの手順で使ったモデルです。Codex のカタログが異なる場合は、利用できるモデル ID を選びます。
+
+```bash
+(
+  set -e
+  toryo_scratch=$(mktemp -d "$HOME/toryo-smoke.XXXXXXXX")
+  trap 'rmdir -- "$toryo_scratch"' EXIT
+  toryo_git_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+  toryo_bins="${toryo_git_dir%/.git}/target/worker-shared/debug"
+
+  TMPDIR="$toryo_scratch" bash scripts/worker-cargo.sh build -q -p toryo-core --bins
+  python3 scripts/toryo-skill-mcp-smoke.py "$toryo_scratch" "$toryo_bins" gpt-6.2-sol
+)
+```
+
+スクリプトは空の Git リポジトリ、Toryo の管理ディレクトリ、スキルファイル、ループバック専用の HTTP MCP サーバーを用意します。CLI でリポジトリを登録し、開いたワークスペースのスナップショットに読み取り専用の Codex ジョブを 1 件提出します。終了時に起動した Toryo と MCP サーバーを停止し、一時ディレクトリを削除します。
+
+提出は `submit_with_skills` を使います。`skills.skills` の各要素は識別子、配布情報、選択した本文とその SHA-256 を含みます。Toryo は内容を検証してジョブに固定し、Codex へのターン入力にスキル本文とジョブ指示を個別に渡します。MCP の `connection` は URL と bearer を含み、接続情報はメモリに保持します。`input.mcp_tools` はジョブで利用できるツールを指定します。このテストはダミーの `smoke_echo` だけを既存の `mcp_auto_approve` に指定します。Codex は標準の読み取り専用サンドボックスと承認ポリシーを使います。
+
+`result` で終了コードを取得し、`events` で Codex の回答を読み取ります。成功時には次の形式でジョブ ID と検証値を表示します。
+
+```text
+Accepted Toryo job agent-…
+Codex result for agent-…: skill-… mcp-…
+```
+
+`skill-…` はスキル本文だけに書かれた値です。ダミー MCP は `smoke_echo` が受け取った値を記録し、呼び出しの応答でだけ `mcp-…` を返します。テストは MCP に届いた引数と Codex の回答に現れた 2 つの値を照合します。

@@ -187,26 +187,55 @@ impl CodexAdapter {
         if run.stop.reason().is_some() {
             return Err(Failure::Stopped);
         }
-        let stderr = stderr
-            .try_clone()
-            .map_err(|e| Failure::Startup(e.to_string()))?;
-        let mut rpc =
-            transport::Server::start(self, cwd, Some(stderr)).map_err(Failure::Startup)?;
-        let result = execute_turn(
-            &mut rpc,
-            run,
-            command,
-            cwd,
-            thread,
-            effective,
-            log,
-            turn_started,
-            self.developer_instructions.as_deref(),
-        )
-        .await;
-        // Give Codex a chance to record interruption first, then reap its process group.
-        rpc.shutdown().await.map_err(Failure::UnconfirmedStop)?;
-        result
+        let recovery = run.conversation.filter(|_| thread.is_none());
+        let mut resume = recovery.and_then(|source| {
+            source.thread_id.as_deref().map(|id| (&source.source, id))
+        });
+        if let Some(source) = recovery.filter(|_| resume.is_none()) {
+            record_conversation_recovery(
+                run,
+                command,
+                &source.source,
+                Some("No saved Codex conversation was available."),
+            )?;
+        }
+        loop {
+            if run.stop.reason().is_some() {
+                return Err(Failure::Stopped);
+            }
+            let stderr = stderr
+                .try_clone()
+                .map_err(|e| Failure::Startup(e.to_string()))?;
+            let mut rpc =
+                transport::Server::start(self, cwd, Some(stderr)).map_err(Failure::Startup)?;
+            let result = execute_turn(
+                &mut rpc,
+                run,
+                command,
+                cwd,
+                thread,
+                resume,
+                effective,
+                log,
+                turn_started,
+                self.developer_instructions.as_deref(),
+            )
+            .await;
+            // Give Codex a chance to record interruption first, then reap its process group.
+            rpc.shutdown().await.map_err(Failure::UnconfirmedStop)?;
+            match (resume, result) {
+                (Some((source, _)), Err(Failure::Startup(_))) if run.stop.reason().is_none() => {
+                    record_conversation_recovery(
+                        run,
+                        command,
+                        source,
+                        Some("Codex could not resume the saved conversation with this job's settings."),
+                    )?;
+                    resume = None;
+                }
+                (_, result) => return result,
+            }
+        }
     }
 }
 
@@ -285,6 +314,25 @@ enum Failure {
 }
 
 #[cfg(unix)]
+fn record_conversation_recovery(
+    run: &AgentRun<'_>,
+    command: &AgentCommand,
+    source: &crate::JobId,
+    fallback_reason: Option<&str>,
+) -> Result<(), Failure> {
+    run.native(AgentEvent::Native {
+        command: command.id,
+        method: "toryo/conversation_recovery".into(),
+        details: json!({
+            "interruptedJob": source,
+            "outcome": if fallback_reason.is_some() { "fresh" } else { "resumed" },
+            "reason": fallback_reason,
+        }),
+    })
+    .map_err(|error| Failure::Changed(error.to_string()))
+}
+
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn execute_turn(
     rpc: &mut transport::Server,
@@ -292,6 +340,7 @@ async fn execute_turn(
     command: &AgentCommand,
     cwd: &Path,
     thread: &mut Option<String>,
+    recovery: Option<(&crate::JobId, &str)>,
     effective: &mut EffectiveAgentSettings,
     log: &mut std::fs::File,
     turn_started: &mut bool,
@@ -322,7 +371,7 @@ async fn execute_turn(
         let mut params = json!({
             "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
             "approvalPolicy":approval, "approvalsReviewer":"user", "sandbox":sandbox,
-            "config": {"sandbox_workspace_write": {
+            "config": {"mcp_servers": {}, "sandbox_workspace_write": {
                 "writable_roots": [], "network_access": grant.allow_network,
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
@@ -337,12 +386,21 @@ async fn execute_turn(
                 "tools": approved
             }});
         }
-        let instructions = [developer_instructions, request.developer_instructions.as_deref()]
-            .into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let instructions = [
+            run.investigation,
+            developer_instructions,
+            request.developer_instructions.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
         if !instructions.is_empty() {
             params["developerInstructions"] = json!(instructions);
         }
-        let opened = if let Some(id) = thread.as_ref() {
+        let resume_id = recovery.map(|(_, id)| id).or(thread.as_deref());
+        let opened = if let Some(id) = resume_id {
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
             rpc.call("thread/resume", params, Some(run.stop)).await?
@@ -352,7 +410,7 @@ async fn execute_turn(
         };
         verify_thread(
             &opened,
-            thread.as_deref(),
+            resume_id,
             &model,
             service_tier,
             cwd,
@@ -361,8 +419,10 @@ async fn execute_turn(
         )?;
         let id = opened["thread"]["id"]
             .as_str()
+            .filter(|id| !id.is_empty())
             .ok_or("Codex omitted the thread ID")?
             .to_owned();
+        run.record_codex_thread(&id).map_err(|error| error.to_string())?;
         let servers = rpc
             .call(
                 "mcpServerStatus/list",
@@ -400,12 +460,25 @@ async fn execute_turn(
     if run.stop.reason().is_some() {
         return Err(Failure::Stopped);
     }
+    if let Some((source, _)) = recovery {
+        record_conversation_recovery(run, command, source, None)?;
+    }
     // The native response verified the thread settings. A turn inherits them.
     // Starting a turn can consume the input before the response reaches this process.
     *turn_started = true;
-    let mut params = json!({
-        "threadId":thread_id, "input":[{"type":"text","text":command.text,"text_elements":[]}]
-    });
+    let mut input = Vec::new();
+    for skill in run.entry.skills.skills() {
+        input.push(json!({
+            "type": "text",
+            "text": format!(
+                "Selected job skill ({}/{}):\n\n{}",
+                skill.extension_id, skill.element_id, skill.content
+            ),
+            "text_elements": []
+        }));
+    }
+    input.push(json!({"type":"text","text":command.text,"text_elements":[]}));
+    let mut params = json!({"threadId":thread_id, "input":input});
     let request = run.settings().0;
     if let Some(effort) = request.effort.as_deref() {
         params["effort"] = json!(effort);

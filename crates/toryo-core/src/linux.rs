@@ -132,6 +132,12 @@ impl Runner for LinuxSandboxRunner {
             .arg(Path::new("/workspace").join(cwd))
             .stdout(stdout)
             .stderr(stderr);
+        if let Some((note, paths)) = context.interruption {
+            command.args(["--setenv", crate::interrupted::ENV, note]);
+            for path in paths {
+                command.arg("--ro-bind-try").arg(path).arg(path);
+            }
+        }
         run_sandbox(
             command,
             context.command.argv.iter().map(String::as_str),

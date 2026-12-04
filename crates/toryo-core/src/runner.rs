@@ -61,6 +61,8 @@ pub struct RunContext<'a> {
     pub working_tree: &'a Path,
     pub cwd: &'a Path,
     pub scratch: &'a Path,
+    /// Recovery instructions for this job and the host paths it can inspect.
+    pub interruption: Option<(&'a str, &'a [std::path::PathBuf])>,
     pub stdout: &'a Path,
     pub stderr: &'a Path,
     pub stop: &'a StopToken,
@@ -239,6 +241,9 @@ fn spawn(context: &RunContext<'_>) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some((note, _)) = context.interruption {
+        command.env(crate::interrupted::ENV, note);
+    }
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }

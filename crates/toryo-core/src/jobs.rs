@@ -173,6 +173,7 @@ impl ToryoCore {
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
+                boot_id: None,
                 policy: Some(execution.policy),
                 result: None,
                 progress: Vec::new(),
@@ -563,6 +564,7 @@ impl Inner {
                     let entry = state.jobs.get_mut(&id).expect("queued job");
                     entry.job.state = JobState::Running;
                     entry.job.slot = Some(slot);
+                    entry.boot_id = self.boot_id.clone();
                     if entry.agent.is_some() {
                         entry.runner = Some("codex-app-server".into());
                     } else {
@@ -576,14 +578,29 @@ impl Inner {
                     }
                     let stop = StopToken::default();
                     runtime.active.insert(id.clone(), stop.clone());
+                    let mut investigation = interrupted::Investigation::pending(
+                        &runtime.state,
+                        &self.store,
+                        &work.job.ws,
+                    );
+                    if let Some(note) = investigation.as_mut().filter(|_| work.agent.is_some()) {
+                        if let Some(thread) = note.conversation.thread_id.take() {
+                            // Only one active job may use a recovered conversation.
+                            if !runtime.resuming_codex.values().any(|active| *active == thread) {
+                                runtime.resuming_codex.insert(id.clone(), thread.clone());
+                                note.conversation.thread_id = Some(thread);
+                            }
+                        }
+                    }
                     let inner = Arc::clone(self);
                     if thread::Builder::new()
                         .name(id.0.clone())
-                        .spawn(move || inner.execute(work, stop))
+                        .spawn(move || inner.execute(work, stop, investigation))
                         .is_err()
                     {
                         runtime.active.remove(&id);
                         runtime.agent_mcp.remove(&id);
+                        runtime.resuming_codex.remove(&id);
                         let mut state = runtime.state.clone();
                         let job = state.jobs[&id].job.clone();
                         terminal(
@@ -601,7 +618,13 @@ impl Inner {
         }
     }
 
-    fn execute(self: Arc<Self>, entry: JobEntry, stop: StopToken) {
+    fn execute(
+        self: Arc<Self>,
+        entry: JobEntry,
+        stop: StopToken,
+        investigation: Option<interrupted::Investigation>,
+    ) {
+        let note = investigation.as_ref().map(|item| item.text.as_str());
         let directory = self.store.job(&entry);
         let input = directory.join("input");
         let work = directory.join("work");
@@ -623,6 +646,8 @@ impl Inner {
                 inner: &self,
                 entry: &entry,
                 stop: &stop,
+                investigation: note,
+                conversation: investigation.as_ref().map(|item| &item.conversation),
             };
             let (outcome, writable) = self.codex.run(&run, &work, &stdout, &stderr);
             native_writable = writable;
@@ -640,6 +665,9 @@ impl Inner {
                 working_tree: &work,
                 cwd: &cwd,
                 scratch: &directory.join("scratch"),
+                interruption: investigation
+                    .as_ref()
+                    .map(|item| (item.text.as_str(), item.paths.as_slice())),
                 stdout: &stdout,
                 stderr: &stderr,
                 stop: &stop,
@@ -648,11 +676,22 @@ impl Inner {
             RunOutcome::StartFailed
         };
 
-        if let Ok(mut runtime) = self.lock() {
+        let (stop_reason, native_end) = {
+            let Ok(mut runtime) = self.lock() else { return };
             let mut state = runtime.state.clone();
             assigned_slot(&mut state, &entry.job).state = SlotState::Cleaning;
-            self.commit_or_fault(&mut runtime, state);
-        }
+            let native_end = state.jobs[&entry.job.id]
+                .agent
+                .as_ref()
+                .and_then(agent::AgentEntry::end);
+            if !self.commit_or_fault(&mut runtime, state) {
+                return;
+            }
+            (stop.reason(), native_end)
+        };
+        let interrupted_copy = self.backend.preserves_interruptions()
+            && (stop_reason == Some(StopReason::Close)
+                || (stop_reason.is_none() && native_end == Some(JobEnd::Interrupted)));
 
         let started = match outcome {
             RunOutcome::StartFailed | RunOutcome::SandboxUnavailable { .. } => false,
@@ -668,7 +707,9 @@ impl Inner {
             };
         let mut output_saved = false;
         let mut quarantine = unknown;
-        if !unknown {
+        if interrupted_copy && !unknown {
+            let _ = interrupted::retain(&directory);
+        } else if !unknown {
             if writable {
                 output_saved = self.backend.save(&work, &output).is_ok()
                     && sync_tree(&output).is_ok()
@@ -682,18 +723,21 @@ impl Inner {
 
         let expires_at = expires(self.retention.results);
         let collect_logs = started && !unknown;
-        let artifacts = if collect_logs {
+        let artifacts = if collect_logs || (interrupted_copy && !unknown) {
             collect_artifacts(&directory, &entry.job.id, expires_at)
         } else {
             Vec::new()
         };
         let logs_failed = collect_logs && artifacts.len() != LOG_KINDS.len();
         let Ok(mut runtime) = self.lock() else { return };
-        let native_end = runtime.state.jobs[&entry.job.id]
-            .agent
-            .as_ref()
-            .and_then(agent::AgentEntry::end);
-        let end = match (outcome, stop.reason()) {
+        // A close request received after the CopyBackend job entered cleaning
+        // does not change the output already being published.
+        let stop_reason = match stop.reason() {
+            Some(StopReason::Close) if self.backend.preserves_interruptions() => stop_reason,
+            reason => reason,
+        };
+        let end = match (outcome, stop_reason) {
+            _ if interrupted_copy => JobEnd::Interrupted,
             (RunOutcome::Unknown { .. }, _) => JobEnd::Unknown,
             (RunOutcome::SandboxUnavailable { os_error }, _) if !quarantine => {
                 JobEnd::SandboxUnavailable { os_error }
@@ -714,11 +758,12 @@ impl Inner {
         let completion = Completion {
             end,
             output_saved,
-            writable,
+            writable: writable && !interrupted_copy,
             artifacts,
             expires_at,
             quarantine,
             execution_applied: started,
+            interrupted_copy,
         };
         // Seal the result after storage and cleanup so a restart can distinguish it
         // from an execution that may still have been running.
@@ -729,6 +774,16 @@ impl Inner {
         }
         let mut state = runtime.state.clone();
         completion.apply(&mut state, &entry.job);
+        if end == JobEnd::Exit(0) {
+            if let Some(investigation) = investigation {
+                state
+                    .workspaces
+                    .get_mut(&entry.job.ws)
+                    .expect("workspace exists")
+                    .pending_interruptions
+                    .retain(|job| !investigation.jobs.contains(job));
+            }
+        }
         if quarantine {
             state.finish_transition(
                 &entry.job.ws,
@@ -738,7 +793,11 @@ impl Inner {
         }
         runtime.active.remove(&entry.job.id);
         runtime.agent_mcp.remove(&entry.job.id);
+        runtime.resuming_codex.remove(&entry.job.id);
         if self.commit_or_fault(&mut runtime, state) {
+            if interrupted_copy && !quarantine {
+                interrupted::prune(&runtime.state, &self.store, &entry.job.ws);
+            }
             self.dispatch(&mut runtime);
         }
     }
@@ -754,6 +813,8 @@ struct Completion {
     quarantine: bool,
     #[serde(default)]
     execution_applied: bool,
+    #[serde(default)]
+    interrupted_copy: bool,
 }
 
 impl Completion {
@@ -797,11 +858,20 @@ impl Completion {
                             report.status = ControlStatus::Applied;
                         }
                     }
-                    policy.record_process_tree_result(self.end);
+                    let process_end = if self.interrupted_copy && self.quarantine {
+                        JobEnd::Unknown
+                    } else {
+                        self.end
+                    };
+                    policy.record_process_tree_result(process_end);
                     policy
                 });
         }
         release_slot(state, job, self.quarantine);
+        if self.interrupted_copy {
+            let workspace = state.workspaces.get_mut(&job.ws).expect("workspace exists");
+            interrupted::record(workspace, &job.id);
+        }
     }
 }
 
@@ -925,6 +995,7 @@ pub(crate) fn recover(
     backend: &dyn WorkspaceBackend,
     runner: &dyn Runner,
     retention: Retention,
+    boot_id: Option<&str>,
 ) -> bool {
     let mut changed = false;
     let expires_at = expires(retention.results);
@@ -937,16 +1008,25 @@ pub(crate) fn recover(
     for job in unresolved {
         let entry = &state.jobs[&job.id];
         let directory = store.job(entry);
+        let copy = CopyBackend.preserves_interruptions()
+            && state.workspaces[&job.ws].opened_with.as_deref() == Some(CopyBackend.name());
         let mut completion = Completion::load(&directory).unwrap_or_else(|| Completion {
-            end: JobEnd::Unknown,
+            end: if copy {
+                JobEnd::Interrupted
+            } else {
+                JobEnd::Unknown
+            },
             output_saved: false,
-            writable: entry.command.mode == Mode::Writable,
+            writable: !copy && entry.command.mode == Mode::Writable,
             artifacts: Vec::new(),
             expires_at,
             quarantine: true,
             execution_applied: false,
+            interrupted_copy: copy,
         });
-        completion.quarantine |= !work_removed(&directory.join("work"));
+        if !completion.interrupted_copy {
+            completion.quarantine |= !work_removed(&directory.join("work"));
+        }
         completion.apply(state, &job);
         changed = true;
     }
@@ -963,7 +1043,14 @@ pub(crate) fn recover(
                     job.job.ws == entry.workspace.id
                         && job.job.slot.as_ref() == Some(&slot.reference)
                 })
-                .is_some_and(|job| recover_job(&entry.workspace, job, store, backend, runner))
+                .is_some_and(|job| {
+                    if backend.preserves_interruptions() && job.job.state == JobState::Interrupted {
+                        interrupted::new_boot(job.boot_id.as_deref(), boot_id)
+                            && reconcile_interrupted(&entry.workspace, job, store, backend)
+                    } else {
+                        recover_job(&entry.workspace, job, store, backend, runner)
+                    }
+                })
         };
         if entry.opened_with.as_deref() == Some(backend.name())
             && entry
@@ -1018,13 +1105,9 @@ fn recover_job(
     runner: &dyn Runner,
 ) -> bool {
     let directory = store.job(entry);
-    let context = JobRecoveryContext {
-        workspace,
-        job: &entry.job,
-        command: &entry.command,
-        working_tree: &directory.join("work"),
-        scratch: &directory.join("scratch"),
-    };
+    let work = directory.join("work");
+    let scratch = directory.join("scratch");
+    let context = recovery_context(workspace, entry, &work, &scratch);
     // A sealed result can establish termination even when backend cleanup failed.
     if entry.job.state == JobState::Unknown
         && (entry.runner.as_deref() != Some(runner.name()) || runner.recover_job(&context).is_err())
@@ -1034,4 +1117,76 @@ fn recover_job(
     backend.recover_job(&context).is_ok()
         && work_removed(context.working_tree)
         && sync_directory(&directory).is_ok()
+}
+
+fn recovery_context<'a>(
+    workspace: &'a Workspace,
+    entry: &'a JobEntry,
+    work: &'a Path,
+    scratch: &'a Path,
+) -> JobRecoveryContext<'a> {
+    JobRecoveryContext {
+        workspace,
+        job: &entry.job,
+        command: &entry.command,
+        working_tree: work,
+        scratch,
+    }
+}
+
+fn reconcile_interrupted(
+    workspace: &Workspace,
+    entry: &JobEntry,
+    store: &store::Store,
+    backend: &dyn WorkspaceBackend,
+) -> bool {
+    let directory = store.job(entry);
+    let work = directory.join("work");
+    let scratch = directory.join("scratch");
+    backend
+        .recover_job(&recovery_context(workspace, entry, &work, &scratch))
+        .is_ok()
+}
+
+impl Inner {
+    /// An owner open request acknowledges uncertain termination for interrupted copies.
+    pub(crate) fn acknowledge_interruption(
+        &self,
+        state: &mut State,
+        id: &WorkspaceId,
+    ) -> Result<(), Error> {
+        let entry = &state.workspaces[id];
+        if !self.backend.preserves_interruptions()
+            || entry.opened_with.as_deref() != Some(self.backend.name())
+        {
+            return Err(Error::RecoveryRequired);
+        }
+        let mut jobs = Vec::new();
+        for slot in entry.slots.iter().filter(|slot| slot.state == SlotState::Quarantined) {
+            let job = state
+                .jobs
+                .values()
+                .find(|job| {
+                    &job.job.ws == id
+                        && job.job.slot.as_ref() == Some(&slot.reference)
+                        && job.job.state == JobState::Interrupted
+                })
+                .ok_or(Error::RecoveryRequired)?;
+            jobs.push(job);
+        }
+        if jobs.is_empty()
+            || !jobs.into_iter().all(|job| {
+                reconcile_interrupted(&entry.workspace, job, &self.store, self.backend.as_ref())
+            })
+            || self.backend.recover(&entry.workspace).is_err()
+        {
+            return Err(Error::RecoveryRequired);
+        }
+        for slot in &mut state.workspaces.get_mut(id).expect("workspace exists").slots {
+            if slot.state == SlotState::Quarantined {
+                recycle_slot(slot);
+            }
+        }
+        Ok(())
+    }
 }

@@ -2,7 +2,7 @@ use super::{
     agent, AgentInput, AgentInputReceipt, AgentPermissionRevision, AgentPermissions, AgentProgress,
     AgentMcpConnection, AgentRequest, AgentResult, AgentStatus,
 };
-use crate::{now, CommandSession, Error, EventCursor, Job, JobId, Receipt, RequestId};
+use crate::{now, CommandSession, Error, EventCursor, Job, JobId, Receipt, RequestId, SkillSnapshot};
 use tokio::sync::watch;
 
 // These entry points require a CommandSession created for the authenticated user.
@@ -30,6 +30,20 @@ impl CommandSession {
         connection: AgentMcpConnection,
     ) -> Result<Receipt<Job>, Error> {
         self.call(move |core, actor| core.submit_agent_scoped(actor, &request, input, Some(connection))).await
+    }
+
+    /// Submit a job with its pinned skills and an optional job-scoped MCP connection.
+    pub async fn submit_agent_with_skills(
+        &self,
+        request: RequestId,
+        input: AgentRequest,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        self.call(move |core, actor| {
+            core.submit_agent_with_skills(actor, &request, input, skills, connection)
+        })
+        .await
     }
 
     pub async fn reconcile_agent_submission(

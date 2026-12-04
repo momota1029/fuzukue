@@ -1,7 +1,7 @@
 use super::{send, Response};
 use crate::{
     AgentInput, AgentMcpConnection, AgentPermissions, AgentRequest, CommandSession, Error, EventCursor, JobId,
-    RequestId,
+    RequestId, SkillSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -23,6 +23,12 @@ pub enum AgentCall {
         request: RequestId,
         input: AgentRequest,
         connection: AgentMcpConnection,
+    },
+    SubmitWithSkills {
+        request: RequestId,
+        input: AgentRequest,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
     },
     ReconcileSubmission {
         request: RequestId,
@@ -69,6 +75,15 @@ pub(super) async fn serve(
             .map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)
+            .await
+            .map(Response::Accepted),
+        AgentCall::SubmitWithSkills {
+            request,
+            input,
+            skills,
+            connection,
+        } => session
+            .submit_agent_with_skills(request, input, skills, connection)
             .await
             .map(Response::Accepted),
         AgentCall::ReconcileSubmission { request, input, cancel_pending } => session

@@ -10,6 +10,7 @@ mod backend;
 pub mod client;
 mod command_session;
 mod git;
+mod interrupted;
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -94,12 +95,14 @@ struct Inner {
     runner: Arc<dyn Runner>,
     codex: CodexAdapter,
     retention: Retention,
+    boot_id: Option<String>,
 }
 
 struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
     agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
+    resuming_codex: BTreeMap<JobId, String>,
     storage_fault: bool,
     shutting_down: bool,
 }
@@ -150,15 +153,22 @@ impl ToryoCore {
     ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         state.record_job_progress();
+        let boot_id = interrupted::boot_id();
         if jobs::recover(
             &mut state,
             &store,
             backend.as_ref(),
             runner.as_ref(),
             retention,
+            boot_id.as_deref(),
         ) {
             state.record_job_progress();
             store.save(&state)?;
+        }
+        if backend.preserves_interruptions() {
+            for id in state.workspaces.keys() {
+                interrupted::prune(&state, &store, id);
+            }
         }
         let (dispatch_wake, wakeups) = mpsc::sync_channel(1);
         let inner = Arc::new(Inner {
@@ -167,6 +177,7 @@ impl ToryoCore {
                 state,
                 active: BTreeMap::new(),
                 agent_mcp: BTreeMap::new(),
+                resuming_codex: BTreeMap::new(),
                 storage_fault: false,
                 shutting_down: false,
             }),
@@ -177,6 +188,7 @@ impl ToryoCore {
             runner,
             codex,
             retention,
+            boot_id,
         });
         Inner::start_dispatcher(wakeups)?;
         Ok(Self { inner })

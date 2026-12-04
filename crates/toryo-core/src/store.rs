@@ -262,6 +262,8 @@ pub(crate) struct WorkspaceEntry {
     pub(crate) opened_with: Option<String>,
     #[serde(default)]
     pub(crate) approvals: Vec<ExecutionPolicy>,
+    #[serde(default)]
+    pub(crate) pending_interruptions: Vec<JobId>,
     pub(crate) slots: Vec<Slot>,
 }
 
@@ -285,6 +287,8 @@ pub(crate) struct JobEntry {
     #[serde(default)]
     pub(crate) input_policy: u32,
     pub(crate) runner: Option<String>,
+    #[serde(default)]
+    pub(crate) boot_id: Option<String>,
     #[serde(default)]
     pub(crate) policy: Option<ExecutionPolicy>,
     pub(crate) result: Option<JobResult>,
@@ -313,6 +317,7 @@ pub(crate) enum Operation {
     SubmitWithSkills(WorkspaceId, SnapshotId, Command, SkillSnapshot),
     SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
     SubmitAgent(AgentRequest),
+    SubmitAgentWithSkills(AgentRequest, SkillSnapshot),
     AgentInput(JobId, AgentInput),
     AgentPermissions(JobId, AgentPermissions),
     Cancel(JobId),
@@ -356,6 +361,7 @@ mod compatibility_tests {
             directory: "job-old".into(),
             input_policy: 0,
             runner: None,
+            boot_id: None,
             policy: None,
             result: None,
             progress: Vec::new(),
@@ -366,6 +372,7 @@ mod compatibility_tests {
         let old = saved["jobs"][&id.0].as_object_mut().unwrap();
         assert!(old.remove("skills").is_some());
         assert!(old.remove("mcp").is_some());
+        assert!(old.remove("boot_id").is_some());
         fs::write(
             dir.path().join("state.json"),
             serde_json::to_vec(&saved).unwrap(),

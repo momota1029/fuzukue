@@ -55,6 +55,11 @@ pub trait WorkspaceBackend: Send + Sync + 'static {
 
     fn separate_working_tree(&self) -> bool;
 
+    /// Whether interrupted copies can be retained independently of live slots.
+    fn preserves_interruptions(&self) -> bool {
+        false
+    }
+
     fn open(&self, _workspace: &Workspace) -> Result<(), BackendError> {
         Ok(())
     }
@@ -98,7 +103,18 @@ impl WorkspaceBackend for CopyBackend {
         Ok(())
     }
 
+    fn preserves_interruptions(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
     fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
+        if self.preserves_interruptions() && context.job.state == crate::JobState::Interrupted {
+            if let Some(directory) = context.working_tree.parent() {
+                // Comparison and storage failures leave the copy for inspection.
+                let _ = crate::interrupted::retain(directory);
+            }
+            return Ok(());
+        }
         self.discard(context.working_tree)
             .map_err(|_| BackendError::RecoveryRequired)
     }

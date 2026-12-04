@@ -1,6 +1,26 @@
 # Toryo を使った委譲（試験運用）
 
-Linux または同じ WSL ディストリビューション内で、secretaire と同じソースからビルドした `toryo-server <management-directory> <actor-id> --agent-owner --owner-key-file <key-path>` を別プロセスで起動します。標準出力にはソケットのパスだけが出力されます。owner key は権限 0600 の新規ファイルに書き込まれます。既存ファイルやシンボリックリンクは上書きしません。作業役が読み取れる範囲の外に、他のユーザーがアクセスできない一時ディレクトリを用意し、そこにキーを作成します。ホスト上で同じ UID のままサンドボックス外からファイルを読めるプロセスは、このキーも読み取れます。
+Toryo に直接ジョブを送る場合は [WSL での CLI 手順](toryo-cli.md) を参照してください。
+
+Linux または同じ WSL ディストリビューション内で、secretaire と同じソースからビルドした `toryo-server` を、使うときだけ systemd の一時ユーザーユニットとして手動で起動します。ユーザーマネージャーが稼働しているセッションで実行します。自動再起動、ユニットの有効化、linger の設定は不要です。
+
+```sh
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemd-run --user --collect --unit=toryo \
+  --setenv="PATH=$PATH" \
+  --property=KillMode=control-group --property=Restart=no \
+  /path/to/toryo-server /path/to/management actor-id \
+  --agent-owner --owner-key-file /path/to/private/new-owner-key
+journalctl --user-unit=toryo.service -b
+```
+
+サーバーの標準出力にはソケットのパスだけが出力されます。owner key は権限 0600 の新規ファイルに書き込まれます。既存ファイルやシンボリックリンクは上書きしません。作業役が読み取れる範囲の外に、他のユーザーがアクセスできない一時ディレクトリを用意し、起動ごとに新しいパスを指定します。ホスト上で同じ UID のままサンドボックス外からファイルを読めるプロセスは、このキーも読み取れます。
+
+停止には `systemctl --user stop toryo.service` を使います。中断したジョブは `Interrupted` になり、キュー内のジョブはワークスペースを開くまで待機します。正常に停止した後や、以前と異なるブートを確認できた場合は、通常どおりワークスペースを開けます。突然停止した後、同じブートかブート ID が不明の場合、該当ワークスペースは `RecoveryRequired` になります。オーナーが停止状況を確認し、新しい要求 ID で `open_workspace` を呼ぶと、保留が解除されます。
+
+各ワークスペースでは、入力との差分を確認できた中断コピーのうち、最新のものをジョブディレクトリの `interrupted/` に残します。差分のないコピーだけを破棄しても、以前の差分付きコピーは残ります。比較や保存に失敗した場合は確認用にコピーを残します。再開後のジョブは自身の固定入力から新しい作業ディレクトリを作ります。次の Codex ジョブには調査指示を追加します。通常のコマンドには環境変数 `TORYO_INTERRUPTION` で同じ情報を渡します。通知を受け取ったジョブが成功するまで、次のジョブにも調査指示を引き継ぎます。指示には中断ジョブの ID、読み取れるコピーとログのパス、ログが不完全で外部への変更が生じている可能性があることが含まれます。
+
+Codex の会話 ID はジョブ記録に保存されます。再開後の Codex ジョブは、保存した会話を引き継げる場合、その会話を使って調査から始めます。作業ディレクトリ、権限、MCP の接続とツールは新しいジョブの設定を使います。会話を引き継げない場合は、新しい会話に調査指示を渡します。どちらの経路を使ったかは `toryo/conversation_recovery` イベントで確認できます。中断したターンや承認要求の再開には対応していません。
 
 Toryo のクライアントで、secretaire の作業ディレクトリと同じ Git ワークスペースを登録して開きます。登録・オープンの API は [client.rs](../crates/toryo-core/src/client.rs) と [クライアントのスモークテスト](../crates/toryo-core/tests/codex_client_smoke.rs) にあります。弱い分離の承認は自動で行いません。
 

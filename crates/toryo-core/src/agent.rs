@@ -248,6 +248,8 @@ pub struct AgentResult {
 pub(crate) struct AgentEntry {
     request: AgentRequest,
     model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_thread_id: Option<String>,
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
@@ -268,6 +270,7 @@ impl AgentEntry {
             },
             request,
             model,
+            codex_thread_id: None,
             sequence: 0,
             inputs: BTreeMap::new(),
             questions: BTreeMap::new(),
@@ -481,7 +484,19 @@ impl ToryoCore {
         &self,
         actor: &ActorId,
         request: &RequestId,
+        input: AgentRequest,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        self.submit_agent_with_skills(actor, request, input, SkillSnapshot::default(), connection)
+    }
+
+    /// Submit with an explicit, content-pinned skill selection and optional transient MCP.
+    pub fn submit_agent_with_skills(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
         mut input: AgentRequest,
+        skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
         validate_mcp(input.mcp_tools.as_deref(), connection.as_ref())?;
@@ -492,7 +507,11 @@ impl ToryoCore {
             return Err(Error::InvalidInput);
         }
         input.model = input.model.trim().to_owned();
-        let operation = Operation::SubmitAgent(input.clone());
+        let operation = if skills.skills().is_empty() {
+            Operation::SubmitAgent(input.clone())
+        } else {
+            Operation::SubmitAgentWithSkills(input.clone(), skills.clone())
+        };
         {
             let runtime = self.inner.lock()?;
             runtime.state.workspace(actor, &input.workspace)?;
@@ -573,12 +592,13 @@ impl ToryoCore {
                     placement: Placement::Auto,
                     timeout: 0,
                 },
-                skills: Default::default(),
+                skills,
                 mcp: Default::default(),
                 agent: Some(AgentEntry::new(input, model)),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
+                boot_id: None,
                 policy: None,
                 result: None,
                 progress: Vec::new(),
@@ -831,6 +851,8 @@ pub(crate) struct AgentRun<'a> {
     pub(crate) inner: &'a Inner,
     pub(crate) entry: &'a JobEntry,
     pub(crate) stop: &'a StopToken,
+    pub(crate) investigation: Option<&'a str>,
+    pub(crate) conversation: Option<&'a crate::interrupted::Conversation>,
 }
 
 pub(crate) struct AgentCommand {
@@ -907,6 +929,11 @@ impl AgentRun<'_> {
 
     pub(crate) fn native(&self, event: AgentEvent) -> Result<(), Error> {
         self.update(|saved| saved.events.push(event))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_codex_thread(&self, id: &str) -> Result<(), Error> {
+        self.update(|saved| saved.codex_thread_id = Some(id.to_owned()))
     }
 
     pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {
