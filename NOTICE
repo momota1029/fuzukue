@@ -9,3 +9,10 @@ including GPUI Windows code with a Microsoft attribution. It also includes
 icons from Lucide and Feather and the Gradle Wrapper. The Android build uses
 KaTeX fonts via RaTeX. Copyright and attribution notices are preserved in
 the component files listed in THIRD_PARTY_NOTICES.
+
+The Linux system-call filter of toryo-core
+(crates/toryo-core/src/linux/seccomp.rs) is adapted from OpenAI Codex and is
+available under the Apache License, Version 2.0 only. Its attribution notice:
+
+OpenAI Codex
+Copyright 2025 OpenAI

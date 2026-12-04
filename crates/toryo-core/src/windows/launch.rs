@@ -12,8 +12,10 @@ use windows_sys::Win32::Foundation::{
     WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, TokenAppContainerSid, PSID, SECURITY_CAPABILITIES,
-    TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+    CreateWellKnownSid, EqualSid, GetTokenInformation, TokenAppContainerSid, TokenCapabilities,
+    WinCapabilityInternetClientSid, PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
@@ -21,6 +23,7 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread, TerminateProcess,
@@ -45,10 +48,28 @@ pub(super) fn run(
     let mut line = command_line(exe, &command.argv[1..]);
     let exe = launch_path(exe);
     let cwd = launch_path(cwd);
-    let security = SECURITY_CAPABILITIES {
+    // Keep the capability SID and array alive through CreateProcessW and verification.
+    let mut sid_storage = [0_u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
+    let mut outbound = SID_AND_ATTRIBUTES::default();
+    let mut security = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
         ..Default::default()
     };
+    if context.allow_network {
+        outbound.Sid = sid_storage.as_mut_ptr().cast();
+        outbound.Attributes = SE_GROUP_ENABLED as u32;
+        let mut len = size_of_val(&sid_storage) as u32;
+        check(unsafe {
+            CreateWellKnownSid(
+                WinCapabilityInternetClientSid,
+                null_mut(),
+                outbound.Sid,
+                &mut len,
+            )
+        })?;
+        security.Capabilities = &mut outbound;
+        security.CapabilityCount = 1;
+    }
     let jobs = [job.handle()];
 
     let stdin = inherited(&File::open("NUL")?)?;
@@ -110,7 +131,7 @@ pub(super) fn run(
     drop((stdin, stdout, stderr));
 
     let handle = process.as_raw_handle();
-    if let Err(error) = verify(handle, &job, sid) {
+    if let Err(error) = verify(handle, &job, sid, outbound.Sid) {
         // The process is still suspended. Kill it directly as well, in case the
         // failed check was its membership in this particular Job.
         unsafe { TerminateProcess(handle, 1) };
@@ -144,7 +165,7 @@ pub(super) fn run(
     Ok(wait(context, &job, handle))
 }
 
-fn verify(process: HANDLE, job: &Job, sid: PSID) -> io::Result<()> {
+fn verify(process: HANDLE, job: &Job, sid: PSID, outbound: PSID) -> io::Result<()> {
     let mut in_job = 0;
     // SAFETY: handles are live, and in_job is writable for one BOOL.
     check(unsafe { IsProcessInJob(process, job.handle(), &mut in_job) })?;
@@ -154,36 +175,42 @@ fn verify(process: HANDLE, job: &Job, sid: PSID) -> io::Result<()> {
     let mut token = null_mut();
     check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token = token.as_raw_handle();
+    let app_info = token_information(token, TokenAppContainerSid)?;
+    let app =
+        unsafe { (*app_info.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+    if app.is_null() || unsafe { EqualSid(sid, app) } == 0 {
+        return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+    }
+
+    let capability_info = token_information(token, TokenCapabilities)?;
+    // TOKEN_GROUPS starts with a DWORD count, and only a nonempty list has a first entry.
+    let count = unsafe { *capability_info.as_ptr().cast::<u32>() };
+    if outbound.is_null() && count == 0 {
+        return Ok(());
+    }
+    if !outbound.is_null() && count == 1 {
+        let capability = unsafe { (*capability_info.as_ptr().cast::<TOKEN_GROUPS>()).Groups[0] };
+        if capability.Attributes & SE_GROUP_ENABLED as u32 != 0
+            && unsafe { EqualSid(outbound, capability.Sid) } != 0
+        {
+            return Ok(());
+        }
+    }
+    Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32))
+}
+
+fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>> {
     let mut size = 0;
-    // Query storage for the AppContainer SID and compare it with the profile SID.
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenAppContainerSid,
-            null_mut(),
-            0,
-            &mut size,
-        )
-    };
-    if (size as usize) < size_of::<TOKEN_APPCONTAINER_INFORMATION>() {
+    unsafe { GetTokenInformation(token, class, null_mut(), 0, &mut size) };
+    if size == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
     check(unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenAppContainerSid,
-            buffer.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
+        GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), size, &mut size)
     })?;
-    let app =
-        unsafe { (*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
-    if app.is_null() || unsafe { EqualSid(sid, app) } == 0 {
-        return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
-    }
-    Ok(())
+    Ok(buffer)
 }
 
 fn wait(context: &RunContext<'_>, job: &Job, process: HANDLE) -> RunOutcome {

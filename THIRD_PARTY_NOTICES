@@ -9,6 +9,16 @@ Research harnesses
   This attribution covers the Python implementation, its bundled assets, and
   the Rust ports. Module mapping: docs/research-harness-port.md.
 
+Linux system-call filter
+
+* crates/toryo-core/src/linux/seccomp.rs, adapted from OpenAI Codex,
+  codex-rs/linux-sandbox/src/seccomp.rs, Apache-2.0 only.
+  Upstream: https://github.com/openai/codex/tree/b5f14a17b37bfe554022d900ba130227377fc5f1
+  Copyright 2025 OpenAI. License: LICENSE-APACHE. The attribution from the
+  upstream NOTICE file is in NOTICE. Local changes are listed in the file
+  header. The Ratatui attribution in the upstream NOTICE concerns code that
+  is not included here.
+
 Vendored Rust crates
 
 * gpui-base 0.10.0 (gpui-kit), Apache-2.0.
@@ -81,6 +91,14 @@ CTAN copy: https://ctan.org/license/gfl
 Build from the fixture directory with LuaHBTeX (TeX Live 2023).
 
   lualatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex
+
+Toryo macOS Seatbelt policy
+
+OpenAI Codex, Copyright 2025 OpenAI, Apache-2.0.
+Toryo includes the upstream Seatbelt policy fragments and adapts the policy assembly
+for per-job write roots and workspace network opt-in.
+Upstream: https://github.com/openai/codex/tree/b5f14a17b37bfe554022d900ba130227377fc5f1/codex-rs/sandboxing/src
+Upstream LICENSE and NOTICE are in crates/toryo-core/src/macos/.
 
 Cargo dependencies
 

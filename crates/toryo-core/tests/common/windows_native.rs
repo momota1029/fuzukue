@@ -25,6 +25,11 @@ const PAYLOAD: &[u8] = b"synthetic-credential\0\xff\r\n";
 
 #[test]
 fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output() {
+    assert_windows_public_execution(false);
+    assert_windows_public_execution(true);
+}
+
+fn assert_windows_public_execution(allow_network: bool) {
     let temp = tempfile::tempdir().unwrap();
     let management = temp.path().join("management");
     let root = temp.path().join("repo");
@@ -40,9 +45,15 @@ fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output(
     let address = listener.local_addr().unwrap();
     TcpStream::connect(address).unwrap();
     listener.accept().unwrap();
+    let outbound_target: Option<std::net::SocketAddr> = env::var("TORYO_TEST_OUTBOUND_ADDRESS")
+        .ok()
+        .map(|address| address.parse().unwrap());
+    if let Some(address) = outbound_target {
+        TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+    }
     fs::write(
         root.join(FIXTURE),
-        serde_json::to_vec(&(target, address)).unwrap(),
+        serde_json::to_vec(&(target, address, allow_network, outbound_target)).unwrap(),
     )
     .unwrap();
     fs::write(root.join(".env"), b"excluded synthetic input").unwrap();
@@ -54,7 +65,15 @@ fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output(
     let other = "other".into();
     let core = ToryoCore::open(&management).unwrap();
     let workspace = core
-        .register_workspace(&owner, &"register".into(), &root, RunSettings::default())
+        .register_workspace(
+            &owner,
+            &"register".into(),
+            &root,
+            RunSettings {
+                allow_network,
+                ..RunSettings::default()
+            },
+        )
         .unwrap()
         .accepted
         .id;
@@ -63,9 +82,20 @@ fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output(
         .unwrap();
     assert!(execution.approval_required && !execution.approved);
     assert_eq!(execution.policy.unavailable, None);
-    assert_windows_controls(&execution.policy, ControlStatus::Planned);
+    assert_windows_controls(&execution.policy, ControlStatus::Planned, allow_network);
     assert_eq!(
         core.open_workspace(&owner, &"open".into(), &workspace),
+        Err(Error::SandboxUnavailable)
+    );
+    let mut other_network_policy = execution.policy.clone();
+    other_network_policy.allow_network = !allow_network;
+    assert_eq!(
+        core.approve_weak_isolation(
+            &owner,
+            &"wrong-network".into(),
+            &workspace,
+            &other_network_policy
+        ),
         Err(Error::SandboxUnavailable)
     );
     core.approve_weak_isolation(&owner, &"approve".into(), &workspace, &execution.policy)
@@ -107,7 +137,7 @@ fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output(
     );
     assert_eq!(core.get_job_result(&other, &job), Err(Error::Forbidden));
     let applied = completed.execution.as_ref().unwrap();
-    assert_windows_controls(applied, ControlStatus::Applied);
+    assert_windows_controls(applied, ControlStatus::Applied, allow_network);
     assert_eq!(applied.workspace, workspace);
     assert_eq!(applied.mode, Mode::Writable);
     assert!(!applied.capabilities.credential_isolation);
@@ -149,13 +179,34 @@ fn windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output(
         assert_eq!(artifact.sha256, expected_hash);
     }
     assert_eq!(fs::read(directory.join("output/.env")).unwrap(), PAYLOAD);
+    let profile = fs::read_to_string(directory.join("output/profile-path.txt")).unwrap();
+    assert!(
+        !Path::new(&profile).try_exists().unwrap(),
+        "profile still exists: {profile}"
+    );
     assert_eq!(
         fs::read(root.join(".env")).unwrap(),
         b"excluded synthetic input"
     );
 }
 
-fn assert_windows_controls(policy: &ExecutionPolicy, launch_status: ControlStatus) {
+fn assert_windows_controls(
+    policy: &ExecutionPolicy,
+    launch_status: ControlStatus,
+    allow_network: bool,
+) {
+    assert_eq!(policy.allow_network, allow_network);
+    let network = policy
+        .controls
+        .iter()
+        .find(|control| control.control == "AppContainer network capabilities")
+        .unwrap();
+    if allow_network {
+        assert!(network.reason.contains("internetClient"));
+        assert!(network.reason.contains("send any data it can read"));
+    } else {
+        assert!(network.reason.contains("zero capabilities"));
+    }
     for (control, status) in [
         ("AppContainer", launch_status),
         ("AppContainer network capabilities", launch_status),
@@ -181,9 +232,14 @@ fn appcontainer_fixture() {
     if !Path::new(FIXTURE).is_file() {
         return;
     }
-    let (target, address): (String, std::net::SocketAddr) =
-        serde_json::from_slice(&fs::read(FIXTURE).unwrap()).unwrap();
+    let (target, address, allow_network, outbound_target): (
+        String,
+        std::net::SocketAddr,
+        bool,
+        Option<std::net::SocketAddr>,
+    ) = serde_json::from_slice(&fs::read(FIXTURE).unwrap()).unwrap();
     let local = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+    fs::write("profile-path.txt", local.to_str().unwrap()).unwrap();
     let temp = PathBuf::from(env::var_os("TEMP").unwrap());
     assert_eq!(temp, local.join("Temp"));
     assert_eq!(env::var_os("TMP").unwrap(), temp.as_os_str());
@@ -191,7 +247,16 @@ fn appcontainer_fixture() {
     assert!(env::var_os("APPDATA").is_none());
     assert!(!Path::new(".env").exists());
 
+    assert_eq!(has_outbound_capability(), allow_network);
     assert!(TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
+    if let Some(address) = outbound_target {
+        let connection = TcpStream::connect_timeout(&address, Duration::from_secs(2));
+        assert_eq!(
+            connection.is_ok(),
+            allow_network,
+            "TCP to {address}: {connection:?}"
+        );
+    }
     assert_eq!(
         read_credential(&target).unwrap_err().raw_os_error(),
         Some(ERROR_ACCESS_DENIED as i32),
@@ -209,6 +274,50 @@ fn appcontainer_fixture() {
     stderr.write_all(&plaintext).unwrap();
     stderr.flush().unwrap();
     process::exit(0);
+}
+
+fn has_outbound_capability() -> bool {
+    use std::mem::size_of_val;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, IsWellKnownSid, TokenCapabilities, WinCapabilityInternetClientSid,
+        TOKEN_GROUPS, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = null_mut();
+    assert_ne!(
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) },
+        0
+    );
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut info = [0usize; 16];
+    let mut size = 0;
+    assert_ne!(
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenCapabilities,
+                info.as_mut_ptr().cast(),
+                size_of_val(&info) as u32,
+                &mut size,
+            )
+        },
+        0,
+        "{}",
+        io::Error::last_os_error()
+    );
+    let count = unsafe { *info.as_ptr().cast::<u32>() };
+    if count == 0 {
+        return false;
+    }
+    assert_eq!(count, 1);
+    let capability = unsafe { (*info.as_ptr().cast::<TOKEN_GROUPS>()).Groups[0] };
+    assert_ne!(
+        unsafe { IsWellKnownSid(capability.Sid, WinCapabilityInternetClientSid) },
+        0
+    );
+    true
 }
 
 fn dpapi(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {

@@ -2,7 +2,9 @@
 name = "toryo-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# src/linux/seccomp.rs is adapted from OpenAI Codex and is available under
+# Apache-2.0 only. The rest of the crate is dual licensed.
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
 
 [dependencies]
 serde.workspace = true

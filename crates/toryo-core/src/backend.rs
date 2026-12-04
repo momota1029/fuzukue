@@ -8,7 +8,7 @@ use std::path::Path;
 pub struct IsolationCapabilities {
     /// The working tree is separate from the registered Git tree and metadata.
     pub separate_working_tree: bool,
-    /// Commands cannot reach host files outside the granted working area.
+    /// Commands cannot read or write arbitrary host files outside their grants.
     pub filesystem_isolation: bool,
     /// The runner enforces read-only command access in read-only mode.
     pub read_only_enforcement: bool,
@@ -108,6 +108,9 @@ impl WorkspaceBackend for CopyBackend {
     }
 
     fn save(&self, working_tree: &Path, output: &Path) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        return crate::macos::save_working_tree(working_tree, output);
+        #[cfg(not(target_os = "macos"))]
         fs::rename(working_tree, output)
     }
 

@@ -137,6 +137,49 @@ impl ToryoCore {
         Ok(runtime.state.workspace(actor, workspace)?.slots.clone())
     }
 
+    /// Set the general network opt-in of a closed workspace owned by the actor.
+    /// Changing it clears prior execution approvals. Full access still requires
+    /// the owner to review and approve each mode's execution policy.
+    pub fn set_workspace_network_access(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        workspace: &WorkspaceId,
+        network_access: NetworkAccess,
+    ) -> Result<Receipt<Workspace>, Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.workspace(actor, workspace)?;
+        let operation = Operation::SetWorkspaceNetworkAccess(workspace.clone(), network_access);
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(receipt.workspace());
+        }
+        if entry.workspace.state != WorkspaceState::Closed {
+            return Err(Error::WorkspaceBusy);
+        }
+        git::verify(&entry.workspace.root, &entry.identity)?;
+        let mut state = runtime.state.clone();
+        let entry = state
+            .workspaces
+            .get_mut(workspace)
+            .expect("workspace exists");
+        let allow_network = network_access == NetworkAccess::Full;
+        if entry.workspace.settings.allow_network != allow_network {
+            entry.workspace.settings.allow_network = allow_network;
+            entry.approvals.clear();
+        }
+        let accepted = Accepted::SetWorkspaceNetworkAccess(entry.workspace.clone());
+        let receipt = state.accept(
+            actor,
+            request,
+            operation,
+            accepted,
+            RequestState::Completed,
+            expires(self.inner.retention.requests),
+        );
+        self.inner.commit(&mut runtime, state)?;
+        Ok(receipt.workspace())
+    }
+
     /// Report the proposed controls for this workspace and execution mode.
     pub fn workspace_execution(
         &self,
@@ -167,8 +210,7 @@ impl ToryoCore {
             return Ok(receipt.workspace());
         }
         let current = self.inner.workspace_execution(entry, reviewed.mode);
-        if !crate::policy::weak_approval_allowed()
-            || !current.approval_required
+        if !current.approval_required
             || current.policy.unavailable.is_some()
             || &current.policy != reviewed
         {

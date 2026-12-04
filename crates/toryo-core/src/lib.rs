@@ -9,6 +9,8 @@ mod git;
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod paths;
 mod policy;
 mod runner;
@@ -24,6 +26,8 @@ mod observation_tests;
 pub use backend::{BackendError, CopyBackend, IsolationCapabilities, WorkspaceBackend};
 #[cfg(target_os = "linux")]
 pub use linux::LinuxSandboxRunner;
+#[cfg(target_os = "macos")]
+pub use macos::MacosSeatbeltRunner;
 pub use runner::{
     JobRecoveryContext, ProcessRunner, RunContext, RunOutcome, Runner, StopReason, StopToken,
 };
@@ -84,7 +88,9 @@ impl ToryoCore {
         let runner = Arc::new(LinuxSandboxRunner::default());
         #[cfg(windows)]
         let runner = Arc::new(WindowsAppContainerRunner);
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        let runner = Arc::new(MacosSeatbeltRunner::default());
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let runner = Arc::new(ProcessRunner);
         Self::with_components(
             management,

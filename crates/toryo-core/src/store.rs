@@ -284,6 +284,7 @@ pub(crate) enum Operation {
     // Read old request journals without turning their blanket approvals into policy grants.
     ApproveWeakIsolation(WorkspaceId),
     ApproveExecutionPolicy(ExecutionPolicy),
+    SetWorkspaceNetworkAccess(WorkspaceId, NetworkAccess),
     Open(WorkspaceId),
     Close(WorkspaceId),
     Delete(WorkspaceId, DeleteConfirmation),

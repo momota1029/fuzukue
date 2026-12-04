@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -189,6 +190,237 @@ fn result(core: &ToryoCore, job: &JobId) -> JobResult {
         Err(Error::Pending) => None,
         Err(error) => panic!("{error}"),
     })
+}
+
+#[test]
+fn network_permissions_default_off_for_new_and_legacy_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (first, _) = core(&management);
+    let ws = first
+        .register_workspace(&owner(), &"register".into(), &root, RunSettings::default())
+        .unwrap()
+        .accepted;
+    assert!(!ws.settings.allow_network && !ws.settings.allow_local_connections);
+    drop(first);
+
+    let path = management.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let settings = state["workspaces"][&ws.id.0]["workspace"]["settings"]
+        .as_object_mut()
+        .unwrap();
+    assert!(settings.remove("allow_network").is_some());
+    assert!(settings.remove("allow_local_connections").is_some());
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let (reopened, _) = core(&management);
+    let stored = reopened.get_workspace(&owner(), &ws.id).unwrap();
+    assert_eq!(stored.settings, RunSettings::default());
+    let policy = reopened
+        .workspace_execution(&owner(), &ws.id, Mode::ReadOnly)
+        .unwrap()
+        .policy;
+    drop(reopened);
+
+    for (legacy, expected) in [
+        (serde_json::json!(false), false),
+        (serde_json::json!(true), true),
+        (serde_json::json!("Denied"), false),
+        (serde_json::json!("Full"), true),
+    ] {
+        state["workspaces"][&ws.id.0]["workspace"]["settings"]["network_access"] = legacy.clone();
+        fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let (reopened, _) = core(&management);
+        let settings = reopened.get_workspace(&owner(), &ws.id).unwrap().settings;
+        assert_eq!(settings.allow_network, expected);
+        assert!(!settings.allow_local_connections);
+        assert!(
+            !reopened
+                .workspace_execution(&owner(), &ws.id, Mode::ReadOnly)
+                .unwrap()
+                .approved
+        );
+
+        let mut saved_policy = serde_json::to_value(&policy).unwrap();
+        saved_policy
+            .as_object_mut()
+            .unwrap()
+            .remove("allow_network");
+        saved_policy["network_access"] = legacy;
+        let restored: ExecutionPolicy = serde_json::from_value(saved_policy).unwrap();
+        assert_eq!(restored.allow_network, expected);
+        assert!(!restored.allow_local_connections);
+    }
+}
+
+struct ReportingRunner {
+    controlled: Controlled,
+    reports: Vec<ControlReport>,
+}
+
+impl Runner for ReportingRunner {
+    fn name(&self) -> &'static str {
+        self.controlled.name()
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        self.controlled.isolation()
+    }
+
+    fn controls(&self, _: Mode) -> Vec<ControlReport> {
+        self.reports.clone()
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.controlled.run(context)
+    }
+}
+
+#[test]
+fn restart_rejects_queued_jobs_when_execution_policy_changes() {
+    let seccomp = ControlReport {
+        control: "system call filter".into(),
+        status: ControlStatus::Applied,
+        reason: "The filter denies restricted system calls.".into(),
+    };
+    let mut revised_reason = seccomp.clone();
+    revised_reason.reason = "Restricted system calls are denied by the filter.".into();
+    let mut renamed_control = seccomp.clone();
+    renamed_control.control = "seccomp system call filter".into();
+
+    for (case, before, after, changed) in [
+        ("control added", vec![], vec![seccomp.clone()], true),
+        (
+            "reason only",
+            vec![seccomp.clone()],
+            vec![revised_reason],
+            true,
+        ),
+        (
+            "control name only",
+            vec![seccomp.clone()],
+            vec![renamed_control],
+            true,
+        ),
+        ("identical", vec![seccomp.clone()], vec![seccomp], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let management = dir.path().join("management");
+        let root = dir.path().join("repo");
+        repo(&root);
+        let create_core = |reports| {
+            let (send, receive) = mpsc::channel();
+            let runner = ReportingRunner {
+                controlled: Controlled(send),
+                reports,
+            };
+            let core = ToryoCore::with_components(
+                &management,
+                Arc::new(CopyBackend),
+                Arc::new(runner),
+                Retention::default(),
+            )
+            .unwrap();
+            (core, receive)
+        };
+        let (first, starts) = create_core(before);
+        let workspace = register(&first, &root, "register", 1);
+        open(&first, &workspace, "open");
+        let version = first.observe_workspace(&owner(), &workspace).unwrap();
+        let blocker = submit(
+            &first,
+            &workspace,
+            &version,
+            "blocker",
+            Mode::Writable,
+            Placement::Auto,
+        );
+        let running = starts.recv_timeout(WAIT).unwrap();
+        assert_eq!(running.job, blocker, "{case}");
+        let queued = submit(
+            &first,
+            &workspace,
+            &version,
+            "queued",
+            Mode::Writable,
+            Placement::Auto,
+        );
+        assert_eq!(
+            first.get_job(&owner(), &queued).unwrap().state,
+            JobState::Queued,
+            "{case}"
+        );
+
+        let closing_core = first.clone();
+        let closing_workspace = workspace.clone();
+        let closer = thread::spawn(move || {
+            closing_core.close_workspace(&owner(), &"close".into(), &closing_workspace)
+        });
+        until(|| (running.stop.reason() == Some(StopReason::Close)).then_some(()));
+        running
+            .finish
+            .send(RunOutcome::Stopped { started: true })
+            .unwrap();
+        closer.join().unwrap().unwrap();
+        assert_eq!(result(&first, &blocker).end, JobEnd::Interrupted, "{case}");
+        assert!(starts.try_recv().is_err(), "{case}");
+        drop(first);
+
+        fs::write(root.join("source.txt"), "changed after acceptance").unwrap();
+        let (restarted, starts) = create_core(after);
+        let slots = restarted.list_slots(&owner(), &workspace).unwrap();
+        assert_eq!(
+            restarted.get_workspace(&owner(), &workspace).unwrap().state,
+            WorkspaceState::Closed,
+            "{case}"
+        );
+        assert_eq!(
+            restarted.get_job(&owner(), &queued).unwrap().state,
+            JobState::Queued,
+            "{case}"
+        );
+        assert_eq!(
+            restarted.get_job_result(&owner(), &queued),
+            Err(Error::Pending),
+            "{case}"
+        );
+        assert!(starts.try_recv().is_err(), "{case}");
+        open(&restarted, &workspace, "reopen");
+
+        if changed {
+            let completed = result(&restarted, &queued);
+            let job = restarted.get_job(&owner(), &queued).unwrap();
+            assert_eq!(job.state, JobState::Failed, "{case}");
+            assert!(job.slot.is_none(), "{case}");
+            assert_eq!(
+                restarted.list_slots(&owner(), &workspace).unwrap(),
+                slots,
+                "{case}"
+            );
+            assert_eq!(completed.end, JobEnd::ConditionsChanged, "{case}");
+            assert_eq!(completed.output, SavedOutput::None, "{case}");
+            assert!(completed.artifacts.is_empty(), "{case}");
+            assert!(completed.execution.is_none(), "{case}");
+        } else {
+            let resumed = starts.recv_timeout(WAIT).unwrap();
+            assert_eq!(resumed.job, queued, "{case}");
+            assert_eq!(resumed.version, version.id, "{case}");
+            assert_eq!(resumed.input, "original", "{case}");
+            resumed.finish.send(RunOutcome::Exit(0)).unwrap();
+            assert_eq!(result(&restarted, &queued).end, JobEnd::Exit(0), "{case}");
+            assert_eq!(
+                restarted.get_job(&owner(), &queued).unwrap().state,
+                JobState::Succeeded,
+                "{case}"
+            );
+        }
+        assert!(
+            matches!(starts.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1698,6 +1930,9 @@ fn option_a_excludes_inputs_and_authorizes_durable_output_and_log_reads() {
     );
 
     for (reference, expected) in saved.artifacts.iter().zip([stdout, stderr]) {
+        assert_eq!(reference.size, expected.len() as u64);
+        let expected_hash: [u8; 32] = Sha256::digest(&expected).into();
+        assert_eq!(reference.sha256, expected_hash);
         let log = reopened
             .get_artifact(&owner(), &reference.id, None)
             .unwrap();
@@ -1728,6 +1963,27 @@ fn option_a_excludes_inputs_and_authorizes_durable_output_and_log_reads() {
             log.bytes == marker,
             "{:?} range bytes differ",
             reference.kind
+        );
+        for range in [
+            ByteRange { start: 0, end: 0 },
+            ByteRange {
+                start: reference.size,
+                end: reference.size,
+            },
+        ] {
+            let empty = reopened
+                .get_artifact(&owner(), &reference.id, Some(range))
+                .unwrap();
+            assert!(empty.bytes.is_empty());
+            assert_eq!(empty.range, range);
+            assert_eq!(empty.reference, *reference);
+        }
+        let reversed = ByteRange { start: 1, end: 0 };
+        assert_eq!(
+            reopened
+                .get_artifact(&owner(), &reference.id, Some(reversed))
+                .err(),
+            Some(Error::InvalidRange)
         );
         let outside = ByteRange {
             start: 0,

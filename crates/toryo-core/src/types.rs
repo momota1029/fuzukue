@@ -59,6 +59,16 @@ pub struct RunSettings {
     /// Additional sensitive file or directory paths to exclude from input.
     #[serde(default, with = "crate::paths::many")]
     pub excluded_inputs: Vec<PathBuf>,
+    /// Request network access for this workspace on a supporting runner.
+    #[serde(
+        default,
+        alias = "network_access",
+        deserialize_with = "deserialize_allow_network"
+    )]
+    pub allow_network: bool,
+    /// Request IP loopback access on macOS. Full network access also includes loopback there.
+    #[serde(default)]
+    pub allow_local_connections: bool,
 }
 
 impl Default for RunSettings {
@@ -67,8 +77,36 @@ impl Default for RunSettings {
             slots: NonZeroU32::MIN,
             allowed_ignored_inputs: Vec::new(),
             excluded_inputs: Vec::new(),
+            allow_network: false,
+            allow_local_connections: false,
         }
     }
+}
+
+/// Network opt-in used by the closed-workspace setter.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum NetworkAccess {
+    /// Turn off the workspace's general network opt-in.
+    #[default]
+    Denied,
+    /// Request the runner's general network opt-in, subject to policy approval.
+    Full,
+}
+
+fn deserialize_allow_network<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StoredNetworkAccess {
+        Flag(bool),
+        Access(NetworkAccess),
+    }
+
+    Ok(match StoredNetworkAccess::deserialize(deserializer)? {
+        StoredNetworkAccess::Flag(flag) => flag,
+        StoredNetworkAccess::Access(access) => access == NetworkAccess::Full,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -142,6 +180,16 @@ pub struct ExecutionPolicy {
     pub runner: String,
     pub revision: u32,
     pub mode: Mode,
+    /// Whether this policy requests network access.
+    #[serde(
+        default,
+        alias = "network_access",
+        deserialize_with = "deserialize_allow_network"
+    )]
+    pub allow_network: bool,
+    /// Whether the workspace explicitly requested loopback access.
+    #[serde(default)]
+    pub allow_local_connections: bool,
     pub capabilities: crate::IsolationCapabilities,
     pub controls: Vec<ControlReport>,
     /// A prerequisite that prevents launch even with approval.
@@ -306,7 +354,8 @@ impl Receipt<Accepted> {
             Accepted::Register(ws)
             | Accepted::Open(ws)
             | Accepted::Close(ws)
-            | Accepted::ApproveWeakIsolation(ws) => ws,
+            | Accepted::ApproveWeakIsolation(ws)
+            | Accepted::SetWorkspaceNetworkAccess(ws) => ws,
             _ => unreachable!("workspace receipt"),
         })
     }
@@ -328,6 +377,7 @@ pub enum Accepted {
     Submit(Job),
     Cancel(Job),
     ApproveWeakIsolation(Workspace),
+    SetWorkspaceNetworkAccess(Workspace),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

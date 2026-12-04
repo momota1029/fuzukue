@@ -383,12 +383,7 @@ impl Inner {
             }
             let execution = self.workspace_execution(workspace, entry.command.mode);
             if !execution.allows()
-                || entry
-                    .policy
-                    .as_ref()
-                    .map_or(execution.approval_required, |policy| {
-                        policy != &execution.policy
-                    })
+                || entry.policy.as_ref() != Some(&execution.policy)
                 || !self.store.job(entry).join("input").is_dir()
             {
                 return Some(Next::Changed(job.id.clone()));
@@ -494,7 +489,7 @@ impl Inner {
             .is_err()
         {
             RunOutcome::StartFailed
-        } else {
+        } else if let Some(policy) = &entry.policy {
             let cwd = work.join(&entry.command.cwd);
             let stdout = directory.join(log_name(ArtifactKind::Stdout));
             let stderr = directory.join(log_name(ArtifactKind::Stderr));
@@ -502,6 +497,8 @@ impl Inner {
                 job: &entry.job.id,
                 input: &entry.job.input,
                 command: &entry.command,
+                allow_network: policy.allow_network,
+                allow_local_connections: policy.allow_local_connections,
                 working_tree: &work,
                 cwd: &cwd,
                 scratch: &directory.join("scratch"),
@@ -509,6 +506,8 @@ impl Inner {
                 stderr: &stderr,
                 stop: &stop,
             })
+        } else {
+            RunOutcome::StartFailed
         };
 
         if let Ok(mut runtime) = self.lock() {

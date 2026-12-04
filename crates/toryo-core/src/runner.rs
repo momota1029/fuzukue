@@ -50,6 +50,10 @@ pub struct RunContext<'a> {
     pub job: &'a JobId,
     pub input: &'a Version,
     pub command: &'a Command,
+    /// The workspace explicitly opted in and approved the selected launch policy.
+    pub allow_network: bool,
+    /// The approved policy explicitly requests IP loopback access.
+    pub allow_local_connections: bool,
     pub working_tree: &'a Path,
     pub cwd: &'a Path,
     pub scratch: &'a Path,
@@ -88,6 +92,22 @@ pub trait Runner: Send + Sync + 'static {
     /// Additional controls and limits specific to the selected mode.
     fn controls(&self, _mode: Mode) -> Vec<ControlReport> {
         Vec::new()
+    }
+
+    /// Controls and disclosures when the workspace explicitly requests general network access.
+    /// Returning `None` rejects that workspace setting for this runner.
+    fn controls_with_network(&self, _mode: Mode) -> Option<Vec<ControlReport>> {
+        None
+    }
+
+    /// Controls and disclosures when loopback access is explicitly requested,
+    /// optionally together with full network access. Returning `None` rejects the request.
+    fn controls_with_local_connections(
+        &self,
+        _mode: Mode,
+        _allow_network: bool,
+    ) -> Option<Vec<ControlReport>> {
+        None
     }
 
     /// An unmet host prerequisite that prevents this runner from starting.

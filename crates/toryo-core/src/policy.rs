@@ -11,7 +11,26 @@ impl Inner {
         entry: &WorkspaceEntry,
         mode: Mode,
     ) -> WorkspaceExecution {
-        let capabilities = self.isolation();
+        let settings = &entry.workspace.settings;
+        let mut capabilities = self.isolation();
+        let network_requested = settings.allow_network || settings.allow_local_connections;
+        let network_controls = if settings.allow_local_connections {
+            self.runner
+                .controls_with_local_connections(mode, settings.allow_network)
+        } else if settings.allow_network {
+            self.runner.controls_with_network(mode)
+        } else {
+            Some(self.runner.controls(mode))
+        };
+        // Evaluate the other isolation requirements before marking network isolation relaxed.
+        let isolation_incomplete = !capabilities.supports_isolated_execution()
+            || network_controls.iter().flatten().any(|report| {
+                matches!(
+                    report.status,
+                    ControlStatus::Missing | ControlStatus::Unverified
+                )
+            });
+        capabilities.network_isolation &= !network_requested;
         let mut controls = vec![
             control(
                 "separate working tree",
@@ -35,7 +54,15 @@ impl Inner {
                 "network isolation",
                 capabilities.network_isolation,
                 "The runner restricts network access.",
-                "The runner does not establish a full network boundary.",
+                if settings.allow_network && cfg!(target_os = "linux") {
+                    "Shares the host network namespace, including the host loopback, private networks and abstract Unix sockets. Commands can send data they can read."
+                } else if settings.allow_network {
+                    "This workspace opted in to IP networking. Commands can send readable data over the network."
+                } else if settings.allow_local_connections {
+                    "This workspace opted in to IP loopback connections."
+                } else {
+                    "The runner does not establish a full network boundary."
+                },
             ),
             control(
                 PROCESS_TREE_CONTAINMENT,
@@ -55,26 +82,28 @@ impl Inner {
                 "",
             ));
         }
-        controls.extend(self.runner.controls(mode));
+        let network_unavailable = network_controls.is_none();
+        controls.extend(network_controls.into_iter().flatten());
         for report in &mut controls {
             if report.status == ControlStatus::Applied {
                 report.status = ControlStatus::Planned;
             }
         }
-        let approval_required = !capabilities.supports_isolated_execution()
-            || controls.iter().any(|report| {
-                matches!(
-                    report.status,
-                    ControlStatus::Missing | ControlStatus::Unverified
-                )
-            });
+        let approval_required = network_requested || isolation_incomplete;
         let host = host_identity();
         let unavailable = self.runner.unavailable().or_else(|| {
-            if cfg!(windows) && !capabilities.process_tree_isolation {
+            if network_unavailable {
+                let reason = if settings.allow_local_connections {
+                    "This runner cannot grant local connections for the workspace."
+                } else {
+                    "This runner cannot grant network access for the workspace."
+                };
+                Some(reason.into())
+            } else if cfg!(windows) && !capabilities.process_tree_isolation {
                 Some("Windows execution requires confirmed Job Object process containment.".into())
             } else if !capabilities.separate_working_tree {
                 Some("Execution requires a separate working tree.".into())
-            } else if approval_required && !weak_approval_allowed() {
+            } else if isolation_incomplete && !weak_approval_allowed() {
                 Some("This platform requires full execution isolation.".into())
             } else if approval_required && host.is_none() {
                 Some("The approval scope requires an identifiable host and user.".into())
@@ -94,6 +123,8 @@ impl Inner {
             runner: self.runner.name().into(),
             revision: 1,
             mode,
+            allow_network: settings.allow_network,
+            allow_local_connections: settings.allow_local_connections,
             capabilities,
             controls,
             unavailable,
@@ -158,7 +189,7 @@ impl WorkspaceExecution {
     }
 }
 
-pub(crate) fn weak_approval_allowed() -> bool {
+fn weak_approval_allowed() -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 

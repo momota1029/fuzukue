@@ -12,6 +12,10 @@ use common::{assert_log_references, job_dir};
 #[path = "common/windows_native.rs"]
 mod windows_native;
 
+#[cfg(target_os = "macos")]
+#[path = "common/macos_native.rs"]
+mod macos_native;
+
 fn repo(path: &Path) {
     fs::create_dir(path).unwrap();
     assert!(process::Command::new("git")
@@ -1000,4 +1004,122 @@ fn windows_reports_missing_local_appdata_before_approval() {
         "{}",
         String::from_utf8_lossy(&child.stdout)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_seatbelt_confines_writes_and_requires_network_opt_in() {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let temp = tempfile::tempdir().unwrap();
+    let management = temp.path().join("management");
+    let outside = temp.path().join("host.txt");
+    fs::write(&outside, b"host fixture").unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let owner = "owner".into();
+    let core = ToryoCore::open(&management).unwrap();
+
+    for (label, mode, allow_network) in [
+        ("readonly", Mode::ReadOnly, false),
+        ("offline", Mode::Writable, false),
+        ("online", Mode::Writable, true),
+    ] {
+        let root = temp.path().join(label);
+        repo(&root);
+        let ws = core
+            .register_workspace(
+                &owner,
+                &format!("register-{label}").as_str().into(),
+                &root,
+                RunSettings {
+                    allow_network,
+                    ..RunSettings::default()
+                },
+            )
+            .unwrap()
+            .accepted
+            .id;
+        let execution = core.workspace_execution(&owner, &ws, mode).unwrap();
+        assert!(execution.approval_required);
+        assert_eq!(execution.policy.runner, "macos-seatbelt");
+        assert_eq!(execution.policy.allow_network, allow_network);
+        assert_eq!(
+            execution.policy.capabilities.network_isolation,
+            !allow_network
+        );
+        assert!(!execution.policy.capabilities.credential_isolation);
+        assert!(!execution.policy.capabilities.process_tree_isolation);
+        assert_eq!(execution.policy.unavailable, None);
+        core.approve_weak_isolation(
+            &owner,
+            &format!("approve-{label}").as_str().into(),
+            &ws,
+            &execution.policy,
+        )
+        .unwrap();
+        core.open_workspace(&owner, &format!("open-{label}").as_str().into(), &ws)
+            .unwrap();
+        let input = core.observe_workspace(&owner, &ws).unwrap();
+
+        let script = r#"
+            set -eu
+            test "$(/bin/cat "$1")" = 'host fixture'
+            test "$(/bin/cat source.txt)" = original
+            printf scratch > "$TMPDIR/allowed"
+            if (printf forbidden > "$1"); then exit 11; fi
+            if [ "$2" = readonly ]; then
+                if (printf forbidden > source.txt); then exit 12; fi
+            else
+                if /bin/ln "$1" hardlink; then exit 13; fi
+                /bin/ln -s "$1" symlink
+                if (printf forbidden > symlink); then exit 14; fi
+                /bin/rm symlink
+                printf saved > source.txt
+            fi
+            if /usr/bin/nc -z -G 1 127.0.0.1 "$3"; then
+                test "$2" = online
+            else
+                test "$2" != online
+            fi
+            printf 'job output'
+        "#;
+        let job = core
+            .submit_command(
+                &owner,
+                &format!("submit-{label}").as_str().into(),
+                &ws,
+                &input.id,
+                Command {
+                    argv: vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        script.into(),
+                        "seatbelt-test".into(),
+                        outside.to_str().unwrap().into(),
+                        label.into(),
+                        port.clone(),
+                    ],
+                    mode,
+                    cwd: Default::default(),
+                    placement: Placement::Auto,
+                    timeout: 5000,
+                },
+            )
+            .unwrap()
+            .accepted
+            .id;
+        let completed = result(&core, &owner, &job);
+        assert_eq!(completed.end, JobEnd::Exit(0), "{label}: {completed:?}");
+        let dir = job_dir(&management, &job);
+        assert_eq!(fs::read(dir.join("stdout")).unwrap(), b"job output");
+        assert!(!dir.join("scratch").exists());
+        assert_eq!(fs::read(&outside).unwrap(), b"host fixture");
+        assert_eq!(fs::read(root.join("source.txt")).unwrap(), b"original");
+        if mode == Mode::Writable {
+            assert_eq!(fs::read(dir.join("output/source.txt")).unwrap(), b"saved");
+        } else {
+            assert_eq!(completed.output, SavedOutput::None);
+        }
+    }
 }

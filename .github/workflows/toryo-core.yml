@@ -31,22 +31,78 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Record evidence identity
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          @(
+            "checkout_sha=$(git rev-parse HEAD)"
+            "event_sha=$env:GITHUB_SHA"
+            "event_name=$env:GITHUB_EVENT_NAME"
+            "run_url=$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "run_attempt=$env:GITHUB_RUN_ATTEMPT"
+            "job=$env:GITHUB_JOB"
+            "runner_os=$env:RUNNER_OS runner_arch=$env:RUNNER_ARCH image=$env:ImageOS image_version=$env:ImageVersion"
+            "utc=$([DateTime]::UtcNow.ToString('o'))"
+            "pr_head=${{ github.event.pull_request.head.sha }}"
+            "pr_base=${{ github.event.pull_request.base.sha }}"
+          ) | Set-Content evidence/identity.txt
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Checkout does not match event SHA' }
+          rustc -Vv | Out-File evidence/toolchain.txt
+          git --version | Add-Content evidence/toolchain.txt
       - name: Install Rust
         run: rustup toolchain install --profile minimal
       - name: Install Bubblewrap and Python on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap python3
       - name: Build core
-        run: cargo build --locked -p toryo-core
+        shell: pwsh
+        run: |
+          cargo build --locked -p toryo-core 2>&1 | Tee-Object -FilePath evidence/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run core tests
-        run: cargo test --locked -p toryo-core
+        shell: pwsh
+        run: |
+          cargo test --locked -p toryo-core -- --nocapture 2>&1 | Tee-Object -FilePath evidence/tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows public execution controls
         if: runner.os == 'Windows'
+        env:
+          TORYO_TEST_OUTBOUND_ADDRESS: '1.1.1.1:443'
         shell: pwsh
         run: |
           $output = cargo test --locked -p toryo-core --test platform windows_native::windows_public_execution_applies_controls_and_retains_synthetic_dpapi_output -- --exact --nocapture 2>&1 | Out-String
-          Write-Host $output
-          if ($LASTEXITCODE -ne 0 -or $output -notmatch '1 passed; 0 failed') { exit 1 }
+          $status = $LASTEXITCODE
+          $output | Tee-Object -FilePath evidence/windows-public.log
+          if ($status -ne 0 -or $output -notmatch '1 passed; 0 failed') { exit 1 }
+      # Toryo Seatbelt gate: the matching test must be present in the candidate.
+      - name: Verify macOS native Seatbelt launcher
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          output="$(cargo test --locked -p toryo-core --test platform macos_seatbelt_confines_writes_and_requires_network_opt_in -- --exact --nocapture 2>&1)"
+          status=$?
+          printf '%s\n' "$output" | tee evidence/macos-launcher.log
+          [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
+      - name: Verify macOS network permissions through the public API
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          TORYO_TEST_OUTBOUND_ADDRESS: '1.1.1.1:443'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p toryo-core --test platform macos_native::macos_network_ -- --ignored --nocapture 2>&1 | tee evidence/macos-network.log
+          grep -Fq '3 passed; 0 failed' evidence/macos-network.log
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toryo-shared-${{ matrix.os }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 90
 
   linux-isolation:
     name: Linux real sandbox and unavailable gates
@@ -56,26 +112,61 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Rust and Linux test dependencies
+      - name: Record evidence identity and install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            printf 'checkout_sha=%s\nevent_sha=%s\n' "$(git rev-parse HEAD)" "$GITHUB_SHA"
+            printf 'event_name=%s\nrun_url=%s/%s/actions/runs/%s\n' "$GITHUB_EVENT_NAME" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf 'attempt=%s\njob=%s\nrunner=%s %s image=%s version=%s\n' "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            printf 'pr_head=%s\npr_base=%s\n' '${{ github.event.pull_request.head.sha }}' '${{ github.event.pull_request.base.sha }}'
+            date -u +'%Y-%m-%dT%H:%M:%SZ'
+            uname -a
+          } | tee evidence/identity.txt
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           rustup toolchain install --profile minimal
           sudo apt-get update
           sudo apt-get install -y bubblewrap python3
-          uname -sr
-          bwrap --version
+          { rustc -Vv; bwrap --version; python3 --version; } | tee evidence/toolchain.txt
+      # Toryo Bubblewrap fixture: require the real launcher in CI.
       - name: Verify isolation, process-tree cancellation, cleanup and saved outputs
         env:
           TORYO_REQUIRE_BUBBLEWRAP: '1'
         shell: bash
         run: |
-          set -euo pipefail
-          output="$(cargo test --locked -p toryo-core --test platform bubblewrap_isolates_jobs_and_keeps_only_committed_outputs -- --exact --nocapture 2>&1)" || { printf '%s\n' "$output"; exit 1; }
-          printf '%s\n' "$output"
-          [[ "$output" == *"1 passed; 0 failed"* ]]
-      - name: Verify SandboxUnavailable precedes child execution
+          set +e
+          set -o pipefail
+          output="$(cargo test --locked -p toryo-core --test platform bubblewrap_isolates_jobs_and_keeps_only_committed_outputs -- --exact --nocapture 2>&1)"
+          status=$?
+          printf '%s\n' "$output" | tee evidence/bubblewrap.log
+          [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
+      - name: Verify syscall restrictions, workspace networking and fail-closed launch
+        env:
+          TORYO_REQUIRE_BUBBLEWRAP: '1'
         shell: bash
         run: |
           set -euo pipefail
-          output="$(cargo test --locked -p toryo-core --test platform linux_does_not_allow_a_process_runner_fallback -- --exact --nocapture 2>&1)" || { printf '%s\n' "$output"; exit 1; }
-          printf '%s\n' "$output"
-          [[ "$output" == *"1 passed; 0 failed"* ]]
+          TORYO_TEST_NETWORK_ADDRESS="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
+          [[ -n "$TORYO_TEST_NETWORK_ADDRESS" && "$TORYO_TEST_NETWORK_ADDRESS" != 127.* ]]
+          export TORYO_TEST_NETWORK_ADDRESS
+          cargo test --locked -p toryo-core --test linux_syscalls -- --nocapture 2>&1 | tee evidence/linux-syscalls.log
+          grep -Fq '5 passed; 0 failed' evidence/linux-syscalls.log
+      - name: Verify SandboxUnavailable precedes child execution
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          output="$(cargo test --locked -p toryo-core --test platform linux_does_not_allow_a_process_runner_fallback -- --exact --nocapture 2>&1)"
+          status=$?
+          printf '%s\n' "$output" | tee evidence/unavailable.log
+          [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toryo-linux-isolation-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 90

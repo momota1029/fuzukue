@@ -49,32 +49,11 @@ impl Runner for WindowsAppContainerRunner {
     }
 
     fn controls(&self, mode: Mode) -> Vec<ControlReport> {
-        use ControlStatus::{Applied, Missing, Unverified};
-        let mut controls = vec![
-            report("AppContainer", Applied, "A fresh per-job AppContainer token is checked before resuming the child."),
-            report("AppContainer network capabilities", Applied, "The AppContainer receives zero capabilities."),
-            report("Network and IPC coverage", Unverified, "The Windows probes denied local TCP loopback with socket error 10060. External traffic, other IPC, and host exemptions remain unverified."),
-            report("Host filesystem coverage", Unverified, "The Windows probes denied access to the private credential file and ungranted host files they tested. The token can read files allowed by Windows and host ACLs, including any credential data stored there."),
-            report("Credential Manager coverage", Unverified, "The Windows probes denied CredReadW for a synthetic generic credential with Win32 error 5. Other Credential Manager operations and credential stores remain unverified."),
-            report("Same-user DPAPI", Missing, "The Windows probes decrypted same-user DPAPI ciphertext the AppContainer could read. Readable ciphertext in pinned inputs or in other files allowed by host ACLs can expose plaintext. Generated files, stdout, and stderr are retained without content redaction."),
-            report("Explicit environment", Applied, "Windows receives an allowlist with the launcher LOCALAPPDATA for redirection into the AppContainer profile. The child gets a private home, TEMP and TMP inside that profile, and a system-only PATH."),
-            report("Handle inheritance allowlist", Applied, "The child inherits only its null input and private stdout and stderr handles."),
-            report("Brokered process creation", Unverified, "The Job contains direct descendants. Launches performed by out-of-job system brokers have not been established."),
-        ];
-        if mode == Mode::ReadOnly {
-            controls.push(report(
-                "Read-only working copy ACL",
-                Applied,
-                "The work copy gives this AppContainer SID read and execute permissions.",
-            ));
-        } else {
-            controls.push(report(
-                "Writable AppContainer storage",
-                Applied,
-                "The working copy is in the per-job AppContainer profile.",
-            ));
-        }
-        controls
+        controls(mode, false)
+    }
+
+    fn controls_with_network(&self, mode: Mode) -> Option<Vec<ControlReport>> {
+        Some(controls(mode, true))
     }
 
     fn unavailable(&self) -> Option<String> {
@@ -87,10 +66,7 @@ impl Runner for WindowsAppContainerRunner {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
-        match run(&context) {
-            Ok(outcome) => outcome,
-            Err(error) => sandbox_unavailable(error),
-        }
+        run(&context).unwrap_or_else(sandbox_unavailable)
     }
 
     fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
@@ -101,6 +77,39 @@ impl Runner for WindowsAppContainerRunner {
         }
         cleanup(context.scratch).map_err(|_| BackendError::RecoveryRequired)
     }
+}
+
+fn controls(mode: Mode, allow_network: bool) -> Vec<ControlReport> {
+    use ControlStatus::{Applied, Missing, Unverified};
+    let mut controls = vec![
+            report("AppContainer", Applied, "A fresh per-job AppContainer token is checked before resuming the child."),
+            report("AppContainer network capabilities", Applied, if allow_network {
+                "The AppContainer receives the outbound internetClient capability. The command can send any data it can read to external destinations. Host firewall and AppContainer network rules still apply."
+            } else {
+                "The AppContainer receives zero capabilities."
+            }),
+            report("Network and IPC coverage", Unverified, "The Windows probes denied local TCP loopback with socket error 10060. External traffic, other IPC, and host exemptions remain unverified."),
+            report("Host filesystem coverage", Unverified, "The Windows probes denied access to the private credential file and ungranted host files they tested. The token can read files allowed by Windows and host ACLs, including any credential data stored there."),
+            report("Credential Manager coverage", Unverified, "The Windows probes denied CredReadW for a synthetic generic credential with Win32 error 5. Other Credential Manager operations and credential stores remain unverified."),
+            report("Same-user DPAPI", Missing, "The Windows probes decrypted same-user DPAPI ciphertext the AppContainer could read. Readable ciphertext in pinned inputs or in other files allowed by host ACLs can expose plaintext. Generated files, stdout, and stderr are retained without content redaction."),
+            report("Explicit environment", Applied, "Windows receives an allowlist with the launcher LOCALAPPDATA for redirection into the AppContainer profile. The child gets a private home, TEMP and TMP inside that profile, and a system-only PATH."),
+            report("Handle inheritance allowlist", Applied, "The child inherits only its null input and private stdout and stderr handles."),
+            report("Brokered process creation", Unverified, "The Job contains direct descendants. Launches performed by out-of-job system brokers have not been established."),
+        ];
+    if mode == Mode::ReadOnly {
+        controls.push(report(
+            "Read-only working copy ACL",
+            Applied,
+            "The work copy gives this AppContainer SID read and execute permissions.",
+        ));
+    } else {
+        controls.push(report(
+            "Writable AppContainer storage",
+            Applied,
+            "The working copy is in the per-job AppContainer profile.",
+        ));
+    }
+    controls
 }
 
 fn report(control: &str, status: ControlStatus, reason: &str) -> ControlReport {

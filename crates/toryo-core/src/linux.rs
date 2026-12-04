@@ -1,5 +1,10 @@
+mod seccomp;
+
 use crate::runner::{stop_child, wait};
-use crate::{IsolationCapabilities, Mode, RunContext, RunOutcome, Runner, StopToken};
+use crate::{
+    ControlReport, ControlStatus, IsolationCapabilities, Mode, RunContext, RunOutcome, Runner,
+    StopToken,
+};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -23,7 +28,13 @@ const RUNTIME: &[&str] = &[
     "/lib64",
 ];
 
-/// Linux runner using Bubblewrap with private mount, user, PID and network namespaces.
+/// Linux runner using Bubblewrap with private mount, user and PID namespaces.
+/// Jobs use a private network namespace by default and can share the host network
+/// after policy approval.
+///
+/// In both cases the seccomp filter rejects `AF_VSOCK` sockets, io_uring and
+/// `request_key`, and kills callers of another architecture's system-call entry.
+/// A launch fails if the filter cannot be installed.
 #[derive(Debug)]
 pub struct LinuxSandboxRunner {
     program: Option<PathBuf>,
@@ -57,6 +68,23 @@ impl Runner for LinuxSandboxRunner {
         }
     }
 
+    fn controls_with_network(&self, mode: Mode) -> Option<Vec<ControlReport>> {
+        self.program.as_ref()?;
+        Some(self.controls(mode))
+    }
+
+    fn controls(&self, _mode: Mode) -> Vec<ControlReport> {
+        if self.program.is_none() {
+            return Vec::new();
+        }
+        vec![ControlReport {
+            control: "system call filter".into(),
+            status: ControlStatus::Applied,
+            reason: "Rejects VM sockets, io_uring and request_key, and kills callers of another architecture's system-call entry. Other system calls pass."
+                .into(),
+        }]
+    }
+
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
@@ -77,7 +105,7 @@ impl Runner for LinuxSandboxRunner {
             Mode::ReadOnly => "--ro-bind",
             Mode::Writable => "--bind",
         };
-        let mut command = sandbox(program);
+        let mut command = sandbox(program, context.allow_network);
         command
             .arg(mount)
             .arg(context.working_tree)
@@ -96,7 +124,7 @@ impl Runner for LinuxSandboxRunner {
 }
 
 fn probe(program: &Path) -> bool {
-    let mut command = sandbox(program);
+    let mut command = sandbox(program, false);
     command
         .args(["--chdir", "/"])
         .stdout(Stdio::null())
@@ -109,7 +137,12 @@ fn probe(program: &Path) -> bool {
     ) == RunOutcome::Exit(0)
 }
 
-fn sandbox(program: &Path) -> Command {
+fn sandbox(program: &Path, allow_network: bool) -> Command {
+    let network = if allow_network {
+        "--share-net"
+    } else {
+        "--unshare-net"
+    };
     let mut command = Command::new(program);
     command
         .process_group(0)
@@ -117,6 +150,7 @@ fn sandbox(program: &Path) -> Command {
         .env_clear()
         .args([
             "--unshare-all",
+            network,
             "--unshare-user",
             "--disable-userns",
             "--cap-drop",
@@ -208,6 +242,7 @@ fn spawn_blocked<'a>(
     command: &mut Command,
     argv: impl IntoIterator<Item = &'a str>,
 ) -> io::Result<(Child, UnixStream, UnixStream)> {
+    let mut filter = seccomp::Filter::new()?;
     let (info_reader, info_writer) = UnixStream::pair()?;
     let (gate_reader, gate_writer) = UnixStream::pair()?;
     info_reader.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -222,6 +257,8 @@ fn spawn_blocked<'a>(
         .arg("--")
         .args(argv);
     // Only the private handshake descriptors survive exec in addition to stdio.
+    // The filter goes in last. Bubblewrap and the whole sandbox inherit it, and a
+    // failure to install it aborts the spawn before anything runs.
     // The closure runs after fork and uses only syscalls and errno.
     unsafe {
         command.pre_exec(move || {
@@ -236,7 +273,7 @@ fn spawn_blocked<'a>(
             {
                 return Err(io::Error::last_os_error());
             }
-            Ok(())
+            filter.install()
         });
     }
     let child = command.spawn()?;
