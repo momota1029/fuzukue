@@ -374,6 +374,9 @@ async fn execute_turn(
         match request.mcp_tools.as_ref() {
             None if listed.is_empty() => {}
             Some(tools) if listed.len() == 1 && listed[0]["name"] == "fuzukue"
+                && connection.as_ref().and_then(|connection| url::Url::parse(&connection.url).ok())
+                    .is_some_and(|url| listed[0]["httpOrigin"] == url.origin().ascii_serialization())
+                && listed[0]["pluginId"].is_null() && listed[0]["environmentId"].is_null()
                 && listed[0]["toolsError"].is_null()
                 && listed[0]["tools"].as_object().is_some_and(|actual|
                     actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name))) => {}

@@ -259,6 +259,12 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
         session.submit_agent_scoped("bad-connection".into(), input.clone(), bad).await,
         Err(Error::InvalidInput)
     ));
+    let mut mismatched = connection.clone();
+    mismatched.url = "http://127.0.0.1:1235/mcp?job=fixture".into();
+    let rejected = session.submit_agent_scoped("bad-origin".into(), input.clone(), mismatched).await.unwrap().accepted.id;
+    let rejected = timeout(WAIT, session.agent_result(rejected)).await.unwrap().unwrap();
+    assert_eq!(rejected.job.end, JobEnd::StartFailed);
+    assert!(rejected.commands[0].reason.as_deref().unwrap().contains("outside the Toryo job"));
     let job = session.submit_agent_scoped("scoped".into(), input, connection).await.unwrap().accepted.id;
     let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0));

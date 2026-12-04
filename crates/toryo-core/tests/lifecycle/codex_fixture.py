@@ -56,7 +56,7 @@ for line in sys.stdin:
             scoped = bool(servers)
             if scoped:
                 assert servers == {"fuzukue": {
-                    "url": "http://127.0.0.1:1234/mcp?job=fixture",
+                    "url": servers["fuzukue"]["url"],
                     "http_headers": {"Authorization": "Bearer fixture-secret"},
                     "enabled_tools": ["fs_read"],
                 }}
@@ -80,7 +80,7 @@ for line in sys.stdin:
                    serviceTier=acknowledged_tier, approvalPolicy="on-request",
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
-            result(request, data=[{"name": "fuzukue", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
+            result(request, data=[{"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
         case "turn/start":
             assert params["threadId"] == "thread"
             assert params["input"][0]["type"] == "text"
