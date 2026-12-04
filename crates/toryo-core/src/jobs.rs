@@ -134,6 +134,7 @@ impl ToryoCore {
                 runner: None,
                 policy: Some(execution.policy),
                 result: None,
+                progress: Vec::new(),
             },
         );
         let receipt = state.accept(
@@ -577,7 +578,7 @@ impl Inner {
         // from an execution that may still have been running.
         if completion.store(&directory).is_err() {
             runtime.storage_fault = true;
-            self.changed.notify_all();
+            self.notify_changed();
             return;
         }
         let mut state = runtime.state.clone();

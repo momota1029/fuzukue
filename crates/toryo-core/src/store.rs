@@ -129,6 +129,15 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn record_job_progress(&mut self) {
+        for entry in self.jobs.values_mut() {
+            let step = (entry.job.state, entry.job.slot.clone());
+            if entry.progress.last() != Some(&step) {
+                entry.progress.push(step);
+            }
+        }
+    }
+
     pub(crate) fn allocate(&mut self, prefix: &str) -> String {
         self.sequence += 1;
         format!("{prefix}-{:016x}", self.sequence)
@@ -270,6 +279,9 @@ pub(crate) struct JobEntry {
     #[serde(default)]
     pub(crate) policy: Option<ExecutionPolicy>,
     pub(crate) result: Option<JobResult>,
+    /// Committed status and assigned slot in cursor order, including the terminal state.
+    #[serde(default)]
+    pub(crate) progress: Vec<(JobState, Option<SlotRef>)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

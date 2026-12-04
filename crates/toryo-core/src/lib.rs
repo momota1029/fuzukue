@@ -5,10 +5,13 @@
 //! offers weaker isolation.
 
 mod backend;
+mod command_session;
 mod git;
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod local;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
@@ -29,6 +32,7 @@ mod workspaces;
 mod observation_tests;
 
 pub use backend::{BackendError, CopyBackend, IsolationCapabilities, WorkspaceBackend};
+pub use command_session::{CommandSession, EventCursor, JobProgress, ProgressSubscription};
 #[cfg(target_os = "linux")]
 pub use linux::LinuxSandboxRunner;
 #[cfg(target_os = "macos")]
@@ -45,6 +49,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{State, Store};
+use tokio::sync::watch;
 
 /// How long accepted requests, observations and results can be retrieved.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +80,7 @@ struct Inner {
     store: Store,
     runtime: Mutex<Runtime>,
     changed: Condvar,
+    async_changed: watch::Sender<()>,
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
     retention: Retention,
@@ -114,6 +120,7 @@ impl ToryoCore {
         retention: Retention,
     ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
+        state.record_job_progress();
         if jobs::recover(
             &mut state,
             &store,
@@ -121,6 +128,7 @@ impl ToryoCore {
             runner.as_ref(),
             retention,
         ) {
+            state.record_job_progress();
             store.save(&state)?;
         }
         Ok(Self {
@@ -132,6 +140,7 @@ impl ToryoCore {
                     storage_fault: false,
                 }),
                 changed: Condvar::new(),
+                async_changed: watch::Sender::new(()),
                 backend,
                 runner,
                 retention,
@@ -165,11 +174,17 @@ impl Inner {
         Ok(runtime)
     }
 
-    fn commit(&self, runtime: &mut Runtime, state: State) -> Result<(), Error> {
+    fn commit(&self, runtime: &mut Runtime, mut state: State) -> Result<(), Error> {
+        state.record_job_progress();
         self.store.save(&state)?;
         runtime.state = state;
-        self.changed.notify_all();
+        self.notify_changed();
         Ok(())
+    }
+
+    fn notify_changed(&self) {
+        self.changed.notify_all();
+        self.async_changed.send_replace(());
     }
 
     fn commit_or_fault(&self, runtime: &mut Runtime, state: State) -> bool {
@@ -177,7 +192,7 @@ impl Inner {
             return true;
         }
         runtime.storage_fault = true;
-        self.changed.notify_all();
+        self.notify_changed();
         false
     }
 

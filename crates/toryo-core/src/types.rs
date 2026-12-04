@@ -446,6 +446,10 @@ pub enum Error {
     InvalidPage,
     #[error("byte range is outside the saved artifact")]
     InvalidRange,
+    #[error("invalid progress cursor")]
+    InvalidCursor,
+    #[error("progress cursor expired")]
+    CursorExpired,
 }
 
 impl From<std::io::Error> for Error {

@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use toryo_core::*;
 
 mod common;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "lifecycle/local_calls.rs"]
+mod local_calls;
 use common::{assert_log_references, job_dir};
 
 const WAIT: Duration = Duration::from_secs(10);

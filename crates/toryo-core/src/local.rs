@@ -1,0 +1,219 @@
+//! One newline-delimited JSON request per authenticated Unix socket connection.
+
+use crate::{
+    ActorId, Command, CommandSession, Error, EventCursor, Job, JobId, JobProgress, JobResult,
+    Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace, WorkspaceId,
+};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Operations available to the actor configured by the server owner.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    RegisterWorkspace {
+        request: RequestId,
+        #[serde(with = "crate::paths")]
+        root: PathBuf,
+        settings: RunSettings,
+    },
+    OpenWorkspace {
+        request: RequestId,
+        workspace: WorkspaceId,
+    },
+    ObserveWorkspace {
+        workspace: WorkspaceId,
+    },
+    Submit {
+        request: RequestId,
+        workspace: WorkspaceId,
+        snapshot: SnapshotId,
+        command: Command,
+    },
+    Status {
+        job: JobId,
+    },
+    Events {
+        job: JobId,
+        after: Option<EventCursor>,
+    },
+    Result {
+        job: JobId,
+    },
+    Cancel {
+        request: RequestId,
+        job: JobId,
+    },
+}
+
+/// The authentication greeting, a reply, or an item in a progress subscription.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Response {
+    Authenticated,
+    Workspace(Receipt<Workspace>),
+    Version(Version),
+    Accepted(Receipt<Job>),
+    Progress(JobProgress),
+    Result(JobResult),
+    End,
+    Error(Error),
+}
+
+/// A local listener that trusts peers with the owner's effective Unix UID.
+///
+/// The socket has a private parent directory. Each connection's kernel-reported
+/// UID is checked before any request is read, and the actor is fixed at bind time.
+pub struct LocalServer {
+    listener: UnixListener,
+    session: CommandSession,
+    uid: libc::uid_t,
+    path: PathBuf,
+    _directory: TempDir,
+}
+
+impl LocalServer {
+    pub fn bind(core: ToryoCore, actor: ActorId) -> io::Result<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("toryo-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let path = directory.path().join("commands.sock");
+        let listener = UnixListener::bind(&path)?;
+        // SAFETY: geteuid takes no arguments and reads this process's effective UID.
+        let uid = unsafe { libc::geteuid() };
+        Ok(Self {
+            listener,
+            session: CommandSession::new(core, actor),
+            uid,
+            path,
+            _directory: directory,
+        })
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub async fn serve(self) -> io::Result<()> {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = self.listener.accept() => {
+                    let (stream, _) = accepted?;
+                    let session = self.session.clone();
+                    let uid = self.uid;
+                    connections.spawn(serve_connection(stream, uid, session));
+                }
+                // Connection failures are independent of jobs and of other peers.
+                _ = connections.join_next(), if !connections.is_empty() => {}
+            }
+        }
+    }
+}
+
+async fn serve_connection(
+    stream: UnixStream,
+    uid: libc::uid_t,
+    session: CommandSession,
+) -> io::Result<()> {
+    let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == uid);
+    let (reader, mut writer) = stream.into_split();
+    if !authorized {
+        return send(&mut writer, Response::Error(Error::Forbidden)).await;
+    }
+    send(&mut writer, Response::Authenticated).await?;
+
+    let mut reader = BufReader::new(reader);
+    let mut frame = Vec::new();
+    tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        (&mut reader)
+            .take(MAX_REQUEST_BYTES)
+            .read_until(b'\n', &mut frame),
+    )
+    .await??;
+    if frame.is_empty() {
+        return Ok(());
+    }
+    let request = frame
+        .ends_with(b"\n")
+        .then(|| serde_json::from_slice(&frame).ok())
+        .flatten();
+    let Some(request) = request else {
+        return send(&mut writer, Response::Error(Error::InvalidInput)).await;
+    };
+
+    // EOF releases waiters even if the job never produces another notification.
+    // A connection permits one request and keeps its write half open for the reply.
+    tokio::select! {
+        biased;
+        response = serve_request(&mut writer, &session, request) => response,
+        disconnected = reader.fill_buf() => disconnected.map(|_| ()),
+    }
+}
+
+async fn serve_request(
+    writer: &mut (impl AsyncWrite + Unpin),
+    session: &CommandSession,
+    request: Request,
+) -> io::Result<()> {
+    let reply = match request {
+        Request::RegisterWorkspace {
+            request,
+            root,
+            settings,
+        } => session
+            .register_workspace(request, root, settings)
+            .await
+            .map(Response::Workspace),
+        Request::OpenWorkspace { request, workspace } => session
+            .open_workspace(request, workspace)
+            .await
+            .map(Response::Workspace),
+        Request::ObserveWorkspace { workspace } => session
+            .observe_workspace(workspace)
+            .await
+            .map(Response::Version),
+        Request::Submit {
+            request,
+            workspace,
+            snapshot,
+            command,
+        } => session
+            .submit(request, workspace, snapshot, command)
+            .await
+            .map(Response::Accepted),
+        Request::Status { job } => session.status(job).await.map(Response::Progress),
+        Request::Result { job } => session.result(job).await.map(Response::Result),
+        Request::Cancel { request, job } => {
+            session.cancel(request, job).await.map(Response::Accepted)
+        }
+        Request::Events { job, after } => {
+            let mut events = session.events(job, after);
+            loop {
+                match events.next().await {
+                    Ok(Some(progress)) => send(writer, Response::Progress(progress)).await?,
+                    Ok(None) => break Ok(Response::End),
+                    Err(error) => break Err(error),
+                }
+            }
+        }
+    };
+    send(writer, reply.unwrap_or_else(Response::Error)).await
+}
+
+async fn send(writer: &mut (impl AsyncWrite + Unpin), response: Response) -> io::Result<()> {
+    let mut frame = serde_json::to_vec(&response)?;
+    frame.push(b'\n');
+    writer.write_all(&frame).await
+}
