@@ -97,10 +97,9 @@ impl AgentQuestion {
                     return Err(Error::InvalidInput);
                 }
             }
-            (
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval",
-                AgentInput::Approval { .. },
-            ) => {}
+            ("item/commandExecution/requestApproval", AgentInput::Approval { approve, .. })
+                if codex::allows_command_approval(&self.details, *approve) => {}
+            ("item/fileChange/requestApproval", AgentInput::Approval { .. }) => {}
             _ => return Err(Error::InvalidInput),
         }
         Ok(())
@@ -187,6 +186,7 @@ pub struct AgentStatus {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentResult {
     pub job: JobResult,
+    /// The accepted request, including its requested speed for every command.
     pub requested: AgentRequest,
     pub commands: Vec<AgentCommandResult>,
 }

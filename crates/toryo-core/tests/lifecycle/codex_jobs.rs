@@ -250,33 +250,46 @@ async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
         Err(Error::NotFound)
     );
 
-    input.fast = false;
-    input.model = "bad-echo".into();
-    let job = session
-        .submit_agent("mismatch".into(), input.clone())
-        .await
-        .unwrap()
-        .accepted
-        .id;
-    let result = timeout(WAIT, session.agent_result(job.clone()))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(result.job.end, JobEnd::StartFailed);
-    assert_eq!(
-        result.commands[0].effective,
-        EffectiveAgentSettings::default()
-    );
-    assert!(result.commands[0]
-        .reason
-        .as_deref()
-        .unwrap()
-        .contains("did not confirm"));
+    input.model = "missing".into();
     assert!(matches!(
-        session.agent_status(job).await.unwrap().inputs[&AgentInputId(1)],
-        InputDelivery::Undelivered { .. }
+        session.submit_agent("missing".into(), input.clone()).await,
+        Err(Error::AgentSettings(reason)) if reason.contains("model missing is unavailable")
     ));
 
+    for (model, fast, reason) in [
+        ("bad-echo", false, "Codex did not confirm model bad-echo"),
+        (
+            "fast-bad-echo",
+            true,
+            "Codex did not acknowledge the requested service tier priority",
+        ),
+    ] {
+        input.model = model.into();
+        input.fast = fast;
+        let job = session
+            .submit_agent(model.into(), input.clone())
+            .await
+            .unwrap()
+            .accepted
+            .id;
+        let result = timeout(WAIT, session.agent_result(job.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.job.end, JobEnd::StartFailed);
+        assert_eq!(result.requested, input);
+        assert_eq!(
+            result.commands[0].effective,
+            EffectiveAgentSettings::default()
+        );
+        assert_eq!(result.commands[0].reason.as_deref(), Some(reason));
+        assert!(matches!(
+            session.agent_status(job).await.unwrap().inputs[&AgentInputId(1)],
+            InputDelivery::Undelivered { .. }
+        ));
+    }
+
+    input.fast = false;
     input.model = "ordinary".into();
     input.instruction = "fail".into();
     let job = session
@@ -347,7 +360,7 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
         .accepted
         .id;
     let mut events = session.agent_events(job.clone(), None);
-    let (_, question) = question(&mut events).await;
+    let (_, approval_question) = question(&mut events).await;
     // Broadening the grant cannot upgrade the already running read-only turn.
     session
         .set_agent_permissions("broaden".into(), job.clone(), grant(Mode::Writable))
@@ -359,7 +372,7 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
                 "approve".into(),
                 job.clone(),
                 AgentInput::Approval {
-                    question: question.id,
+                    question: approval_question.id,
                     approve: true
                 }
             )
@@ -371,7 +384,7 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
             "deny".into(),
             job.clone(),
             AgentInput::Approval {
-                question: question.id,
+                question: approval_question.id,
                 approve: false,
             },
         )
@@ -387,7 +400,8 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
         JobEnd::Exit(0)
     );
 
-    input.instruction = "wait for interrupt".into();
+    input.instruction = "ask".into();
+    input.permissions = grant(Mode::Writable);
     let job = session
         .submit_agent("cancel-job".into(), input)
         .await
@@ -395,9 +409,8 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
         .accepted
         .id;
     let mut events = session.agent_events(job.clone(), None);
-    while !matches!(event(&mut events).await.event, AgentEvent::Native { ref method, .. } if method == "item/agentMessage/delta")
-    {
-    }
+    let (_, pending_question) = question(&mut events).await;
+    assert_eq!(pending_question.method, "item/tool/requestUserInput");
     let pending = session
         .send_agent_input(
             "queued".into(),
@@ -415,10 +428,114 @@ async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Cancelled);
     assert_eq!(result.commands.len(), 1);
+    assert_eq!(result.commands[0].end, JobEnd::Cancelled);
+    let status = session.agent_status(job.clone()).await.unwrap();
+    assert!(status.questions.is_empty());
     assert!(matches!(
-        session.agent_status(job).await.unwrap().inputs[&pending.accepted.input],
+        status.inputs[&pending.accepted.input],
         InputDelivery::Undelivered { .. }
     ));
+    assert_eq!(session.agent_result(job).await.unwrap(), result);
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_job_refuses_secret_questions_and_respects_native_approval_choices() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let session = CommandSession::new(core.clone(), owner());
+
+    input.instruction = "secret question".into();
+    let job = session
+        .submit_agent("secret".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    loop {
+        match event(&mut events).await.event {
+            AgentEvent::Question { .. } => panic!("secret request reached the caller"),
+            AgentEvent::Native {
+                method, details, ..
+            } if method == "item/tool/requestUserInput" => {
+                assert_eq!(
+                    details,
+                    serde_json::json!({"reason": "Toryo cannot answer this native Codex request"})
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        timeout(WAIT, session.agent_result(job))
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .end,
+        JobEnd::Exit(0)
+    );
+
+    for (instruction, method, approve) in [
+        (
+            "restricted approval",
+            "item/commandExecution/requestApproval",
+            false,
+        ),
+        ("file approval", "item/fileChange/requestApproval", true),
+    ] {
+        input.instruction = instruction.into();
+        let job = session
+            .submit_agent(instruction.into(), input.clone())
+            .await
+            .unwrap()
+            .accepted
+            .id;
+        let mut events = session.agent_events(job.clone(), None);
+        let (_, question) = question(&mut events).await;
+        assert_eq!(question.method, method);
+        if !approve {
+            assert_eq!(
+                session
+                    .send_agent_input(
+                        "unavailable-choice".into(),
+                        job.clone(),
+                        AgentInput::Approval {
+                            question: question.id,
+                            approve: true,
+                        },
+                    )
+                    .await,
+                Err(Error::InvalidInput)
+            );
+        }
+        let response = session
+            .send_agent_input(
+                format!("{instruction} response").as_str().into(),
+                job.clone(),
+                AgentInput::Approval {
+                    question: question.id,
+                    approve,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(WAIT, session.agent_result(job.clone()))
+                .await
+                .unwrap()
+                .unwrap()
+                .job
+                .end,
+            JobEnd::Exit(0)
+        );
+        assert_eq!(
+            session.agent_status(job).await.unwrap().inputs[&response.accepted.input],
+            InputDelivery::Delivered
+        );
+    }
     core.shutdown().unwrap();
 }
 

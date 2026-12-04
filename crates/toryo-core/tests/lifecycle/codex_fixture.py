@@ -33,11 +33,18 @@ for line in sys.stdin:
         case "initialized":
             pass
         case "model/list":
-            result(request, data=[
-                {"id": "fast", "model": "fixture-fast", "serviceTiers": [{"id": "priority"}]},
-                {"id": "ordinary", "model": "fixture-ordinary", "serviceTiers": []},
-                {"id": "bad-echo", "model": "bad-echo", "serviceTiers": []},
-            ], nextCursor=None)
+            assert params["includeHidden"] is True
+            if params["cursor"] is None:
+                result(request, data=[
+                    {"id": "ordinary", "model": "fixture-ordinary", "serviceTiers": []},
+                    {"id": "bad-echo", "model": "bad-echo", "serviceTiers": []},
+                ], nextCursor="second-page")
+            else:
+                assert params["cursor"] == "second-page"
+                result(request, data=[
+                    {"id": "fast", "model": "fixture-fast", "serviceTiers": [{"id": "priority"}]},
+                    {"id": "fast-bad-echo", "model": "fast-bad-echo", "serviceTiers": [{"id": "priority"}]},
+                ], nextCursor=None)
         case "thread/start" | "thread/resume":
             assert pathlib.Path("source.txt").read_text() == "original"
             assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
@@ -46,8 +53,10 @@ for line in sys.stdin:
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
             assert params["developerInstructions"] == "Toryo fixture host instruction"
-            expected_tier = "priority" if params["model"] == "fixture-fast" else "default"
+            fast_models = {"fixture-fast", "fast-bad-echo"}
+            expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
+            acknowledged_tier = "default" if params["model"] == "fast-bad-echo" else expected_tier
             policy = {"type": "readOnly", "networkAccess": False}
             if sandbox == "workspace-write":
                 policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
@@ -55,7 +64,7 @@ for line in sys.stdin:
             result(request, thread={"id": "thread"}, cwd=params["cwd"],
                    runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                    model="fallback" if params["model"] == "bad-echo" else params["model"],
-                   serviceTier=params["serviceTier"], approvalPolicy="on-request",
+                   serviceTier=acknowledged_tier, approvalPolicy="on-request",
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
             result(request, data=[], nextCursor=None)
@@ -72,18 +81,27 @@ for line in sys.stdin:
                 break
             elif text == "reroute":
                 notify("model/rerouted", turnId="turn", toModel="fallback")
-            elif text == "ask":
+            elif text in {"ask", "secret question"}:
                 assert sandbox == "workspace-write"
-                pending = "answer"
-                emit(id="answer", method="item/tool/requestUserInput",
-                     params={"threadId": "thread", "turnId": "turn", "isBlocking": True,
-                             "questions": [{"id": "choice", "isSecret": False,
-                                            "question": "Continue?"}]})
-            elif text == "approval":
-                assert sandbox == "read-only"
-                pending = "approval"
-                emit(id="approval", method="item/commandExecution/requestApproval",
-                     params={"threadId": "thread", "turnId": "turn", "command": "true"})
+                pending = "answer" if text == "ask" else "secret"
+                question = {"id": "choice", "header": "Fixture", "question": "Continue?"}
+                if pending == "secret":
+                    question.update(isSecret=True, question="Secret prompt")
+                emit(id=pending, method="item/tool/requestUserInput",
+                     params={"threadId": "thread", "turnId": "turn", "itemId": "ask",
+                             "isBlocking": True, "questions": [question]})
+            elif text in {"approval", "restricted approval", "file approval"}:
+                assert sandbox == ("read-only" if text == "approval" else "workspace-write")
+                pending = text
+                approval = {"threadId": "thread", "turnId": "turn", "itemId": "approval",
+                            "startedAtMs": 0}
+                if text == "file approval":
+                    emit(id=pending, method="item/fileChange/requestApproval", params=approval)
+                else:
+                    approval["command"] = "true"
+                    if text == "restricted approval":
+                        approval["availableDecisions"] = ["decline", "acceptForSession"]
+                    emit(id=pending, method="item/commandExecution/requestApproval", params=approval)
             elif text == "check resumed permissions":
                 assert sandbox == "read-only"
                 assert pathlib.Path("artifact.txt").read_text() == "first-command"
@@ -103,6 +121,10 @@ for line in sys.stdin:
             if pending == "answer":
                 assert request["result"] == {"answers": {"choice": {"answers": ["yes"]}}}
                 pathlib.Path("artifact.txt").write_text("first-command")
+            elif pending == "secret":
+                assert request["error"]["code"] == -32601
+            elif pending == "file approval":
+                assert request["result"] == {"decision": "accept"}
             else:
                 assert request["result"] == {"decision": "decline"}
             notify("serverRequest/resolved", requestId=pending)

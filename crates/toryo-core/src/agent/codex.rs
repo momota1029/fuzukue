@@ -527,12 +527,19 @@ async fn follow_turn(
                 "item/tool/requestUserInput" => {
                     params["questions"].as_array().is_some_and(|questions| {
                         !questions.is_empty()
-                            && questions
-                                .iter()
-                                .all(|question| question["isSecret"] == false)
+                            && questions.iter().all(|question| {
+                                question["id"].is_string()
+                                    && matches!(
+                                        question.get("isSecret"),
+                                        None | Some(Value::Bool(false))
+                                    )
+                            })
                     })
                 }
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => true,
+                "item/commandExecution/requestApproval" => {
+                    allows_command_approval(params, true) || allows_command_approval(params, false)
+                }
+                "item/fileChange/requestApproval" => true,
                 _ => false,
             };
             if supported && interrupt_deadline.is_none() {
@@ -587,6 +594,25 @@ async fn follow_turn(
     }
 }
 
+// A missing decision list lets the client use the protocol's default choices.
+pub(super) fn allows_command_approval(params: &serde_json::Value, approve: bool) -> bool {
+    let decisions = &params["availableDecisions"];
+    decisions.is_null()
+        || decisions.as_array().is_some_and(|decisions| {
+            decisions
+                .iter()
+                .any(|decision| decision == approval_decision(approve))
+        })
+}
+
+fn approval_decision(approve: bool) -> &'static str {
+    if approve {
+        "accept"
+    } else {
+        "decline"
+    }
+}
+
 #[cfg(unix)]
 fn native_answer(input: AgentInput) -> Value {
     match input {
@@ -598,7 +624,7 @@ fn native_answer(input: AgentInput) -> Value {
             json!({"answers":answers})
         }
         AgentInput::Approval { approve, .. } => {
-            json!({"decision":if approve { "accept" } else { "decline" }})
+            json!({"decision":approval_decision(approve)})
         }
         AgentInput::Instruction { .. } => unreachable!("question response"),
     }
