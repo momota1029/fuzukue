@@ -22,7 +22,7 @@ use gpui_kit::{
     px, relative, rems, size, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
     WindowBounds, WindowOptions,
 };
-use tebunko_protocol::{EventBody, Request, Response, ThreadSummary};
+use tebunko_protocol::{EventBody, PromptKind, Request, Response, ThreadSummary};
 
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
@@ -33,6 +33,7 @@ struct Draft {
     input: Entity<TextareaState>,
     post: Option<Post>,
     error: Option<String>,
+    action_pending: bool,
 }
 
 struct Post {
@@ -172,6 +173,7 @@ impl Mini {
                 input,
                 post: None,
                 error: None,
+                action_pending: false,
             }
         });
         draft.input.read(cx).focus_handle(cx).focus(window, cx);
@@ -226,9 +228,10 @@ impl Mini {
                                     continue;
                                 }
                                 if Some(event.cursor - 1) != cursor {
+                                    cursor = None;
                                     bail!("Gap in Tebunko event history");
                                 }
-                                cursor = Some(event.cursor);
+                                let applied_cursor = event.cursor;
                                 view.update_in(cx, |this, window, cx| {
                                     if let EventBody::UserMessage {
                                         client_request_id, ..
@@ -242,6 +245,7 @@ impl Mini {
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
                                 })?;
+                                cursor = Some(applied_cursor);
                             }
                             Response::Error { code, message } if code == "invalid_cursor" => {
                                 cursor = None;
@@ -271,10 +275,14 @@ impl Mini {
 
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
-            && self
-                .transcript
-                .as_ref()
-                .is_some_and(|transcript| !transcript.active)
+            && self.transcript.as_ref().is_some_and(|transcript| {
+                !transcript.active
+                    || transcript
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.kind == PromptKind::Question)
+            })
+            && !draft.action_pending
             && draft.post.as_ref().is_none_or(|post| !post.sending)
     }
 
@@ -284,6 +292,15 @@ impl Mini {
         };
         let draft = &self.drafts[&id];
         if !self.can_send(draft) || composing(&draft.input, window, cx) {
+            return;
+        }
+        if self
+            .transcript
+            .as_ref()
+            .and_then(|t| t.pending.as_ref())
+            .is_some_and(|p| p.kind == PromptKind::Question)
+        {
+            self.answer(window, cx);
             return;
         }
         let text = draft.input.read(cx).value().to_string();
@@ -338,6 +355,104 @@ impl Mini {
                             Err(err) => err.to_string(),
                         });
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(pending) = self.transcript.as_ref().and_then(|t| t.pending.as_ref()) else {
+            return;
+        };
+        if pending.kind != PromptKind::Question {
+            return;
+        }
+        let text = self.drafts[&id].input.read(cx).value().to_string();
+        if text.trim().is_empty() || composing(&self.drafts[&id].input, window, cx) {
+            return;
+        }
+        let request = Request::Answer {
+            thread_id: id.clone(),
+            prompt_id: pending.id.clone(),
+            text: text.clone(),
+        };
+        self.action(id, request, Some(text), window, cx);
+    }
+
+    fn decide(&mut self, approved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(pending) = self.transcript.as_ref().and_then(|t| t.pending.as_ref()) else {
+            return;
+        };
+        if pending.kind != PromptKind::Approval {
+            return;
+        }
+        let request = Request::Approve {
+            thread_id: id.clone(),
+            prompt_id: pending.id.clone(),
+            approved,
+        };
+        self.action(id, request, None, window, cx);
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !self.transcript.as_ref().is_some_and(|t| t.active) {
+            return;
+        }
+        self.action(
+            id.clone(),
+            Request::Cancel { thread_id: id },
+            None,
+            window,
+            cx,
+        );
+    }
+
+    fn action(
+        &mut self,
+        id: String,
+        request: Request,
+        answer: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.drafts.get_mut(&id).expect("selected draft");
+        if draft.action_pending || self.stream_error.is_some() {
+            return;
+        }
+        draft.action_pending = true;
+        draft.error = None;
+        let address = self.address;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = wire::command(address, &request).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                let draft = this.drafts.get_mut(&id).expect("action draft");
+                draft.action_pending = false;
+                match result {
+                    Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
+                        if let Some(text) = answer {
+                            if draft.input.read(cx).value().as_ref() == text
+                                && !composing(&draft.input, window, cx)
+                            {
+                                draft
+                                    .input
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
+                    }
+                    Ok(response) => draft.error = Some(unexpected(response).to_string()),
+                    Err(err) => draft.error = Some(err.to_string()),
                 }
                 cx.notify();
             });
@@ -475,7 +590,9 @@ impl Mini {
             Some("Reconnecting")
         } else {
             match &self.transcript {
-                Some(transcript) if transcript.pending => Some("Waiting for a response in Tebunko"),
+                Some(transcript) if transcript.pending.is_some() => {
+                    Some("Waiting for a response in Tebunko")
+                }
                 Some(transcript) if transcript.active => Some("Replying"),
                 None if self.selected.is_some() => Some("Loading history"),
                 _ => None,
@@ -555,12 +672,69 @@ impl Mini {
                     .children(status.map(|text| div().text_sm().text_color(muted).child(text))),
             )
             .child(transcript)
+            .children(self.selected.as_ref().and_then(|id| {
+                let draft = &self.drafts[id];
+                let transcript = self.transcript.as_ref()?;
+                let enabled = self.stream_error.is_none() && !draft.action_pending;
+                let approval = transcript
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == PromptKind::Approval);
+                Some(
+                    h_flex()
+                        .gap_2()
+                        .px_6()
+                        .pb_2()
+                        .when(approval, |row| {
+                            row.child(
+                                Button::new("approve")
+                                    .label("Approve")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.decide(true, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("decline")
+                                    .label("Decline")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.decide(false, window, cx)
+                                    })),
+                            )
+                        })
+                        .when(transcript.active, |row| {
+                            row.child(
+                                Button::new("cancel")
+                                    .label("Cancel job")
+                                    .small()
+                                    .disabled(!enabled)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                    ),
+                            )
+                        }),
+                )
+            }))
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
                 let input = draft.input.clone();
                 let enabled = self.can_send(draft) && !input.read(cx).value().trim().is_empty();
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let label = if sending { "Sending" } else { "Send" };
+                let label = if sending {
+                    "Sending"
+                } else if self
+                    .transcript
+                    .as_ref()
+                    .and_then(|t| t.pending.as_ref())
+                    .is_some_and(|p| p.kind == PromptKind::Question)
+                {
+                    "Answer"
+                } else {
+                    "Send"
+                };
                 v_flex()
                     .w_full()
                     .max_w(px(700.))
