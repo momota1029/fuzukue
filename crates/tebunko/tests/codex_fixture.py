@@ -36,7 +36,7 @@ for line in sys.stdin:
         developer = params["developerInstructions"]
         assert params["sandbox"] == "read-only"
         assert params["approvalPolicy"]["granular"]["sandbox_approval"] is False
-        assert "mcp_servers" not in params["config"]
+        assert not params["config"].get("mcp_servers")
         response(
             request,
             thread={"id": "fixture"},

@@ -1,7 +1,7 @@
 use crate::{
     bridge::RemoteError,
     service::Server,
-    settings::{self, Skill},
+    settings::{self, ProjectTest, Skill},
     store::Turn,
 };
 use anyhow::{ensure, Context, Result};
@@ -92,6 +92,8 @@ struct Remote {
     unsupported_prompt: bool,
     #[serde(default)]
     refreshed_snapshot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test: Option<ProjectTest>,
 }
 
 #[derive(Deserialize)]
@@ -154,21 +156,15 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     );
     while let Some(remote) = work.remote.as_ref().filter(|remote| remote.job.is_none()) {
         let receipt = if server.store.cancel_requested(&turn)? {
-            let receipt = route.agent(json!({
-                "op":"reconcile_submission","request":remote.request,"input":remote.input,"cancel_pending":true,
-            }), "agent_submission").await?;
+            let receipt = route
+                .agent(remote.submission(true), "agent_submission")
+                .await?;
             if receipt.is_null() {
                 return finish(server, &turn, "cancelled", Vec::new());
             }
             receipt
         } else {
-            match route
-                .agent(
-                    json!({"op":"submit","request":remote.request,"input":remote.input}),
-                    "accepted",
-                )
-                .await
-            {
+            match route.agent(remote.submission(false), "accepted").await {
                 Ok(receipt) => receipt,
                 Err(error)
                     if work.phase.uses_desk()
@@ -492,7 +488,27 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
         draft_id: None,
         unsupported_prompt: false,
         refreshed_snapshot: false,
+        test: if writable { route.test.clone() } else { None },
     })
+}
+
+impl Remote {
+    fn submission(&self, cancel_pending: bool) -> Value {
+        let op = match (cancel_pending, self.test.is_some()) {
+            (false, false) => "submit",
+            (false, true) => "develop",
+            (true, false) => "reconcile_submission",
+            (true, true) => "reconcile_development",
+        };
+        let mut call = json!({"op":op,"request":self.request,"input":self.input});
+        if let Some(test) = &self.test {
+            call["test"] = json!(test);
+        }
+        if cancel_pending {
+            call["cancel_pending"] = json!(true);
+        }
+        call
+    }
 }
 
 async fn desk_snapshot(server: &Server, rejected: Option<&str>) -> Result<String> {

@@ -610,6 +610,33 @@ async fn develop_with_skills_pins_selection_and_test_for_replay() {
     let server = tokio::spawn(server.serve());
     let accepted = endpoint.agent_call(&key, submit(skill.clone(), test.clone())).await.unwrap();
     assert_eq!(endpoint.agent_call(&key, submit(skill.clone(), test.clone())).await.unwrap(), accepted);
+    let reconcile = |request: &str| AgentCall::ReconcileDevelopment {
+        request: request.into(),
+        input: input.clone(),
+        test: test.clone(),
+        skills: SkillSnapshot::new(vec![skill.clone()]).unwrap(),
+        cancel_pending: true,
+    };
+    let toryo_core::local::Response::AgentSubmission(Some(found)) =
+        endpoint.agent_call(&key, reconcile("develop-skill")).await.unwrap()
+    else {
+        panic!("expected the original development receipt");
+    };
+    let toryo_core::local::Response::Accepted(original) = accepted else {
+        panic!("expected development receipt");
+    };
+    assert_eq!(found, original);
+    assert!(matches!(endpoint.agent_call(&key, reconcile("cancelled-develop")).await.unwrap(),
+        toryo_core::local::Response::AgentSubmission(None)));
+    let AgentCall::ReconcileDevelopment { request, input: cancelled_input, test: cancelled_test, skills, .. } =
+        reconcile("cancelled-develop")
+    else {
+        unreachable!();
+    };
+    let err = endpoint.agent_call(&key, AgentCall::Develop {
+        request, input: cancelled_input, test: cancelled_test, skills,
+    }).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<Error>(), Some(&Error::AgentInputClosed));
     let mut changed_skill = skill.clone();
     changed_skill.content = "Different skill".into();
     changed_skill.content_sha256 = PinnedSkill::hash_content(&changed_skill.content);

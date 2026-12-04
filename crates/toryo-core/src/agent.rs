@@ -681,13 +681,34 @@ impl ToryoCore {
         &self,
         actor: &ActorId,
         request: &RequestId,
+        input: AgentRequest,
+        cancel_pending: bool,
+    ) -> Result<Option<Receipt<Job>>, Error> {
+        self.reconcile_configured_submission(actor, request, input, None, cancel_pending)
+    }
+
+    pub(crate) fn reconcile_configured_submission(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
         mut input: AgentRequest,
+        development: Option<(TestSpec, SkillSnapshot)>,
         cancel_pending: bool,
     ) -> Result<Option<Receipt<Job>>, Error> {
         input.model = input.model.trim().to_owned();
         let mut runtime = self.inner.lock()?;
         let workspace = input.workspace.clone();
-        let operation = Operation::SubmitAgent(input);
+        let operation = match development {
+            Some((test, skills)) => {
+                test.validate()?;
+                if skills.skills().is_empty() {
+                    Operation::Develop(input, test)
+                } else {
+                    Operation::DevelopWithSkills(input, test, skills)
+                }
+            }
+            None => Operation::SubmitAgent(input),
+        };
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
             return match receipt.accepted {
                 Accepted::AgentSubmissionCancelled => Ok(None),

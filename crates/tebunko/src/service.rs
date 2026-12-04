@@ -39,11 +39,12 @@ pub fn run() -> Result<()> {
     let settings = Settings::load(&home)?;
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     let (changed, _) = watch::channel(());
+    let desk_snapshot = Mutex::new(settings.toryo.desk_snapshot.clone());
     let server = Arc::new(Server {
         home,
         settings,
         store,
-        desk_snapshot: Mutex::default(),
+        desk_snapshot,
         changed,
         wake_jobs: Notify::new(),
     });

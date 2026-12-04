@@ -47,6 +47,14 @@ pub enum AgentCall {
         input: AgentRequest,
         cancel_pending: bool,
     },
+    ReconcileDevelopment {
+        request: RequestId,
+        input: AgentRequest,
+        test: crate::TestSpec,
+        #[serde(default)]
+        skills: SkillSnapshot,
+        cancel_pending: bool,
+    },
     Input {
         request: RequestId,
         job: JobId,
@@ -123,6 +131,12 @@ pub(super) async fn serve(
             .map(Response::Accepted),
         AgentCall::ReconcileSubmission { request, input, cancel_pending } => session
             .reconcile_agent_submission(request, input, cancel_pending)
+            .await
+            .map(Response::AgentSubmission),
+        AgentCall::ReconcileDevelopment { request, input, test, skills, cancel_pending } => session
+            .call(move |core, actor| {
+                core.reconcile_configured_submission(actor, &request, input, Some((test, skills)), cancel_pending)
+            })
             .await
             .map(Response::AgentSubmission),
         AgentCall::Input {
