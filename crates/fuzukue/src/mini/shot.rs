@@ -182,6 +182,166 @@ impl Runner {
             "Expected one committed post"
         );
         self.capture(cx, "mini-history.png")?;
+
+        let pending = seed(address, "Pending question", "[question] replay").await?;
+        let mut stream = wire::Connection::open(
+            address,
+            &Request::Subscribe {
+                thread_id: pending.clone(),
+                after: 0,
+            },
+        )
+        .await?;
+        let saved = match stream.receive().await? {
+            Response::Event { thread_id, event }
+                if thread_id == pending && matches!(event.body, EventBody::UserMessage { .. }) =>
+            {
+                event.cursor
+            }
+            response => return Err(unexpected(response)),
+        };
+        drop(stream);
+        // The fixture remains active while the subscription is disconnected.
+        smol::Timer::after(Duration::from_millis(500)).await;
+        let history = match wire::command(
+            address,
+            &Request::GetThread {
+                thread_id: pending.clone(),
+            },
+        )
+        .await?
+        {
+            Response::Thread { thread } => thread,
+            response => return Err(unexpected(response)),
+        };
+        ensure!(
+            history.active && history.pending.is_some(),
+            "Fixture did not stay pending"
+        );
+        let mut stream = wire::Connection::open(
+            address,
+            &Request::Subscribe {
+                thread_id: pending.clone(),
+                after: saved,
+            },
+        )
+        .await?;
+        let mut cursor = saved;
+        let mut job = false;
+        let mut conversation = false;
+        loop {
+            match stream.receive().await? {
+                Response::Event { thread_id, event } if thread_id == pending => {
+                    ensure!(event.cursor == cursor + 1, "Replay cursor gap");
+                    cursor = event.cursor;
+                    job |= matches!(
+                        event.body,
+                        EventBody::JobLinked { .. } | EventBody::Progress { .. }
+                    );
+                    conversation |= matches!(event.body, EventBody::ReplyDelta { .. });
+                    if matches!(event.body, EventBody::Question { .. }) {
+                        break;
+                    }
+                }
+                response => return Err(unexpected(response)),
+            }
+        }
+        ensure!(
+            job && conversation,
+            "Replay omitted job or conversation events"
+        );
+        drop(stream);
+
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "pending thread in sidebar", |view| {
+            view.threads.iter().any(|t| t.id == pending)
+        })
+        .await?;
+        self.click(cx, &format!("thread-{pending}"))?;
+        self.wait(cx, "pending question", |view| {
+            view.selected.as_deref() == Some(&pending)
+                && view
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|t| t.pending.is_some())
+        })
+        .await?;
+        self.capture(cx, "mini-question.png")?;
+        self.update(cx, |view, window, cx| {
+            let input = &view.drafts[&pending].input;
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "はい", Some(2..2), window, cx);
+            });
+        })?;
+        self.key(cx, "ctrl-enter")?;
+        self.update(cx, |view, window, cx| {
+            ensure!(
+                composing(&view.drafts[&pending].input, window, cx),
+                "Answer cleared marked text"
+            );
+            ensure!(
+                !view.drafts[&pending].action_pending,
+                "Answer sent marked text"
+            );
+            view.drafts[&pending]
+                .input
+                .update(cx, |input, cx| input.unmark_text(window, cx));
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.click(cx, "send")?;
+        self.wait(cx, "answered question", |view| {
+            view.transcript
+                .as_ref()
+                .is_some_and(|t| !t.active && t.pending.is_none())
+        })
+        .await?;
+
+        let approval = seed(address, "Pending approval", "[approval] review").await?;
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "approval thread in sidebar", |view| {
+            view.threads.iter().any(|t| t.id == approval)
+        })
+        .await?;
+        self.click(cx, &format!("thread-{approval}"))?;
+        self.wait(cx, "pending approval", |view| {
+            view.selected.as_deref() == Some(&approval)
+                && view
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|t| t.pending.is_some())
+        })
+        .await?;
+        self.capture(cx, "mini-approval.png")?;
+        self.click(cx, "decline")?;
+        self.wait(cx, "declined approval", |view| {
+            view.transcript
+                .as_ref()
+                .is_some_and(|t| !t.active && t.pending.is_none())
+        })
+        .await?;
+
+        let cancelled = seed(address, "Cancel pending job", "[question] cancel").await?;
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "cancel thread in sidebar", |view| {
+            view.threads.iter().any(|t| t.id == cancelled)
+        })
+        .await?;
+        self.click(cx, &format!("thread-{cancelled}"))?;
+        self.wait(cx, "cancel pending job", |view| {
+            view.selected.as_deref() == Some(&cancelled)
+                && view
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|t| t.pending.is_some())
+        })
+        .await?;
+        self.click(cx, "cancel")?;
+        self.wait(cx, "cancelled job", |view| {
+            view.transcript
+                .as_ref()
+                .is_some_and(|t| !t.active && t.pending.is_none())
+        })
+        .await?;
         Ok(())
     }
 
@@ -286,6 +446,7 @@ fn rows_match(view: &Mini, id: &str, expected: &[(Role, &str)]) -> bool {
         && view.transcript.as_ref().is_some_and(|t| {
             t.lines
                 .iter()
+                .filter(|line| line.role != Role::Status)
                 .map(|line| (line.role, line.text.as_str()))
                 .eq(expected.iter().copied())
         })

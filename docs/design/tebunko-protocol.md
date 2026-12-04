@@ -89,12 +89,20 @@ Windows, Command+Enter on macOS). The fixture interval in the example spaces
 out streamed events so individual reply chunks are visible. The client loads
 each selected thread's history and resumes its dedicated subscription from
 the last cursor it applied. It keeps unsent drafts in memory while switching
-threads. Scripted question and approval prompts appear in the transcript and
-can be completed using the wire requests above.
+threads. Job links, progress and result links appear in the transcript. Answer a
+question in the composer, approve or decline an approval, or cancel the active
+job. These commands use separate connections from the subscription.
+
+The server integration ending at `7c0dd59` adds an additive `get_result`
+request and response. The GUI still needs to send `get_result` with the
+thread and result IDs, handle the JSON `result` response and errors, and
+present the retrieved content; this slice only displays the result link. No
+server integration or restart recovery behavior is implemented here.
 
 The Linux capture starts its own fixture on an OS-assigned loopback port and
 uses a temporary state file. It checks thread switching, history, Japanese
-marked-text handling, and partial and completed replies.
+marked-text handling, partial and completed replies, pending prompts, decisions,
+cancellation, and replay of job and conversation events after disconnect.
 
 ```sh
 bash scripts/shot.sh --mini "${TMPDIR:-/tmp}/mini-fuzukue-shots"

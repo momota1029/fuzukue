@@ -256,9 +256,16 @@ if [[ $mode == mini ]]; then
     client_bin=mini-fuzukue
     client_features+=,mini-fuzukue
 fi
-RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-    cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" \
-        --features "$client_features" --bin "$client_bin" >&2
+if [[ $mode == mini ]]; then
+    client_target="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../target/worker-shared"
+    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
+            --features "$client_features" --bin "$client_bin" >&2
+else
+    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" \
+            --features "$client_features" --bin "$client_bin" >&2
+fi
 client=$client_target/debug/$client_bin
 
 if [[ $mode == fixture ]]; then
@@ -283,8 +290,8 @@ if [[ $mode == fixture ]]; then
     server=$!
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == mini ]]; then
-    server_target=$(target_directory "$root/Cargo.toml")
-    cargo build --locked --manifest-path "$root/Cargo.toml" --target-dir "$server_target" -p tebunko >&2
+    server_target=$client_target
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p tebunko >&2
     env TEBUNKO_FIXTURE_ADDRESS=127.0.0.1:0 TEBUNKO_FIXTURE_EVENT_INTERVAL_MS=400 \
         "$server_target/debug/tebunko" "$run/state/tebunko.json" >"$run/server.log" 2>&1 &
     server=$!
