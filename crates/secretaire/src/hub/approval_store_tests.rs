@@ -21,6 +21,36 @@ fn legacy_read(queue: &Queue) -> Result<LegacyStore> {
 }
 
 #[test]
+fn streaming_threshold_preserves_completed_record_offsets() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::new("workspace".into(), dir.path());
+    let at = now();
+    let mut first = queue.new_record("first".into(), request(), at);
+    first.summary.state = ApprovalState::Denied;
+    first.summary.reason = "文字列 with escaped \"}]\"".into();
+    first.audit(at, "desktop", Some("reason".into()), AuditEvent::Denied);
+    let mut second = queue.new_record("second".into(), request(), at);
+    second.grant_automatic(at, FULL_MODE_PRINCIPAL, "mode");
+    second.consume(at);
+    let path = dir.path().join(FILE);
+    crate::durable::json(&path, &LegacyStore {
+        records: vec![first, second], full_mode: None, folder_sweep: Vec::new(),
+    })?;
+    let length = fs::metadata(&path)?.len();
+    let buffered = disk::load_with_limit(&path, "workspace", length)?;
+    let streamed = disk::load_with_limit(&path, "workspace", length - 1)?;
+    assert_eq!(buffered.records.index.len(), 2);
+    assert_eq!(streamed.records.index.len(), 2);
+    for index in 0..2 {
+        assert_eq!(
+            serde_json::to_value(&*buffered.records.get(index)?)?,
+            serde_json::to_value(&*streamed.records.get(index)?)?,
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
     let dir = TestDir::new();
     let queue = Queue::new("workspace".into(), dir.path());

@@ -279,6 +279,10 @@ impl<'de> Visitor<'de> for RecordsSeed<'_> {
 }
 
 pub(super) fn load(path: &Path, workspace: &str) -> Result<Store> {
+    load_with_limit(path, workspace, MAX_BUFFERED_QUEUE_BYTES)
+}
+
+pub(super) fn load_with_limit(path: &Path, workspace: &str, buffered_limit: u64) -> Result<Store> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Store::default()),
@@ -286,9 +290,9 @@ pub(super) fn load(path: &Path, workspace: &str) -> Result<Store> {
     };
     let start = Instant::now();
     let length = file.metadata()?.len();
-    let mut store = if length <= MAX_BUFFERED_QUEUE_BYTES {
+    let mut store = if length <= buffered_limit {
         let mut bytes = Vec::with_capacity(length as usize);
-        (&mut file).take(MAX_BUFFERED_QUEUE_BYTES + 1).read_to_end(&mut bytes)?;
+        (&mut file).take(buffered_limit.saturating_add(1)).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 == length, "approval queue length changed while loading");
         let mut de = serde_json::Deserializer::from_slice(&bytes);
         let store = FileSeed { workspace, offsets: Offsets::Slice(&bytes) }.deserialize(&mut de)
