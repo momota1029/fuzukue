@@ -131,11 +131,41 @@ impl WorkspaceBackend for CopyBackend {
     }
 
     fn discard(&self, working_tree: &Path) -> io::Result<()> {
-        match fs::remove_dir_all(working_tree) {
+        let remove = || match fs::remove_dir_all(working_tree) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
-        }
+        };
+        #[cfg(windows)]
+        return crate::windows::retry_cleanup(remove);
+        #[cfg(not(windows))]
+        remove()
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn copy_backend_retries_a_locked_working_file() {
+    use std::{os::windows::fs::OpenOptionsExt, thread, time::Duration};
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let locked = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(work.join("locked"))
+        .unwrap();
+    assert!(fs::remove_dir_all(&work).is_err());
+
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(locked);
+    });
+    let result = CopyBackend.discard(&work);
+    release.join().unwrap();
+    result.unwrap();
+    assert!(!work.exists());
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
