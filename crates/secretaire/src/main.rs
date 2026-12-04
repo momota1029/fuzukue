@@ -246,24 +246,26 @@ impl Workspace {
     fn new(project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>) -> Self {
         let root = state_dir.parent().unwrap_or(&state_dir).to_owned();
         let auth = Arc::new(github_auth::Auth::standalone(&state_dir));
-        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root, auth, Arc::default())
+        Self::new_with_root(workspaces::id_for(&project_dir), project_dir, addr, state_dir, hub, &root, auth, Arc::default()).unwrap()
     }
 
     fn new_with_root(
         id: String, project_dir: PathBuf, addr: String, state_dir: PathBuf, hub: Arc<Hub>,
         root: &Path, github_auth: Arc<github_auth::Auth>, codex_usage: Arc<usage::CodexUsage>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        let indexing = std::time::Instant::now();
+        hub.init_approval_queue(id.clone(), &state_dir)
+            .with_context(|| format!("Could not load approvals for workspace {id}"))?;
+        workspace_switch::phase("approval_index_load", indexing);
         if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
-        hub.init_approval_queue(id.clone(), &state_dir);
         let research_issues = workshop::Queue::new(&project_dir, &state_dir, &id);
         let indexing = std::time::Instant::now();
         let saved = hub.load_threads_with_root(&project_dir, &state_dir, root);
         workspace_switch::phase("thread_index_load", indexing);
-        if let Err(error) = hub.restore_full_approval() {
-            tracing::warn!(%error, workspace = %id, "Could not restore full approvals");
-        }
+        hub.restore_full_approval()
+            .with_context(|| format!("Could not restore approvals for workspace {id}"))?;
         let mut workspace = Self {
             usage: Usage::with_codex(hub.clone(), codex_usage),
             session_stats: Arc::default(),
@@ -353,7 +355,7 @@ impl Workspace {
             }
         }
         workspace.restore_review_failures();
-        workspace
+        Ok(workspace)
     }
 
     fn admit_work(&self, name: &'static str) -> anyhow::Result<Option<self_update::Admission>> {
@@ -662,8 +664,6 @@ impl Workspace {
             loop {
                 tick.tick().await;
                 let Some(workspace) = workspace.upgrade() else { break };
-                workspace.trim_idle_caches(Duration::from_secs(2 * 60));
-                workspace.hub.migrate_idle_payloads(Duration::from_secs(2 * 60)).await;
                 let hub = workspace.hub.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Err(error) = hub.flush_dirty_transcripts(true) {
@@ -671,6 +671,9 @@ impl Workspace {
                     }
                     hub.recover_thread_metadata(None);
                 }).await;
+                let cache_idle = Duration::from_secs(2 * 60);
+                workspace.trim_idle_caches(cache_idle);
+                workspace.hub.migrate_idle_payloads(cache_idle).await;
                 {
                     let mut slot = workspace.codex.lock().await;
                     if slot.as_ref().is_some_and(|codex| Arc::strong_count(codex) == 1 && codex.idle_for(IDLE))
@@ -1689,6 +1692,26 @@ fn durable_prompt_access<T>(app: &Workspace, read: impl FnOnce() -> anyhow::Resu
     match app.update() {
         Some(update) => update.hold_durable_prompt(read),
         None => read(),
+    }
+}
+
+async fn reply_with_approval_history(
+    hub: Arc<Hub>, reply: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
+    build: impl FnOnce(&Hub) -> anyhow::Result<ServerEvent> + Send + 'static,
+    on_error: impl FnOnce(String) -> ServerEvent,
+) {
+    let result = tokio::task::spawn_blocking(move || build(&hub)).await
+        .map_err(anyhow::Error::from).and_then(|event| event);
+    let event = result.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not load history with approval receipts");
+        on_error(error.to_string())
+    });
+    let _ = reply.send(event);
+}
+
+fn approval_history_failed(session: String, request: u64, scoped: bool) -> ServerEvent {
+    ServerEvent::ThreadHistoryFailed {
+        session, request, reason: scoped.then_some(fuzukue_proto::ThreadHistoryFailure::Unavailable),
     }
 }
 
@@ -3494,17 +3517,26 @@ async fn serve_workspace(
                     });
                 }
                 Ok(ClientMsg::GetThreadTail { session, request }) if scoped && workspace_request => {
-                    let _ = reply.send(app.hub.thread_tail_mode(session, request, compact_jobs));
+                    let thread = session.clone();
+                    reply_with_approval_history(app.hub.clone(), reply.clone(),
+                        move |hub| hub.thread_tail_mode(thread, request, compact_jobs),
+                        move |_| approval_history_failed(session, request, true)).await;
                 }
                 Ok(ClientMsg::GetThreadHistory { session, request, before, generation })
                     if thread_history && (!scoped || workspace_request) =>
                 {
-                    let _ = reply.send(app.hub.thread_history_page_mode(session, request, before, generation, scoped, compact_jobs));
+                    let thread = session.clone();
+                    reply_with_approval_history(app.hub.clone(), reply.clone(),
+                        move |hub| hub.thread_history_page_mode(thread, request, before, generation, scoped, compact_jobs),
+                        move |_| approval_history_failed(session, request, scoped)).await;
                 }
                 Ok(ClientMsg::GetThreadHistoryFrom { session, request, start, generation })
                     if scoped && workspace_request && protocol >= fuzukue_proto::THREAD_WINDOW_PROTOCOL =>
                 {
-                    let _ = reply.send(app.hub.thread_history_from(session, request, start, generation));
+                    let thread = session.clone();
+                    reply_with_approval_history(app.hub.clone(), reply.clone(),
+                        move |hub| hub.thread_history_from(thread, request, start, generation),
+                        move |_| approval_history_failed(session, request, true)).await;
                 }
                 Ok(ClientMsg::GetThreadJob { session, job, request, before }) if compact_jobs && workspace_request => {
                     {
@@ -3518,12 +3550,14 @@ async fn serve_workspace(
                         }
                     }
                     if let Some(request) = request {
-                        let app = app.clone();
-                        let reply = reply.clone();
+                        let (thread, item) = (session.clone(), job.clone());
                         let full_report = protocol >= fuzukue_proto::TOOL_DETAILS_PROTOCOL;
-                        tokio::task::spawn_blocking(move || {
-                            let _ = reply.send(app.hub.thread_job_details(session, job, request, before, full_report));
-                        });
+                        reply_with_approval_history(app.hub.clone(), reply.clone(),
+                            move |hub| hub.thread_job_details(thread, item, request, before, full_report),
+                            move |error| ServerEvent::ThreadJobDetails {
+                                session, job, request, before, through: 0, next_before: None,
+                                events: Vec::new(), error: Some(error),
+                            }).await;
                     }
                 }
                 Ok(ClientMsg::GetThreadTail { .. } | ClientMsg::GetThreadHistory { .. }

@@ -2067,7 +2067,7 @@ impl ClaudeSession {
                         Ok(AlreadyConsumed) => return Ok(()),
                         Err(error) => {
                             tracing::warn!(%error, "Could not audit Claude approval");
-                            return self.reply_tool_permission(&req_id, input, false).await;
+                            return self.write(claude_approval_error(&req_id, &error)).await;
                         }
                     }
                 } else {
@@ -2535,8 +2535,9 @@ pub(crate) async fn run_worker(
                                 Ok(AlreadyConsumed) => continue,
                                 Ok(Human) => {}
                                 Err(error) => {
-                                    tracing::warn!(%error, %job, "Claude worker approval not granted");
-                                    write_worker_approval(stdin, backend_id, None).await?;
+                                    tracing::warn!(%error, %job, "Could not persist Claude worker approval");
+                                    let reply = claude_approval_error(backend_id, &error);
+                                    stdin.write_all(format!("{reply}\n").as_bytes()).await?;
                                     continue;
                                 }
                             }
@@ -2641,6 +2642,12 @@ pub(crate) async fn run_worker(
         process.stop().await;
     }
     result
+}
+
+fn claude_approval_error(request_id: &str, error: &anyhow::Error) -> Value {
+    json!({ "type": "control_response", "response": {
+        "subtype": "error", "request_id": request_id, "error": error.to_string(),
+    }})
 }
 
 async fn write_worker_approval(stdin: &mut ChildStdin, backend_id: &str, allowed_input: Option<Value>) -> Result<()> {

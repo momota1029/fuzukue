@@ -1196,6 +1196,11 @@ impl Hub {
         Some((inner.log.bytes, inner.threads.as_ref().map_or_else(Default::default, |store| store.cache_size())))
     }
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub(crate) fn try_approval_cache_size(&self) -> Option<(usize, usize)> {
+        self.approval_queue.get().map_or(Some((0, 0)), |queue| queue.try_cache_size())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_transcript_lock_for_test(&self, f: impl FnOnce()) {
         let _guard = self.inner.lock().unwrap();
@@ -1228,8 +1233,11 @@ impl Hub {
 
     pub(crate) fn trim_idle_transcripts(&self, idle: std::time::Duration) {
         if let Ok(mut inner) = self.inner.try_lock() {
-            if let Some(threads) = &mut inner.threads {
-                threads.trim_idle_transcripts(idle);
+            let Inner { threads, running, compactions, payload_holds, .. } = &mut *inner;
+            if let Some(threads) = threads {
+                threads.trim_idle_transcripts(idle, |id| {
+                    running.contains(id) || compactions.contains_key(id) || payload_holds.contains_key(id)
+                });
             }
         }
     }
@@ -1603,15 +1611,15 @@ impl Hub {
 
     #[cfg(test)]
     pub(crate) fn thread_tail(&self, session: String, request: u64) -> ServerEvent {
-        self.thread_tail_mode(session, request, false)
+        self.thread_tail_mode(session, request, false).unwrap()
     }
 
-    pub(crate) fn thread_tail_mode(&self, session: String, request: u64, compact: bool) -> ServerEvent {
+    pub(crate) fn thread_tail_mode(&self, session: String, request: u64, compact: bool) -> anyhow::Result<ServerEvent> {
         use fuzukue_proto::ThreadHistoryFailure::*;
         let mut inner = self.inner.lock().unwrap();
         let threads = inner.threads.as_ref().expect("Workspace initializes the thread store");
         let Some(generation) = threads.history_generation(&session) else {
-            return ServerEvent::ThreadHistoryFailed { session, request, reason: Some(NotFound) };
+            return Ok(ServerEvent::ThreadHistoryFailed { session, request, reason: Some(NotFound) });
         };
         let workers = inner.workers.keys().filter(|(owner, _)| owner == &session)
             .map(|(_, job)| job.clone()).collect();
@@ -1627,18 +1635,18 @@ impl Hub {
             let _ = self.tx.send(crate::snapshot(event));
         }
         inner.threads.as_mut().unwrap().trim_transcripts();
-        match tail {
+        Ok(match tail {
             Some((events, workers, next_before)) => ServerEvent::ThreadTail {
-                events: self.history_with_approval_receipts(&session, events),
+                events: self.history_with_approval_receipts(&session, events)?,
                 session, request, generation, through: inner.next_seq - 1, workers, next_before,
             },
             None => ServerEvent::ThreadHistoryFailed { session, request, reason: Some(Unavailable) },
-        }
+        })
     }
 
     pub(crate) fn thread_history_page_mode(
         &self, session: String, request: u64, before: u64, generation: Option<u64>, scoped: bool, compact: bool,
-    ) -> ServerEvent {
+    ) -> anyhow::Result<ServerEvent> {
         use fuzukue_proto::ThreadHistoryFailure::Unavailable;
         let mut inner = self.inner.lock().unwrap();
         let threads = inner.threads.as_ref().expect("Workspace initializes the thread store");
@@ -1651,18 +1659,18 @@ impl Hub {
             let _ = self.tx.send(crate::snapshot(event));
         }
         inner.threads.as_mut().unwrap().trim_transcripts();
-        match page {
+        Ok(match page {
             Ok((events, next_before)) => ServerEvent::ThreadHistoryPage {
-                events: self.history_with_approval_receipts(&session, events),
+                events: self.history_with_approval_receipts(&session, events)?,
                 session, request, next_before,
                 generation: if scoped { generation } else { None },
                 through: scoped.then_some(inner.next_seq - 1),
             },
             Err(reason) => ServerEvent::ThreadHistoryFailed { session, request, reason: scoped.then_some(reason) },
-        }
+        })
     }
 
-    pub(crate) fn thread_history_from(&self, session: String, request: u64, start: u64, generation: u64) -> ServerEvent {
+    pub(crate) fn thread_history_from(&self, session: String, request: u64, start: u64, generation: u64) -> anyhow::Result<ServerEvent> {
         let mut inner = self.inner.lock().unwrap();
         let threads = inner.threads.as_mut().expect("Workspace initializes the thread store");
         let page = threads.history_from(&session, start, generation);
@@ -1670,13 +1678,13 @@ impl Hub {
             let _ = self.tx.send(crate::snapshot(event));
         }
         threads.trim_transcripts();
-        match page {
+        Ok(match page {
             Ok((events, next_after)) => ServerEvent::ThreadHistoryFrom {
-                events: self.history_with_approval_receipts(&session, events),
+                events: self.history_with_approval_receipts(&session, events)?,
                 session, request, start, next_after, generation, through: inner.next_seq - 1,
             },
             Err(reason) => ServerEvent::ThreadHistoryFailed { session, request, reason: Some(reason) },
-        }
+        })
     }
 
     pub(crate) fn thread_tool_details(&self, session: String, item: String, request: u64) -> ServerEvent {
@@ -1692,14 +1700,14 @@ impl Hub {
 
     pub(crate) fn thread_job_details(
         &self, session: String, job: String, request: u64, before: Option<u64>, full_report: bool,
-    ) -> ServerEvent {
+    ) -> anyhow::Result<ServerEvent> {
         let (mut events, next_before, through, detail) = {
             let mut inner = self.inner.lock().unwrap();
             let threads = inner.threads.as_mut().expect("Workspace initializes the thread store");
             let (events, next_before) = threads.job_details(&session, &job, before);
             let detail = (before.is_none() && full_report).then(|| threads.tool_detail(&session, &job)).flatten();
             threads.trim_transcripts();
-            (self.history_with_approval_receipts(&session, events), next_before, inner.next_seq - 1, detail)
+            (self.history_with_approval_receipts(&session, events)?, next_before, inner.next_seq - 1, detail)
         };
         let mut error = None;
         if let Some(detail) = detail {
@@ -1716,7 +1724,7 @@ impl Hub {
                 Err(_) => error = Some("The full worker report is unavailable.".into()),
             }
         }
-        ServerEvent::ThreadJobDetails { session, job, request, through, before, next_before, events, error }
+        Ok(ServerEvent::ThreadJobDetails { session, job, request, through, before, next_before, events, error })
     }
 
     pub(crate) fn thread_job_summary(&self, event: &ServerEvent) -> Option<(String, u64, fuzukue_proto::JobSummary)> {
@@ -2144,7 +2152,7 @@ mod tests {
             let mut response_bytes = 0;
             for (request, thread) in [0, 191, 96, 1, 2, 3, 4, 190, 0, 191, 96, 189].into_iter().enumerate() {
                 let start = Instant::now();
-                let event = hub.thread_tail_mode(format!("thread-perf-{thread}"), request as u64, true);
+                let event = hub.thread_tail_mode(format!("thread-perf-{thread}"), request as u64, true).unwrap();
                 assert!(matches!(&event, ServerEvent::ThreadTail { events, .. } if !events.is_empty()));
                 response_bytes += serde_json::to_vec(&Envelope { workspace: None, seq: 0, event })?.len();
                 observations.push(start.elapsed().as_secs_f64() * 1000.0);

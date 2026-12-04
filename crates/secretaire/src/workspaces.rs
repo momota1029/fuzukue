@@ -1037,7 +1037,7 @@ impl App {
         let mut workspace = Workspace::new_with_root(
             id.into(), path, self.addr.clone(), state_dir, hub, root,
             self.github_auth.clone(), self.codex_usage.clone(),
-        );
+        )?;
         crate::workspace_switch::phase("workspace_init", opening);
         workspace._layout_lease = Some(lease);
         workspace.memo_home = self.home.clone();

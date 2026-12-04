@@ -1371,33 +1371,50 @@ impl TranscriptSlot {
         Ok(())
     }
 
+    fn can_evict(&self) -> bool {
+        self.source.is_some() && !self.dirty.get() && !self.volatile_payloads
+    }
+
     fn cache_weight(&self) -> Option<usize> {
         let data = self.loaded.get()?;
-        (self.source.is_some() && !self.dirty.get()).then(|| data.preview_weight())
+        self.can_evict().then(|| data.preview_weight())
+    }
+
+    fn read_for_replay<T>(&self, project: impl FnOnce(&Transcript) -> T) -> T {
+        if let Some(data) = self.loaded.get() {
+            return project(&data.value);
+        }
+        // A client-wide replay touches every thread. Keep only the event
+        // projection from a cold read and leave the cache's access order alone.
+        let source = self.source.as_ref().expect("unloaded transcript has a source");
+        match source.read("replay") {
+            Ok(transcript) => project(&transcript),
+            Err(error) => project(&self.get_with(|_| Err(error)).value),
+        }
+    }
+}
+
+pub(crate) fn json_heap_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::String(text) => text.capacity(),
+        serde_json::Value::Array(items) => items.capacity() * size_of::<serde_json::Value>()
+            + items.iter().map(json_heap_bytes).sum::<usize>(),
+        serde_json::Value::Object(fields) => fields.iter().map(|(key, value)| {
+            64 + key.capacity() + json_heap_bytes(value)
+        }).sum(),
+        _ => 0,
     }
 }
 
 impl LoadedTranscript {
     fn preview_weight(&self) -> usize {
-        fn json_heap(value: &serde_json::Value) -> usize {
-            match value {
-                serde_json::Value::String(text) => text.capacity(),
-                serde_json::Value::Array(items) => items.capacity() * std::mem::size_of::<serde_json::Value>()
-                    + items.iter().map(json_heap).sum::<usize>(),
-                serde_json::Value::Object(fields) => fields.iter().map(|(key, value)| {
-                    64 + key.capacity() + json_heap(value)
-                }).sum(),
-                _ => 0,
-            }
-        }
-
         if let Some(weight) = self.weight.get() {
             return weight;
         }
         let weight = self.value.items.iter().map(|entry| {
             std::mem::size_of::<Entry>() + 256 + entry.text.capacity()
                 + entry.meta.tool.as_ref().map_or(0, |tool| {
-                    tool.input.as_ref().map_or(0, json_heap)
+                    tool.input.as_ref().map_or(0, json_heap_bytes)
                         + tool.output.as_ref().map_or(0, String::capacity)
                         + tool.progress.as_ref().map_or(0, String::capacity)
                         + tool.payloads.input.as_ref().map_or(0, String::capacity)
@@ -2118,6 +2135,8 @@ pub fn history_session(event: &ServerEvent) -> Option<&str> {
 }
 
 const CACHE_PAGE_BYTES: usize = 1024 * 1024;
+const TRANSCRIPT_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_WARM_TRANSCRIPT_BYTES: usize = 64 * 1024 * 1024;
 const TAIL_PROJECTION_VERSION: u8 = 1;
 
 type SessionStamp = [Option<(u64, u64)>; 2];
@@ -2202,6 +2221,11 @@ fn damage_notice(file: String) -> ServerEvent {
 pub(crate) struct CacheSize {
     pub loaded_transcripts: usize,
     pub transcript_source_bytes: usize,
+    pub transcript_active_bytes: usize,
+    pub transcript_dirty_bytes: usize,
+    pub transcript_evictable_bytes: usize,
+    pub transcript_oversized_evictable_bytes: usize,
+    pub transcript_unsaved_bytes: usize,
     pub transcript_entries: usize,
     pub history_pages: usize,
     pub timeline_offset_capacity_bytes: usize,
@@ -2469,31 +2493,52 @@ impl Store {
             timeline_offset_capacity_bytes: self.timeline.try_offset_capacity_bytes().unwrap_or(0),
             ..CacheSize::default()
         };
-        for transcript in self.threads.values().filter_map(|thread| thread.transcript.loaded.get()) {
+        for thread in self.threads.values() {
+            let Some(transcript) = thread.transcript.loaded.get() else { continue };
+            let weight = transcript.preview_weight();
             size.loaded_transcripts += 1;
-            size.transcript_source_bytes += transcript.preview_weight();
+            size.transcript_source_bytes += weight;
             size.transcript_entries += transcript.value.items.len();
+            // Categories are exclusive, in the order in which they prevent eviction.
+            if thread.active {
+                size.transcript_active_bytes += weight;
+            } else if thread.transcript.source.is_none() || thread.transcript.volatile_payloads {
+                size.transcript_unsaved_bytes += weight;
+            } else if thread.transcript.dirty.get() {
+                size.transcript_dirty_bytes += weight;
+            } else {
+                size.transcript_evictable_bytes += weight;
+                if weight > TRANSCRIPT_CACHE_BYTES {
+                    size.transcript_oversized_evictable_bytes += weight;
+                }
+            }
         }
         size
     }
 
     pub(crate) fn trim_transcripts(&mut self) {
-        const CACHE_THREADS: usize = 8;
-        const CACHE_BYTES: usize = 24 * 1024 * 1024;
+        self.trim_transcript_cache(|thread| !thread.active);
+    }
 
+    fn trim_transcript_cache(&mut self, eligible: impl Fn(&Thread) -> bool) {
+        const CACHE_THREADS: usize = 8;
         let mut cached: Vec<_> = self.threads.values_mut().filter_map(|thread| {
-            (!thread.active).then(|| thread.transcript.cache_weight())
+            eligible(thread).then(|| thread.transcript.cache_weight())
                 .flatten()
                 .map(|weight| (thread.transcript.accessed.get(), weight, &mut thread.transcript))
         }).collect();
         cached.sort_unstable_by_key(|(accessed, _, _)| std::cmp::Reverse(*accessed));
-        let mut total: usize = 0;
-        for (rank, (_, weight, transcript)) in cached.into_iter().enumerate() {
-            total = total.saturating_add(weight);
-            // Keep the last accessed transcript until the idle timeout, even
-            // when its entries alone exceed the shared cache budget.
-            if rank > 0 && (rank >= CACHE_THREADS || total > CACHE_BYTES) {
+        let mut remaining = TRANSCRIPT_CACHE_BYTES;
+        let mut kept = 0;
+        for (_, weight, transcript) in cached {
+            // Let the most recently used entry use the warm allowance so
+            // consecutive history requests can share a moderately large load.
+            let limit = if kept == 0 { MAX_WARM_TRANSCRIPT_BYTES } else { remaining };
+            if kept == CACHE_THREADS || weight > limit {
                 transcript.loaded.take();
+            } else {
+                remaining = remaining.saturating_sub(weight);
+                kept += 1;
             }
         }
     }
@@ -2507,7 +2552,11 @@ impl Store {
             (thread.transcript.dirty.get() || pending_log)
                 && (!busy(&thread.front.id) || thread.transcript.volatile_payloads)
         }) {
-            if let Err(error) = thread.save_with(trigger, SaveFiles::try_open) {
+            let accessed = thread.transcript.accessed.get();
+            let result = thread.save_with(trigger, SaveFiles::try_open);
+            // A background checkpoint is unrelated to client access recency.
+            thread.transcript.accessed.set(accessed);
+            if let Err(error) = result {
                 errors.push(format!("{}: {error:#}", thread.path.display()));
             }
         }
@@ -2515,15 +2564,19 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn trim_idle_transcripts(&mut self, idle: std::time::Duration) {
-        for thread in self.threads.values_mut().filter(|thread| !thread.active) {
+    pub(crate) fn trim_idle_transcripts(&mut self, idle: std::time::Duration, busy: impl Fn(&str) -> bool) {
+        // Late events can leave display activity set after its writer departs.
+        // Keep busy writers and recently active threads out of idle eviction.
+        let eligible = |thread: &Thread| {
+            !busy(&thread.front.id) && (!thread.active || thread.transcript.last_activity.elapsed() >= idle)
+        };
+        for thread in self.threads.values_mut().filter(|thread| eligible(thread)) {
             let transcript = &mut thread.transcript;
-            if transcript.accessed.get().elapsed() >= idle
-                && transcript.source.is_some() && !transcript.dirty.get()
-            {
+            if transcript.accessed.get().elapsed() >= idle && transcript.can_evict() {
                 transcript.loaded.take();
             }
         }
+        self.trim_transcript_cache(eligible);
     }
 
     pub(crate) fn mark_payload_activity(&mut self, id: &str) {
@@ -2789,20 +2842,22 @@ impl Store {
         restore_tool: impl Fn(ServerEvent) -> ServerEvent + 'a,
     ) -> impl Iterator<Item = ServerEvent> + 'a {
         self.threads.iter().flat_map(move |(id, thread)| {
-            let tail = if thread.active {
-                Some(ServerEvent::TurnActivity {
-                    session: id.clone(),
-                    running: true,
-                })
-            } else if !thread.transcript.items.is_empty() {
-                Some(ServerEvent::TurnEnded {
-                    session: id.clone(),
-                    actor: Actor::Claude,
-                })
-            } else {
-                None
-            };
-            thread.transcript.replay_tail(id, workers.get(id), &restore_tool).into_iter().chain(tail)
+            thread.transcript.read_for_replay(|transcript| {
+                let tail = if thread.active {
+                    Some(ServerEvent::TurnActivity {
+                        session: id.clone(),
+                        running: true,
+                    })
+                } else if !transcript.items.is_empty() {
+                    Some(ServerEvent::TurnEnded {
+                        session: id.clone(),
+                        actor: Actor::Claude,
+                    })
+                } else {
+                    None
+                };
+                transcript.replay_tail(id, workers.get(id), &restore_tool).into_iter().chain(tail)
+            })
         })
     }
 
@@ -3188,9 +3243,11 @@ impl Store {
 
     pub(crate) fn hide_replies_on_reconnect(&self) -> impl Iterator<Item = ServerEvent> + '_ {
         self.threads.iter().filter_map(|(session, thread)| {
-            let hidden = &thread.transcript.hidden_replies;
-            (!hidden.is_empty()).then(|| ServerEvent::ReplySuperseded {
-                session: session.clone(), items: hidden.iter().cloned().collect(),
+            thread.transcript.read_for_replay(|transcript| {
+                let hidden = &transcript.hidden_replies;
+                (!hidden.is_empty()).then(|| ServerEvent::ReplySuperseded {
+                    session: session.clone(), items: hidden.iter().cloned().collect(),
+                })
             })
         })
     }
@@ -4646,6 +4703,10 @@ fn project_dir(project: &Path, name: &str) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "threads/cache_memory_tests.rs"]
+mod cache_memory_tests;
+
+#[cfg(test)]
 mod archive_tests {
     #[test]
     fn corrupt_portable_threads_are_reported_and_kept() -> anyhow::Result<()> {
@@ -4774,14 +4835,14 @@ mod archive_tests {
 
         let hub = crate::hub::Hub::with_timeline(&state);
         hub.load_threads(project.path(), &state);
-        let ServerEvent::ThreadTail { events, generation, .. } = hub.thread_tail_mode(session.clone(), 1, true) else {
+        let ServerEvent::ThreadTail { events, generation, .. } = hub.thread_tail_mode(session.clone(), 1, true).unwrap() else {
             anyhow::bail!("expected a compact tail");
         };
-        let ServerEvent::ThreadHistoryFrom { events: newer, .. } = hub.thread_history_from(session.clone(), 2, 0, generation) else {
+        let ServerEvent::ThreadHistoryFrom { events: newer, .. } = hub.thread_history_from(session.clone(), 2, 0, generation).unwrap() else {
             anyhow::bail!("expected a forward history page");
         };
         let ServerEvent::ThreadHistoryPage { events: older, .. } =
-            hub.thread_history_page_mode(session.clone(), 3, 4, Some(generation), true, true)
+            hub.thread_history_page_mode(session.clone(), 3, 4, Some(generation), true, true).unwrap()
         else {
             anyhow::bail!("expected an older history page");
         };
@@ -4809,7 +4870,7 @@ mod archive_tests {
         drop(hub);
         let hub = crate::hub::Hub::with_timeline(&state);
         hub.load_threads(project.path(), &state);
-        let ServerEvent::ThreadTail { events, .. } = hub.thread_tail_mode(session, 4, true) else {
+        let ServerEvent::ThreadTail { events, .. } = hub.thread_tail_mode(session, 4, true).unwrap() else {
             anyhow::bail!("expected a regenerated compact tail");
         };
         assert_eq!(items(&events), expected);

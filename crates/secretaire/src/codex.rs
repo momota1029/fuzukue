@@ -1733,23 +1733,7 @@ impl Codex {
             if external || guarded.is_some() {
                 crate::full_approval::require_person(&mut registration);
             }
-            let decision = self.hub.authorize_full_approval(registration.clone());
             full = Some(registration);
-            use crate::hub::approval_store::FullAuthorization::*;
-            let accept = match decision {
-                Ok(Granted) => Some(true),
-                Ok(AlreadyConsumed) => return,
-                Ok(Human) => None,
-                Err(error) => {
-                    tracing::warn!(%error, %job, "Codex worker approval not granted");
-                    Some(false)
-                }
-            };
-            if let Some(accept) = accept {
-                let result = approval_result(permissions, if accept { "accept" } else { "decline" });
-                let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
-                return;
-            }
         }
         if let (Some(_), Some((session, Actor::Codex { parent_tool_use: None, .. }, false))) = (&summary, &thread) {
             let trusted = self.threads.lock().unwrap().get(thread_id)
@@ -1766,16 +1750,17 @@ impl Codex {
             }
             (Some(summary), Some((_, _, false))) => {
                 use crate::hub::approval_store::FullAuthorization::*;
-                let accept = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
+                let reply = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
                     Ok(Human | AlreadyConsumed) => return,
-                    Ok(Granted) => true,
+                    Ok(Granted) => json!({
+                        "jsonrpc": "2.0", "id": id, "result": approval_result(permissions, "accept"),
+                    }),
                     Err(error) => {
                         tracing::warn!(%error, thread_id, "Codex approval could not be registered");
-                        false
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.to_string()}})
                     }
                 };
-                let result = approval_result(permissions, if accept { "accept" } else { "decline" });
-                let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
+                let _ = self.write(reply).await;
             }
             _ => {
                 self.request_unsupported(method, id, thread_id, None, false);
@@ -2392,7 +2377,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = project.path().join("state");
         let hub = Arc::new(Hub::with_timeline(&state));
-        hub.init_approval_queue("fixture".into(), &state);
+        hub.init_approval_queue("fixture".into(), &state)?;
         hub.load_threads(project.path(), &state);
         let session = hub.edit_threads(|store| store.create(None))?;
         let mode = PermissionMode::AllowAll;
@@ -2636,7 +2621,7 @@ mod tests {
         use fuzukue_proto::{FullApprovalChange, FullApprovalDuration};
         let project = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(project.path()));
-        hub.init_approval_queue("fixture".into(), project.path());
+        hub.init_approval_queue("fixture".into(), project.path())?;
         hub.load_threads(project.path(), project.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
@@ -2723,7 +2708,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(state.path()));
-        hub.init_approval_queue("fixture".into(), state.path());
+        hub.init_approval_queue("fixture".into(), state.path())?;
         hub.load_threads(project.path(), state.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let other = hub.edit_threads(|store| store.create(None))?;
@@ -2873,7 +2858,7 @@ mod tests {
 
         // Resolve a live RPC under full mode, then replay it after changing leases.
         // The state directory is protected, so it stays apart from the checkout.
-        hub.init_approval_queue("fixture".into(), &project.path().join("state"));
+        hub.init_approval_queue("fixture".into(), &project.path().join("state"))?;
         let change = fuzukue_proto::FullApprovalChange::Full { duration: fuzukue_proto::FullApprovalDuration::OneHour };
         let principal = crate::remote::SettingsPrincipal::fixture();
         let full = start_worker_fixture(&codex, "delegate:full").await?;
