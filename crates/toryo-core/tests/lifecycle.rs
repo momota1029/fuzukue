@@ -2469,7 +2469,20 @@ fn saved_jobs_restore_legacy_defaults_and_pinned_configuration() {
     let run = started.recv_timeout(WAIT).unwrap();
     run.finish.send(RunOutcome::Exit(0)).unwrap();
     result(&core, &configured);
+    core.shutdown().unwrap();
     drop(core);
+
+    // Wait for the dispatcher to release the store before rewriting the fixture.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(management.join("core.lock"))
+        .unwrap();
+    until(|| match lock.try_lock() {
+        Ok(()) => Some(()),
+        Err(fs::TryLockError::WouldBlock) => None,
+        Err(error) => panic!("could not lock the saved-job fixture: {error}"),
+    });
 
     // Use the pre-configuration state format for the legacy job only.
     let path = management.join("state.json");
@@ -2478,6 +2491,7 @@ fn saved_jobs_restore_legacy_defaults_and_pinned_configuration() {
     legacy_entry.remove("skills").unwrap();
     legacy_entry.remove("mcp").unwrap();
     fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    lock.unlock().unwrap();
 
     let (reopened, _) = self::core(&management);
     assert_eq!(
