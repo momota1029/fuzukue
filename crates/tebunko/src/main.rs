@@ -332,9 +332,12 @@ fn main() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
-    let listener = TcpListener::bind("127.0.0.1:7878")?;
+    let address = std::env::var("TEBUNKO_FIXTURE_ADDRESS")
+        .unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let listener = TcpListener::bind(&address)?;
     eprintln!(
-        "fixture listening on 127.0.0.1:7878; state: {}",
+        "fixture listening on {}; state: {}",
+        listener.local_addr()?,
         path.display()
     );
     let state = Arc::new(Mutex::new(state));
