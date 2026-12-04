@@ -296,6 +296,58 @@ impl Runner {
         })
         .await?;
 
+        let result_index = self.update(cx, |view, _, _| {
+            view.transcript
+                .as_ref()
+                .unwrap()
+                .lines
+                .iter()
+                .position(|line| line.result_id.as_deref() == Some("fixture-result"))
+                .unwrap()
+        })?;
+        self.click(cx, &format!("result-{result_index}"))?;
+        self.wait(cx, "result content", |view| {
+            view.results
+                .get(&(pending.clone(), "fixture-result".into()))
+                .is_some_and(|text| text.contains("Fixture result content"))
+        })
+        .await?;
+        self.capture(cx, "mini-result.png")?;
+
+        let missing = seed(address, "Missing result", "[missing-result]").await?;
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "missing result thread", |view| {
+            view.threads.iter().any(|t| t.id == missing)
+        })
+        .await?;
+        self.click(cx, &format!("thread-{missing}"))?;
+        self.wait(cx, "missing result link", |view| {
+            view.selected.as_deref() == Some(&missing)
+                && view.transcript.as_ref().is_some_and(|t| {
+                    t.lines
+                        .iter()
+                        .any(|line| line.result_id.as_deref() == Some("missing-result"))
+                })
+        })
+        .await?;
+        let result_index = self.update(cx, |view, _, _| {
+            view.transcript
+                .as_ref()
+                .unwrap()
+                .lines
+                .iter()
+                .position(|line| line.result_id.as_deref() == Some("missing-result"))
+                .unwrap()
+        })?;
+        self.click(cx, &format!("result-{result_index}"))?;
+        self.wait(cx, "result not found", |view| {
+            view.results
+                .get(&(missing.clone(), "missing-result".into()))
+                .is_some_and(|text| text.contains("not_found") && text.contains("Result not found"))
+        })
+        .await?;
+        self.capture(cx, "mini-result-not-found.png")?;
+
         let approval = seed(address, "Pending approval", "[approval] review").await?;
         self.click(cx, "refresh-threads")?;
         self.wait(cx, "approval thread in sidebar", |view| {

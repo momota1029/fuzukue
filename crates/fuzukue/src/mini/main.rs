@@ -54,6 +54,7 @@ struct Mini {
     fetching: bool,
     list_error: Option<String>,
     stream_error: Option<String>,
+    results: HashMap<(String, String), String>,
 }
 
 impl Mini {
@@ -78,6 +79,7 @@ impl Mini {
             fetching: false,
             list_error: None,
             stream_error: None,
+            results: HashMap::new(),
         };
         mini.load_threads(None, window, cx);
         mini
@@ -485,6 +487,42 @@ impl Mini {
         }
     }
 
+    fn get_result(
+        &mut self,
+        thread_id: String,
+        result_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread_id.clone(), result_id.clone());
+        self.results.insert(key.clone(), "Loading result…".into());
+        cx.notify();
+        let address = self.address;
+        cx.spawn_in(window, async move |view, cx| {
+            let response = wire::command(
+                address,
+                &Request::GetResult {
+                    thread_id,
+                    result_id,
+                },
+            )
+            .await;
+            let text = match response {
+                Ok(Response::Result { result }) => {
+                    serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())
+                }
+                Ok(Response::Error { code, message }) => format!("{code}: {message}"),
+                Ok(response) => unexpected(response).to_string(),
+                Err(error) => error.to_string(),
+            };
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.results.insert(key, text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let can_create = !self.fetching && !self.title.read(cx).value().trim().is_empty();
@@ -630,7 +668,35 @@ impl Mini {
                                     ),
                                     Role::Reply => div()
                                         .child(TextView::markdown(format!("reply-{index}"), text)),
-                                    Role::Status => div().text_sm().text_color(muted).child(text),
+                                    Role::Status => {
+                                        let mut row = div().text_sm().text_color(muted).child(text);
+                                        if let (Some(thread_id), Some(result_id)) =
+                                            (self.selected.clone(), line.result_id.clone())
+                                        {
+                                            let key = (thread_id.clone(), result_id.clone());
+                                            let content = self.results.get(&key).cloned();
+                                            row = row.child(
+                                                Button::new(format!("result-{index}"))
+                                                    .label("Get result")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.get_result(
+                                                                thread_id.clone(),
+                                                                result_id.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            );
+                                            if let Some(content) = content {
+                                                row = row.child(div().child(content));
+                                            }
+                                        }
+                                        row
+                                    }
                                 }
                             }),
                     )

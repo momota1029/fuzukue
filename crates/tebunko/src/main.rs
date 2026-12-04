@@ -31,10 +31,21 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
-        Q::GetResult { .. } => R::Error {
-            code: "not_found".into(),
-            message: "Result not found".into(),
-        },
+        Q::GetResult {
+            thread_id,
+            result_id,
+        } => {
+            let linked = s.threads.iter().find(|t| t.id == thread_id).is_some_and(|t|
+                t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
+            );
+            if linked && result_id == "fixture-result" {
+                R::Result {
+                    result: serde_json::json!({"content": "Fixture result content"}),
+                }
+            } else {
+                error("not_found", "Result not found")
+            }
+        }
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
@@ -233,7 +244,11 @@ fn finish(t: &mut Thread, _cursor: u64, outcome: &str) {
             E::ResultLinked {
                 toryo_host: "fixture".into(),
                 job_id,
-                result_id: "fixture-result".into(),
+                result_id: if t.events.iter().any(|e| matches!(&e.body, E::UserMessage { text, .. } if text.contains("[missing-result]"))) {
+                    "missing-result".into()
+                } else {
+                    "fixture-result".into()
+                },
             },
         );
     }
@@ -265,7 +280,14 @@ fn subscriber_closed(stream: &mut TcpStream, wait: Duration) -> io::Result<bool>
     stream.set_read_timeout(Some(wait))?;
     match stream.read(&mut [0]) {
         Ok(_) => Ok(true),
-        Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(false),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            Ok(false)
+        }
         Err(err) => Err(err),
     }
 }
@@ -321,7 +343,8 @@ fn client(
                             event,
                         },
                     )?;
-                    if !event_interval.is_zero() && subscriber_closed(&mut stream, event_interval)? {
+                    if !event_interval.is_zero() && subscriber_closed(&mut stream, event_interval)?
+                    {
                         return Ok(());
                     }
                 }
@@ -365,8 +388,8 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
-    let address = std::env::var("TEBUNKO_FIXTURE_ADDRESS")
-        .unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let address =
+        std::env::var("TEBUNKO_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
     let event_interval = std::env::var("TEBUNKO_FIXTURE_EVENT_INTERVAL_MS")
         .ok()
         .map(|value| value.parse::<u64>())

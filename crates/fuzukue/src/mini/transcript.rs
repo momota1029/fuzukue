@@ -10,6 +10,7 @@ pub(crate) enum Role {
 pub(crate) struct Line {
     pub(crate) role: Role,
     pub(crate) text: String,
+    pub(crate) result_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -109,15 +110,20 @@ impl Transcript {
                 toryo_host,
                 job_id,
                 result_id,
-            } => self.push(
-                Role::Status,
-                format!("Result {result_id} for job {job_id} on {toryo_host}"),
-            ),
+            } => self.lines.push(Line {
+                role: Role::Status,
+                text: format!("Result {result_id} for job {job_id} on {toryo_host}"),
+                result_id: Some(result_id),
+            }),
         }
     }
 
     fn push(&mut self, role: Role, text: String) {
-        self.lines.push(Line { role, text });
+        self.lines.push(Line {
+            role,
+            text,
+            result_id: None,
+        });
     }
 }
 
