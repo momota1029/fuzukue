@@ -1,6 +1,6 @@
 # Toryo を使った委譲（試験運用）
 
-Linux または同じ WSL ディストリビューション内で、secretaire と同じソースからビルドした `toryo-server` を別プロセスで起動します。`toryo-server <management-directory> <actor-id> --agent-owner` は、最初の行にソケットのパス、次の行にサーバーの終了まで有効な owner key を出力します。owner key は保存やログ出力をせず、secretaire のプロセスにだけ渡してください。
+Linux または同じ WSL ディストリビューション内で、secretaire と同じソースからビルドした `toryo-server <management-directory> <actor-id> --agent-owner --owner-key-file <key-path>` を別プロセスで起動します。標準出力にはソケットのパスだけが出力され、owner key は新規作成する最大権限 0600 のファイルに渡されます。ファイルの親ディレクトリは他のユーザーがアクセスできない場所にし、secretaire に渡した後はファイルを削除してください。既存ファイルやシンボリックリンクは上書きしません。互換用の `--agent-owner` だけを使う場合は owner key が標準出力の 2 行目に出るため、ログに保存せず、専用パイプで直接受け取る必要があります。
 
 Toryo のクライアントで、secretaire の作業ディレクトリと同じ Git ワークスペースを登録して開きます。登録・オープンの API は [client.rs](../crates/toryo-core/src/client.rs) と [クライアントのスモークテスト](../crates/toryo-core/tests/codex_client_smoke.rs) にあります。弱い分離の承認は自動で行いません。
 

@@ -107,7 +107,7 @@ impl Endpoint {
         Ok(execution)
     }
 
-    /// Send a command using the owner key printed by `toryo-server --agent-owner`.
+    /// Send a command using the owner key handed off by `toryo-server --agent-owner`.
     pub async fn owner_call(&self, owner_key: &str, command: Request) -> Result<Response> {
         self.call(Request::OwnerCommand {
             owner_key: owner_key.to_owned(),

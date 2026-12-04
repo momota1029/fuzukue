@@ -26,9 +26,17 @@ async fn serve(
     let management = args.next().map(PathBuf::from);
     let actor = args.next().and_then(|arg| arg.into_string().ok());
     let owner_flag = args.next();
-    let (Some(management), Some(actor), None) = (management, actor, args.next()) else {
-        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner]".into());
+    let owner_file = match args.next() {
+        Some(flag) if flag == "--owner-key-file" => Some(PathBuf::from(args.next().ok_or("missing owner key file")?)),
+        Some(_) => return Err("expected --owner-key-file".into()),
+        None => None,
     };
+    let (Some(management), Some(actor), None) = (management, actor, args.next()) else {
+        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner [--owner-key-file <path>]]".into());
+    };
+    if owner_file.is_some() && owner_flag.is_none() {
+        return Err("--owner-key-file requires --agent-owner".into());
+    }
     if owner_flag
         .as_deref()
         .is_some_and(|flag| flag != "--agent-owner")
@@ -60,7 +68,23 @@ async fn serve(
         let mut output = io::stdout().lock();
         writeln!(output, "{}", server.socket_path().display())?;
         if let Some(key) = owner_key {
-            writeln!(output, "{key}")?;
+            if let Some(path) = owner_file {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+                    writeln!(file, "{key}")?;
+                    file.sync_all()?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = path;
+                    return Err("private owner key files are supported only on Unix".into());
+                }
+            } else {
+                // Preserve the legacy pipe-based client interface.
+                writeln!(output, "{key}")?;
+            }
         }
         output.flush()?;
     }

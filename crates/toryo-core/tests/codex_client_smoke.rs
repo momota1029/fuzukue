@@ -22,6 +22,35 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 #[tokio::test]
+async fn owner_key_file_keeps_credential_off_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let key_path = temp.path().join("owner-key");
+    let mut server = Command::new(env!("CARGO_BIN_EXE_toryo-server"))
+        .arg(temp.path().join("management"))
+        .args(["test-owner", "--agent-owner", "--owner-key-file"])
+        .arg(&key_path)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn().unwrap();
+    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let socket = lines.next_line().await.unwrap().unwrap();
+    assert!(!socket.is_empty());
+    assert!(tokio::time::timeout(Duration::from_millis(100), lines.next_line()).await.is_err());
+    assert_eq!(std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
+    let key = std::fs::read_to_string(&key_path).unwrap();
+    assert!(!key.trim().is_empty());
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    git(&workspace, &["init", "-q"]);
+    let response = Endpoint::Unix(socket.into()).owner_call(key.trim(), Request::RegisterWorkspace {
+        request: "register".into(), root: workspace, settings: RunSettings::default(),
+    }).await.unwrap();
+    assert!(matches!(response, Response::Workspace(_)));
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "uses an authenticated Codex account and sends two model requests"]
 async fn standalone_codex_client_interactive_smoke() {
     let temp = tempfile::tempdir().unwrap();
