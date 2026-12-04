@@ -123,8 +123,14 @@ struct Caches {
     graph_cards: usize,
     graph_search_field_bytes: usize,
     replay_serialized_bytes: u64,
+    approval_records: usize,
+    approval_heap_bytes: usize,
     loaded_transcripts: usize,
     transcript_source_bytes: usize,
+    transcript_active_bytes: usize,
+    transcript_dirty_bytes: usize,
+    transcript_unsaved_bytes: usize,
+    transcript_evictable_bytes: usize,
     transcript_entries: usize,
     history_pages: usize,
     timeline_offset_capacity_bytes: usize,
@@ -148,11 +154,22 @@ impl Caches {
                 }
                 None => caches.busy_workspace_locks += 1,
             }
+            match workspace.hub.try_approval_cache_size() {
+                Some((records, bytes)) => {
+                    caches.approval_records += records;
+                    caches.approval_heap_bytes += bytes;
+                }
+                None => caches.busy_workspace_locks += 1,
+            }
             match workspace.hub.try_cache_size() {
                 Some((bytes, size)) => {
                     caches.replay_serialized_bytes += bytes;
                     caches.loaded_transcripts += size.loaded_transcripts;
                     caches.transcript_source_bytes += size.transcript_source_bytes;
+                    caches.transcript_active_bytes += size.transcript_active_bytes;
+                    caches.transcript_dirty_bytes += size.transcript_dirty_bytes;
+                    caches.transcript_unsaved_bytes += size.transcript_unsaved_bytes;
+                    caches.transcript_evictable_bytes += size.transcript_evictable_bytes;
                     caches.transcript_entries += size.transcript_entries;
                     caches.history_pages += size.history_pages;
                     caches.timeline_offset_capacity_bytes += size.timeline_offset_capacity_bytes;

@@ -6,6 +6,7 @@ use std::{
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -100,6 +101,28 @@ enum AuditEvent {
 }
 
 impl Record {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn heap_bytes(&self) -> usize {
+        use crate::threads::json_heap_bytes;
+
+        let s = &self.summary;
+        s.approval_id.capacity() + s.workspace.capacity() + s.owner.thread.capacity()
+            + s.owner.job.capacity() + s.owner.requester.capacity() + s.reason.capacity()
+            + s.tool_item.as_ref().map_or(0, String::capacity)
+            + s.anchor_item.as_ref().map_or(0, String::capacity)
+            + s.action.tool.capacity() + json_heap_bytes(&s.action.args) + json_heap_bytes(&s.action.scope)
+            + self.action.tool.capacity() + json_heap_bytes(&self.action.args) + json_heap_bytes(&self.action.scope)
+            + self.binding.as_ref().map_or(0, String::capacity)
+            + self.history.capacity() * size_of::<AuditEntry>()
+            + self.history.iter().map(|entry| {
+                entry.principal.capacity() + entry.reason.as_ref().map_or(0, String::capacity)
+                    + match &entry.event {
+                        AuditEvent::Granted { full_mode_id: Some(id), .. } => id.capacity(),
+                        _ => 0,
+                    }
+            }).sum::<usize>()
+    }
+
     fn audit(&mut self, at: i64, principal: &str, reason: Option<String>, event: AuditEvent) {
         self.history.push(AuditEntry {
             at,
@@ -177,6 +200,25 @@ struct Store {
 }
 
 impl Store {
+    fn clone_for_update(&self) -> Self {
+        let start = Instant::now();
+        let next = self.clone();
+        tracing::debug!(approval_records = self.records.len(), clone_us = start.elapsed().as_micros() as u64, "approval queue clone");
+        next
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn heap_bytes(&self) -> usize {
+        self.records.capacity() * size_of::<Record>()
+            + self.records.iter().map(Record::heap_bytes).sum::<usize>()
+            + self.folder_sweep.capacity() * size_of::<FolderGrant>()
+            + self.folder_sweep.iter().map(|grant| {
+                grant.id.capacity() + grant.session.capacity() + grant.path.capacity() + grant.granted_by.capacity()
+            }).sum::<usize>()
+            + self.full_mode.as_ref().and_then(|mode| mode.active.as_ref())
+                .map_or(0, |mode| mode.id.capacity() + mode.settings.enabled_by.capacity())
+    }
+
     fn active_mode(&self, now: i64) -> Option<&ActiveMode> {
         self.full_mode.as_ref()?.active.as_ref()
             .filter(|mode| mode.settings.expires_at.is_none_or(|deadline| now < deadline))
@@ -230,6 +272,12 @@ impl Queue {
         }
     }
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub(crate) fn try_cache_size(&self) -> Option<(usize, usize)> {
+        let store = self.store.try_lock().ok()?;
+        Some(store.as_ref().map_or((0, 0), |store| (store.records.len(), store.heap_bytes())))
+    }
+
     pub(crate) fn state_dir(&self) -> &Path {
         &self.dir
     }
@@ -263,7 +311,10 @@ impl Queue {
         fs::create_dir_all(&self.dir)?;
         // Use a private file in the same directory for atomic replacement.
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
+        let start = Instant::now();
+        let bytes = serde_json::to_vec(value)?;
+        tracing::debug!(serialized_bytes = bytes.len(), serialize_us = start.elapsed().as_micros() as u64, "approval queue serialization");
+        file.write_all(&bytes)?;
         crate::durable::persist(file, self.dir.join(name))?;
         Ok(())
     }
@@ -286,7 +337,7 @@ impl Queue {
     pub(super) fn sweep_restored_mode(&self, eligible: impl Fn(&ApprovalOwner) -> bool) -> Result<()> {
         self.with_store(now, |store, at| {
             let Some(mode) = store.active_mode(at).cloned() else { return Ok(()) };
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             let changed = next.grant_pending(at, &mode, eligible);
             if !changed.is_empty() {
                 self.commit(store, next, changed)?;
@@ -335,7 +386,7 @@ impl Queue {
                     })
                 }
             };
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             let mut changed = Vec::new();
             let mut granted = HashSet::new();
             if let Some(mode) = &active {
@@ -372,7 +423,7 @@ impl Queue {
                 (THREAD_MODE_PRINCIPAL, THREAD_MODE_PRINCIPAL),
                 |mode| (FULL_MODE_PRINCIPAL, mode.id.as_str()),
             );
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             for mut grant in folders {
                 if next.records.iter().any(|record| record.summary.approval_id == grant.id) {
                     continue;
@@ -396,7 +447,7 @@ impl Queue {
             if store.folder_sweep.is_empty() {
                 return Ok(());
             }
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             next.folder_sweep.clear();
             self.commit(store, next, [])
         })
@@ -492,7 +543,7 @@ impl Queue {
         {
             return Ok(());
         }
-        let mut next = store.clone();
+        let mut next = store.clone_for_update();
         let mut changed = Vec::new();
         for record in next
             .records
@@ -539,7 +590,7 @@ impl Queue {
                 let summary = &record.summary;
                 summary.approval_id == id && summary.owner == *owner && summary.state == ApprovalState::Pending
             }) else { return Ok(false) };
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             let record = &mut next.records[index];
             record.summary.state = ApprovalState::Withdrawn;
             record.summary.updated_at = now;
@@ -604,7 +655,7 @@ impl Queue {
                 {
                     return Ok((id, FullAuthorization::AlreadyConsumed));
                 }
-                let mut next = store.clone();
+                let mut next = store.clone_for_update();
                 next.records[index].consume(now);
                 let summary = next.records[index].summary.clone();
                 self.commit(store, next, [summary])?;
@@ -613,7 +664,7 @@ impl Queue {
             if live && mode.is_none() {
                 return Ok((String::new(), FullAuthorization::Human));
             }
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             if let Some(record) = next.records.iter_mut().rev().find(|record| {
                 let summary = &record.summary;
                 summary.state == ApprovalState::Pending
@@ -727,7 +778,7 @@ impl Queue {
                     && record.action.args["fingerprint"].as_str() == Some(fingerprint.as_str())
                     && fuzukue_view::chat::approval_matches_tool(&record.action.tool, name)
             }) else { return Ok(()) };
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             next.records[index].summary.tool_item = Some(item.into());
             let summary = next.records[index].summary.clone();
             self.commit(store, next, [summary])
@@ -843,7 +894,7 @@ impl Queue {
                 ),
                 _ => anyhow::bail!("approval request has already been decided or consumed"),
             };
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             let record = &mut next.records[index];
             record.summary.state = state;
             record.summary.grant_scope = scope;
@@ -913,7 +964,7 @@ impl Queue {
             if full_grant && consumed && store.records[index].binding.is_none() {
                 return Ok(false);
             }
-            let mut next = store.clone();
+            let mut next = store.clone_for_update();
             let record = &mut next.records[index];
             record.consume(now);
             let summary = record.summary.clone();

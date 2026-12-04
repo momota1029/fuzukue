@@ -1377,27 +1377,27 @@ impl TranscriptSlot {
     }
 }
 
+pub(crate) fn json_heap_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::String(text) => text.capacity(),
+        serde_json::Value::Array(items) => items.capacity() * size_of::<serde_json::Value>()
+            + items.iter().map(json_heap_bytes).sum::<usize>(),
+        serde_json::Value::Object(fields) => fields.iter().map(|(key, value)| {
+            64 + key.capacity() + json_heap_bytes(value)
+        }).sum(),
+        _ => 0,
+    }
+}
+
 impl LoadedTranscript {
     fn preview_weight(&self) -> usize {
-        fn json_heap(value: &serde_json::Value) -> usize {
-            match value {
-                serde_json::Value::String(text) => text.capacity(),
-                serde_json::Value::Array(items) => items.capacity() * std::mem::size_of::<serde_json::Value>()
-                    + items.iter().map(json_heap).sum::<usize>(),
-                serde_json::Value::Object(fields) => fields.iter().map(|(key, value)| {
-                    64 + key.capacity() + json_heap(value)
-                }).sum(),
-                _ => 0,
-            }
-        }
-
         if let Some(weight) = self.weight.get() {
             return weight;
         }
         let weight = self.value.items.iter().map(|entry| {
             std::mem::size_of::<Entry>() + 256 + entry.text.capacity()
                 + entry.meta.tool.as_ref().map_or(0, |tool| {
-                    tool.input.as_ref().map_or(0, json_heap)
+                    tool.input.as_ref().map_or(0, json_heap_bytes)
                         + tool.output.as_ref().map_or(0, String::capacity)
                         + tool.progress.as_ref().map_or(0, String::capacity)
                         + tool.payloads.input.as_ref().map_or(0, String::capacity)
@@ -2202,6 +2202,10 @@ fn damage_notice(file: String) -> ServerEvent {
 pub(crate) struct CacheSize {
     pub loaded_transcripts: usize,
     pub transcript_source_bytes: usize,
+    pub transcript_active_bytes: usize,
+    pub transcript_dirty_bytes: usize,
+    pub transcript_evictable_bytes: usize,
+    pub transcript_unsaved_bytes: usize,
     pub transcript_entries: usize,
     pub history_pages: usize,
     pub timeline_offset_capacity_bytes: usize,
@@ -2469,10 +2473,22 @@ impl Store {
             timeline_offset_capacity_bytes: self.timeline.try_offset_capacity_bytes().unwrap_or(0),
             ..CacheSize::default()
         };
-        for transcript in self.threads.values().filter_map(|thread| thread.transcript.loaded.get()) {
+        for thread in self.threads.values() {
+            let Some(transcript) = thread.transcript.loaded.get() else { continue };
+            let weight = transcript.preview_weight();
             size.loaded_transcripts += 1;
-            size.transcript_source_bytes += transcript.preview_weight();
+            size.transcript_source_bytes += weight;
             size.transcript_entries += transcript.value.items.len();
+            // Categories are exclusive, in the order in which they prevent eviction.
+            if thread.active {
+                size.transcript_active_bytes += weight;
+            } else if thread.transcript.dirty.get() {
+                size.transcript_dirty_bytes += weight;
+            } else if thread.transcript.source.is_none() {
+                size.transcript_unsaved_bytes += weight;
+            } else {
+                size.transcript_evictable_bytes += weight;
+            }
         }
         size
     }

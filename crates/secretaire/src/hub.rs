@@ -1196,6 +1196,11 @@ impl Hub {
         Some((inner.log.bytes, inner.threads.as_ref().map_or_else(Default::default, |store| store.cache_size())))
     }
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub(crate) fn try_approval_cache_size(&self) -> Option<(usize, usize)> {
+        self.approval_queue.get().map_or(Some((0, 0)), |queue| queue.try_cache_size())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_transcript_lock_for_test(&self, f: impl FnOnce()) {
         let _guard = self.inner.lock().unwrap();

@@ -6,6 +6,57 @@ use serde_json::json;
 use super::*;
 use crate::{Hub, test_support::TestDir};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn approval_memory_kib() -> (u64, u64) {
+    // This test process owns the synthetic allocations being measured.
+    unsafe { libc::malloc_trim(0) };
+    let rollup = fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+    let kib = |field| rollup.lines().find_map(|line| line.strip_prefix(field))
+        .unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    (kib("Rss:"), kib("Pss:"))
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "synthetic 60k-record memory and mutation measurement"]
+fn synthetic_approval_memory() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::new("workspace".into(), dir.path());
+    let file = dir.path().join(FILE);
+    let at = now();
+    crate::durable::write(&file, |output| {
+        output.write_all(br#"{"records":["#)?;
+        for index in 0..60_377 {
+            if index > 0 {
+                output.write_all(b",")?;
+            }
+            let mut registration = request();
+            registration.action.args["payload"] = Value::String("x".repeat(150));
+            let mut record = queue.new_record(format!("apr_{index:032x}"), registration, at);
+            if index < 60_371 {
+                record.grant_automatic(at - 25 * HOUR_MS, FULL_MODE_PRINCIPAL, "synthetic-mode");
+                record.consume(at);
+            }
+            serde_json::to_writer(&mut *output, &record)?;
+        }
+        output.write_all(b"]}")?;
+        Ok(())
+    })?;
+    let before = approval_memory_kib();
+    let start = Instant::now();
+    assert_eq!(queue.pending()?.0.len(), 6);
+    let load_ms = start.elapsed().as_millis();
+    let loaded = approval_memory_kib();
+    let (records, estimated_bytes) = queue.try_cache_size().unwrap();
+    let start = Instant::now();
+    queue.decide(&format!("apr_{:032x}", 60_376), ApprovalDecision::Deny, "synthetic", None)?;
+    let decision_ms = start.elapsed().as_millis();
+    let after = approval_memory_kib();
+    eprintln!("synthetic approvals records={records} file_bytes={} estimated_bytes={estimated_bytes} baseline_rss_pss_kib={before:?} loaded_rss_pss_kib={loaded:?} after_rss_pss_kib={after:?} load_ms={load_ms} decision_ms={decision_ms}", file.metadata()?.len());
+    Ok(())
+}
+
+
 fn request() -> Registration {
     Registration {
         thread_auto: false,
