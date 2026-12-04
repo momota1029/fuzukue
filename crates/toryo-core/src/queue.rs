@@ -404,13 +404,8 @@ pub(crate) fn materialize(
     git::verify(&ws.workspace.root, &ws.identity)?;
     fs::create_dir(into)?;
     let private = tempfile::tempdir_in(into.parent().ok_or(Error::Unavailable)?)?;
-    let git = || {
-        let mut cmd = git::command(into);
-        cmd.env("GIT_INDEX_FILE", private.path().join("index"))
-            .env("GIT_WORK_TREE", into)
-            .env("GIT_DIR", &ws.identity.common);
-        cmd
-    };
+    let index = private.path().join("index");
+    let git = || git::command_with_index(into, &ws.identity.common, &index);
     checked(git().args(["read-tree", &commit.0]))?;
     let names = checked(git().args(["ls-files", "--stage", "-z"]))?;
     for record in names.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {

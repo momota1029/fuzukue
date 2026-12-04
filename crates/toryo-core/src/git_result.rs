@@ -37,13 +37,7 @@ pub(crate) fn publish(
     let output = directory.join("output");
     let private = tempfile::tempdir_in(directory)?;
     let index = private.path().join("index");
-    let git = || {
-        let mut cmd = git::command(&output);
-        cmd.env("GIT_DIR", &workspace.identity.common)
-            .env("GIT_WORK_TREE", &output)
-            .env("GIT_INDEX_FILE", &index);
-        cmd
-    };
+    let git = || git::command_with_index(&output, &workspace.identity.common, &index);
     let parent = entry.job.input.base_commit.as_ref();
     checked(
         git()
@@ -84,7 +78,7 @@ pub(crate) fn publish(
                     "--pathspec-file-nul",
                     "--pathspec-from-file",
                 ])
-                .arg(names),
+                .arg(git::command_path(&names)),
         )?;
     }
     let tree = oid(git().arg("write-tree"))?;

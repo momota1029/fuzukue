@@ -31,7 +31,7 @@ pub use queue::{QueueItem, QueueStatus, Trial};
 mod runner;
 mod skills;
 mod shared_build;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod build_mcp;
 pub use shared_build::{BuildReport, TestSpec};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

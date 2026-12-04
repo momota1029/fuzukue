@@ -2,7 +2,9 @@ use crate::paths::{git_path, relative};
 use crate::{CommitId, Error, RunSettings};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -102,6 +104,22 @@ pub(crate) fn verify(root: &Path, expected: &Identity) -> Result<(), Error> {
 
 pub(crate) fn has_unmerged(root: &Path) -> Result<bool, Error> {
     Ok(!git_bytes(root, &["ls-files", "--unmerged", "-z"])?.is_empty())
+}
+
+pub(crate) fn command_path(path: &Path) -> Cow<'_, OsStr> {
+    // Git for Windows expects ordinary drive paths in repository overrides.
+    #[cfg(windows)]
+    return Cow::Owned(crate::windows::native_path(path).into_os_string());
+    #[cfg(not(windows))]
+    Cow::Borrowed(path.as_os_str())
+}
+
+pub(crate) fn command_with_index(work: &Path, git_dir: &Path, index: &Path) -> Command {
+    let mut git = command(work);
+    git.env("GIT_DIR", command_path(git_dir))
+        .env("GIT_WORK_TREE", command_path(work))
+        .env("GIT_INDEX_FILE", command_path(index));
+    git
 }
 
 pub(crate) fn command(root: &Path) -> Command {

@@ -4,17 +4,23 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+#[cfg(unix)]
+use tokio::process::{Child, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::time::{interval, timeout};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 pub(super) struct Server {
+    #[cfg(unix)]
     child: Child,
+    #[cfg(windows)]
+    job: crate::windows::Job,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     frame: Vec<u8>,
@@ -28,30 +34,21 @@ impl Server {
         cwd: &Path,
         stderr: Option<File>,
     ) -> Result<Self, String> {
-        let mut command = Command::new(&adapter.executable);
-        command
-            .args([
-                "app-server",
-                "--stdio",
-                "-c",
-                "mcp_servers={}",
-                "-c",
-                "features.apps=false",
-                "-c",
-                "features.plugins=false",
-                "-c",
-                "shell_environment_policy.inherit=\"none\"",
-            ])
-            .current_dir(cwd)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(stderr.map_or_else(Stdio::null, Stdio::from))
-            .process_group(0)
-            .kill_on_drop(true);
+        let args = [
+            "app-server",
+            "--stdio",
+            "-c",
+            "mcp_servers={}",
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "shell_environment_policy.inherit=\"none\"",
+        ];
         // The trusted native harness needs account, provider and TLS configuration.
         // Job owner credentials and service-specific environment are kept in Toryo.
-        for name in [
+        let variables = [
             "HOME",
             "CODEX_HOME",
             "PATH",
@@ -67,20 +64,61 @@ impl Server {
             "HTTPS_PROXY",
             "HTTP_PROXY",
             "NO_PROXY",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("could not launch Codex app-server: {error}"))?;
-        let stdin = child.stdin.take();
-        let stdout = BufReader::new(child.stdout.take().expect("piped Codex stdout"));
+            #[cfg(windows)]
+            "APPDATA",
+            #[cfg(windows)]
+            "LOCALAPPDATA",
+            #[cfg(windows)]
+            "USERPROFILE",
+            #[cfg(windows)]
+            "SystemRoot",
+            #[cfg(windows)]
+            "ComSpec",
+            #[cfg(windows)]
+            "ProgramFiles",
+            #[cfg(windows)]
+            "ProgramFiles(x86)",
+            #[cfg(windows)]
+            "ProgramData",
+        ]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+        let launch_error = |error| format!("could not launch Codex app-server: {error}");
+        #[cfg(unix)]
+        let (child, stdin, stdout) = {
+            let mut child = Command::new(&adapter.executable)
+                .args(args)
+                .current_dir(cwd)
+                .env_clear()
+                .envs(variables)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(stderr.map_or_else(Stdio::null, Stdio::from))
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(launch_error)?;
+            let stdin = child.stdin.take().expect("piped Codex stdin");
+            let stdout = child.stdout.take().expect("piped Codex stdout");
+            (child, stdin, stdout)
+        };
+        #[cfg(windows)]
+        let (job, stdin, stdout) = {
+            let job = crate::windows::Job::create().map_err(launch_error)?;
+            let (stdin, stdout) = job
+                .spawn_stdio(&adapter.executable, &args, cwd, &variables.collect::<Vec<_>>(), stderr)
+                .map_err(launch_error)?;
+            let stdin = ChildStdin::from_std(stdin).map_err(launch_error)?;
+            let stdout = ChildStdout::from_std(stdout).map_err(launch_error)?;
+            (job, stdin, stdout)
+        };
         Ok(Self {
+            #[cfg(unix)]
             child,
-            stdin,
-            stdout,
+            #[cfg(windows)]
+            job,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
             frame: Vec::new(),
             queued: VecDeque::new(),
             sequence: 0,
@@ -201,10 +239,20 @@ impl Server {
     }
 
     pub(super) async fn shutdown(mut self) -> Result<(), String> {
-        // Closing stdin gives the native server time to flush the rollout. Keep the
-        // PID unreaped until the group has been signalled.
+        // Give the native server time to flush the rollout before stopping its tree.
         drop(self.stdin.take());
         tokio::time::sleep(Duration::from_millis(100)).await;
+        #[cfg(unix)]
+        return self.stop_group().await;
+        #[cfg(windows)]
+        self.job
+            .stop()
+            .map_err(|error| format!("could not stop Codex Job Object: {error}"))
+    }
+
+    #[cfg(unix)]
+    async fn stop_group(&mut self) -> Result<(), String> {
+        // Keep the PID unreaped until the group has been signalled.
         if let Some(pid) = self.child.id() {
             // SAFETY: this PID is owned by the un-reaped child and is its process group ID.
             if unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) } != 0 {

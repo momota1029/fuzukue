@@ -3,6 +3,8 @@
 mod launch;
 mod storage;
 
+pub(crate) use launch::{native_path, Job};
+
 use crate::runner::WINDOWS_APPCONTAINER_RUNNER;
 use crate::{
     BackendError, ControlReport, ControlStatus, IsolationCapabilities, JobRecoveryContext, Mode,

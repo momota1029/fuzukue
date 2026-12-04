@@ -1,11 +1,12 @@
 use super::{null, null_mut, wide};
 use crate::{RunContext, RunOutcome};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::{size_of, size_of_val};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE,
@@ -44,10 +45,6 @@ pub(super) fn run(
     environment: &mut [u16],
 ) -> io::Result<RunOutcome> {
     let job = Job::create()?;
-    let command = &context.command;
-    let mut line = command_line(exe, &command.argv[1..]);
-    let exe = launch_path(exe);
-    let cwd = launch_path(cwd);
     // Keep the capability SID and array alive through CreateProcessW and verification.
     let mut sid_storage = [0_u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
     let mut outbound = SID_AND_ATTRIBUTES::default();
@@ -70,8 +67,6 @@ pub(super) fn run(
         security.Capabilities = &mut outbound;
         security.CapabilityCount = 1;
     }
-    let jobs = [job.handle()];
-
     let stdin = inherited(&File::open("NUL")?)?;
     let stdout = inherited(
         &OpenOptions::new()
@@ -85,50 +80,18 @@ pub(super) fn run(
             .create_new(true)
             .open(context.stderr)?,
     )?;
-    let handles = [
-        stdin.as_raw_handle(),
-        stdout.as_raw_handle(),
-        stderr.as_raw_handle(),
-    ];
-    let attributes = Attributes::new(3)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
-
-    let mut startup = STARTUPINFOEXW::default();
-    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = handles[0];
-    startup.StartupInfo.hStdOutput = handles[1];
-    startup.StartupInfo.hStdError = handles[2];
-    startup.lpAttributeList = attributes.list;
-    let mut info = PROCESS_INFORMATION::default();
     if context.stop.reason().is_some() {
         return Ok(RunOutcome::Stopped { started: false });
     }
-    // SAFETY: all strings, handle lists, capability data, and startup storage
-    // remain valid through CreateProcessW. The token and Job are set at creation.
-    check(unsafe {
-        CreateProcessW(
-            exe.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_SUSPENDED
-                | CREATE_NO_WINDOW,
-            environment.as_mut_ptr().cast(),
-            cwd.as_ptr(),
-            &startup.StartupInfo,
-            &mut info,
-        )
-    })?;
-    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
-    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
-    drop(attributes);
-    drop((stdin, stdout, stderr));
+    let (process, thread) = job.spawn(
+        exe,
+        &context.command.argv[1..],
+        cwd,
+        environment,
+        [stdin, stdout, stderr],
+        Some(&security),
+        CREATE_SUSPENDED,
+    )?;
 
     let handle = process.as_raw_handle();
     if let Err(error) = verify(handle, &job, sid, outbound.Sid) {
@@ -261,10 +224,10 @@ fn exited(process: HANDLE, timeout: u32) -> io::Result<bool> {
     }
 }
 
-struct Job(OwnedHandle);
+pub(crate) struct Job(OwnedHandle);
 
 impl Job {
-    fn create() -> io::Result<Self> {
+    pub(crate) fn create() -> io::Result<Self> {
         // SAFETY: null arguments request an unnamed, non-inheritable Job.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
@@ -283,6 +246,60 @@ impl Job {
             )
         })?;
         Ok(job)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        &self,
+        exe: &Path,
+        args: &[impl AsRef<str>],
+        cwd: &Path,
+        environment: &[u16],
+        stdio: [OwnedHandle; 3],
+        security: Option<&SECURITY_CAPABILITIES>,
+        flags: u32,
+    ) -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let mut line = command_line(exe, args);
+        let exe = launch_path(exe);
+        let cwd = launch_path(cwd);
+        let jobs = [self.handle()];
+        let handles = stdio.each_ref().map(AsRawHandle::as_raw_handle);
+        let attributes = Attributes::new(2 + u32::from(security.is_some()))?;
+        attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+        if let Some(security) = security {
+            attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
+        }
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[2];
+        startup.lpAttributeList = attributes.list;
+        let mut info = PROCESS_INFORMATION::default();
+        // SAFETY: the strings, handles and attributes stay live across creation.
+        check(unsafe {
+            CreateProcessW(
+                exe.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | flags,
+                environment.as_ptr().cast(),
+                cwd.as_ptr(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+        })?;
+        // SAFETY: a successful CreateProcessW transfers both handles to us.
+        Ok(unsafe {
+            (
+                OwnedHandle::from_raw_handle(info.hProcess),
+                OwnedHandle::from_raw_handle(info.hThread),
+            )
+        })
     }
 
     fn handle(&self) -> HANDLE {
@@ -304,7 +321,7 @@ impl Job {
         Ok(accounting.ActiveProcesses)
     }
 
-    fn stop(&self) -> io::Result<()> {
+    pub(crate) fn stop(&self) -> io::Result<()> {
         if self.active()? == 0 {
             return Ok(());
         }
@@ -322,9 +339,71 @@ impl Job {
         }
         Ok(())
     }
+
+    pub(crate) fn spawn_stdio(
+        &self,
+        executable: &OsStr,
+        args: &[&str],
+        cwd: &Path,
+        environment: &[(&str, OsString)],
+        stderr: Option<File>,
+    ) -> io::Result<(std::process::ChildStdin, std::process::ChildStdout)> {
+        let exe = resolve_executable(executable)?;
+        let (child_stdin, stdin) = io::pipe()?;
+        let (stdout, child_stdout) = io::pipe()?;
+        let stderr = match stderr {
+            Some(file) => file,
+            None => OpenOptions::new().write(true).open("NUL")?,
+        };
+        let handles = [
+            inherited(&child_stdin)?,
+            inherited(&child_stdout)?,
+            inherited(&stderr)?,
+        ];
+        // The app-server uses its own native sandbox for commands.
+        self.spawn(&exe, args, cwd, &environment_block(environment), handles, None, 0)?;
+        Ok((OwnedHandle::from(stdin).into(), OwnedHandle::from(stdout).into()))
+    }
 }
 
-fn inherited(file: &File) -> io::Result<OwnedHandle> {
+fn resolve_executable(executable: &OsStr) -> io::Result<PathBuf> {
+    let mut path = PathBuf::from(executable);
+    if path.extension().is_none() {
+        path.set_extension("exe");
+    }
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        if path.components().count() > 1 && path.is_file() {
+            return std::path::absolute(path);
+        }
+        if path.components().count() == 1 {
+            if let Some(candidate) = std::env::var_os("PATH")
+                .iter()
+                .flat_map(std::env::split_paths)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(&path))
+                .find(|candidate| candidate.is_file())
+            {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, "Codex executable not found"))
+}
+
+fn environment_block(environment: &[(&str, OsString)]) -> Vec<u16> {
+    let mut variables: Vec<_> = environment.iter().collect();
+    variables.sort_unstable_by_key(|(name, _)| name.to_ascii_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in variables {
+        block.extend(name.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(wide(value));
+    }
+    block.push(0);
+    block
+}
+
+fn inherited(file: &impl AsRawHandle) -> io::Result<OwnedHandle> {
     let mut duplicate = null_mut();
     // SAFETY: the source is live and the duplicate is owned only on success.
     unsafe {
@@ -407,13 +486,18 @@ fn launch_path(path: &Path) -> Vec<u16> {
     path
 }
 
-fn command_line(exe: &Path, args: &[String]) -> Vec<u16> {
+pub(crate) fn native_path(path: &Path) -> PathBuf {
+    let units = launch_path(path);
+    OsString::from_wide(&units[..units.len() - 1]).into()
+}
+
+fn command_line(exe: &Path, args: &[impl AsRef<str>]) -> Vec<u16> {
     let mut line = Vec::new();
     let exe = launch_path(exe);
     append_arg(&mut line, &exe[..exe.len() - 1]);
     for arg in args {
         line.push(b' ' as u16);
-        let encoded = wide(OsStr::new(arg));
+        let encoded = wide(OsStr::new(arg.as_ref()));
         append_arg(&mut line, &encoded[..encoded.len() - 1]);
     }
     line.push(0);

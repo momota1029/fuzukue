@@ -985,7 +985,7 @@ impl AgentRun<'_> {
         self.update(|saved| saved.events.push(event))
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn record_codex_thread(&self, id: &str) -> Result<(), Error> {
         self.update(|saved| saved.codex_thread_id = Some(id.to_owned()))
     }

@@ -1,17 +1,17 @@
 //! Codex app-server over stdio. Protocol fields are checked against native replies.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use super::{AgentCommand, AgentCommandResult, AgentEvent, AgentInput, AgentInputId};
 use super::{AgentRequest, AgentRun};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::{EffectiveAgentSettings, JobEnd, Mode};
 use crate::{Error, RunOutcome};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::Path;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod transport;
 
 #[derive(Clone, Debug)]
@@ -42,7 +42,7 @@ impl CodexAdapter {
     }
 
     pub(crate) fn validate(&self, cwd: &Path, request: &AgentRequest) -> Result<String, Error> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             if cwd.to_str().is_none() {
                 return Err(Error::AgentSettings(
@@ -62,11 +62,11 @@ impl CodexAdapter {
                 result.map_err(Error::AgentSettings)
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (cwd, request, &self.executable);
             Err(Error::AgentSettings(
-                "Codex app-server supervision is available on Unix".into(),
+                "Codex app-server supervision is unavailable on this platform".into(),
             ))
         }
     }
@@ -78,8 +78,10 @@ impl CodexAdapter {
         stdout: &Path,
         stderr: &Path,
     ) -> (RunOutcome, bool) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
+            #[cfg(windows)]
+            let cwd = &crate::windows::native_path(cwd);
             let prepared = (|| {
                 let runtime = runtime()?;
                 let stdout = std::fs::File::create_new(stdout).map_err(|e| e.to_string())?;
@@ -93,14 +95,14 @@ impl CodexAdapter {
                 Err(_) => (RunOutcome::StartFailed, false),
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (run, cwd, stdout, stderr);
             (RunOutcome::StartFailed, false)
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     async fn run_commands(
         &self,
         run: &AgentRun<'_>,
@@ -148,6 +150,10 @@ impl CodexAdapter {
                 Err(Failure::Turn(reason)) => (JobEnd::Exit(1), Some(reason)),
                 Err(Failure::Startup(reason)) => (JobEnd::StartFailed, Some(reason)),
                 Err(Failure::UnconfirmedStop(reason)) => (JobEnd::Unknown, Some(reason)),
+                Err(Failure::ExtraMcpServers(_)) => (
+                    JobEnd::StartFailed,
+                    Some("Codex has MCP servers outside the Toryo job's grants".into()),
+                ),
             };
             result.end = if end == JobEnd::Interrupted
                 && run.stop.reason() == Some(crate::StopReason::Cancel)
@@ -168,7 +174,7 @@ impl CodexAdapter {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[allow(clippy::too_many_arguments)]
     async fn execute_command(
         &self,
@@ -199,6 +205,7 @@ impl CodexAdapter {
                 Some("No saved Codex conversation was available."),
             )?;
         }
+        let mut disabled_mcp = serde_json::Map::new();
         loop {
             if run.stop.reason().is_some() {
                 return Err(Failure::Stopped);
@@ -219,11 +226,17 @@ impl CodexAdapter {
                 log,
                 turn_started,
                 self.developer_instructions.as_deref(),
+                &disabled_mcp,
             )
             .await;
-            // Give Codex a chance to record interruption first, then reap its process group.
+            // Give Codex a chance to record interruption before stopping its process tree.
             rpc.shutdown().await.map_err(Failure::UnconfirmedStop)?;
             match (resume, result) {
+                (_, Err(Failure::ExtraMcpServers(disabled)))
+                    if disabled_mcp.is_empty() && run.stop.reason().is_none() =>
+                {
+                    disabled_mcp = disabled;
+                }
                 (Some((source, _)), Err(Failure::Startup(_))) if run.stop.reason().is_none() => {
                     record_conversation_recovery(
                         run,
@@ -239,7 +252,7 @@ impl CodexAdapter {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -247,7 +260,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn native_model(
     rpc: &mut transport::Server,
     requested: &str,
@@ -304,16 +317,17 @@ async fn native_model(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 enum Failure {
     Startup(String),
     Turn(String),
     Changed(String),
     Stopped,
     UnconfirmedStop(String),
+    ExtraMcpServers(serde_json::Map<String, Value>),
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn record_conversation_recovery(
     run: &AgentRun<'_>,
     command: &AgentCommand,
@@ -332,7 +346,7 @@ fn record_conversation_recovery(
     .map_err(|error| Failure::Changed(error.to_string()))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 async fn execute_turn(
     rpc: &mut transport::Server,
@@ -345,6 +359,7 @@ async fn execute_turn(
     log: &mut std::fs::File,
     turn_started: &mut bool,
     developer_instructions: Option<&str>,
+    disabled_mcp: &serde_json::Map<String, Value>,
 ) -> Result<JobEnd, Failure> {
     let shared = if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
         Some(crate::build_mcp::Server::bind(run, command, test).await.map_err(Failure::Startup)?)
@@ -384,7 +399,7 @@ async fn execute_turn(
         let mut params = json!({
             "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
             "approvalPolicy":approval, "approvalsReviewer":"user", "sandbox":sandbox,
-            "config": {"mcp_servers": {}, "sandbox_workspace_write": {
+            "config": {"mcp_servers": disabled_mcp, "sandbox_workspace_write": {
                 "writable_roots": [], "network_access": grant.allow_network,
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
@@ -392,12 +407,12 @@ async fn execute_turn(
         if let (Some(connection), Some(tools)) = (connection.as_ref(), tools) {
             let approved: serde_json::Map<String, Value> = approved_tools.iter()
                 .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
-            params["config"]["mcp_servers"] = json!({(server_name): {
+            params["config"]["mcp_servers"][server_name] = json!({
                 "url": connection.url,
                 "http_headers": {"Authorization": format!("Bearer {}", connection.bearer)},
                 "enabled_tools": tools,
                 "tools": approved
-            }});
+            });
             if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
                 params["config"]["mcp_servers"][server_name]["tool_timeout_sec"] = json!(test.timeout / 1000 + 600);
             }
@@ -439,12 +454,21 @@ async fn execute_turn(
             .filter(|id| !id.is_empty())
             .ok_or("Codex omitted the thread ID")?
             .to_owned();
-        run.record_codex_thread(&id).map_err(|error| error.to_string())?;
+        Ok::<_, String>((id, model, server_name, tools.cloned(), connection))
+    };
+    let (thread_id, model, server_name, tools, connection) = plan.await.map_err(|error| {
+        if run.stop.reason().is_some() {
+            Failure::Stopped
+        } else {
+            Failure::Startup(error)
+        }
+    })?;
+    let verify_mcp = async {
         let servers = rpc
             .call(
                 "mcpServerStatus/list",
                 json!({
-                    "threadId":id, "detail":"toolsAndAuthOnly"
+                    "threadId":thread_id, "detail":"toolsAndAuthOnly"
                 }),
                 Some(run.stop),
             )
@@ -453,30 +477,72 @@ async fn execute_turn(
         if !servers["nextCursor"].is_null() {
             return Err("Codex MCP server list was incomplete".into());
         }
+        // Codex reports disabled registrations as well as live servers.
+        let listed: Vec<_> = listed.iter().filter(|server| {
+            !(server["runtimeStatus"] == "disabled"
+                && server["name"].as_str().is_some_and(|name| disabled_mcp.contains_key(name))
+                && server["pluginId"].is_null()
+                && server["environmentId"].is_null()
+                && server["tools"].as_object().is_some_and(|tools| tools.is_empty())
+                && server["toolsError"].is_null())
+        }).collect();
+        // An empty map merges with the profile in native Codex. Retry once on
+        // Windows with explicit per-thread disables, before delivering any input.
+        if cfg!(windows) && disabled_mcp.is_empty() {
+            let disabled: serde_json::Map<_, _> = listed.iter().filter_map(|server| {
+                let name = server["name"].as_str()?;
+                let granted = tools.is_some() && name == server_name;
+                if granted || !server["pluginId"].is_null() || !server["environmentId"].is_null() {
+                    return None;
+                }
+                Some((name.to_owned(), json!({"enabled":false})))
+            }).collect();
+            if !disabled.is_empty() {
+                return Ok(Some(disabled));
+            }
+        }
+        let mismatch = "Codex has MCP servers or tools outside the Toryo job's grants";
         match tools {
             None if listed.is_empty() => {}
-            Some(tools) if listed.len() == 1 && listed[0]["name"] == server_name
-                && connection.as_ref().and_then(|connection| url::Url::parse(&connection.url).ok())
-                    .is_some_and(|url| listed[0]["httpOrigin"] == url.origin().ascii_serialization())
-                && listed[0]["pluginId"].is_null() && listed[0]["environmentId"].is_null()
-                && listed[0]["toolsError"].is_null()
-                && listed[0]["tools"].as_object().is_some_and(|actual|
-                    actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name))) => {}
-            _ => return Err("Codex has MCP servers or tools outside the Toryo job's grants".into()),
+            Some(tools) if listed.len() == 1 => {
+                let server = listed[0];
+                let origin_matches = connection.as_ref()
+                    .and_then(|connection| url::Url::parse(&connection.url).ok())
+                    .is_some_and(|url| server["httpOrigin"] == url.origin().ascii_serialization());
+                if server["name"] != server_name || !origin_matches
+                    || !server["pluginId"].is_null() || !server["environmentId"].is_null()
+                {
+                    return Err(format!("{mismatch}: server identity or origin did not match"));
+                }
+                if !server["toolsError"].is_null() {
+                    return Err("Codex could not discover tools on the job's MCP server".into());
+                }
+                if !server["tools"].as_object().is_some_and(|actual|
+                    actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name)))
+                {
+                    return Err(format!("{mismatch}: the tool catalog did not match"));
+                }
+            }
+            _ => return Err(format!("{mismatch}: unexpected server count ({})", listed.len())),
         }
-        *thread = Some(id.clone());
-        Ok((id, model))
+        Ok(None)
     };
-    let (thread_id, model) = plan.await.map_err(|error| {
+    let disabled = verify_mcp.await.map_err(|error| {
         if run.stop.reason().is_some() {
             Failure::Stopped
         } else {
             Failure::Startup(error)
         }
     })?;
+    if let Some(disabled) = disabled {
+        return Err(Failure::ExtraMcpServers(disabled));
+    }
     if run.stop.reason().is_some() {
         return Err(Failure::Stopped);
     }
+    run.record_codex_thread(&thread_id)
+        .map_err(|error| Failure::Startup(error.to_string()))?;
+    *thread = Some(thread_id.clone());
     if let Some((source, _)) = recovery {
         record_conversation_recovery(run, command, source, None)?;
     }
@@ -517,7 +583,7 @@ async fn execute_turn(
     follow_turn(rpc, run, command.id, &thread_id, turn_id, effective, log).await
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn verify_thread(
     opened: &Value,
     resumed: Option<&str>,
@@ -567,14 +633,14 @@ fn verify_thread(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct PendingQuestion {
     native: Value,
     local: AgentInputId,
     sent: Option<AgentInputId>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn follow_turn(
     rpc: &mut transport::Server,
     run: &AgentRun<'_>,
@@ -752,7 +818,7 @@ fn approval_decision(approve: bool) -> &'static str {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn native_answer(input: AgentInput) -> Value {
     match input {
         AgentInput::Answer { answers, .. } => {
