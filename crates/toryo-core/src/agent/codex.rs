@@ -251,8 +251,6 @@ async fn native_model(
                 if !advertises_fast {
                     return Err(format!("Codex model {requested} does not advertise Fast"));
                 }
-                // Codex 0.173.0 can echo priority and still use the provider's default tier.
-                return Err("Codex Fast requires provider tier confirmation, which this app-server protocol does not expose".into());
             }
             return model["model"]
                 .as_str()
@@ -306,8 +304,9 @@ async fn execute_turn(
             Mode::ReadOnly => "read-only",
             Mode::Writable => "workspace-write",
         };
+        let service_tier = if request.fast { "priority" } else { "default" };
         let mut params = json!({
-            "model":model, "serviceTier":"default", "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
+            "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
             "approvalPolicy":"on-request", "approvalsReviewer":"user", "sandbox":sandbox,
             "config": {"sandbox_workspace_write": {
                 "writable_roots": [], "network_access": grant.allow_network,
@@ -325,7 +324,14 @@ async fn execute_turn(
             params["allowProviderModelFallback"] = json!(false);
             rpc.call("thread/start", params, Some(run.stop)).await?
         };
-        verify_thread(&opened, thread.as_deref(), &model, cwd, command)?;
+        verify_thread(
+            &opened,
+            thread.as_deref(),
+            &model,
+            service_tier,
+            cwd,
+            command,
+        )?;
         let id = opened["thread"]["id"]
             .as_str()
             .ok_or("Codex omitted the thread ID")?
@@ -378,12 +384,16 @@ fn verify_thread(
     opened: &Value,
     resumed: Option<&str>,
     model: &str,
+    service_tier: &str,
     cwd: &str,
     command: &AgentCommand,
 ) -> Result<(), String> {
-    if opened["model"] != model || opened["serviceTier"] != "default" {
+    if opened["model"] != model {
+        return Err(format!("Codex did not confirm model {model}"));
+    }
+    if opened["serviceTier"] != service_tier {
         return Err(format!(
-            "Codex did not confirm model {model} and the default service tier"
+            "Codex did not acknowledge the requested service tier {service_tier}"
         ));
     }
     let roots = opened["runtimeWorkspaceRoots"].as_array();

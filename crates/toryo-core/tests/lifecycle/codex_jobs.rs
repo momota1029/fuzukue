@@ -28,7 +28,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         workspace,
         snapshot,
         adapter: AgentAdapter::Codex,
-        model: "fast".into(),
+        model: "ordinary".into(),
         instruction: "ask".into(),
         fast: false,
         permissions: grant(Mode::Writable),
@@ -70,7 +70,9 @@ async fn question(events: &mut AgentSubscription) -> (EventCursor, AgentQuestion
 #[tokio::test]
 async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command() {
     let temp = tempfile::tempdir().unwrap();
-    let (core, input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.model = "fast".into();
+    input.fast = true;
     let session = CommandSession::new(core.clone(), owner());
     let request = "submit".into();
     let accepted = session.submit_agent(request, input.clone()).await.unwrap();
@@ -96,7 +98,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
                 "submit".into(),
                 AgentRequest {
                     instruction: "different".into(),
-                    ..input
+                    ..input.clone()
                 }
             )
             .await,
@@ -163,6 +165,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         .unwrap();
     assert_eq!(outcome.job.end, JobEnd::Exit(0));
     assert_eq!(outcome.commands.len(), 2);
+    assert_eq!(outcome.requested, input);
     assert_eq!(
         outcome.commands[0].permissions.permissions,
         grant(Mode::Writable)
@@ -244,16 +247,6 @@ async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
     ));
     assert_eq!(
         core.get_request(&owner(), &"unsupported".into()),
-        Err(Error::NotFound)
-    );
-
-    input.model = "fast".into();
-    assert!(matches!(
-        session.submit_agent("unverifiable-fast".into(), input.clone()).await,
-        Err(Error::AgentSettings(reason)) if reason.contains("requires provider tier confirmation")
-    ));
-    assert_eq!(
-        core.get_request(&owner(), &"unverifiable-fast".into()),
         Err(Error::NotFound)
     );
 
@@ -619,7 +612,7 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
 }
 
 #[tokio::test]
-#[ignore = "requires an authenticated Codex CLI; standard mode makes two model requests"]
+#[ignore = "requires an authenticated Codex CLI; makes two model requests"]
 async fn codex_job_live_app_server_start_and_resume() {
     let temp = tempfile::tempdir().unwrap();
     let executable = std::env::var_os("TORYO_CODEX_SMOKE_BIN").map(PathBuf::from);
@@ -635,19 +628,6 @@ async fn codex_job_live_app_server_start_and_resume() {
     )
     .await
     .expect("live admission timed out");
-    if input.fast {
-        assert!(matches!(
-            submitted,
-            Err(Error::AgentSettings(reason))
-                if reason.contains("requires provider tier confirmation")
-        ));
-        assert_eq!(
-            core.get_request(&owner(), &"live".into()),
-            Err(Error::NotFound)
-        );
-        core.shutdown().unwrap();
-        return;
-    }
     let job = submitted.unwrap().accepted.id;
     let mut events = session.agent_events(job.clone(), None);
     while !matches!(
@@ -674,6 +654,7 @@ async fn codex_job_live_app_server_start_and_resume() {
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
     assert_eq!(result.commands.len(), 2);
+    assert_eq!(result.requested, input);
     assert_eq!(
         result.commands[0].permissions.permissions,
         grant(Mode::Writable)

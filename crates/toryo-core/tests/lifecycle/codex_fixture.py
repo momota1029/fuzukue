@@ -46,7 +46,8 @@ for line in sys.stdin:
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
             assert params["developerInstructions"] == "Toryo fixture host instruction"
-            assert params["serviceTier"] == "default"
+            expected_tier = "priority" if params["model"] == "fixture-fast" else "default"
+            assert params["serviceTier"] == expected_tier
             policy = {"type": "readOnly", "networkAccess": False}
             if sandbox == "workspace-write":
                 policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
