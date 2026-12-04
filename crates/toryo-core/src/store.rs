@@ -320,6 +320,7 @@ pub(crate) enum Operation {
     SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
     SubmitAgent(AgentRequest),
     Develop(AgentRequest, TestSpec),
+    DevelopWithSkills(AgentRequest, TestSpec, SkillSnapshot),
     Repair(String, CommitId),
     SubmitAgentWithSkills(AgentRequest, SkillSnapshot),
     AgentInput(JobId, AgentInput),

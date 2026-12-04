@@ -31,7 +31,7 @@ WSL の作業ツリーで実行します。認証済みの `codex`、Python 3、
 
 提出は `submit_with_skills` を使います。`skills.skills` の各要素は識別子、配布情報、選択した本文とその SHA-256 を含みます。Toryo は内容を検証してジョブに固定し、Codex へのターン入力にスキル本文とジョブ指示を個別に渡します。MCP の `connection` は URL と bearer を含み、接続情報はメモリに保持します。`input.mcp_tools` はジョブで利用できるツールを指定します。このテストはダミーの `smoke_echo` だけを既存の `mcp_auto_approve` に指定します。Codex は標準の読み取り専用サンドボックスと承認ポリシーを使います。
 
-`result` で終了コードを取得し、`events` で Codex の回答を読み取ります。成功時には次の形式でジョブ ID と検証値を表示します。
+`result` で終了コードを取得し、`events` で Codex の回答を読み取ります。`status.job` は実行中の状態を示し、終了コードは完了後の `result.job.end` で取得します。CLI の `events` は 1 回につき最初のイベントを返します。返された `value.cursor` を次の `after` に渡すと続きを読めます。終端の `{"type":"end"}` はイベントが尽きたことを示す応答で、ジョブの終了結果ではありません。未完了ジョブに新しいイベントがなければ待機し、CLI のタイムアウトに達する場合があります。成功時には次の形式でジョブ ID と検証値を表示します。
 
 ```text
 Accepted Toryo job agent-…
