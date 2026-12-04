@@ -92,10 +92,10 @@ impl OwnerKey {
     pub(super) fn generate() -> io::Result<Self> {
         use std::fmt::Write;
         let mut bytes = [0_u8; 32];
-        // SAFETY: the buffer is writable for exactly the specified byte count.
-        if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        use rand::RngCore;
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(io::Error::other)?;
         let mut key = String::with_capacity(bytes.len() * 2);
         for byte in bytes {
             write!(&mut key, "{byte:02x}").expect("write to string");
