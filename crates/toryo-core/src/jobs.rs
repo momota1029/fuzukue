@@ -70,7 +70,37 @@ impl ToryoCore {
         command: Command,
         skills: SkillSnapshot,
     ) -> Result<Receipt<Job>, Error> {
-        let operation = if skills.skills().is_empty() {
+        self.submit_command_with_configuration(
+            actor,
+            request,
+            workspace,
+            snapshot,
+            command,
+            skills,
+            McpSnapshot::default(),
+        )
+    }
+
+    /// Accept a command with explicitly selected skills and MCP servers.
+    pub fn submit_command_with_configuration(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        workspace: &WorkspaceId,
+        snapshot: &SnapshotId,
+        command: Command,
+        skills: SkillSnapshot,
+        mcp: McpSnapshot,
+    ) -> Result<Receipt<Job>, Error> {
+        let operation = if !mcp.servers().is_empty() {
+            Operation::SubmitWithConfiguration(
+                workspace.clone(),
+                snapshot.clone(),
+                command.clone(),
+                skills.clone(),
+                mcp.clone(),
+            )
+        } else if skills.skills().is_empty() {
             Operation::Submit(workspace.clone(), snapshot.clone(), command.clone())
         } else {
             Operation::SubmitWithSkills(
@@ -162,6 +192,7 @@ impl ToryoCore {
                 job: job.clone(),
                 command,
                 skills,
+                mcp,
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -188,6 +219,12 @@ impl ToryoCore {
     pub fn get_job_skills(&self, actor: &ActorId, job: &JobId) -> Result<SkillSnapshot, Error> {
         let runtime = self.inner.lock()?;
         Ok(runtime.state.job(actor, job)?.skills.clone())
+    }
+
+    /// Load the MCP selection belonging to an authenticated actor's job.
+    pub fn get_job_mcp(&self, actor: &ActorId, job: &JobId) -> Result<McpSnapshot, Error> {
+        let runtime = self.inner.lock()?;
+        Ok(runtime.state.job(actor, job)?.mcp.clone())
     }
 
     /// Return the current status of a job owned by the authenticated actor.
@@ -559,6 +596,7 @@ impl Inner {
                 input: &entry.job.input,
                 command: &entry.command,
                 skills: &entry.skills,
+                mcp: &entry.mcp,
                 allow_network: policy.allow_network,
                 allow_local_connections: policy.allow_local_connections,
                 working_tree: &work,

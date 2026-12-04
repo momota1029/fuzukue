@@ -68,6 +68,7 @@ struct Started {
     input: String,
     version: SnapshotId,
     skills: SkillSnapshot,
+    mcp: McpSnapshot,
     stop: StopToken,
     finish: mpsc::Sender<RunOutcome>,
 }
@@ -104,6 +105,7 @@ impl Runner for Controlled {
                 input,
                 version: context.input.id.clone(),
                 skills: context.skills.clone(),
+                mcp: context.mcp.clone(),
                 stop: context.stop.clone(),
                 finish,
             })
@@ -2357,4 +2359,56 @@ fn skill_snapshot_rejects_mismatched_hashes_and_duplicate_elements() {
     let mut bad = skill;
     bad.content.push('!');
     assert!(SkillSnapshot::new(vec![bad]).is_err());
+}
+
+#[test]
+fn mcp_configuration_is_pinned_to_job_and_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, started) = core(&management);
+    let ws = register(&core, &root, "register-mcp", 1);
+    open(&core, &ws, "open-mcp");
+    let version = core.observe_workspace(&owner(), &ws).unwrap();
+    let server = McpServer {
+        name: "example".into(),
+        command: "/example/server".into(),
+        args: vec!["--stdio".into()],
+        env: Default::default(),
+    };
+    let config = McpSnapshot::new(vec![server.clone()]).unwrap();
+    let request = "mcp-job".into();
+    let cmd = command(Mode::ReadOnly, Placement::Auto);
+    let submit = |mcp| {
+        core.submit_command_with_configuration(
+            &owner(),
+            &request,
+            &ws,
+            &version.id,
+            cmd.clone(),
+            SkillSnapshot::default(),
+            mcp,
+        )
+    };
+    let job = submit(config.clone()).unwrap().accepted.id;
+    let run = started.recv_timeout(WAIT).unwrap();
+    assert_eq!(run.mcp, config);
+    assert_eq!(submit(config.clone()).unwrap().accepted.id, job);
+    assert_eq!(
+        submit(McpSnapshot::default()).unwrap_err(),
+        Error::RequestConflict
+    );
+    assert_eq!(core.get_job_mcp(&owner(), &job).unwrap(), config);
+    assert!(core.get_job_mcp(&"other".into(), &job).is_err());
+    run.finish.send(RunOutcome::Exit(0)).unwrap();
+    result(&core, &job);
+    drop(core);
+    let (reopened, _) = self::core(&management);
+    assert_eq!(reopened.get_job_mcp(&owner(), &job).unwrap(), config);
+    assert!(McpSnapshot::new(vec![server.clone(), server]).is_err());
+    assert!(serde_json::from_str::<McpSnapshot>(
+        r#"{"servers":[{"name":"x","command":"","args":[],"env":{}}]}"#
+    )
+    .is_err());
 }

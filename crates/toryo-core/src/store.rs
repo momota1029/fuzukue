@@ -274,6 +274,8 @@ pub(crate) struct JobEntry {
     pub(crate) command: Command,
     #[serde(default)]
     pub(crate) skills: SkillSnapshot,
+    #[serde(default)]
+    pub(crate) mcp: McpSnapshot,
     pub(crate) directory: String,
     #[serde(default)]
     pub(crate) input_policy: u32,
@@ -304,5 +306,6 @@ pub(crate) enum Operation {
     Delete(WorkspaceId, DeleteConfirmation),
     Submit(WorkspaceId, SnapshotId, Command),
     SubmitWithSkills(WorkspaceId, SnapshotId, Command, SkillSnapshot),
+    SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
     Cancel(JobId),
 }

@@ -17,6 +17,7 @@ mod macos;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[path = "macos/cleanup.rs"]
 mod macos_cleanup;
+mod mcp;
 mod paths;
 mod policy;
 mod runner;
@@ -38,6 +39,7 @@ pub use command_session::{CommandSession, EventCursor, JobProgress, ProgressSubs
 pub use linux::LinuxSandboxRunner;
 #[cfg(target_os = "macos")]
 pub use macos::MacosSeatbeltRunner;
+pub use mcp::{McpServer, McpSnapshot};
 pub use runner::{
     JobRecoveryContext, ProcessRunner, RunContext, RunOutcome, Runner, StopReason, StopToken,
 };
