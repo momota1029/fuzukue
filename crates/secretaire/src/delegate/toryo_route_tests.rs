@@ -73,11 +73,11 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                 Response::Error(toryo_core::Error::AgentSettings("unsupported fixture model".into())),
             AgentCall::CheckSettings { model, .. } => Response::AgentModel(model),
             AgentCall::SubmitScoped { request, input, .. } => {
+                *fake.input.lock().unwrap() = Some(input);
                 let mut ids = fake.requests.lock().unwrap();
                 ids.push(request.0.clone());
                 let first = ids.len() == 1;
                 drop(ids);
-                *fake.input.lock().unwrap() = Some(input);
                 if first || fake.lose_submit.load(Ordering::Acquire) { return Ok(()); }
                 Response::Accepted(Receipt { id: request, accepted: job(JobState::Queued), expires_at: Time(u64::MAX) })
             }
@@ -87,8 +87,13 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     0 => AgentEvent::State { state: JobState::Running, slot: None },
                     1 => AgentEvent::Native {
                         command: toryo_core::AgentInputId(1),
-                        method: "item/agentMessage/delta".into(),
+                        method: "item/plan/delta".into(),
                         details: serde_json::json!({"itemId":"message","delta":"fixture progress"}),
+                    },
+                    2 => AgentEvent::Native {
+                        command: toryo_core::AgentInputId(1),
+                        method: "item/completed".into(),
+                        details: serde_json::json!({"item":{"id":"message","type":"plan","text":"fixture final plan"}}),
                     },
                     _ => {
                         if fake.waiting.load(Ordering::Acquire) {
@@ -184,9 +189,15 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
     app.delegates.cancel_job(&legacy, "fixture")?;
     let _ = tokio::time::timeout(Duration::from_secs(10), legacy_run).await??;
     assert!(fake.requests.lock().unwrap().is_empty());
-    app.hub.edit_threads(|threads| threads.set_partner_permission(&session, PermissionMode::Plan))?;
-    let (delegate, run) = launch(&app, &session, "inspect fixture".into(), None, Some(root.clone()), None,
-        Some(selection), None, None, Default::default(), None).await?;
+    let assignment = Assignment {
+        prompt: "inspect fixture".into(), title: None, label: None, worktree: Some(root.clone()),
+        agent: None, selection: Some(selection), caller: None, adopted: None, routing: Default::default(),
+        touches: Some(Vec::new()), issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(),
+        exec_trusted: false, read_only: true, personal_preferences: None, memory_items: Vec::new(),
+    };
+    let (delegate, run) = launch_assignment(
+        &app, &session, format!("{DELEGATE_JOB}{}", mail::session_key()), assignment, false,
+    ).await?;
     assert!(delegate.starts_with("delegate:"));
     assert_eq!(app.delegates.job_status(&app, &delegate, Default::default())?["state"], "queued");
     assert!(fake.requests.lock().unwrap().is_empty());
@@ -201,6 +212,13 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
     let ids = fake.requests.lock().unwrap().clone();
     assert_eq!(ids[0], ids[1]);
     assert_eq!(ids[0], format!("{delegate}:submit"));
+    {
+        let input = fake.input.lock().unwrap();
+        let input = input.as_ref().unwrap();
+        assert!(input.plan);
+        assert_eq!(input.permissions.mode, toryo_core::Mode::ReadOnly);
+        assert!(!input.permissions.allow_network);
+    }
     if lose_submit {
         let error = tokio::time::timeout(Duration::from_secs(10), run).await??.unwrap_err();
         assert!(format!("{error:#}").contains("submission outcome is uncertain"));
@@ -213,7 +231,7 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
             prompt: "inspect fixture".into(), title: None, label: None, worktree: Some(root),
             agent: None, selection: None, caller: None, adopted: None, routing: Default::default(),
             touches: None, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(),
-            exec_trusted: false, personal_preferences: None, memory_items: Vec::new(),
+            exec_trusted: false, read_only: false, personal_preferences: None, memory_items: Vec::new(),
         };
         assert!(launch_assignment(&app, &session, delegate, request, true).await.is_err());
         server.abort();
@@ -249,13 +267,14 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
         }
     } else {
         let text = tokio::time::timeout(Duration::from_secs(10), run).await???;
-        assert!(text.contains("fixture progress"));
+        assert!(text.starts_with("fixture final plan\n\n"), "{text:?}");
         let status = app.delegates.job_status(&app, &delegate, Default::default())?;
         assert_eq!(status["id"], delegate);
         assert_eq!(status["state"], "finished");
         assert_eq!(status["execution_backend"], "toryo");
         assert!(status["execution_backend_reason"].as_str().unwrap().contains("Codex"));
 
+        app.hub.edit_threads(|threads| threads.set_partner_permission(&session, PermissionMode::Plan))?;
         let before = fake.requests.lock().unwrap().len();
         let unsupported = AgentSelection { backend: AgentBackend::Codex, model: Some("unsupported-model".into()), effort: None };
         let (legacy, legacy_run) = launch(&app, &session, "unsupported model fixture".into(), None, Some(root), None,

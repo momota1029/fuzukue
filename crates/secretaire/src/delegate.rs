@@ -8,6 +8,8 @@ pub(crate) use jobs::{Filter as JobFilter, View as JobView};
 use admission::WaitReason;
 mod relay;
 mod toryo;
+#[cfg(target_os = "linux")]
+pub(crate) use toryo::take_owner_key;
 #[cfg(all(test, target_os = "linux"))]
 mod toryo_route_tests;
 pub(crate) mod touches;
@@ -675,12 +677,12 @@ pub async fn start(
     app: &Arc<App>, session: &str, prompt: String, title: Option<String>, agent: Option<&str>, caller: AgentCaller, routing: TierRequest,
     touches: Option<Vec<String>>,
 ) -> Result<String> {
-    start_with_grants(app, session, prompt, title, None, agent, caller, routing, touches, Vec::new(), None, false, None, Vec::new()).await
+    start_with_grants(app, session, prompt, title, None, agent, caller, routing, touches, Vec::new(), None, false, false, None, Vec::new()).await
 }
 
 pub(crate) async fn start_with_grants(
     app: &Arc<App>, session: &str, prompt: String, title: Option<String>, label: Option<String>, agent: Option<&str>, caller: AgentCaller,
-    routing: TierRequest, touches: Option<Vec<String>>, folder_grants: Vec<String>, selection: Option<AgentSelection>, exec_trusted: bool,
+    routing: TierRequest, touches: Option<Vec<String>>, folder_grants: Vec<String>, selection: Option<AgentSelection>, exec_trusted: bool, read_only: bool,
     personal_preferences: Option<crate::preferences::Selection>,
     memory_items: Vec<crate::memory::WorkerItem>,
 ) -> Result<String> {
@@ -690,7 +692,7 @@ pub(crate) async fn start_with_grants(
     let request = Assignment {
         prompt, title, label, worktree: None, agent: agent.map(str::to_owned),
         selection, caller: Some(caller), adopted: None, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants, exec_trusted,
-        personal_preferences, memory_items,
+        read_only, personal_preferences, memory_items,
     };
     start_assignment(app, session, request).await
 }
@@ -721,7 +723,7 @@ pub async fn start_for_issue(
     let request = Assignment {
         prompt, title, label, worktree: Some(crate::github::worktree_path(&app.project_dir, number)?), agent: agent.map(str::to_owned),
         selection, caller: Some(caller), adopted: None, routing, touches, issue: Some(number), isolation: None, blind_input: None, folder_grants, exec_trusted: false,
-        personal_preferences: None, memory_items,
+        read_only: false, personal_preferences: None, memory_items,
     };
     start_assignment(app, session, request).await
 }
@@ -743,6 +745,7 @@ pub(crate) async fn queue_issue_assignment(
     let assignment = Assignment {
         prompt, title: None, label: None, worktree: Some(directory), agent: None, selection: Some(selection),
         caller: None, adopted: None, routing: Default::default(), touches: None, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false,
+        read_only: false,
         personal_preferences: None,
         memory_items: Vec::new(),
     };
@@ -775,7 +778,7 @@ async fn launch(
 ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
     let _accept = app.admit_work("Preview worker assignment")?;
     let job = format!("{DELEGATE_JOB}{}", mail::session_key());
-    let request = Assignment { prompt, title, label: None, worktree, agent: agent.map(str::to_owned), selection, caller, adopted, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false,
+    let request = Assignment { prompt, title, label: None, worktree, agent: agent.map(str::to_owned), selection, caller, adopted, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false, read_only: false,
         personal_preferences: None, memory_items: Vec::new() };
     launch_assignment(app, session, job, request, false).await
 }
@@ -804,6 +807,8 @@ pub(crate) struct Assignment {
     folder_grants: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     exec_trusted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     personal_preferences: Option<crate::preferences::Selection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -836,7 +841,11 @@ pub(crate) async fn restore_assignment(app: &Arc<App>, session: String, id: Stri
 async fn launch_assignment(
     app: &Arc<App>, session: &str, job: String, request: Assignment, restore: bool,
 ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
-    let Assignment { prompt, title, label, worktree, agent, selection, caller, adopted, mut routing, touches, issue, isolation, blind_input, folder_grants, exec_trusted, personal_preferences, memory_items } = request.clone();
+    let Assignment { prompt, title, label, worktree, agent, selection, caller, adopted, mut routing, touches, issue, isolation, blind_input, folder_grants, exec_trusted, read_only, personal_preferences, memory_items } = request.clone();
+    // A read-only assignment keeps plan permissions if the conversation changes modes.
+    let permission = move |app: &App, session: &str, external| {
+        if read_only { PermissionMode::Plan } else { app.worker_permission(session, external) }
+    };
     let blind = isolation.is_some();
     let selector = match std::env::var("FUZUKUE_DELEGATE_BACKEND") {
         Ok(value) => Some(value),
@@ -858,7 +867,7 @@ async fn launch_assignment(
         else if exec_trusted { Some("実行権限の指定") }
         else if is_planner { Some("方針の作業役") }
         else if !cfg!(target_os = "linux") { Some("Linux/WSL 以外の環境") }
-        else if app.worker_permission(session, !crate::mcp::exec::trusted_session(app, session)) != PermissionMode::Plan {
+        else if permission(app, session, !crate::mcp::exec::trusted_session(app, session)) != PermissionMode::Plan {
             Some("プラン以外の権限")
         } else { None };
     let toryo_requested = selected_toryo && reason.is_none();
@@ -1167,7 +1176,7 @@ async fn launch_assignment(
                 attempts.push(attempt);
                 return Ok((timer, result, None));
             }
-            let permission_mode = app.worker_permission(&session, input.job.external_approval);
+            let permission_mode = permission(&app, &session, input.job.external_approval);
             if toryo_requested && (permission_mode != PermissionMode::Plan
                 || model.selection.backend != AgentBackend::Codex || model.selection.model.is_none()) {
                 if toryo::load(&app.state_dir, &job)?.is_some() {

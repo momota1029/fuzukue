@@ -106,6 +106,22 @@ mod tests {
 }
 
 #[cfg(target_os = "linux")]
+const OWNER_KEY_ENV: &str = "FUZUKUE_TORYO_OWNER_KEY";
+
+#[cfg(target_os = "linux")]
+static OWNER_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Run before the server starts threads or child processes.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_owner_key() {
+    OWNER_KEY.get_or_init(|| {
+        let key = std::env::var(OWNER_KEY_ENV).ok();
+        std::env::remove_var(OWNER_KEY_ENV);
+        key
+    });
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 struct Config {
     endpoint: toryo_core::client::Endpoint,
@@ -119,7 +135,10 @@ impl Config {
     fn from_env() -> Result<Self> {
         let socket = PathBuf::from(std::env::var_os("FUZUKUE_TORYO_SOCKET").context("FUZUKUE_TORYO_SOCKET is required")?);
         ensure!(socket.is_absolute(), "Toryo socket must be an absolute path");
-        let owner = std::env::var("FUZUKUE_TORYO_OWNER_KEY").context("FUZUKUE_TORYO_OWNER_KEY is required")?;
+        let owner = OWNER_KEY.get().cloned().flatten();
+        #[cfg(test)]
+        let owner = owner.or_else(|| std::env::var(OWNER_KEY_ENV).ok());
+        let owner = owner.context("FUZUKUE_TORYO_OWNER_KEY is required")?;
         let workspace = std::env::var("FUZUKUE_TORYO_WORKSPACE").context("FUZUKUE_TORYO_WORKSPACE is required")?;
         ensure!(!owner.is_empty() && !workspace.is_empty(), "Toryo owner key and workspace are required");
         Ok(Self {
@@ -383,7 +402,7 @@ pub(super) async fn run(
                                 let item = details["itemId"].as_str()
                                     .or_else(|| details["item"]["id"].as_str()).unwrap_or("progress");
                                 let item_id = format!("{delegate}:toryo:{item}");
-                                if method == "item/agentMessage/delta" {
+                                if matches!(method.as_str(), "item/agentMessage/delta" | "item/plan/delta") {
                                     if let Some(text) = details["delta"].as_str() {
                                         streamed.insert(item_id.clone());
                                         answer.push_str(text);
@@ -391,8 +410,10 @@ pub(super) async fn run(
                                             session: session.into(), item: item_id, actor: actor.clone(), text: text.into(),
                                         });
                                     }
-                                } else if method == "item/completed" && details["item"]["type"] == "agentMessage" {
-                                    if let Some(text) = details["item"]["text"].as_str() {
+                                } else if method == "item/completed"
+                                    && matches!(details["item"]["type"].as_str(), Some("agentMessage" | "plan"))
+                                {
+                                    if let Some(text) = details["item"]["text"].as_str().filter(|text| !text.is_empty()) {
                                         answer = text.into();
                                         if !streamed.contains(&item_id) {
                                             app.hub.publish(ServerEvent::TextDelta {

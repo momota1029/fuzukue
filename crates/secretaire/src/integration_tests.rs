@@ -8188,7 +8188,7 @@ async fn queued_planner_worker_checks_paper_when_admitted() -> Result<()> {
     let job = crate::delegate::start_with_grants(&app, &session, step.task.clone(), None, None,
         step.agent.as_deref(), AgentCaller::Planner, step.routing.clone(), None, Vec::new(),
         Some(AgentSelection { backend: AgentBackend::Codex, model: None, effort: None }),
-        false, selection, Vec::new()).await?;
+        false, false, selection, Vec::new()).await?;
     app.hub.edit_threads(|store| {
         store.detach(&session, "papers/first")?;
         store.attach(&session, &["papers/second".into()])
@@ -11308,7 +11308,7 @@ async fn queued_worker_uses_captured_paper_in_developer_instructions() -> Result
         &app, &session, task.into(), None, None, None, fuzukue_proto::AgentCaller::FrontDesk,
         Default::default(), None, Vec::new(), Some(fuzukue_proto::AgentSelection {
             backend: fuzukue_proto::AgentBackend::Codex, model: None, effort: None,
-        }), false, preferences, Vec::new(),
+        }), false, false, preferences, Vec::new(),
     ).await?;
     app.hub.edit_threads(|store| {
         store.detach(&session, "papers/first")?;
