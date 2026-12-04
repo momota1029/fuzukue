@@ -35,13 +35,20 @@ pub(super) struct AutomaticAudit {
     pub(super) events: Box<[(i64, usize)]>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum ToolItem {
+    Unbound,
+    Bound(u64),
+    // The job and anchor identify candidates in the indexed thread.
+    Bindable(u64),
+}
+
 pub(super) struct IndexedRecord {
     range: Range<u64>,
     pub(super) id: Box<str>,
     pub(super) operation: u64,
     pub(super) thread: u64,
-    pub(super) tool_item: Option<u64>,
-    pub(super) may_bind: bool,
+    pub(super) tool_item: ToolItem,
     pub(super) has_receipt: bool,
     pub(super) automatic: Option<Box<AutomaticAudit>>,
     pub(super) live: Option<Box<Record>>,
@@ -54,16 +61,25 @@ impl IndexedRecord {
                 .then_some((entry.at, index))
         }).collect();
         record.summary.automatic |= !events.is_empty();
+        let tool_item = match (
+            record.summary.tool_item.as_deref(),
+            record.summary.anchor_item.as_deref(),
+        ) {
+            (Some(item), _) => ToolItem::Bound(key(item)),
+            (None, Some(anchor))
+                if record.summary.state == ApprovalState::Granted
+                    && record.action.tool.starts_with("mcp/") =>
+            {
+                ToolItem::Bindable(key((record.summary.owner.job.as_str(), anchor)))
+            }
+            _ => ToolItem::Unbound,
+        };
         Self {
             range,
             id: record.summary.approval_id.as_str().into(),
             operation: operation_key(&record.summary.owner, &record.action),
             thread: key(&record.summary.owner.thread),
-            tool_item: record.summary.tool_item.as_ref().map(key),
-            may_bind: record.summary.state == ApprovalState::Granted
-                && record.summary.tool_item.is_none()
-                && record.summary.anchor_item.is_some()
-                && record.action.tool.starts_with("mcp/"),
+            tool_item,
             has_receipt: matches!(record.summary.state, ApprovalState::Granted | ApprovalState::Denied),
             automatic: (!events.is_empty()).then(|| Box::new(AutomaticAudit {
                 tool: record.summary.action.tool.as_str().into(),

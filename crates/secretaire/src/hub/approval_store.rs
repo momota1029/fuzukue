@@ -24,7 +24,7 @@ use tokio::sync::broadcast;
 
 #[path = "approval_store_disk.rs"]
 mod disk;
-use disk::{Changes, Records, key};
+use disk::{Changes, Records, ToolItem, key};
 
 const FILE: &str = "async-approvals.json";
 const FULL_MODE_FILE: &str = "full-approval-mode.json";
@@ -687,7 +687,7 @@ impl Queue {
                 let item_key = key(item);
                 let thread = key(&request.owner.thread);
                 for candidate in store.records.matching(|entry| {
-                    entry.thread == thread && entry.tool_item == Some(item_key)
+                    entry.thread == thread && entry.tool_item == ToolItem::Bound(item_key)
                 }) {
                     let (_, record) = candidate?;
                     if record.summary.owner == request.owner && record.summary.tool_item.as_ref() == Some(item) {
@@ -774,7 +774,7 @@ impl Queue {
             let thread_key = key(thread);
             let item_key = key(item);
             for candidate in store.records.matching(|entry| {
-                entry.thread == thread_key && entry.tool_item == Some(item_key)
+                entry.thread == thread_key && entry.tool_item == ToolItem::Bound(item_key)
             }) {
                 let (_, record) = candidate?;
                 if record.summary.owner.thread == thread && record.summary.tool_item.as_deref() == Some(item) {
@@ -782,7 +782,10 @@ impl Queue {
                 }
             }
             let mut target = None;
-            for candidate in store.records.matching(|entry| entry.thread == thread_key && entry.may_bind) {
+            let binding_key = key((job, previous));
+            for candidate in store.records.matching(|entry| {
+                entry.thread == thread_key && entry.tool_item == ToolItem::Bindable(binding_key)
+            }) {
                 let (index, record) = candidate?;
                 let summary = &record.summary;
                 if summary.owner.thread == thread && summary.owner.job == job

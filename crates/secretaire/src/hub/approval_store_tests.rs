@@ -301,6 +301,73 @@ fn full_approval_grants_one_claim_and_masks_its_history() -> Result<()> {
     Ok(())
 }
 
+fn stored_mcp_approval(
+    queue: &Queue, id: &str, job: &str, anchor: &str, tool: &str, input: &Value,
+) -> Record {
+    let at = now();
+    let mut request = crate::full_approval::desk_registration("thread", "claude", tool, id, input);
+    request.owner.job = job.into();
+    request.anchor_item = Some(anchor.into());
+    let mut record = queue.new_record(id.into(), request, at);
+    record.grant_automatic(at, FULL_MODE_PRINCIPAL, "fixture");
+    record.consume(at);
+    record
+}
+
+#[test]
+fn mcp_binding_skips_unrelated_jobs_and_anchors_before_reading_records() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::open("workspace".into(), dir.path())?;
+    let file = dir.path().join(FILE);
+    let input = json!({"limit": 2});
+    let records = vec![
+        stored_mcp_approval(&queue, "other-job", "other", "anchor", "mcp/git_log", &input),
+        stored_mcp_approval(&queue, "other-anchor", "job", "old", "mcp/git_log", &input),
+    ];
+    queue.write_json(FILE, &LegacyStore { records, full_mode: None, folder_sweep: vec![] })?;
+
+    let queue = Queue::open("workspace".into(), dir.path())?;
+    // Make disk reads fail after opening the index so an unnecessary decode fails the test.
+    fs::OpenOptions::new().write(true).truncate(true).open(file)?;
+    assert!(queue.lookup("other-job").is_err());
+    queue.bind_mcp_tool("thread", "job", "mcp__fuzukue__git_log", &input, "tool", "anchor")?;
+    Ok(())
+}
+
+#[test]
+fn mcp_binding_preserves_exact_matching_order_and_durability() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::open("workspace".into(), dir.path())?;
+    let input = json!({"limit": 2});
+    let stored = |id, tool, input: &Value| {
+        stored_mcp_approval(&queue, id, "job", "anchor", tool, input)
+    };
+    let records = vec![
+        stored("other-input", "mcp/git_log", &json!({"limit": 4})),
+        stored("other-tool", "mcp/git_status", &input),
+        stored("first", "mcp/git_log", &input),
+        stored("second", "mcp/git_log", &input),
+    ];
+    queue.write_json(FILE, &LegacyStore { records, full_mode: None, folder_sweep: vec![] })?;
+
+    let queue = Queue::open("workspace".into(), dir.path())?;
+    let bind = |queue: &Queue, item| {
+        queue.bind_mcp_tool("thread", "job", "mcp__fuzukue__git_log", &input, item, "anchor")
+    };
+    bind(&queue, "first-call")?;
+
+    let reopened = Queue::open("workspace".into(), dir.path())?;
+    bind(&reopened, "first-call")?;
+    assert!(reopened.lookup("second")?.unwrap().0.tool_item.is_none());
+    bind(&reopened, "second-call")?;
+    let legacy = legacy_read(&reopened)?;
+    assert!(legacy.records[0].summary.tool_item.is_none());
+    assert!(legacy.records[1].summary.tool_item.is_none());
+    assert_eq!(legacy.records[2].summary.tool_item.as_deref(), Some("first-call"));
+    assert_eq!(legacy.records[3].summary.tool_item.as_deref(), Some("second-call"));
+    Ok(())
+}
+
 #[test]
 fn approval_receipts_follow_their_tool_and_job_across_restart() -> Result<()> {
     use fuzukue_proto::{Actor, ApprovalReceipt, ServerEvent};
