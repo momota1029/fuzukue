@@ -139,8 +139,11 @@ impl Endpoint {
                 bridge,
                 socket,
             } => {
-                let mut child = tokio::process::Command::new("wsl.exe")
-                    .args(["-d", distro])
+                let mut command = tokio::process::Command::new("wsl.exe");
+                if !distro.is_empty() {
+                    command.args(["-d", distro]);
+                }
+                let mut child = command
                     .args(["--exec", bridge, "--bridge", socket])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())

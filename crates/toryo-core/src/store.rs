@@ -309,3 +309,59 @@ pub(crate) enum Operation {
     SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
     Cancel(JobId),
 }
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn saved_job_without_skill_and_mcp_fields_loads_with_empty_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let id: JobId = "job-old".into();
+        let workspace: WorkspaceId = "workspace".into();
+        let entry = JobEntry {
+            job: Job {
+                id: id.clone(),
+                ws: workspace.clone(),
+                actor: "owner".into(),
+                input: Version {
+                    id: "snapshot".into(),
+                    ws: workspace,
+                    source: Source::Registered,
+                    base_commit: None,
+                    expires_at: Time(100),
+                },
+                placement: Placement::Auto,
+                slot: None,
+                state: JobState::Succeeded,
+            },
+            command: Command {
+                argv: vec!["true".into()],
+                cwd: PathBuf::new(),
+                mode: Mode::ReadOnly,
+                placement: Placement::Auto,
+                timeout: 1000,
+            },
+            skills: SkillSnapshot::default(),
+            mcp: McpSnapshot::default(),
+            directory: "job-old".into(),
+            input_policy: 0,
+            runner: None,
+            policy: None,
+            result: None,
+            progress: Vec::new(),
+        };
+        let mut state = State::default();
+        state.jobs.insert(id.clone(), entry);
+        let mut saved = serde_json::to_value(state).unwrap();
+        let old = saved["jobs"][&id.0].as_object_mut().unwrap();
+        assert!(old.remove("skills").is_some());
+        assert!(old.remove("mcp").is_some());
+        fs::write(dir.path().join("state.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let (_store, loaded) = Store::open(dir.path()).unwrap();
+        let job = &loaded.jobs[&id];
+        assert_eq!(job.skills, SkillSnapshot::default());
+        assert_eq!(job.mcp, McpSnapshot::default());
+        assert_eq!(job.job.id, id);
+    }
+}
