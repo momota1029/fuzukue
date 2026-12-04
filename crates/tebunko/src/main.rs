@@ -255,7 +255,23 @@ fn send(w: &mut TcpStream, response: &R) -> io::Result<()> {
     w.write_all(b"\n")?;
     w.flush()
 }
-fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io::Result<()> {
+fn subscriber_closed(stream: &mut TcpStream, wait: Duration) -> io::Result<bool> {
+    use std::io::Read as _;
+
+    stream.set_read_timeout(Some(wait))?;
+    match stream.read(&mut [0]) {
+        Ok(_) => Ok(true),
+        Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn client(
+    mut stream: TcpStream,
+    state: Arc<Mutex<State>>,
+    path: PathBuf,
+    event_interval: Duration,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
@@ -301,8 +317,13 @@ fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io:
                             event,
                         },
                     )?;
+                    if !event_interval.is_zero() && subscriber_closed(&mut stream, event_interval)? {
+                        return Ok(());
+                    }
                 }
-                thread::sleep(Duration::from_millis(100));
+                if subscriber_closed(&mut stream, Duration::from_millis(100))? {
+                    return Ok(());
+                }
             }
         }
         let mut s = state.lock().unwrap();
@@ -334,6 +355,13 @@ fn main() -> io::Result<()> {
     };
     let address = std::env::var("TEBUNKO_FIXTURE_ADDRESS")
         .unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let event_interval = std::env::var("TEBUNKO_FIXTURE_EVENT_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?
+        .map(Duration::from_millis)
+        .unwrap_or_default();
     let listener = TcpListener::bind(&address)?;
     eprintln!(
         "fixture listening on {}; state: {}",
@@ -346,7 +374,7 @@ fn main() -> io::Result<()> {
         let state = state.clone();
         let path = path.clone();
         thread::spawn(move || {
-            let _ = client(stream, state, path);
+            let _ = client(stream, state, path, event_interval);
         });
     }
     Ok(())
@@ -379,7 +407,7 @@ mod tests {
                 let state = state.clone();
                 let path = saved.clone();
                 thread::spawn(move || {
-                    let _ = client(stream.unwrap(), state, path);
+                    let _ = client(stream.unwrap(), state, path, Duration::ZERO);
                 });
             }
         });

@@ -61,8 +61,44 @@ Example request lines, each followed by Enter:
 ```
 
 On a second connection send `{"op":"subscribe","thread_id":"thread-1","after":0}`.
-The GUI can render `reply_delta`, `progress`, prompts, links and
-`turn_finished` directly. The fixture does not implement mini fuzukue itself.
+The protocol also carries progress, prompts, job links, and turn completion.
+
+## Run mini fuzukue
+
+From the checkout root, start a fixture in one terminal and the client in another.
+Both commands use loopback TCP. Choose an available port and a writable state path.
+
+```sh
+state_dir=$(mktemp -d "${TMPDIR:-/tmp}/tebunko-mini.XXXXXXXX")
+TEBUNKO_FIXTURE_ADDRESS=127.0.0.1:17878 TEBUNKO_FIXTURE_EVENT_INTERVAL_MS=400 \
+  cargo run --locked -p tebunko -- "$state_dir/state.json"
+```
+
+```sh
+RUST_FONTCONFIG_DLOPEN=1 cargo run --locked --manifest-path crates/fuzukue/Cargo.toml \
+  --features mini-fuzukue --bin mini-fuzukue -- 127.0.0.1:17878
+```
+
+On Debian and Ubuntu, direct client builds need the linker files from
+`libxcb1-dev`, `libxkbcommon-dev`, and `libxkbcommon-x11-dev`. The headless
+capture below can use the installed runtime libraries.
+
+Enter a title and choose **New thread**, or choose an existing thread in the
+sidebar. Use **Send** or the Workbench send shortcut (Ctrl+Enter on Linux and
+Windows, Command+Enter on macOS). The fixture interval in the example spaces
+out streamed events so individual reply chunks are visible. The client loads
+each selected thread's history and resumes its dedicated subscription from
+the last cursor it applied. It keeps unsent drafts in memory while switching
+threads. Scripted question and approval prompts appear in the transcript and
+can be completed using the wire requests above.
+
+The Linux capture starts its own fixture on an OS-assigned loopback port and
+uses a temporary state file. It checks thread switching, history, Japanese
+marked-text handling, and partial and completed replies.
+
+```sh
+bash scripts/shot.sh --mini "${TMPDIR:-/tmp}/mini-fuzukue-shots"
+```
 
 ## Windows to WSL channel and probe
 

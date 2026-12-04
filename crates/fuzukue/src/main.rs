@@ -20,6 +20,7 @@ mod chat;
 mod chat_components;
 mod chat_question;
 mod chat_quote;
+mod chat_ui;
 mod branch_review;
 mod handoff;
 mod change_history;
@@ -116,6 +117,7 @@ use fuzukue_view::{parse_source, expand_macros, kind_rank, link_card_refs, paper
 
 use crate::appearance::Appearance;
 use crate::chat::Chat;
+use crate::chat_ui::composing;
 use crate::conn::{ConnEvent, HttpTarget};
 use crate::icons::Symbol;
 use crate::pane_resize::PANE_INSET;
@@ -502,10 +504,6 @@ fn pill_content(id: impl Into<SharedString>, content: impl IntoElement, primary:
         .when(primary, |d| d.bg(theme.primary).text_color(theme.primary_foreground))
         .hover(|d| d.opacity(0.85))
         .child(content)
-}
-
-fn composing<I: EntityInputHandler>(input: &Entity<I>, window: &mut Window, cx: &mut App) -> bool {
-    input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
 }
 
 // AppKit tries these keys first. If it hands one back while marked text
