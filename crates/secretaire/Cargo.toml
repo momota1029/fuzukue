@@ -12,6 +12,7 @@ wasmtime = { version = "48", default-features = false, features = ["anyhow", "ru
 wasmtime-wasi = "48"
 fluent-bundle = "0.16"
 fuzukue-proto = { path = "../fuzukue-proto" }
+toryo-core = { path = "../toryo-core" }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

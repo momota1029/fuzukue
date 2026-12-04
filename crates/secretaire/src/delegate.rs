@@ -7,6 +7,7 @@ mod jobs;
 pub(crate) use jobs::{Filter as JobFilter, View as JobView};
 use admission::WaitReason;
 mod relay;
+mod toryo;
 pub(crate) mod touches;
 pub(crate) mod recovery;
 mod quarantine;
