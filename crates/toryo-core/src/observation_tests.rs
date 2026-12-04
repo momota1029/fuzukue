@@ -215,3 +215,48 @@ fn persistently_changing_input_is_unavailable_without_acceptance() {
     );
     assert!(inputs.try_recv().is_err());
 }
+
+#[test]
+fn fingerprint_matches_captured_dirty_and_allowed_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    fs::write(root.join(".gitignore"), "ignored\nallowed\n").unwrap();
+    fs::write(root.join("tracked"), "staged").unwrap();
+    git(&root, &["add", "tracked"]);
+    fs::write(root.join("tracked"), "unstaged change").unwrap();
+    fs::write(root.join("untracked"), "untracked").unwrap();
+    fs::write(root.join("ignored"), "ignored").unwrap();
+    fs::write(root.join("allowed"), "allowed").unwrap();
+    fs::create_dir(root.join("many")).unwrap();
+    for index in 0..16 {
+        fs::write(root.join("many").join(index.to_string()), index.to_string()).unwrap();
+    }
+    let settings = RunSettings {
+        allowed_ignored_inputs: vec!["allowed".into()],
+        ..RunSettings::default()
+    };
+    let output = dir.path().join("input");
+    fs::create_dir(&output).unwrap();
+    let first = git::fingerprint(&root, &settings).unwrap();
+    let second = git::capture(&root, &settings, &output).unwrap();
+    assert!(first == second);
+    assert_eq!(
+        fs::read(output.join("tracked")).unwrap(),
+        b"unstaged change"
+    );
+    assert_eq!(fs::read(output.join("untracked")).unwrap(), b"untracked");
+    assert_eq!(fs::read(output.join("allowed")).unwrap(), b"allowed");
+    assert!(!output.join("ignored").exists());
+    for index in 0..16 {
+        assert_eq!(
+            fs::read_to_string(output.join("many").join(index.to_string())).unwrap(),
+            index.to_string()
+        );
+    }
+    fs::write(output.join("tracked"), "job change").unwrap();
+    assert_eq!(fs::read(root.join("tracked")).unwrap(), b"unstaged change");
+    fs::write(root.join("tracked"), "another change").unwrap();
+    assert!(first != git::fingerprint(&root, &settings).unwrap());
+}
