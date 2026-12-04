@@ -272,6 +272,8 @@ pub(crate) struct Observed {
 pub(crate) struct JobEntry {
     pub(crate) job: Job,
     pub(crate) command: Command,
+    #[serde(default)]
+    pub(crate) skills: SkillSnapshot,
     pub(crate) directory: String,
     #[serde(default)]
     pub(crate) input_policy: u32,
@@ -301,5 +303,6 @@ pub(crate) enum Operation {
     Close(WorkspaceId),
     Delete(WorkspaceId, DeleteConfirmation),
     Submit(WorkspaceId, SnapshotId, Command),
+    SubmitWithSkills(WorkspaceId, SnapshotId, Command, SkillSnapshot),
     Cancel(JobId),
 }

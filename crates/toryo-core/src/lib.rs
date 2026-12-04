@@ -20,6 +20,7 @@ mod macos_cleanup;
 mod paths;
 mod policy;
 mod runner;
+mod skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup_probe;
 mod store;
@@ -40,6 +41,7 @@ pub use macos::MacosSeatbeltRunner;
 pub use runner::{
     JobRecoveryContext, ProcessRunner, RunContext, RunOutcome, Runner, StopReason, StopToken,
 };
+pub use skills::{PinnedSkill, SkillSnapshot};
 pub use types::*;
 #[cfg(windows)]
 pub use windows::WindowsAppContainerRunner;

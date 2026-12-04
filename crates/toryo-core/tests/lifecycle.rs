@@ -67,6 +67,7 @@ struct Started {
     job: JobId,
     input: String,
     version: SnapshotId,
+    skills: SkillSnapshot,
     stop: StopToken,
     finish: mpsc::Sender<RunOutcome>,
 }
@@ -102,6 +103,7 @@ impl Runner for Controlled {
                 job: context.job.clone(),
                 input,
                 version: context.input.id.clone(),
+                skills: context.skills.clone(),
                 stop: context.stop.clone(),
                 finish,
             })
@@ -2260,4 +2262,99 @@ fn expired_inputs_and_results_have_distinct_errors() {
         service.get_job_result(&owner(), &job),
         Err(Error::ResultExpired)
     );
+}
+
+#[test]
+fn pinned_skill_snapshots_follow_each_job_and_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, started) = core(&management);
+    let ws = register(&core, &root, "register-skills", 1);
+    open(&core, &ws, "open-skills");
+    let version = core.observe_workspace(&owner(), &ws).unwrap();
+    let make_snapshot = |content: &str| {
+        SkillSnapshot::new(vec![PinnedSkill {
+            extension_id: "publisher.extension".into(),
+            distribution_version: "1".into(),
+            distribution_digest: "distribution-digest".into(),
+            element_id: "guide".into(),
+            content: content.into(),
+            content_sha256: PinnedSkill::hash_content(content),
+        }])
+        .unwrap()
+    };
+    let first = make_snapshot("first version");
+    let second = make_snapshot("second version");
+    let mut jobs = Vec::new();
+    for (index, snapshot) in [first.clone(), second.clone()].into_iter().enumerate() {
+        let request: RequestId = format!("skill-job-{index}").as_str().into();
+        let cmd = command(Mode::ReadOnly, Placement::Auto);
+        let job = core
+            .submit_command_with_skills(
+                &owner(),
+                &request,
+                &ws,
+                &version.id,
+                cmd.clone(),
+                snapshot.clone(),
+            )
+            .unwrap()
+            .accepted
+            .id;
+        let run = started.recv_timeout(WAIT).unwrap();
+        assert_eq!(run.skills, snapshot);
+        assert_eq!(core.get_job_skills(&owner(), &job).unwrap(), snapshot);
+        assert_eq!(
+            core.submit_command_with_skills(
+                &owner(),
+                &request,
+                &ws,
+                &version.id,
+                cmd,
+                make_snapshot("different")
+            )
+            .unwrap_err(),
+            Error::RequestConflict
+        );
+        run.finish.send(RunOutcome::Exit(0)).unwrap();
+        result(&core, &job);
+        jobs.push(job);
+    }
+    drop(core);
+    let (reopened, _) = self::core(&management);
+    assert_eq!(reopened.get_job_skills(&owner(), &jobs[0]).unwrap(), first);
+    assert_eq!(reopened.get_job_skills(&owner(), &jobs[1]).unwrap(), second);
+    assert!(reopened.get_job_skills(&"other".into(), &jobs[0]).is_err());
+    drop(reopened);
+
+    let path = management.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["jobs"][&jobs[0].0]["skills"]["skills"][0]["content"] = "tampered".into();
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let (send, _) = mpsc::channel();
+    assert!(ToryoCore::with_components(
+        &management,
+        Arc::new(CopyBackend),
+        Arc::new(Controlled(send)),
+        Retention::default()
+    )
+    .is_err());
+}
+
+#[test]
+fn skill_snapshot_rejects_mismatched_hashes_and_duplicate_elements() {
+    let skill = PinnedSkill {
+        extension_id: "extension".into(),
+        distribution_version: "1".into(),
+        distribution_digest: "digest".into(),
+        element_id: "element".into(),
+        content: "body".into(),
+        content_sha256: PinnedSkill::hash_content("body"),
+    };
+    assert!(SkillSnapshot::new(vec![skill.clone(), skill.clone()]).is_err());
+    let mut bad = skill;
+    bad.content.push('!');
+    assert!(SkillSnapshot::new(vec![bad]).is_err());
 }

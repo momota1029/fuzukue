@@ -50,7 +50,36 @@ impl ToryoCore {
         snapshot: &SnapshotId,
         command: Command,
     ) -> Result<Receipt<Job>, Error> {
-        let operation = Operation::Submit(workspace.clone(), snapshot.clone(), command.clone());
+        self.submit_command_with_skills(
+            actor,
+            request,
+            workspace,
+            snapshot,
+            command,
+            SkillSnapshot::default(),
+        )
+    }
+
+    /// Accept a command with a job-local, content-verified skill selection.
+    pub fn submit_command_with_skills(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        workspace: &WorkspaceId,
+        snapshot: &SnapshotId,
+        command: Command,
+        skills: SkillSnapshot,
+    ) -> Result<Receipt<Job>, Error> {
+        let operation = if skills.skills().is_empty() {
+            Operation::Submit(workspace.clone(), snapshot.clone(), command.clone())
+        } else {
+            Operation::SubmitWithSkills(
+                workspace.clone(),
+                snapshot.clone(),
+                command.clone(),
+                skills.clone(),
+            )
+        };
         let mut runtime = self.inner.lock()?;
         let entry = runtime.state.workspace(actor, workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
@@ -132,6 +161,7 @@ impl ToryoCore {
             JobEntry {
                 job: job.clone(),
                 command,
+                skills,
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -152,6 +182,12 @@ impl ToryoCore {
         let _ = staging.keep();
         self.inner.schedule_dispatch();
         Ok(receipt.job())
+    }
+
+    /// Load the skill snapshot belonging to an authenticated actor's job.
+    pub fn get_job_skills(&self, actor: &ActorId, job: &JobId) -> Result<SkillSnapshot, Error> {
+        let runtime = self.inner.lock()?;
+        Ok(runtime.state.job(actor, job)?.skills.clone())
     }
 
     /// Return the current status of a job owned by the authenticated actor.
@@ -522,6 +558,7 @@ impl Inner {
                 job: &entry.job.id,
                 input: &entry.job.input,
                 command: &entry.command,
+                skills: &entry.skills,
                 allow_network: policy.allow_network,
                 allow_local_connections: policy.allow_local_connections,
                 working_tree: &work,

@@ -50,6 +50,8 @@ pub struct RunContext<'a> {
     pub job: &'a JobId,
     pub input: &'a Version,
     pub command: &'a Command,
+    /// Validated, immutable selection pinned when this job was accepted.
+    pub skills: &'a crate::SkillSnapshot,
     /// The workspace explicitly opted in and approved the selected launch policy.
     pub allow_network: bool,
     /// The approved policy explicitly requests IP loopback access.
