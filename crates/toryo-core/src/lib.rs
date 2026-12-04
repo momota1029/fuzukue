@@ -25,6 +25,8 @@ mod macos_cleanup;
 mod mcp;
 mod paths;
 mod policy;
+mod queue;
+pub use queue::{QueueItem, QueueStatus, Trial};
 mod runner;
 mod skills;
 mod shared_build;
@@ -107,6 +109,7 @@ struct Inner {
 struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
+    integrating: BTreeMap<(WorkspaceId, String), StopToken>,
     agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
     resuming_codex: BTreeMap<JobId, String>,
     storage_fault: bool,
@@ -183,6 +186,7 @@ impl ToryoCore {
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),
+                integrating: BTreeMap::new(),
                 agent_mcp: BTreeMap::new(),
                 resuming_codex: BTreeMap::new(),
                 storage_fault: false,
@@ -207,10 +211,10 @@ impl ToryoCore {
     pub fn shutdown(&self) -> Result<(), Error> {
         let mut runtime = self.inner.runtime.lock().map_err(|_| Error::Unavailable)?;
         runtime.shutting_down = true;
-        for stop in runtime.active.values() {
+        for stop in runtime.active.values().chain(runtime.integrating.values()) {
             stop.request(StopReason::Close);
         }
-        while !runtime.active.is_empty() && !runtime.storage_fault {
+        while !(runtime.active.is_empty() && runtime.integrating.is_empty()) && !runtime.storage_fault {
             runtime = self
                 .inner
                 .changed

@@ -114,6 +114,7 @@ pub enum Response {
     Result(JobResult),
     Log(Vec<u8>),
     AgentModel(String),
+    Queue(Vec<crate::QueueItem>),
     AgentSubmission(Option<Receipt<Job>>),
     AgentInput(Receipt<AgentInputReceipt>),
     AgentPermissions(Receipt<AgentPermissionRevision>),

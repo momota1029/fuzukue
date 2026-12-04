@@ -122,6 +122,8 @@ pub(crate) fn sync_tree(path: &Path) -> io::Result<()> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct State {
     sequence: u64,
+    #[serde(default)]
+    pub(crate) queue: BTreeMap<String, QueueItem>,
     pub(crate) workspaces: BTreeMap<WorkspaceId, WorkspaceEntry>,
     pub(crate) versions: BTreeMap<SnapshotId, Observed>,
     pub(crate) jobs: BTreeMap<JobId, JobEntry>,

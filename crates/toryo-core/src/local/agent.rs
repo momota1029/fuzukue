@@ -10,6 +10,9 @@ use tokio::io::AsyncWrite;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
+    Enqueue { job: JobId, target: String, test: crate::TestSpec },
+    Queue { workspace: crate::WorkspaceId, target: String },
+    IntegrateNext { workspace: crate::WorkspaceId, target: String },
     CheckSettings {
         model: String,
         effort: Option<String>,
@@ -72,6 +75,9 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::Enqueue { job, target, test } => session.call(move |core, actor| core.enqueue(actor, &job, target, test)).await.map(|item| Response::Queue(vec![item])),
+        AgentCall::Queue { workspace, target } => session.call(move |core, actor| core.queue(actor, &workspace, &target)).await.map(Response::Queue),
+        AgentCall::IntegrateNext { workspace, target } => session.call(move |core, actor| core.integrate_next(actor, &workspace, &target)).await.map(|item| Response::Queue(item.into_iter().collect())),
         AgentCall::CheckSettings { model, effort, fast } => session
             .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
         AgentCall::Submit { request, input } => session
