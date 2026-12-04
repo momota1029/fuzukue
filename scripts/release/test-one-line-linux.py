@@ -246,6 +246,7 @@ class LinuxInstall(unittest.TestCase):
         self.assertEqual(self.shutdowns.read_text(), OLD + "\n")
         self.assertFalse(self.current.is_symlink())
         self.assertFalse((self.links / "fuzukue").is_symlink())
+        self.assertFalse((self.links / "secretaire").is_symlink())
         self.assertEqual((self.home / "fixture-settings").read_text(), "configured\n")
         self.assertTrue((self.home / "fuzukue-project").is_dir())
 
