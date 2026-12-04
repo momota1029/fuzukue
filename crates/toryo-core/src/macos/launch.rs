@@ -189,8 +189,8 @@ fn wait_for_job(
             return RunOutcome::Unknown { started: true };
         }
         if unsafe { info.si_pid() } == pid {
-            return match stop_group(pid) {
-                Ok(status) => RunOutcome::Exit(exit_code(status)),
+            return match stop_group(pid, trace) {
+                Ok(code) => RunOutcome::Exit(code),
                 Err(_) => RunOutcome::Unknown { started: true },
             };
         }
@@ -210,33 +210,61 @@ fn finish(
     outcome: RunOutcome,
     trace: &mut StartupTrace,
 ) -> RunOutcome {
-    match stop_group(pid) {
-        Ok(status) => {
-            trace.status = Some(exit_code(status));
-            outcome
-        }
+    match stop_group(pid, trace) {
+        Ok(_) => outcome,
         Err(_) => RunOutcome::Unknown { started },
     }
 }
 
-fn stop_group(pid: libc::pid_t) -> io::Result<libc::c_int> {
+fn stop_group(pid: libc::pid_t, trace: &mut StartupTrace) -> io::Result<i32> {
     // Signal both the group and the unreaped leader in case it changed groups.
-    let group = signal(-pid);
-    signal(pid)?;
+    let group = signal(-pid).or_else(|error| {
+        // Darwin skips zombies when signaling a group and can return EPERM
+        // for a group containing only its unreaped leader. Verify membership
+        // before reaping, while the group ID still belongs to this job.
+        let mut members = [0; 2];
+        if error.raw_os_error() == Some(libc::EPERM)
+            && (unsafe {
+                libc::proc_listpgrppids(
+                    pid,
+                    members.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&members) as libc::c_int,
+                )
+            }) == 1
+            && members[0] == pid
+        {
+            return Ok(());
+        }
+        Err(error)
+    });
+    signal(pid).inspect_err(|error| {
+        trace.stage = Some("signal leader");
+        trace.errno = error.raw_os_error();
+    })?;
     let began = Instant::now();
     loop {
         let mut status = 0;
         match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
-            waited if waited == pid => return group.map(|()| status),
+            waited if waited == pid => {
+                let code = exit_code(status);
+                trace.status = Some(code);
+                return group.map(|()| code).inspect_err(|error| {
+                    trace.stage = Some("signal process group");
+                    trace.errno = error.raw_os_error();
+                });
+            }
             0 => {}
             _ => {
                 let error = io::Error::last_os_error();
                 if error.kind() != io::ErrorKind::Interrupted {
+                    trace.stage = Some("reap leader");
+                    trace.errno = error.raw_os_error();
                     return Err(error);
                 }
             }
         }
         if began.elapsed() >= HANDSHAKE_TIMEOUT {
+            trace.stage = Some("reap leader timeout");
             return Err(io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -345,5 +373,36 @@ fn check(code: libc::c_int) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(code))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_job_preserves_status_when_only_the_leader_exits() {
+        let null = File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .unwrap();
+        for (script, expected) in [("exit 23", 23), ("kill -TERM $$", -libc::SIGTERM)] {
+            let pid = spawn(
+                &["/bin/sh", "-c", script].map(OsString::from),
+                &[],
+                Path::new("/"),
+                [&null, &null, &null],
+            )
+            .unwrap();
+            let mut trace = StartupTrace::default();
+            let outcome = wait_for_job(pid, &StopToken::default(), HANDSHAKE_TIMEOUT, &mut trace);
+            assert!(
+                matches!(outcome, RunOutcome::Exit(code) if code == expected),
+                "{outcome:?}, expected {expected} (stage={:?}, errno={:?})",
+                trace.stage,
+                trace.errno
+            );
+        }
     }
 }
