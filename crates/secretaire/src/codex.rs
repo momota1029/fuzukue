@@ -35,6 +35,7 @@ struct ThreadInfo {
     parent_tool_use: Option<String>,
     read_only: bool,
     worker_mode: Option<PermissionMode>,
+    worker_read_only: bool,
     worker_external_approval: bool,
     bounded_edit: bool,
     worker_external_message: Arc<std::sync::atomic::AtomicBool>,
@@ -128,20 +129,21 @@ impl PartnerOptions {
     }
 }
 
-fn approval_policy(mode: PermissionMode) -> Value {
+pub(crate) fn codex_approval(mode: PermissionMode) -> toryo_core::CodexApproval {
+    use toryo_core::CodexApproval;
     match mode {
-        PermissionMode::Default | PermissionMode::AllowAll => json!("untrusted"),
-        PermissionMode::Plan => elicitation_only_policy(),
-        _ => json!("on-request"),
+        PermissionMode::Default | PermissionMode::AllowAll => CodexApproval::Untrusted,
+        PermissionMode::Plan => CodexApproval::ElicitationOnly,
+        _ => CodexApproval::OnRequest,
     }
 }
 
+fn approval_policy(mode: PermissionMode) -> Value {
+    codex_approval(mode).native_policy()
+}
+
 fn elicitation_only_policy() -> Value {
-    // "never" also makes Codex decline MCP elicitations before sending a request.
-    json!({"granular": {
-        "mcp_elicitations": true, "rules": false, "sandbox_approval": false,
-        "request_permissions": false, "skill_approval": false,
-    }})
+    toryo_core::CodexApproval::ElicitationOnly.native_policy()
 }
 
 fn collaboration(mode: PermissionMode, model: &str, effort: Option<&str>) -> Value {
@@ -751,7 +753,7 @@ impl Codex {
         // A legacy worker can start before its parent tool event arrives.
         let parent_tool_use = Some(parent_tool_use.unwrap_or_else(|| format!("codex-run:{}", crate::mail::session_key())));
         let settings = ChatSettings { permission_mode: mode, ..Default::default() };
-        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, Some(settings), None, Some(launch), preferences).await
+        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, Some(settings), None, Some(launch), preferences, None).await
     }
 
     pub async fn run_worker(
@@ -759,14 +761,17 @@ impl Codex {
         steering: &mut crate::delegate::JobInput, launch: &crate::delegate::WorkerLaunch,
         metadata: &mut RunMetadata, on_model: impl Fn(&RunMetadata) + Send, resume: Option<&str>,
         bounded_edit: bool,
+        read_only: bool,
+        approval: Option<toryo_core::CodexApproval>,
     ) -> Result<String> {
         anyhow::ensure!(launch.scope.is_some(), "worker filesystem scope is missing");
         let cancel = steering.cancellation();
         cancel.check()?;
         let thread = self.start_thread_with_policy(
-            cwd, session, Some(job.into()), false, Some(settings), resume, Some(launch), "",
+            cwd, session, Some(job.into()), false, Some(settings), resume, Some(launch), "", approval,
         ).await?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&thread) {
+            thread.worker_read_only = read_only;
             thread.worker_external_approval = steering.external_approval();
             thread.bounded_edit = bounded_edit;
             thread.worker_external_message = steering.external_message();
@@ -845,7 +850,7 @@ impl Codex {
         launch: Option<&crate::delegate::WorkerLaunch>,
     ) -> Result<String> {
         cancel.check()?;
-        let thread = self.start_thread_with_policy(project, session, None, true, Some(settings), None, launch, "").await?;
+        let thread = self.start_thread_with_policy(project, session, None, true, Some(settings), None, launch, "", None).await?;
         let result = self.run_turn_with_schema(
             &thread, prompt, &[], Some(schema), Some(cancel), None, TurnKind::Conversation, None, None, || Ok(()), || {},
         ).await;
@@ -861,7 +866,7 @@ impl Codex {
         use std::time::Duration;
         let dir = tempfile::tempdir()?;
         let thread = tokio::time::timeout(Duration::from_secs(10), self.start_thread_with_policy(
-            dir.path(), session, None, true, Some(settings), None, Some(launch), "",
+            dir.path(), session, None, true, Some(settings), None, Some(launch), "", None,
         )).await??;
         let mut cleanup = SummaryThread { codex: self.clone(), thread: Some(thread.clone()) };
         let result = tokio::time::timeout(timeout,
@@ -919,6 +924,7 @@ impl Codex {
         saved: Option<&str>,
         launch: Option<&crate::delegate::WorkerLaunch>,
         preferences: &str,
+        approval: Option<toryo_core::CodexApproval>,
     ) -> Result<String> {
         let mut skill_roots = self.skill_roots.lock().await;
         *self.request_context.lock().unwrap() = Some((session.into(), parent_tool_use.clone()));
@@ -1072,6 +1078,9 @@ impl Codex {
                 }
             });
         }
+        if let Some(approval) = approval {
+            params["approvalPolicy"] = approval.native_policy();
+        }
         let requested_approval = params["approvalPolicy"].clone();
         let (r, fresh) = if let Some(id) = saved.filter(|_| scope.is_some()) {
             anyhow::ensure!(!self.threads.lock().unwrap().contains_key(id), "Codex thread is already attached in fuzukue");
@@ -1145,6 +1154,7 @@ impl Codex {
                 parent_tool_use,
                 read_only,
                 worker_mode: None,
+                worker_read_only: false,
                 worker_external_approval: false,
                 bounded_edit: false,
                 worker_external_message: Default::default(),
@@ -1634,7 +1644,10 @@ impl Codex {
             self.request_unsupported(method, id, thread_id, None, false);
             return;
         }
-        let (plan, allow_all) = self.threads.lock().unwrap().get(thread_id).map_or((false, false), |thread| {
+        let (plan, allow_all, worker_read_only) = self.threads.lock().unwrap().get(thread_id).map_or((false, false, false), |thread| {
+            if thread.worker_read_only {
+                return (true, false, true);
+            }
             let fallback = thread.partner.as_ref().map(PartnerOptions::mode).or(thread.worker_mode);
             let mode = fallback.map(|launch| crate::full_approval::request_mode(launch,
                 self.hub.role_settings(&thread.session).map(|(settings, _)| settings.permission_mode)));
@@ -1645,10 +1658,10 @@ impl Codex {
             };
             let allow_all = !thread.read_only && trusted && !self.hub.external_approval_input(&thread.session)
                 && mode.is_some_and(PermissionMode::host_access);
-            (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all)
+            (mode == Some(PermissionMode::Plan) || !allow_all && thread.plan_only(), allow_all, false)
         });
         let thread = self.thread_context(thread_id);
-        let attachment_inspection = if let ("item/commandExecution/requestApproval", Some((session, _, false))) = (method, &thread) {
+        let attachment_inspection = if let (false, "item/commandExecution/requestApproval", Some((session, _, false))) = (worker_read_only, method, &thread) {
             crate::attachment_approval::codex(&self.hub, session, p).await
         } else {
             false
@@ -1733,23 +1746,7 @@ impl Codex {
             if external || guarded.is_some() {
                 crate::full_approval::require_person(&mut registration);
             }
-            let decision = self.hub.authorize_full_approval(registration.clone());
             full = Some(registration);
-            use crate::hub::approval_store::FullAuthorization::*;
-            let accept = match decision {
-                Ok(Granted) => Some(true),
-                Ok(AlreadyConsumed) => return,
-                Ok(Human) => None,
-                Err(error) => {
-                    tracing::warn!(%error, %job, "Codex worker approval not granted");
-                    Some(false)
-                }
-            };
-            if let Some(accept) = accept {
-                let result = approval_result(permissions, if accept { "accept" } else { "decline" });
-                let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
-                return;
-            }
         }
         if let (Some(_), Some((session, Actor::Codex { parent_tool_use: None, .. }, false))) = (&summary, &thread) {
             let trusted = self.threads.lock().unwrap().get(thread_id)
@@ -1766,16 +1763,17 @@ impl Codex {
             }
             (Some(summary), Some((_, _, false))) => {
                 use crate::hub::approval_store::FullAuthorization::*;
-                let accept = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
+                let reply = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
                     Ok(Human | AlreadyConsumed) => return,
-                    Ok(Granted) => true,
+                    Ok(Granted) => json!({
+                        "jsonrpc": "2.0", "id": id, "result": approval_result(permissions, "accept"),
+                    }),
                     Err(error) => {
                         tracing::warn!(%error, thread_id, "Codex approval could not be registered");
-                        false
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.to_string()}})
                     }
                 };
-                let result = approval_result(permissions, if accept { "accept" } else { "decline" });
-                let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": result })).await;
+                let _ = self.write(reply).await;
             }
             _ => {
                 self.request_unsupported(method, id, thread_id, None, false);
@@ -2392,7 +2390,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = project.path().join("state");
         let hub = Arc::new(Hub::with_timeline(&state));
-        hub.init_approval_queue("fixture".into(), &state);
+        hub.init_approval_queue("fixture".into(), &state)?;
         hub.load_threads(project.path(), &state);
         let session = hub.edit_threads(|store| store.create(None))?;
         let mode = PermissionMode::AllowAll;
@@ -2527,7 +2525,7 @@ mod tests {
             tools: crate::mcp::planning_tool_names(true),
         };
         let thread = codex.start_thread_with_policy(project.path(), "owner", None, true,
-            Some(ChatSettings::default()), None, Some(&launch), "").await?;
+            Some(ChatSettings::default()), None, Some(&launch), "", None).await?;
         let requests: Vec<Value> = std::fs::read_to_string(log)?.lines()
             .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
         let start = &requests.iter().find(|item| item["method"] == "thread/start").context("missing thread/start")?["params"];
@@ -2636,7 +2634,7 @@ mod tests {
         use fuzukue_proto::{FullApprovalChange, FullApprovalDuration};
         let project = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(project.path()));
-        hub.init_approval_queue("fixture".into(), project.path());
+        hub.init_approval_queue("fixture".into(), project.path())?;
         hub.load_threads(project.path(), project.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
@@ -2723,7 +2721,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(state.path()));
-        hub.init_approval_queue("fixture".into(), state.path());
+        hub.init_approval_queue("fixture".into(), state.path())?;
         hub.load_threads(project.path(), state.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let other = hub.edit_threads(|store| store.create(None))?;
@@ -2873,7 +2871,7 @@ mod tests {
 
         // Resolve a live RPC under full mode, then replay it after changing leases.
         // The state directory is protected, so it stays apart from the checkout.
-        hub.init_approval_queue("fixture".into(), &project.path().join("state"));
+        hub.init_approval_queue("fixture".into(), &project.path().join("state"))?;
         let change = fuzukue_proto::FullApprovalChange::Full { duration: fuzukue_proto::FullApprovalDuration::OneHour };
         let principal = crate::remote::SettingsPrincipal::fixture();
         let full = start_worker_fixture(&codex, "delegate:full").await?;

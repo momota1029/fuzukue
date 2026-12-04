@@ -220,6 +220,19 @@ async fn pending_approval_queue_reconciles_on_websocket_reconnect() -> Result<()
         })
         .await?;
         assert!(matches!(env.event, ServerEvent::FileChanged { .. }));
+
+        // The server must persist a decision frame even when a close frame follows it.
+        let (_, mut updates) = app.hub.pending_approvals()?;
+        send(&mut client, ClientMsg::DecideApproval {
+            request: 4,
+            approval_id: third.clone(),
+            decision: ApprovalDecision::Deny,
+            reason: None,
+        }).await?;
+        client.close(None).await?;
+        let approval = updates.recv().await?;
+        assert_eq!(approval.approval_id, third);
+        assert_eq!(approval.state, ApprovalState::Denied);
         Ok::<_, anyhow::Error>(())
     })
     .await;

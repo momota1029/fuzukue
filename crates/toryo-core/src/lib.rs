@@ -1,22 +1,26 @@
-//! In-process Toryo workspace and command management.
+//! Toryo server core for workspace and command management.
 //!
 //! Commands use pinned Git working-tree inputs. Linux requires a working sandbox.
 //! Windows and macOS require explicit workspace approval when the selected runner
 //! offers weaker isolation.
 
+mod agent;
 mod backend;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod client;
 mod command_session;
 mod git;
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod local;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[path = "macos/cleanup.rs"]
 mod macos_cleanup;
+mod mcp;
 mod paths;
 mod policy;
 mod runner;
@@ -32,12 +36,14 @@ mod workspaces;
 #[cfg(test)]
 mod observation_tests;
 
+pub use agent::*;
 pub use backend::{BackendError, CopyBackend, IsolationCapabilities, WorkspaceBackend};
 pub use command_session::{CommandSession, EventCursor, JobProgress, ProgressSubscription};
 #[cfg(target_os = "linux")]
 pub use linux::LinuxSandboxRunner;
 #[cfg(target_os = "macos")]
 pub use macos::MacosSeatbeltRunner;
+pub use mcp::{McpServer, McpSnapshot};
 pub use runner::{
     JobRecoveryContext, ProcessRunner, RunContext, RunOutcome, Runner, StopReason, StopToken,
 };
@@ -86,12 +92,14 @@ struct Inner {
     dispatch_wake: mpsc::SyncSender<Arc<Inner>>,
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
+    codex: CodexAdapter,
     retention: Retention,
 }
 
 struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
+    agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
     storage_fault: bool,
     shutting_down: bool,
 }
@@ -115,13 +123,30 @@ impl ToryoCore {
         )
     }
 
-    /// Install a workspace backend and runner supplied by the embedding application.
+    /// Install a workspace backend and runner supplied by the caller.
     /// The caller trusts these components to uphold their advertised guarantees.
     pub fn with_components(
         management: impl AsRef<Path>,
         backend: Arc<dyn WorkspaceBackend>,
         runner: Arc<dyn Runner>,
         retention: Retention,
+    ) -> Result<Self, Error> {
+        Self::with_codex_adapter(
+            management,
+            backend,
+            runner,
+            retention,
+            CodexAdapter::default(),
+        )
+    }
+
+    /// Supply the native Codex harness executable from trusted host configuration.
+    pub fn with_codex_adapter(
+        management: impl AsRef<Path>,
+        backend: Arc<dyn WorkspaceBackend>,
+        runner: Arc<dyn Runner>,
+        retention: Retention,
+        codex: CodexAdapter,
     ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         state.record_job_progress();
@@ -141,6 +166,7 @@ impl ToryoCore {
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),
+                agent_mcp: BTreeMap::new(),
                 storage_fault: false,
                 shutting_down: false,
             }),
@@ -149,6 +175,7 @@ impl ToryoCore {
             dispatch_wake,
             backend,
             runner,
+            codex,
             retention,
         });
         Inner::start_dispatcher(wakeups)?;

@@ -6,6 +6,9 @@ real interactive console comes later. Toryo remains a separate service. This
 slice starts independently of pilot fixes. The protocol and fixture are a
 starting contract, not a Toryo integration or a finished production server.
 
+The Windows server uses the same wire contract. See [Windows tebunko server](tebunko-server.md)
+for configuration and restart verification.
+
 ## Wire contract
 
 `tebunko-protocol` defines UTF-8 JSON objects, one per line. Connect to the

@@ -7,6 +7,9 @@ mod jobs;
 pub(crate) use jobs::{Filter as JobFilter, View as JobView};
 use admission::WaitReason;
 mod relay;
+mod toryo;
+#[cfg(all(test, target_os = "linux"))]
+mod toryo_route_tests;
 pub(crate) mod touches;
 pub(crate) mod recovery;
 mod quarantine;
@@ -132,6 +135,7 @@ struct RunningJob {
     help_context: Mutex<Option<(AgentBackend, PermissionMode)>>,
     input: Mutex<Option<mpsc::UnboundedSender<String>>>,
     cancel: Arc<Cancellation>,
+    toryo_state: Option<PathBuf>,
     started: std::sync::atomic::AtomicBool,
     drain_notice: Mutex<Option<i64>>,
     capture_scope: Mutex<Option<crate::capture::WorkerStorage>>,
@@ -139,6 +143,31 @@ struct RunningJob {
     exec_revoked: std::sync::atomic::AtomicBool,
     workspace_read_scope: Mutex<Option<crate::mcp::workspace_read::ReadScope>>,
     workspace_write_scope: Mutex<Option<Arc<crate::mcp::workspace_write::Scope>>>,
+}
+
+impl RunningJob {
+    fn request_stop(&self, id: &str) -> Result<()> {
+        let persisted = self.toryo_state.as_ref().map(|dir| toryo::request_cancel(dir, id)).transpose();
+        self.cancel.cancel();
+        persisted.map(drop)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn recover_toryo_cancellations(app: &App) {
+    toryo::recover_cancellations(app).await;
+}
+
+pub(crate) fn pending_toryo_submission(dir: &Path, id: &str) -> Result<bool> {
+    toryo::pending(dir, id)
+}
+
+pub(crate) fn cancel_pending_toryo(dir: &Path, id: &str) -> Result<bool> {
+    if toryo::pending(dir, id)? {
+        toryo::request_cancel(dir, id)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 struct Question {
@@ -273,13 +302,13 @@ impl Workers {
         Ok(())
     }
 
-    pub fn interrupt_job(&self, session: &str, id: &str) -> bool {
+    pub fn interrupt_job(&self, session: &str, id: &str) -> Result<bool> {
         let jobs = self.running.lock().unwrap();
         if let Some(job) = jobs.get(id).filter(|job| job.session == session) {
-            job.cancel.cancel();
-            return true;
+            job.request_stop(id)?;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     #[cfg(test)]
@@ -333,7 +362,7 @@ impl Workers {
                 }
                 status
             });
-            for field in ["label", "card_id", "label_source"] {
+            for field in ["label", "card_id", "label_source", "execution_backend", "execution_backend_reason"] {
                 if let Some(value) = input.get(field) {
                     status[field] = value.clone();
                 }
@@ -427,15 +456,16 @@ impl Workers {
         (!title.is_empty()).then_some(title)
     }
 
-    pub(crate) fn stop_thread(&self, session: &str) {
+    pub(crate) fn stop_thread(&self, session: &str) -> Result<()> {
         if let Some(queue) = self.desk.lock().unwrap().get_mut(session) {
             queue.turns.clear();
             queue.relay = relay::Queue::default();
             queue.changed.notify_one();
         }
-        for job in self.running.lock().unwrap().values().filter(|job| job.session == session) {
-            job.cancel.cancel();
+        for (id, job) in self.running.lock().unwrap().iter().filter(|(_, job)| job.session == session) {
+            job.request_stop(id)?;
         }
+        Ok(())
     }
 
     pub(crate) fn stoppable_job_sessions(&self) -> BTreeSet<String> {
@@ -475,10 +505,12 @@ impl Workers {
     }
 
     pub(crate) fn interrupt_for_swap(&self, wait: i64) {
-        for job in self.running.lock().unwrap().values() {
+        for (id, job) in self.running.lock().unwrap().iter() {
             if job.started.load(std::sync::atomic::Ordering::Acquire) {
                 *job.drain_notice.lock().unwrap() = Some(wait);
-                job.cancel.cancel();
+                if let Err(error) = job.request_stop(id) {
+                    tracing::warn!(%error, %id, "Could not save worker cancellation");
+                }
             }
         }
     }
@@ -672,12 +704,12 @@ pub async fn start(
     app: &Arc<App>, session: &str, prompt: String, title: Option<String>, agent: Option<&str>, caller: AgentCaller, routing: TierRequest,
     touches: Option<Vec<String>>,
 ) -> Result<String> {
-    start_with_grants(app, session, prompt, title, None, agent, caller, routing, touches, Vec::new(), None, false, None, Vec::new()).await
+    start_with_grants(app, session, prompt, title, None, agent, caller, routing, touches, Vec::new(), None, false, false, None, Vec::new()).await
 }
 
 pub(crate) async fn start_with_grants(
     app: &Arc<App>, session: &str, prompt: String, title: Option<String>, label: Option<String>, agent: Option<&str>, caller: AgentCaller,
-    routing: TierRequest, touches: Option<Vec<String>>, folder_grants: Vec<String>, selection: Option<AgentSelection>, exec_trusted: bool,
+    routing: TierRequest, touches: Option<Vec<String>>, folder_grants: Vec<String>, selection: Option<AgentSelection>, exec_trusted: bool, read_only: bool,
     personal_preferences: Option<crate::preferences::Selection>,
     memory_items: Vec<crate::memory::WorkerItem>,
 ) -> Result<String> {
@@ -687,7 +719,7 @@ pub(crate) async fn start_with_grants(
     let request = Assignment {
         prompt, title, label, worktree: None, agent: agent.map(str::to_owned),
         selection, caller: Some(caller), adopted: None, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants, exec_trusted,
-        personal_preferences, memory_items,
+        read_only, personal_preferences, memory_items,
     };
     start_assignment(app, session, request).await
 }
@@ -718,7 +750,7 @@ pub async fn start_for_issue(
     let request = Assignment {
         prompt, title, label, worktree: Some(crate::github::worktree_path(&app.project_dir, number)?), agent: agent.map(str::to_owned),
         selection, caller: Some(caller), adopted: None, routing, touches, issue: Some(number), isolation: None, blind_input: None, folder_grants, exec_trusted: false,
-        personal_preferences: None, memory_items,
+        read_only: false, personal_preferences: None, memory_items,
     };
     start_assignment(app, session, request).await
 }
@@ -740,6 +772,7 @@ pub(crate) async fn queue_issue_assignment(
     let assignment = Assignment {
         prompt, title: None, label: None, worktree: Some(directory), agent: None, selection: Some(selection),
         caller: None, adopted: None, routing: Default::default(), touches: None, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false,
+        read_only: false,
         personal_preferences: None,
         memory_items: Vec::new(),
     };
@@ -772,7 +805,7 @@ async fn launch(
 ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
     let _accept = app.admit_work("Preview worker assignment")?;
     let job = format!("{DELEGATE_JOB}{}", mail::session_key());
-    let request = Assignment { prompt, title, label: None, worktree, agent: agent.map(str::to_owned), selection, caller, adopted, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false,
+    let request = Assignment { prompt, title, label: None, worktree, agent: agent.map(str::to_owned), selection, caller, adopted, routing, touches, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(), exec_trusted: false, read_only: false,
         personal_preferences: None, memory_items: Vec::new() };
     launch_assignment(app, session, job, request, false).await
 }
@@ -801,6 +834,8 @@ pub(crate) struct Assignment {
     folder_grants: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     exec_trusted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     personal_preferences: Option<crate::preferences::Selection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -821,7 +856,7 @@ pub(crate) async fn restore_assignment(app: &Arc<App>, session: String, id: Stri
     if app.delegates.running.lock().unwrap().contains_key(&id) {
         return;
     }
-    if request.caller.is_none() {
+    if request.caller.is_none() && !toryo::pending(&app.state_dir, &id).unwrap_or(false) {
         app.drain.finish(&app.state_dir, &session, &id, Some("This handoff or Issue assignment needs its original request to be reviewed before retrying.".into()));
         return;
     }
@@ -833,13 +868,42 @@ pub(crate) async fn restore_assignment(app: &Arc<App>, session: String, id: Stri
 async fn launch_assignment(
     app: &Arc<App>, session: &str, job: String, request: Assignment, restore: bool,
 ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
-    let Assignment { prompt, title, label, worktree, agent, selection, caller, adopted, mut routing, touches, issue, isolation, blind_input, folder_grants, exec_trusted, personal_preferences, memory_items } = request.clone();
+    let Assignment { prompt, title, label, worktree, agent, selection, caller, adopted, mut routing, touches, issue, isolation, blind_input, folder_grants, exec_trusted, read_only, personal_preferences, memory_items } = request.clone();
     let blind = isolation.is_some();
+    let restoring_toryo = restore && toryo::load(&app.state_dir, &job)?.is_some();
+    let selected_toryo = if restoring_toryo {
+        true
+    } else {
+        let selector = match std::env::var("FUZUKUE_DELEGATE_BACKEND") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("Invalid delegation backend selector"),
+        };
+        toryo::backend(selector.as_deref())? == toryo::Backend::Toryo
+    };
     app.hub.validate_worker_grants(session, &folder_grants)?;
     let is_planner = request.is_planner();
     let agent = agent.as_deref();
     ensure!(!prompt.trim().is_empty(), "委譲する作業を指定する");
     ensure!(app.hub.has_thread(session), "スレッドが見つからない");
+    let reason = if !selected_toryo { None }
+        else if blind { Some("ブラインドレビュー") }
+        else if adopted.is_some() { Some("引き継いだセッション") }
+        else if !folder_grants.is_empty() { Some("追加フォルダー権限") }
+        else if agent.is_some() { Some("作業役の指定") }
+        else if issue.is_some() { Some("issue 作業") }
+        else if exec_trusted { Some("実行権限の指定") }
+        else if is_planner { Some("方針の作業役") }
+        else if !cfg!(target_os = "linux") { Some("Linux/WSL 以外の環境") }
+        else if !read_only && app.worker_permission(session, !crate::mcp::exec::trusted_session(app, session)) != PermissionMode::Plan {
+            Some("プラン以外の権限")
+        } else { None };
+    let toryo_requested = restoring_toryo || selected_toryo && reason.is_none();
+    let execution_route = Arc::new(Mutex::new(selected_toryo.then(|| match reason {
+        _ if restoring_toryo => ("toryo".to_owned(), "Toryo の提出を照合中".to_owned()),
+        Some(reason) => ("existing".to_owned(), format!("{reason}は Toryo の対象外")),
+        None => ("toryo".to_owned(), "Toryo の事前確認中".to_owned()),
+    })));
     ensure!(agent != Some(planner::ROLE), "方針には plan または replan を使う");
     if blind {
         ensure!(agent.is_none() && worktree.is_none() && adopted.is_none() && issue.is_none()
@@ -937,6 +1001,7 @@ async fn launch_assignment(
         external_message: Default::default(),
         approach: prompt.chars().take(1600).collect(), summary: Mutex::default(), retry: Mutex::default(),
         input: Mutex::new((!blind).then(|| tx.clone())), cancel: Arc::default(),
+        toryo_state: toryo_requested.then(|| app.state_dir.clone()),
         started: false.into(), drain_notice: Default::default(),
         capture_scope: Default::default(),
         exec: Default::default(),
@@ -989,6 +1054,7 @@ async fn launch_assignment(
         activity: jobs::Timeline::declaring(writes.clone()),
     });
     let globs = writes.globs();
+    let publish_route = execution_route.clone();
     let publish = move |app: &App, session: &str, job: &str, selection: &AgentSelection,
                         routing: &TierDecision, started_at_ms, waiting: Option<&WaitReason>| {
         let model = selection.model.clone().unwrap_or_else(|| format!("{} 既定", selection.backend.label()));
@@ -998,6 +1064,10 @@ async fn launch_assignment(
             model, started_at_ms, queued_at_ms: Some(queued_at),
             selection: Some(selection.clone()), routing: Some(routing.clone()), touches: globs.clone(), waiting,
             dismissed_from_panel: false });
+        if let Some((backend, reason)) = publish_route.lock().unwrap().as_ref() {
+            input["execution_backend"] = json!(backend);
+            input["execution_backend_reason"] = json!(reason);
+        }
         if let Some(isolation) = isolation {
             input["isolation"] = json!(isolation);
         }
@@ -1013,6 +1083,9 @@ async fn launch_assignment(
     publish(&app, &session, &job, &initial_model.selection, &initial, None, None);
     let mut invocation = Invocation::new(&app, &session, caller, &role, &job, &prompt, None);
     let run = tokio::spawn(async move {
+        let mut toryo_requested = toryo_requested;
+        #[allow(unused_mut)]
+        let mut toryo_terminal = false;
         let job = task_job;
         let _payload_hold = payload_hold;
         let _approvals = WorkerApprovals { hub: &app.hub, job: &job };
@@ -1132,7 +1205,17 @@ async fn launch_assignment(
                 attempts.push(attempt);
                 return Ok((timer, result, None));
             }
-            let permission_mode = app.worker_permission(&session, input.job.external_approval);
+            let session_mode = app.worker_permission(&session, input.job.external_approval);
+            let job_read_only = read_only || restoring_toryo;
+            let permission_mode = if job_read_only { PermissionMode::Plan } else { session_mode };
+            let approval = crate::codex::codex_approval(session_mode);
+            if toryo_requested && !restoring_toryo && (permission_mode != PermissionMode::Plan
+                || model.selection.backend != AgentBackend::Codex || model.selection.model.is_none()) {
+                toryo_requested = false;
+                *execution_route.lock().unwrap() = Some(("existing".into(),
+                    "選択されたモデルまたは権限は Toryo の対象外".into()));
+                publish(&app, &session, &job, &model.selection, &decision, Some(started_at), None);
+            }
             app.notice_worker_sandbox(&session, permission_mode).await;
             let lease = app.worker_permission_lease(&session, permission_mode)?;
             let execution = crate::worker_execution::for_mode(permission_mode);
@@ -1293,12 +1376,29 @@ async fn launch_assignment(
                         Err(error) => break Err(error),
                     }
                 }
-                let recover = bounded_edit && model.selection.backend == AgentBackend::Codex;
+                let settings = ChatSettings { permission_mode, ..model.selection.chat_settings() };
+                #[cfg(target_os = "linux")]
+                if toryo_requested && !restoring_toryo {
+                    let support = tokio::select! {
+                        _ = cancel.cancelled() => break Err(crate::cancellation::Cancelled.into()),
+                        support = toryo::preflight(cwd, &settings, &launch) => support,
+                    };
+                    match support {
+                        Err(reason) => {
+                            toryo_requested = false;
+                            *execution_route.lock().unwrap() = Some(("existing".into(), reason.into()));
+                        }
+                        Ok(()) => {
+                            *execution_route.lock().unwrap() = Some(("toryo".into(), "読み取り専用の Codex 作業".into()));
+                        }
+                    }
+                    publish(&app, &session, &job, &model.selection, &active_decision, Some(started_at), None);
+                }
+                let recover = !toryo_requested && bounded_edit && model.selection.backend == AgentBackend::Codex;
                 used_edit_recovery |= recover;
                 evidence.begin();
                 let mut metadata = RunMetadata::default();
                 let started = Instant::now();
-                let settings = ChatSettings { permission_mode, ..model.selection.chat_settings() };
                 *input.job.help_context.lock().unwrap() = Some((model.selection.backend, permission_mode));
                 let attempt_cancel: Arc<Cancellation> = Arc::default();
                 input.attempt_cancel = attempt_cancel.clone();
@@ -1335,13 +1435,20 @@ async fn launch_assignment(
                         publish(&app, &session, &job, &record.selection, &active_decision, Some(started_at), None);
                     }
                 };
+                let reconciling = std::sync::atomic::AtomicBool::new(false);
                 let run = async {
                     let backend = async {
                         let memory = crate::memory::worker_attachment(&app, &memory_items).await?;
                         let instructions = if recover { recovery::INSTRUCTIONS } else { "" };
                         let task = format!("{task}{memory}{instructions}");
                         match model.selection.backend {
-                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover).await,
+                            _ if toryo_requested => {
+                                #[cfg(target_os = "linux")]
+                                { toryo::run(&app, cwd, &session, &job, settings, approval, &task, &mut input, &launch, &mut metadata, on_model, &reconciling, &mut toryo_terminal).await }
+                                #[cfg(not(target_os = "linux"))]
+                                { anyhow::bail!("Toryo delegation is supported on Linux/WSL") }
+                            }
+                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover, job_read_only, read_only.then_some(approval)).await,
                             AgentBackend::Claude => claude::run_worker(&app, cwd, &session, &job, settings, &task, &mut input, &launch, &processes, &mut metadata, on_model).await,
                         }
                     };
@@ -1363,7 +1470,8 @@ async fn launch_assignment(
                 let (mut result, transcript) = monitor_attempt(
                     run, &cancel, &attempt_cancel, events, &session, &job,
                     AttemptWatch::new(Duration::from_secs(crate::capture::worker_tool_timeout(&launch.tools)), |kind| processes.usage(kind))
-                        .with_tool_guard(tool_guard.guard.clone()).with_legacy_test_check(!recover),
+                        .with_tool_guard(tool_guard.guard.clone()).with_legacy_test_check(!recover)
+                        .with_toryo_reconciliation(toryo_requested.then_some(&reconciling)),
                     |event| {
                         if recover {
                             evidence.observe(event, &session, &job);
@@ -1391,7 +1499,7 @@ async fn launch_assignment(
                     result = evidence.result(result);
                 }
                 let retry = result.as_ref().err().and_then(|error| {
-                    if adopted.is_some() || cancel.check().is_err() {
+                    if toryo_requested || adopted.is_some() || cancel.check().is_err() {
                         return None;
                     }
                     if used_edit_recovery {
@@ -1595,8 +1703,15 @@ async fn launch_assignment(
         let changes_ja = render_changes(true);
         let (text, report) = {
             let mut job_record = record.lock().unwrap();
-            if let Some(reason) = &job_record.cancel_reason {
-                result = Err(anyhow::anyhow!("Cancelled by the front desk: {reason}"));
+            if let Some(reason) = job_record.cancel_reason.as_ref().filter(|_| !toryo_terminal || result.is_err()) {
+                let detail = result.as_ref().err()
+                    .and_then(|error| error.downcast_ref::<toryo::CancelUnconfirmed>())
+                    .map(ToString::to_string);
+                result = Err(if let Some(detail) = detail {
+                    anyhow::anyhow!("Cancelled by the front desk: {reason}; {detail}")
+                } else {
+                    anyhow::anyhow!("Cancelled by the front desk: {reason}")
+                });
             }
             let text = match &result {
                 Ok(answer) => answer.clone(),
@@ -1658,7 +1773,8 @@ async fn launch_assignment(
             let directory = worktree.clone().unwrap_or_else(|| app.project_dir.clone());
             app.save_drain_checkpoint(&session, &job, wait, directory, context.clone(), result.is_ok());
         }
-        let review = ((!claimed && result.is_err() && cancel.check().is_ok())
+        let review = ((toryo_requested && !toryo_terminal && toryo::pending(&app.state_dir, &job).unwrap_or(true))
+            || (!claimed && result.is_err() && cancel.check().is_ok())
             || (claimed && result.is_err() && drained.is_some()))
             .then(|| context.clone());
         invocation.routed(decision, attempts);
@@ -1669,18 +1785,35 @@ async fn launch_assignment(
             images: Vec::new(),
         });
         let context = bounded_completion(&context, 16 * 1024);
+        let mut report_replaces_assignment = false;
+        let mut report_saved = true;
         if worktree.is_none() || caller.is_some() {
             // Queue the report before scheduling the planner. Both stay ordered with desk turns.
             let _start = app.prompt_start.lock().await;
             if let Some(notice) = recovery_notice {
                 crate::commands::notice(&app.hub, &session, notice);
             } else {
-                enqueue_desk(&app, &session, DeskTurn::Report { job: job.clone(), text: context.clone(), plan_failed: false });
+                let turn = DeskTurn::Report { job: job.clone(), text: context.clone(), plan_failed: false };
+                if toryo_terminal && !crate::canary() {
+                    report_replaces_assignment = true;
+                    let id = mail::session_key();
+                    report_saved = app.drain.finish_with_report(&app.state_dir, &session, &job, id.clone(), turn);
+                    if let Some(queue) = app.delegates.desk.lock().unwrap().get_mut(&session) {
+                        queue.relay.discard(&job);
+                    }
+                    if report_saved && !planner::is_paused(&app, &session) {
+                        wake_durable_desk(&app, &session, id);
+                    }
+                } else {
+                    enqueue_desk(&app, &session, turn);
+                }
             }
-            let summary = input.job.summary.lock().unwrap().as_deref().map(|text| bounded_completion(text, 4 * 1024));
-            planner::after_job(&app, &session, planner::JobReport {
-                job: &job, role: &role, approach: &input.job.approach, ok: result.is_ok(), text: &context, summary: summary.as_deref(),
-            });
+            if report_saved {
+                let summary = input.job.summary.lock().unwrap().as_deref().map(|text| bounded_completion(text, 4 * 1024));
+                planner::after_job(&app, &session, planner::JobReport {
+                    job: &job, role: &role, approach: &input.job.approach, ok: result.is_ok(), text: &context, summary: summary.as_deref(),
+                });
+            }
         }
         if let Some(worker) = adopted {
             let status = match &result {
@@ -1692,7 +1825,15 @@ async fn launch_assignment(
                 report_handoff(&app, &session, worker.role, context.clone());
             }
         }
-        app.drain.finish(&app.state_dir, &session, &job, review);
+        if !report_replaces_assignment {
+            app.drain.finish(&app.state_dir, &session, &job, review);
+        }
+        #[cfg(target_os = "linux")]
+        if toryo_terminal && report_saved {
+            if let Err(error) = toryo::mark_reported(&app.state_dir, &job) {
+                tracing::warn!(%job, %error, "could not finalize Toryo submission");
+            }
+        }
         app.delegates.running.lock().unwrap().remove(&job);
         drop(work);
         result.map(|_| context)
@@ -2370,17 +2511,18 @@ enum ToolWait {
     Command(CommandWait),
 }
 
-struct AttemptWatch<F> {
+struct AttemptWatch<'a, F> {
     tools: HashMap<String, ToolWait>,
     tool_timeout: Duration,
     usage: F,
     tool_guard: Option<Arc<crate::tool_guard::Guard>>,
     legacy_test_check: bool,
+    toryo_reconciliation: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
-impl<F: FnMut(CommandKind) -> UsageSample> AttemptWatch<F> {
+impl<'a, F: FnMut(CommandKind) -> UsageSample> AttemptWatch<'a, F> {
     fn new(tool_timeout: Duration, usage: F) -> Self {
-        Self { tools: HashMap::new(), tool_timeout, usage, tool_guard: None, legacy_test_check: true }
+        Self { tools: HashMap::new(), tool_timeout, usage, tool_guard: None, legacy_test_check: true, toryo_reconciliation: None }
     }
 
     fn with_tool_guard(mut self, guard: Arc<crate::tool_guard::Guard>) -> Self {
@@ -2390,6 +2532,11 @@ impl<F: FnMut(CommandKind) -> UsageSample> AttemptWatch<F> {
 
     fn with_legacy_test_check(mut self, enabled: bool) -> Self {
         self.legacy_test_check = enabled;
+        self
+    }
+
+    fn with_toryo_reconciliation(mut self, reconciling: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        self.toryo_reconciliation = reconciling;
         self
     }
 
@@ -2573,7 +2720,7 @@ async fn monitor_attempt(
     mut events: tokio::sync::broadcast::Receiver<crate::hub::WorkerEvent>,
     session: &str,
     job: &str,
-    mut watch: AttemptWatch<impl FnMut(CommandKind) -> UsageSample>,
+    mut watch: AttemptWatch<'_, impl FnMut(CommandKind) -> UsageSample>,
     mut observe: impl FnMut(&crate::hub::WorkerEvent),
 ) -> (Result<String>, String) {
     let mut idle_until = AttemptInstant::now() + WORKER_IDLE;
@@ -2607,6 +2754,10 @@ async fn monitor_attempt(
             },
             _ = tokio::time::sleep_until(deadline), if approvals.is_empty() => {
                 let now = AttemptInstant::now();
+                if watch.toryo_reconciliation.is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Acquire)) {
+                    idle_until = now + WORKER_IDLE;
+                    continue;
+                }
                 if !watch.expired(now) && (watch.wake().is_some() || now < idle_until) {
                     continue;
                 }
@@ -2674,10 +2825,31 @@ async fn monitor_attempt(
             attempt_cancel.cancel();
             // A stalled backend can also ignore interruption or fail to acknowledge it.
             let finished = tokio::time::timeout(STOP_GRACE, &mut run).await;
-            if let (Some(stop), Ok(Ok(answer))) = (error.downcast_mut::<crate::tool_guard::WorkerStopped>(), finished) {
-                stop.partial = answer;
+            match finished {
+                Ok(Ok(answer)) if watch.toryo_reconciliation.is_some()
+                    && error.is::<crate::cancellation::Cancelled>() => Ok(answer),
+                finished => {
+                    if watch.toryo_reconciliation.is_some()
+                        && !matches!(&finished, Ok(Err(inner)) if inner.is::<crate::cancellation::Cancelled>())
+                    {
+                        let detail = match &finished {
+                            Ok(Err(inner)) => Some(format!("{inner:#}")),
+                            Ok(Ok(_)) => Some("Toryo completed before cancellation".into()),
+                            Err(_) => None,
+                        };
+                        let unconfirmed = toryo::CancelUnconfirmed(detail);
+                        if error.is::<crate::cancellation::Cancelled>() {
+                            error = unconfirmed.into();
+                        } else {
+                            error = error.context(unconfirmed);
+                        }
+                    }
+                    if let (Some(stop), Ok(Ok(answer))) = (error.downcast_mut::<crate::tool_guard::WorkerStopped>(), finished) {
+                        stop.partial = answer;
+                    }
+                    Err(error)
+                }
             }
-            Err(error)
         }
     };
     while let Ok(event) = events.try_recv() {
@@ -3541,6 +3713,7 @@ async fn mcp_review_findings_respect_authenticated_worker_access() -> Result<()>
             retry: Default::default(),
             input: Default::default(),
             cancel: Default::default(),
+            toryo_state: None,
             started: true.into(),
             drain_notice: Default::default(),
             capture_scope: Default::default(),
@@ -3671,6 +3844,7 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
             retry: Default::default(),
             input: Default::default(),
             cancel: Default::default(),
+            toryo_state: None,
             started: true.into(),
             drain_notice: Default::default(),
             capture_scope: Default::default(),

@@ -52,6 +52,8 @@ pub struct RunContext<'a> {
     pub command: &'a Command,
     /// Validated, immutable selection pinned when this job was accepted.
     pub skills: &'a crate::SkillSnapshot,
+    /// Explicit per-job MCP selection; adapters must enforce their own isolation.
+    pub mcp: &'a crate::McpSnapshot,
     /// The workspace explicitly opted in and approved the selected launch policy.
     pub allow_network: bool,
     /// The approved policy explicitly requests IP loopback access.

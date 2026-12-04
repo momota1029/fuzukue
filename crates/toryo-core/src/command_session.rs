@@ -1,7 +1,8 @@
 use crate::store::JobEntry;
 use crate::{
-    now, ActorId, Command, Error, ExecutionPolicy, Job, JobId, JobResult, Mode, Receipt, RequestId,
-    RunSettings, SnapshotId, ToryoCore, Version, Workspace, WorkspaceExecution, WorkspaceId,
+    now, ActorId, ArtifactId, ByteRange, Command, Error, ExecutionPolicy, Job, JobId, JobResult,
+    Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
+    WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ impl JobProgress {
 
 /// Async command calls for one authenticated actor on a Tokio runtime.
 ///
-/// The embedding host establishes the actor's identity before creating a session.
+/// The server establishes the actor's identity before creating a session.
 /// Dropping a session, a pending response, or a subscription does not cancel a job.
 #[derive(Clone)]
 pub struct CommandSession {
@@ -57,6 +58,11 @@ impl CommandSession {
     ) -> Result<Receipt<Workspace>, Error> {
         self.call(move |core, actor| core.register_workspace(actor, &request, root, settings))
             .await
+    }
+
+    /// Read a workspace owned by the current actor.
+    pub async fn get_workspace(&self, workspace: WorkspaceId) -> Result<Workspace, Error> {
+        self.call(move |core, actor| core.get_workspace(actor, &workspace)).await
     }
 
     /// Open a registered workspace for execution.
@@ -160,13 +166,33 @@ impl CommandSession {
         }
     }
 
+    /// Read the prefix of a committed log, with a bounded response size.
+    pub async fn read_log(&self, artifact: ArtifactId, bytes: u64) -> Result<Vec<u8>, Error> {
+        self.call(move |core, actor| {
+            core.get_artifact(
+                actor,
+                &artifact,
+                Some(ByteRange {
+                    start: 0,
+                    end: bytes.min(8192),
+                }),
+            )
+            .map(|log| log.bytes)
+        })
+        .await
+    }
+
     /// Ask the core to cancel the job using a separate idempotency key.
     pub async fn cancel(&self, request: RequestId, job: JobId) -> Result<Receipt<Job>, Error> {
         self.call(move |core, actor| core.cancel_job(actor, &request, &job))
             .await
     }
 
-    async fn call<T: Send + 'static>(
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.core.inner.async_changed.subscribe()
+    }
+
+    pub(crate) async fn call<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&ToryoCore, &ActorId) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {

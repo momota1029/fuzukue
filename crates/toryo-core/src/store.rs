@@ -131,6 +131,9 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn record_job_progress(&mut self) {
         for entry in self.jobs.values_mut() {
+            if let Some(agent) = &mut entry.agent {
+                agent.record_state(&entry.job);
+            }
             let step = (entry.job.state, entry.job.slot.clone());
             if entry.progress.last() != Some(&step) {
                 entry.progress.push(step);
@@ -274,6 +277,10 @@ pub(crate) struct JobEntry {
     pub(crate) command: Command,
     #[serde(default)]
     pub(crate) skills: SkillSnapshot,
+    #[serde(default)]
+    pub(crate) mcp: McpSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<crate::agent::AgentEntry>,
     pub(crate) directory: String,
     #[serde(default)]
     pub(crate) input_policy: u32,
@@ -304,5 +311,70 @@ pub(crate) enum Operation {
     Delete(WorkspaceId, DeleteConfirmation),
     Submit(WorkspaceId, SnapshotId, Command),
     SubmitWithSkills(WorkspaceId, SnapshotId, Command, SkillSnapshot),
+    SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
+    SubmitAgent(AgentRequest),
+    AgentInput(JobId, AgentInput),
+    AgentPermissions(JobId, AgentPermissions),
     Cancel(JobId),
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn saved_job_without_skill_and_mcp_fields_loads_with_empty_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let id: JobId = "job-old".into();
+        let workspace: WorkspaceId = "workspace".into();
+        let entry = JobEntry {
+            job: Job {
+                id: id.clone(),
+                ws: workspace.clone(),
+                actor: "owner".into(),
+                input: Version {
+                    id: "snapshot".into(),
+                    ws: workspace,
+                    source: Source::Registered,
+                    base_commit: None,
+                    expires_at: Time(100),
+                },
+                placement: Placement::Auto,
+                slot: None,
+                state: JobState::Succeeded,
+            },
+            command: Command {
+                argv: vec!["true".into()],
+                cwd: PathBuf::new(),
+                mode: Mode::ReadOnly,
+                placement: Placement::Auto,
+                timeout: 1000,
+            },
+            skills: SkillSnapshot::default(),
+            mcp: McpSnapshot::default(),
+            agent: None,
+            directory: "job-old".into(),
+            input_policy: 0,
+            runner: None,
+            policy: None,
+            result: None,
+            progress: Vec::new(),
+        };
+        let mut state = State::default();
+        state.jobs.insert(id.clone(), entry);
+        let mut saved = serde_json::to_value(state).unwrap();
+        let old = saved["jobs"][&id.0].as_object_mut().unwrap();
+        assert!(old.remove("skills").is_some());
+        assert!(old.remove("mcp").is_some());
+        fs::write(
+            dir.path().join("state.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        let (_store, loaded) = Store::open(dir.path()).unwrap();
+        let job = &loaded.jobs[&id];
+        assert_eq!(job.skills, SkillSnapshot::default());
+        assert_eq!(job.mcp, McpSnapshot::default());
+        assert_eq!(job.job.id, id);
+    }
 }

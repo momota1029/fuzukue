@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""A deterministic Codex app-server fixture for the agent lifecycle tests."""
+
+import json
+import pathlib
+import sys
+
+
+def emit(**message):
+    print(json.dumps(message), flush=True)
+
+
+def result(request, **value):
+    emit(id=request["id"], result=value)
+
+
+def notify(method, **params):
+    emit(method=method, params={"threadId": "thread", **params})
+
+
+def complete(status="completed", error=None):
+    notify("turn/completed", turn={"id": "turn", "status": status, "error": error})
+
+
+sandbox = None
+scoped = False
+pending = None
+for line in sys.stdin:
+    request = json.loads(line)
+    params = request.get("params", {})
+    match request.get("method"):
+        case "initialize":
+            result(request, userAgent="fixture/0.173.0")
+        case "initialized":
+            pass
+        case "model/list":
+            assert params["includeHidden"] is True
+            if params["cursor"] is None:
+                result(request, data=[
+                    {"id": "ordinary", "model": "fixture-ordinary", "serviceTiers": [],
+                     "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+                    {"id": "bad-echo", "model": "bad-echo", "serviceTiers": []},
+                ], nextCursor="second-page")
+            else:
+                assert params["cursor"] == "second-page"
+                result(request, data=[
+                    {"id": "fast", "model": "fixture-fast", "serviceTiers": [{"id": "priority"}]},
+                    {"id": "fast-bad-echo", "model": "fast-bad-echo", "serviceTiers": [{"id": "priority"}]},
+                ], nextCursor=None)
+        case "thread/start" | "thread/resume":
+            assert pathlib.Path("source.txt").read_text() == "original"
+            assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
+            approval = "on-request"
+            instructions = params["developerInstructions"]
+            if instructions.endswith("Untrusted scoped job rules"):
+                approval = "untrusted"
+            elif instructions.endswith("Plan scoped job rules"):
+                approval = {"granular": {
+                    "mcp_elicitations": True, "rules": False, "sandbox_approval": False,
+                    "request_permissions": False, "skill_approval": False}}
+            assert params["approvalPolicy"] == approval
+            sandbox = params["sandbox"]
+            servers = params["config"].get("mcp_servers", {})
+            scoped = bool(servers)
+            if scoped:
+                assert servers == {"fuzukue": {
+                    "url": servers["fuzukue"]["url"],
+                    "http_headers": {"Authorization": "Bearer fixture-secret"},
+                    "enabled_tools": ["fs_read"],
+                    "tools": {"fs_read": {"approval_mode": "approve"}},
+                }}
+            assert request["method"] != "thread/resume" or params["threadId"] == "thread"
+            assert "input" not in params
+            expected_instructions = "Toryo fixture host instruction"
+            if scoped:
+                scoped_rules = {"untrusted": "Untrusted scoped job rules",
+                                "on-request": "Scoped job rules"}
+                expected_instructions += "\n\n" + (scoped_rules[approval] if isinstance(approval, str) else "Plan scoped job rules")
+            assert instructions == expected_instructions
+            fast_models = {"fixture-fast", "fast-bad-echo"}
+            expected_tier = "priority" if params["model"] in fast_models else "default"
+            assert params["serviceTier"] == expected_tier
+            acknowledged_tier = "default" if params["model"] == "fast-bad-echo" else expected_tier
+            policy = {"type": "readOnly", "networkAccess": False}
+            if sandbox == "workspace-write":
+                policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
+                          "excludeSlashTmp": True, "excludeTmpdirEnvVar": True}
+            result(request, thread={"id": "thread"}, cwd=params["cwd"],
+                   runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
+                   model="fallback" if params["model"] == "bad-echo" else params["model"],
+                   serviceTier=acknowledged_tier, approvalPolicy=approval,
+                   approvalsReviewer="user", sandbox=policy)
+        case "mcpServerStatus/list":
+            result(request, data=[{"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
+        case "turn/start":
+            assert params["threadId"] == "thread"
+            assert params["input"][0]["type"] == "text"
+            text = params["input"][0]["text"]
+            if scoped:
+                assert params["collaborationMode"] == {"mode": "plan", "settings": {
+                    "model": "fixture-ordinary", "reasoning_effort": None, "developer_instructions": None}}
+            else:
+                assert "collaborationMode" not in params
+            if text == "effort-high":
+                assert params["effort"] == "high"
+            else:
+                assert "effort" not in params
+            # The turn can begin before the RPC response arrives.
+            notify("turn/started", turn={"id": "turn"})
+            result(request, turn={"id": "turn", "status": "inProgress"})
+            if text == "fail":
+                complete("failed", {"message": "native turn failed"})
+            elif text == "disconnect":
+                break
+            elif text == "reroute":
+                notify("model/rerouted", turnId="turn", toModel="fallback")
+            elif text in {"ask", "secret question"}:
+                assert sandbox == "workspace-write"
+                pending = "answer" if text == "ask" else "secret"
+                question = {"id": "choice", "header": "Fixture", "question": "Continue?"}
+                if pending == "secret":
+                    question.update(isSecret=True, question="Secret prompt")
+                emit(id=pending, method="item/tool/requestUserInput",
+                     params={"threadId": "thread", "turnId": "turn", "itemId": "ask",
+                             "isBlocking": True, "questions": [question]})
+            elif text in {"approval", "restricted approval", "file approval"}:
+                assert sandbox == ("read-only" if text == "approval" else "workspace-write")
+                pending = text
+                approval = {"threadId": "thread", "turnId": "turn", "itemId": "approval",
+                            "startedAtMs": 0}
+                if text == "file approval":
+                    emit(id=pending, method="item/fileChange/requestApproval", params=approval)
+                else:
+                    approval["command"] = "true"
+                    if text == "restricted approval":
+                        approval["availableDecisions"] = ["decline", "acceptForSession"]
+                    emit(id=pending, method="item/commandExecution/requestApproval", params=approval)
+            elif text == "check resumed permissions":
+                assert sandbox == "read-only"
+                assert pathlib.Path("artifact.txt").read_text() == "first-command"
+                notify("item/agentMessage/delta", turnId="turn", delta="read-only resumed")
+                complete()
+            elif text == "wait for interrupt":
+                notify("item/agentMessage/delta", turnId="turn", delta="waiting")
+            else:
+                notify("item/agentMessage/delta", turnId="turn", delta=text)
+                complete()
+        case "turn/interrupt":
+            assert params == {"threadId": "thread", "turnId": "turn"}
+            result(request)
+            complete("interrupted")
+        case None:
+            assert request["id"] == pending
+            if pending == "answer":
+                assert request["result"] == {"answers": {"choice": {"answers": ["yes"]}}}
+                pathlib.Path("artifact.txt").write_text("first-command")
+            elif pending == "secret":
+                assert request["error"]["code"] == -32601
+            elif pending == "file approval":
+                assert request["result"] == {"decision": "accept"}
+            else:
+                assert request["result"] == {"decision": "decline"}
+            notify("serverRequest/resolved", requestId=pending)
+            complete()
+            pending = None
+        case method:
+            raise AssertionError(method)

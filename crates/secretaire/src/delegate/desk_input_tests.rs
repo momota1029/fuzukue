@@ -157,6 +157,7 @@ async fn check_worker_exec_after_desk_input(scenario: Scenario, answer: bool, ba
         retry: Default::default(),
         input: Mutex::new(Some(input)),
         cancel: cancel.clone(),
+        toryo_state: None,
         started: true.into(),
         drain_notice: Default::default(),
         capture_scope: Default::default(),

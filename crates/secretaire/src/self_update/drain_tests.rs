@@ -1783,7 +1783,7 @@ async fn drain_during_a_retry_wait_leaves_an_interrupted_job_record() -> Result<
 async fn cancelling_a_waiting_retry_records_no_retry_or_review() -> Result<()> {
     let mut fixture = RetryFixture::start().await?;
     let _slots = fixture.hold_retry().await?;
-    assert!(fixture.workspace.delegates.interrupt_job(&fixture.session, &fixture.job));
+    assert!(fixture.workspace.delegates.interrupt_job(&fixture.session, &fixture.job)?);
     let (ok, report) = fixture.report().await?;
     assert!(!ok);
     assert_no_retry(&report);

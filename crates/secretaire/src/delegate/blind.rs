@@ -62,6 +62,7 @@ pub(crate) async fn start(
             issue: None,
             isolation: Some(Isolation::Blind),
             blind_input: Some(input),
+            read_only: false,
             folder_grants: Vec::new(),
             exec_trusted: false,
             personal_preferences: None,
@@ -149,6 +150,7 @@ mod tests {
             caller: Some(AgentCaller::FrontDesk),
             routing: Default::default(),
             touches: Some(Vec::new()),
+            read_only: false,
             issue: None,
             isolation: Some(Isolation::Blind),
             blind_input: None,
@@ -179,7 +181,7 @@ mod tests {
         assert_eq!(status["backend"], "codex");
         assert_eq!(status["model"], "fixture");
         assert!(status.get("worktree").is_none());
-        app.delegates.interrupt_job(&session, &job);
+        let _ = app.delegates.interrupt_job(&session, &job);
         assert!(task.await?.is_err());
         Ok(())
     }

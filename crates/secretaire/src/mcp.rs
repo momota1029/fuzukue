@@ -505,6 +505,7 @@ impl Tool {
                     "label": { "type": "string", "description": harness_text!("Optional display name within 40 columns (20 full-width characters). The server derives it from title if omitted and reports any shortening.", "一覧で表示する任意の名前。表示幅 40 桁（全角 20 字）以内。省略時は題名から作り、短縮した場合は結果に記載する。") },
                     "agent": { "type": "string", "description": harness_text!("Name from list_agents or the plan’s next steps. Defaults to the thread’s worker.", "list_agents または方針の next にある名前。省略時はスレッドの既定の作業役。") },
                     "touches": { "type": "array", "items": { "type": "string" }, "description": harness_text!("Workspace-relative write globs. Use [] for read-only work. If omitted, the server estimates the write set from the prompt or previous job.", "変更予定のワークスペース相対パスの glob。読み取りだけの場合は []。省略時は依頼文または前の作業から推定する。") },
+                    "read_only": { "type": "boolean", "description": harness_text!("Run this ordinary Codex assignment in read-only Plan collaboration with the session’s command approval policy. Supply an explicit Codex model and touches: [].", "通常の Codex 作業を読み取り専用のプランモードで実行し、コマンドの承認方針は会話の設定を引き継ぐ。Codex のモデルと touches: [] を明示する。") },
                     "tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "min_tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "tier_reason": {"type": "string", "description": harness_text!("Give a reason when requesting heavy.", "heavy を指定する場合は理由を書く。")},
@@ -1913,6 +1914,8 @@ struct DelegateArgs {
     tier_reason: Option<String>,
     prompt: String,
     touches: Option<Vec<String>>,
+    #[serde(default)]
+    read_only: bool,
     title: Option<String>,
     label: Option<String>,
     issue: Option<u64>,
@@ -2591,6 +2594,13 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                 ensure!(args.effort.is_none(), "effort is only available for ordinary delegation");
                 None
             };
+            if args.read_only {
+                ensure!(!args.plan_step && args.agent.is_none() && args.issue.is_none()
+                    && args.isolation.is_none() && args.folder_grants.is_empty()
+                    && args.touches.as_ref().is_some_and(Vec::is_empty)
+                    && selection.as_ref().is_some_and(|selection| selection.backend == AgentBackend::Codex),
+                    "Read-only delegation requires an ordinary assignment, an explicit Codex model and touches: []");
+            }
             let caller = if args.plan_step {
                 AgentCaller::Planner
             } else {
@@ -2612,7 +2622,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                     app, session, args.prompt, args.title, args.label, args.agent.as_deref(), caller, number, routing, args.touches, args.folder_grants, selection, args.memory_items,
                 )).await?
             } else {
-                let exec_trusted = trusted_exec_front_turn(app, session, claude, codex).await.is_some();
+                let exec_trusted = !args.read_only && trusted_exec_front_turn(app, session, claude, codex).await.is_some();
                 let personal_preferences = if !trusted {
                     None
                 } else if args.plan_step {
@@ -2621,7 +2631,7 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
                     crate::preferences::current(app, session)
                 };
                 Box::pin(crate::delegate::start_with_grants(
-                    app, session, args.prompt, args.title, args.label, args.agent.as_deref(), caller, routing, args.touches, args.folder_grants, selection, exec_trusted, personal_preferences, args.memory_items,
+                    app, session, args.prompt, args.title, args.label, args.agent.as_deref(), caller, routing, args.touches, args.folder_grants, selection, exec_trusted, args.read_only, personal_preferences, args.memory_items,
                 )).await?
             };
             if claude.is_some() || codex.is_some() {
@@ -3283,6 +3293,18 @@ async fn call_tool(app: &Arc<Workspace>, folder: &crate::work_destination::Folde
         return Ok(mail_result(data));
     }
     Ok(data_result(data, false))
+}
+
+#[cfg(test)]
+#[test]
+fn delegate_read_only_is_optional() -> Result<()> {
+    let omitted: DelegateArgs = parse_args(&json!({"prompt": "Inspect"}))?;
+    assert!(!omitted.read_only);
+    for read_only in [false, true] {
+        let explicit: DelegateArgs = parse_args(&json!({"prompt": "Inspect", "read_only": read_only}))?;
+        assert_eq!(explicit.read_only, read_only);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,366 @@
+use crate::local::{Request, Response};
+use crate::{
+    Command, Error, ExecutionPolicy, JobId, JobResult, Mode, Placement, RequestId, RunSettings,
+    WorkspaceExecution, WorkspaceId,
+};
+use anyhow::{bail, Context as _, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const RESULT_TIMEOUT: Duration = Duration::from_secs(75);
+const LOG_PREVIEW_BYTES: u64 = 8192;
+
+#[derive(Clone)]
+pub enum Endpoint {
+    /// Connect directly to a local Unix-domain socket.
+    Unix(PathBuf),
+    Windows(PathBuf),
+    Wsl {
+        distro: String,
+        bridge: String,
+        socket: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct Workspace {
+    pub endpoint: Endpoint,
+    pub id: WorkspaceId,
+    pub execution: WorkspaceExecution,
+}
+
+pub struct Completed {
+    pub result: JobResult,
+    pub logs: Vec<Result<Vec<u8>>>,
+}
+
+impl Endpoint {
+    pub fn wsl(distro: String, bridge: String, socket: String) -> Result<Self> {
+        // wsl.exe interprets -d before processing --exec and its arguments.
+        anyhow::ensure!(
+            !distro.starts_with('-')
+                && !distro
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"'),
+            "Invalid WSL distribution name"
+        );
+        anyhow::ensure!(
+            [&bridge, &socket]
+                .into_iter()
+                .all(|path| path.starts_with('/') && !path.chars().any(char::is_control)),
+            "Use absolute WSL paths for the bridge and socket"
+        );
+        Ok(Self::Wsl {
+            distro,
+            bridge,
+            socket,
+        })
+    }
+
+    pub async fn prepare(self, input: String) -> Result<Workspace> {
+        let is_path = match &self {
+            Self::Unix(_) | Self::Windows(_) => Path::new(&input).is_absolute(),
+            Self::Wsl { .. } => input.starts_with('/'),
+        };
+        let id = if is_path {
+            let mut request = serde_json::to_value(Request::RegisterWorkspace {
+                request: request_id(),
+                root: PathBuf::from(&input),
+                settings: RunSettings::default(),
+            })?;
+            // Paths on the local wire are encoded for the machine that owns them.
+            if matches!(&self, Self::Wsl { .. }) {
+                request["root"] = serde_json::to_value(input.as_bytes())?;
+            }
+            let Response::Workspace(receipt) = self.call_value(request, CALL_TIMEOUT).await? else {
+                bail!("Expected a workspace registration receipt");
+            };
+            receipt.accepted.id
+        } else {
+            WorkspaceId(input)
+        };
+        let execution = self
+            .policy(&id)
+            .await
+            .with_context(|| format!("Workspace {}", id.0))?;
+        Ok(Workspace {
+            endpoint: self,
+            id,
+            execution,
+        })
+    }
+
+    async fn policy(&self, id: &WorkspaceId) -> Result<WorkspaceExecution> {
+        let Response::WorkspaceExecution(execution) = self
+            .call(Request::WorkspaceExecution {
+                workspace: id.clone(),
+                mode: Mode::ReadOnly,
+            })
+            .await?
+        else {
+            bail!("Expected an execution policy");
+        };
+        Ok(execution)
+    }
+
+    /// Send a command using the owner key created by `toryo-server --owner-key-file`.
+    pub async fn owner_call(&self, owner_key: &str, command: Request) -> Result<Response> {
+        self.call(Request::OwnerCommand {
+            owner_key: owner_key.to_owned(),
+            command: Box::new(command),
+        })
+        .await
+    }
+
+    /// Send an agent operation using the server's owner key.
+    pub async fn agent_call(
+        &self,
+        owner_key: &str,
+        call: crate::local::AgentCall,
+    ) -> Result<Response> {
+        let timeout = if matches!(
+            call,
+            crate::local::AgentCall::Result { .. } | crate::local::AgentCall::Events { .. }
+        ) {
+            RESULT_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
+        self.call_value(
+            serde_json::to_value(Request::Agent {
+                owner_key: owner_key.to_owned(),
+                call,
+            })?,
+            timeout,
+        )
+        .await
+    }
+
+    async fn call(&self, request: Request) -> Result<Response> {
+        self.call_value(serde_json::to_value(request)?, CALL_TIMEOUT)
+            .await
+    }
+
+    async fn call_value(&self, request: Value, timeout: Duration) -> Result<Response> {
+        let response = tokio::time::timeout(timeout, self.exchange(request))
+            .await
+            .context("Timed out waiting for Toryo")??;
+        match response {
+            Response::Error(error) => Err(error.into()),
+            response => Ok(response),
+        }
+    }
+
+    async fn exchange(&self, request: Value) -> Result<Response> {
+        match self {
+            Self::Unix(path) => {
+                #[cfg(unix)]
+                {
+                    let stream = tokio::net::UnixStream::connect(path)
+                        .await
+                        .with_context(|| format!("Cannot connect to {}", path.display()))?;
+                    let (reader, writer) = stream.into_split();
+                    exchange(reader, writer, request).await
+                }
+                #[cfg(not(unix))]
+                bail!("Unix sockets require Unix ({})", path.display());
+            }
+            Self::Windows(path) => {
+                #[cfg(windows)]
+                {
+                    let pipe = crate::local::connect_pipe(path)
+                        .await
+                        .with_context(|| format!("Cannot connect to {}", path.display()))?;
+                    let (reader, writer) = tokio::io::split(pipe);
+                    exchange(reader, writer, request).await
+                }
+                #[cfg(not(windows))]
+                bail!("Windows pipes require Windows ({})", path.display());
+            }
+            Self::Wsl {
+                distro,
+                bridge,
+                socket,
+            } => {
+                let mut command = wsl_command(distro);
+                let mut child = command
+                    .args(["--exec", bridge, "--bridge", socket])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("Cannot start wsl.exe")?;
+                let output = child.stdout.take().expect("piped stdout");
+                let input = child.stdin.take().expect("piped stdin");
+                let response = exchange(output, input, request).await.with_context(|| {
+                    format!("WSL bridge {bridge} could not exchange a request with {socket}")
+                })?;
+                Ok(response)
+            }
+        }
+    }
+
+    pub async fn completed(&self, job: JobId) -> Result<Completed> {
+        let request = serde_json::to_value(Request::Result { job })?;
+        let Response::Result(result) = self.call_value(request, RESULT_TIMEOUT).await? else {
+            bail!("Expected a terminal job result");
+        };
+        let mut logs = Vec::with_capacity(result.artifacts.len());
+        for artifact in &result.artifacts {
+            let log = self
+                .call(Request::ReadLog {
+                    artifact: artifact.id.clone(),
+                    bytes: artifact.size.min(LOG_PREVIEW_BYTES),
+                })
+                .await
+                .and_then(|reply| match reply {
+                    Response::Log(bytes) => Ok(bytes),
+                    _ => bail!("Expected a job log"),
+                });
+            logs.push(log);
+        }
+        Ok(Completed { result, logs })
+    }
+}
+
+impl Workspace {
+    pub async fn approve(mut self) -> Result<Self> {
+        let reviewed = self.execution.policy.clone();
+        let Response::Workspace(_) = self
+            .endpoint
+            .call(Request::ApproveWeakIsolation {
+                request: request_id(),
+                workspace: self.id.clone(),
+                reviewed,
+            })
+            .await?
+        else {
+            bail!("Expected a workspace approval receipt");
+        };
+        self.execution = self.endpoint.policy(&self.id).await?;
+        Ok(self)
+    }
+
+    pub async fn submit(&self, argv: Vec<String>) -> Result<JobId> {
+        self.endpoint
+            .call(Request::OpenWorkspace {
+                request: request_id(),
+                workspace: self.id.clone(),
+            })
+            .await
+            .context("Could not open the Toryo workspace")?;
+        let Response::Version(input) = self
+            .endpoint
+            .call(Request::ObserveWorkspace {
+                workspace: self.id.clone(),
+            })
+            .await?
+        else {
+            bail!("Expected a workspace version");
+        };
+        let request = request_id();
+        let Response::Accepted(receipt) = self
+            .endpoint
+            .call(Request::Submit {
+                request: request.clone(),
+                workspace: self.id.clone(),
+                snapshot: input.id,
+                command: Command {
+                    argv,
+                    cwd: PathBuf::new(),
+                    mode: Mode::ReadOnly,
+                    placement: Placement::Auto,
+                    timeout: 60_000,
+                },
+            })
+            .await
+            .with_context(|| format!("Toryo submit request {}", request.0))?
+        else {
+            bail!("Expected a job acceptance receipt");
+        };
+        Ok(receipt.accepted.id)
+    }
+}
+
+pub fn describe_policy(policy: &ExecutionPolicy) -> String {
+    let mut lines = vec![format!(
+        "{} · {} · {:?}",
+        policy.host, policy.runner, policy.mode
+    )];
+    if let Some(unavailable) = &policy.unavailable {
+        lines.push(unavailable.clone());
+    }
+    lines.extend(policy.controls.iter().map(|control| {
+        format!(
+            "{} ({:?}): {}",
+            control.control, control.status, control.reason
+        )
+    }));
+    lines.join("\n")
+}
+
+fn request_id() -> RequestId {
+    RequestId(format!("fuzukue-{:032x}", rand::random::<u128>()))
+}
+
+async fn exchange(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    request: Value,
+) -> Result<Response> {
+    let mut reader = BufReader::new(reader);
+    match read_response(&mut reader).await? {
+        Response::Authenticated => {}
+        Response::Error(error) => return Err(error.into()),
+        _ => return Err(Error::Forbidden.into()),
+    }
+    let mut frame = serde_json::to_vec(&request)?;
+    frame.push(b'\n');
+    writer.write_all(&frame).await?;
+    writer.flush().await?;
+    // Keep the request direction open until the response arrives. EOF detaches
+    // the server's waiter without affecting a job the server already accepted.
+    read_response(&mut reader).await
+}
+
+async fn read_response(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Response> {
+    let mut frame = Vec::new();
+    reader
+        .take(1024 * 1024)
+        .read_until(b'\n', &mut frame)
+        .await?;
+    anyhow::ensure!(
+        frame.ends_with(b"\n"),
+        "Toryo closed before sending a complete reply"
+    );
+    Ok(serde_json::from_slice(&frame)?)
+}
+
+fn wsl_command(distro: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("wsl.exe");
+    if !distro.is_empty() {
+        command.args(["-d", distro]);
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_distribution_uses_windows_default() {
+        let default = wsl_command("");
+        assert_eq!(default.as_std().get_args().count(), 0);
+        let named = wsl_command("Ubuntu-26.04");
+        assert_eq!(
+            named.as_std().get_args().collect::<Vec<_>>(),
+            ["-d", "Ubuntu-26.04"]
+        );
+    }
+}

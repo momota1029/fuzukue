@@ -1,0 +1,680 @@
+//! Codex app-server over stdio. Protocol fields are checked against native replies.
+
+#[cfg(unix)]
+use super::{AgentCommand, AgentCommandResult, AgentEvent, AgentInput, AgentInputId};
+use super::{AgentRequest, AgentRun};
+#[cfg(unix)]
+use crate::{EffectiveAgentSettings, JobEnd, Mode};
+use crate::{Error, RunOutcome};
+#[cfg(unix)]
+use serde_json::{json, Value};
+use std::ffi::OsString;
+use std::path::Path;
+
+#[cfg(unix)]
+mod transport;
+
+#[derive(Clone, Debug)]
+pub struct CodexAdapter {
+    executable: OsString,
+    developer_instructions: Option<String>,
+}
+
+impl Default for CodexAdapter {
+    fn default() -> Self {
+        Self::new("codex")
+    }
+}
+
+impl CodexAdapter {
+    /// Use an executable selected by the trusted embedding host.
+    pub fn new(executable: impl Into<OsString>) -> Self {
+        Self {
+            executable: executable.into(),
+            developer_instructions: None,
+        }
+    }
+
+    /// Configure host instructions through Codex's developer-instruction field.
+    pub fn with_developer_instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.developer_instructions = Some(instructions.into());
+        self
+    }
+
+    pub(crate) fn validate(&self, cwd: &Path, request: &AgentRequest) -> Result<String, Error> {
+        #[cfg(unix)]
+        {
+            if cwd.to_str().is_none() {
+                return Err(Error::AgentSettings(
+                    "Codex requires a Unicode working directory".into(),
+                ));
+            }
+            let runtime = runtime().map_err(Error::AgentSettings)?;
+            runtime.block_on(async {
+                let mut rpc =
+                    transport::Server::start(self, cwd, None).map_err(Error::AgentSettings)?;
+                let result = async {
+                    rpc.initialize().await?;
+                    native_model(&mut rpc, &request.model, request.fast, request.effort.as_deref()).await
+                }
+                .await;
+                rpc.shutdown().await.map_err(Error::AgentSettings)?;
+                result.map_err(Error::AgentSettings)
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (cwd, request, &self.executable);
+            Err(Error::AgentSettings(
+                "Codex app-server supervision is available on Unix".into(),
+            ))
+        }
+    }
+
+    pub(crate) fn run(
+        &self,
+        run: &AgentRun<'_>,
+        cwd: &Path,
+        stdout: &Path,
+        stderr: &Path,
+    ) -> (RunOutcome, bool) {
+        #[cfg(unix)]
+        {
+            let prepared = (|| {
+                let runtime = runtime()?;
+                let stdout = std::fs::File::create_new(stdout).map_err(|e| e.to_string())?;
+                let stderr = std::fs::File::create_new(stderr).map_err(|e| e.to_string())?;
+                Ok::<_, String>((runtime, stdout, stderr))
+            })();
+            match prepared {
+                Ok((runtime, mut stdout, stderr)) => {
+                    runtime.block_on(self.run_commands(run, cwd, &mut stdout, &stderr))
+                }
+                Err(_) => (RunOutcome::StartFailed, false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (run, cwd, stdout, stderr);
+            (RunOutcome::StartFailed, false)
+        }
+    }
+
+    #[cfg(unix)]
+    async fn run_commands(
+        &self,
+        run: &AgentRun<'_>,
+        cwd: &Path,
+        log: &mut std::fs::File,
+        stderr: &std::fs::File,
+    ) -> (RunOutcome, bool) {
+        let mut thread = None;
+        let mut previous = None;
+        let mut outcome = RunOutcome::Stopped { started: true };
+        let mut writable = false;
+        loop {
+            let command = match run.next(previous.take()) {
+                Ok(Some(command)) => command,
+                Ok(None) => return (outcome, writable),
+                Err(_) => return (RunOutcome::Unknown { started: true }, writable),
+            };
+            let mut result = AgentCommandResult {
+                command: command.id,
+                permissions: command.grant,
+                effective: EffectiveAgentSettings::default(),
+                end: JobEnd::StartFailed,
+                reason: None,
+            };
+            let mut turn_started = false;
+            let command_outcome = self
+                .execute_command(
+                    run,
+                    &command,
+                    cwd,
+                    log,
+                    stderr,
+                    &mut thread,
+                    &mut result.effective,
+                    &mut turn_started,
+                )
+                .await;
+            writable |= turn_started && command.grant.permissions.mode == Mode::Writable;
+            let (end, reason) = match command_outcome {
+                Ok(end) => (end, None),
+                Err(Failure::Stopped) => {
+                    (JobEnd::Interrupted, Some("Codex turn was stopped".into()))
+                }
+                Err(Failure::Changed(reason)) => (JobEnd::ConditionsChanged, Some(reason)),
+                Err(Failure::Turn(reason)) => (JobEnd::Exit(1), Some(reason)),
+                Err(Failure::Startup(reason)) => (JobEnd::StartFailed, Some(reason)),
+                Err(Failure::UnconfirmedStop(reason)) => (JobEnd::Unknown, Some(reason)),
+            };
+            result.end = if end == JobEnd::Interrupted
+                && run.stop.reason() == Some(crate::StopReason::Cancel)
+            {
+                JobEnd::Cancelled
+            } else {
+                end
+            };
+            result.reason = reason;
+            outcome = match end {
+                JobEnd::Exit(code) => RunOutcome::Exit(code),
+                JobEnd::Interrupted => RunOutcome::Stopped { started: true },
+                JobEnd::Unknown => RunOutcome::Unknown { started: true },
+                // Both logs exist even when startup or a boundary check fails.
+                _ => RunOutcome::Exit(1),
+            };
+            previous = Some(result);
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_command(
+        &self,
+        run: &AgentRun<'_>,
+        command: &AgentCommand,
+        cwd: &Path,
+        log: &mut std::fs::File,
+        stderr: &std::fs::File,
+        thread: &mut Option<String>,
+        effective: &mut EffectiveAgentSettings,
+        turn_started: &mut bool,
+    ) -> Result<JobEnd, Failure> {
+        if let Some(reason) = &command.denied {
+            return Err(Failure::Changed(reason.clone()));
+        }
+        if run.stop.reason().is_some() {
+            return Err(Failure::Stopped);
+        }
+        let stderr = stderr
+            .try_clone()
+            .map_err(|e| Failure::Startup(e.to_string()))?;
+        let mut rpc =
+            transport::Server::start(self, cwd, Some(stderr)).map_err(Failure::Startup)?;
+        let result = execute_turn(
+            &mut rpc,
+            run,
+            command,
+            cwd,
+            thread,
+            effective,
+            log,
+            turn_started,
+            self.developer_instructions.as_deref(),
+        )
+        .await;
+        // Give Codex a chance to record interruption first, then reap its process group.
+        rpc.shutdown().await.map_err(Failure::UnconfirmedStop)?;
+        result
+    }
+}
+
+#[cfg(unix)]
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(unix)]
+async fn native_model(
+    rpc: &mut transport::Server,
+    requested: &str,
+    fast: bool,
+    effort: Option<&str>,
+) -> Result<String, String> {
+    let mut cursor = Value::Null;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let page = rpc
+            .call(
+                "model/list",
+                json!({"includeHidden":true, "cursor":cursor}),
+                None,
+            )
+            .await?;
+        let models = page["data"]
+            .as_array()
+            .ok_or("Codex returned an invalid model catalog")?;
+        if let Some(model) = models
+            .iter()
+            .find(|model| model["id"] == requested || model["model"] == requested)
+        {
+            if fast {
+                let advertises_fast = model["serviceTiers"]
+                    .as_array()
+                    .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+                    || model["additionalSpeedTiers"]
+                        .as_array()
+                        .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"));
+                if !advertises_fast {
+                    return Err(format!("Codex model {requested} does not advertise Fast"));
+                }
+            }
+            if let Some(effort) = effort {
+                let supported = model["supportedReasoningEfforts"].as_array()
+                    .is_some_and(|values| values.iter().any(|value| value["reasoningEffort"] == effort));
+                if !supported {
+                    return Err(format!("Codex model {requested} does not support effort {effort}"));
+                }
+            }
+            return model["model"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "Codex catalog omitted the model name".into());
+        }
+        cursor = page["nextCursor"].clone();
+        let Some(next) = cursor.as_str() else {
+            return Err(format!("Codex model {requested} is unavailable"));
+        };
+        if !seen.insert(next.to_owned()) {
+            return Err("Codex repeated a model catalog cursor".into());
+        }
+    }
+}
+
+#[cfg(unix)]
+enum Failure {
+    Startup(String),
+    Turn(String),
+    Changed(String),
+    Stopped,
+    UnconfirmedStop(String),
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn execute_turn(
+    rpc: &mut transport::Server,
+    run: &AgentRun<'_>,
+    command: &AgentCommand,
+    cwd: &Path,
+    thread: &mut Option<String>,
+    effective: &mut EffectiveAgentSettings,
+    log: &mut std::fs::File,
+    turn_started: &mut bool,
+    developer_instructions: Option<&str>,
+) -> Result<JobEnd, Failure> {
+    let plan = async {
+        rpc.initialize().await?;
+        let (request, expected) = run.settings();
+        let model = native_model(rpc, expected, request.fast, request.effort.as_deref()).await?;
+        if model != expected {
+            return Err(format!("Codex catalog remapped {expected} to {model}"));
+        }
+        let cwd = cwd
+            .to_str()
+            .ok_or("Codex requires a Unicode working directory")?;
+        let connection = if request.mcp_tools.is_some() {
+            Some(run.inner.lock().map_err(|_| "Toryo runtime unavailable")?
+                .agent_mcp.get(&run.entry.job.id).cloned()
+                .ok_or("Scoped MCP connection is unavailable")?)
+        } else { None };
+        let grant = command.grant.permissions;
+        let sandbox = match grant.mode {
+            Mode::ReadOnly => "read-only",
+            Mode::Writable => "workspace-write",
+        };
+        let service_tier = if request.fast { "priority" } else { "default" };
+        let approval = request.codex_approval.unwrap_or(super::CodexApproval::OnRequest).native_policy();
+        let mut params = json!({
+            "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
+            "approvalPolicy":approval, "approvalsReviewer":"user", "sandbox":sandbox,
+            "config": {"sandbox_workspace_write": {
+                "writable_roots": [], "network_access": grant.allow_network,
+                "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
+            }}
+        });
+        if let (Some(connection), Some(tools)) = (connection.as_ref(), request.mcp_tools.as_ref()) {
+            let approved: serde_json::Map<String, Value> = request.mcp_auto_approve.iter()
+                .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
+            params["config"]["mcp_servers"] = json!({"fuzukue": {
+                "url": connection.url,
+                "http_headers": {"Authorization": format!("Bearer {}", connection.bearer)},
+                "enabled_tools": tools,
+                "tools": approved
+            }});
+        }
+        let instructions = [developer_instructions, request.developer_instructions.as_deref()]
+            .into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !instructions.is_empty() {
+            params["developerInstructions"] = json!(instructions);
+        }
+        let opened = if let Some(id) = thread.as_ref() {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+            rpc.call("thread/resume", params, Some(run.stop)).await?
+        } else {
+            params["allowProviderModelFallback"] = json!(false);
+            rpc.call("thread/start", params, Some(run.stop)).await?
+        };
+        verify_thread(
+            &opened,
+            thread.as_deref(),
+            &model,
+            service_tier,
+            cwd,
+            command,
+            &approval,
+        )?;
+        let id = opened["thread"]["id"]
+            .as_str()
+            .ok_or("Codex omitted the thread ID")?
+            .to_owned();
+        let servers = rpc
+            .call(
+                "mcpServerStatus/list",
+                json!({
+                    "threadId":id, "detail":"toolsAndAuthOnly"
+                }),
+                Some(run.stop),
+            )
+            .await?;
+        let listed = servers["data"].as_array().ok_or("Codex returned invalid MCP status")?;
+        if !servers["nextCursor"].is_null() {
+            return Err("Codex MCP server list was incomplete".into());
+        }
+        match request.mcp_tools.as_ref() {
+            None if listed.is_empty() => {}
+            Some(tools) if listed.len() == 1 && listed[0]["name"] == "fuzukue"
+                && connection.as_ref().and_then(|connection| url::Url::parse(&connection.url).ok())
+                    .is_some_and(|url| listed[0]["httpOrigin"] == url.origin().ascii_serialization())
+                && listed[0]["pluginId"].is_null() && listed[0]["environmentId"].is_null()
+                && listed[0]["toolsError"].is_null()
+                && listed[0]["tools"].as_object().is_some_and(|actual|
+                    actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name))) => {}
+            _ => return Err("Codex has MCP servers or tools outside the Toryo job's grants".into()),
+        }
+        *thread = Some(id.clone());
+        Ok((id, model))
+    };
+    let (thread_id, model) = plan.await.map_err(|error| {
+        if run.stop.reason().is_some() {
+            Failure::Stopped
+        } else {
+            Failure::Startup(error)
+        }
+    })?;
+    if run.stop.reason().is_some() {
+        return Err(Failure::Stopped);
+    }
+    // The native response verified the thread settings. A turn inherits them.
+    // Starting a turn can consume the input before the response reaches this process.
+    *turn_started = true;
+    let mut params = json!({
+        "threadId":thread_id, "input":[{"type":"text","text":command.text,"text_elements":[]}]
+    });
+    let request = run.settings().0;
+    if let Some(effort) = request.effort.as_deref() {
+        params["effort"] = json!(effort);
+    }
+    if request.plan {
+        params["collaborationMode"] = json!({
+            "mode":"plan",
+            "settings":{"model":model, "reasoning_effort":request.effort, "developer_instructions":null}
+        });
+    }
+    let started = rpc.call("turn/start", params, None).await.map_err(Failure::Turn)?;
+    effective.model = Some(model);
+    // A thread setting does not identify the provider's serving tier.
+    let turn_id = started["turn"]["id"]
+        .as_str()
+        .ok_or_else(|| Failure::Turn("Codex omitted the turn ID".into()))?;
+    run.delivered(command.id)
+        .map_err(|e| Failure::Turn(e.to_string()))?;
+    follow_turn(rpc, run, command.id, &thread_id, turn_id, effective, log).await
+}
+
+#[cfg(unix)]
+fn verify_thread(
+    opened: &Value,
+    resumed: Option<&str>,
+    model: &str,
+    service_tier: &str,
+    cwd: &str,
+    command: &AgentCommand,
+    approval: &Value,
+) -> Result<(), String> {
+    if opened["model"] != model {
+        return Err(format!("Codex did not confirm model {model}"));
+    }
+    if opened["serviceTier"] != service_tier {
+        return Err(format!(
+            "Codex did not acknowledge the requested service tier {service_tier}"
+        ));
+    }
+    let roots = opened["runtimeWorkspaceRoots"].as_array();
+    if opened["cwd"] != cwd
+        || !roots.is_some_and(|roots| roots.as_slice() == [json!(cwd)])
+        || resumed.is_some_and(|id| opened["thread"]["id"] != id)
+    {
+        return Err("Codex did not confirm the job's workspace or resumed thread".into());
+    }
+    let sandbox = &opened["sandbox"];
+    let grant = command.grant.permissions;
+    let sandbox_matches = match grant.mode {
+        Mode::ReadOnly => sandbox["type"] == "readOnly",
+        Mode::Writable => {
+            sandbox["type"] == "workspaceWrite"
+                && sandbox["excludeTmpdirEnvVar"] == true
+                && sandbox["excludeSlashTmp"] == true
+                && sandbox["writableRoots"]
+                    .as_array()
+                    .is_some_and(|roots| roots.iter().all(|root| root == cwd))
+        }
+    };
+    if !sandbox_matches
+        || sandbox["networkAccess"] != grant.allow_network
+        || &opened["approvalPolicy"] != approval
+        || opened["approvalsReviewer"] != "user"
+    {
+        return Err(
+            "Codex did not confirm the requested native sandbox and approval policy".into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+struct PendingQuestion {
+    native: Value,
+    local: AgentInputId,
+    sent: Option<AgentInputId>,
+}
+
+#[cfg(unix)]
+async fn follow_turn(
+    rpc: &mut transport::Server,
+    run: &AgentRun<'_>,
+    command: AgentInputId,
+    thread: &str,
+    turn: &str,
+    effective: &mut EffectiveAgentSettings,
+    log: &mut std::fs::File,
+) -> Result<JobEnd, Failure> {
+    use std::io::Write;
+    use std::time::Duration;
+    use tokio::time::{interval, Instant};
+    let mut questions: Vec<PendingQuestion> = Vec::new();
+    let mut poll = interval(Duration::from_millis(40));
+    let mut interrupt_deadline = None;
+    loop {
+        let message = tokio::select! {
+            message = rpc.next() => message.map_err(Failure::Turn)?,
+            _ = poll.tick() => {
+                if run.stop.reason().is_some() {
+                    match interrupt_deadline {
+                        None => {
+                            rpc.send_interrupt(thread, turn).await.map_err(Failure::Turn)?;
+                            interrupt_deadline = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                        Some(deadline) if Instant::now() >= deadline => return Err(Failure::Stopped),
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                for pending in questions.iter_mut().filter(|question| question.sent.is_none()) {
+                    let answer = run.answer(pending.local).map_err(|e| Failure::Turn(e.to_string()))?;
+                    if let Some((id, input)) = answer {
+                        rpc.reply(&pending.native, native_answer(input)).await.map_err(Failure::Turn)?;
+                        pending.sent = Some(id);
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(method) = message["method"].as_str() else {
+            continue;
+        };
+        let params = &message["params"];
+        if params["threadId"] != thread {
+            if let Some(id) = message.get("id") {
+                rpc.reject(id, "request is outside the active Toryo thread")
+                    .await
+                    .map_err(Failure::Turn)?;
+            }
+            continue;
+        }
+        if method == "serverRequest/resolved" {
+            if let Some(index) = questions
+                .iter()
+                .position(|question| question.native == params["requestId"])
+            {
+                let pending = questions.remove(index);
+                run.resolve(pending.local, pending.sent)
+                    .map_err(|e| Failure::Turn(e.to_string()))?;
+            }
+            continue;
+        }
+        if method == "turn/completed" && params["turn"]["id"] == turn {
+            if interrupt_deadline.is_some() || run.stop.reason().is_some() {
+                return Err(Failure::Stopped);
+            }
+            return match params["turn"]["status"].as_str() {
+                Some("completed") => Ok(JobEnd::Exit(0)),
+                Some("interrupted") => Err(Failure::Stopped),
+                _ => Err(Failure::Turn(
+                    params["turn"]["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Codex ended the turn unsuccessfully")
+                        .to_owned(),
+                )),
+            };
+        }
+        if params["turnId"] != turn && params["turn"]["id"] != turn {
+            if let Some(id) = message.get("id") {
+                rpc.reject(id, "request is outside the active Toryo turn")
+                    .await
+                    .map_err(Failure::Turn)?;
+            }
+            continue;
+        }
+        if let Some(id) = message.get("id") {
+            let supported = match method {
+                "item/tool/requestUserInput" => {
+                    params["questions"].as_array().is_some_and(|questions| {
+                        !questions.is_empty()
+                            && questions.iter().all(|question| {
+                                question["id"].is_string()
+                                    && matches!(
+                                        question.get("isSecret"),
+                                        None | Some(Value::Bool(false))
+                                    )
+                            })
+                    })
+                }
+                "item/commandExecution/requestApproval" => {
+                    allows_command_approval(params, true) || allows_command_approval(params, false)
+                }
+                "item/fileChange/requestApproval" => true,
+                _ => false,
+            };
+            if supported && interrupt_deadline.is_none() {
+                let local = run
+                    .question(command, method.into(), params.clone())
+                    .map_err(|e| Failure::Turn(e.to_string()))?;
+                questions.push(PendingQuestion {
+                    native: id.clone(),
+                    local,
+                    sent: None,
+                });
+            } else {
+                let reason = "Toryo cannot answer this native Codex request";
+                rpc.reject(id, reason).await.map_err(Failure::Turn)?;
+                run.native(AgentEvent::Native {
+                    command,
+                    method: method.into(),
+                    details: json!({"reason":reason}),
+                })
+                .map_err(|e| Failure::Turn(e.to_string()))?;
+            }
+            continue;
+        }
+        if matches!(
+            method,
+            "item/agentMessage/delta"
+                | "item/started"
+                | "item/completed"
+                | "turn/started"
+                | "turn/diff/updated"
+                | "turn/plan/updated"
+                | "error"
+                | "model/rerouted"
+        ) {
+            serde_json::to_writer(&mut *log, &message).map_err(|e| Failure::Turn(e.to_string()))?;
+            writeln!(log).map_err(|e| Failure::Turn(e.to_string()))?;
+            run.native(AgentEvent::Native {
+                command,
+                method: method.into(),
+                details: params.clone(),
+            })
+            .map_err(|e| Failure::Turn(e.to_string()))?;
+        }
+        if method == "model/rerouted" {
+            effective.model = params["toModel"].as_str().map(str::to_owned);
+            effective.fast = None;
+            rpc.send_interrupt(thread, turn)
+                .await
+                .map_err(Failure::Turn)?;
+            return Err(Failure::Turn("Codex rerouted the requested model".into()));
+        }
+    }
+}
+
+// A missing decision list lets the client use the protocol's default choices.
+pub(super) fn allows_command_approval(params: &serde_json::Value, approve: bool) -> bool {
+    let decisions = &params["availableDecisions"];
+    decisions.is_null()
+        || decisions.as_array().is_some_and(|decisions| {
+            decisions
+                .iter()
+                .any(|decision| decision == approval_decision(approve))
+        })
+}
+
+fn approval_decision(approve: bool) -> &'static str {
+    if approve {
+        "accept"
+    } else {
+        "decline"
+    }
+}
+
+#[cfg(unix)]
+fn native_answer(input: AgentInput) -> Value {
+    match input {
+        AgentInput::Answer { answers, .. } => {
+            let answers: serde_json::Map<_, _> = answers
+                .into_iter()
+                .map(|(id, values)| (id, json!({"answers":values})))
+                .collect();
+            json!({"answers":answers})
+        }
+        AgentInput::Approval { approve, .. } => {
+            json!({"decision":approval_decision(approve)})
+        }
+        AgentInput::Instruction { .. } => unreachable!("question response"),
+    }
+}

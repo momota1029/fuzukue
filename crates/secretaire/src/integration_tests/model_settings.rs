@@ -355,7 +355,7 @@ async fn live_models_resolve_delegate_override_agent_tier_and_default() -> Resul
             assert_eq!(job["effort"].as_str(), effort);
         }
         let selected = job["model"].as_str().map(str::to_owned);
-        app.delegates.interrupt_job(&session, id);
+        app.delegates.interrupt_job(&session, id)?;
         Ok::<_, anyhow::Error>(selected)
     };
     assert_eq!(job_model(Some("prose"), None, None).await?.as_deref(), Some("gpt-6.2-sol"));

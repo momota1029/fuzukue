@@ -1,0 +1,143 @@
+use super::{send, Response};
+use crate::{
+    AgentInput, AgentMcpConnection, AgentPermissions, AgentRequest, CommandSession, Error, EventCursor, JobId,
+    RequestId,
+};
+use serde::{Deserialize, Serialize};
+use std::io;
+use tokio::io::AsyncWrite;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentCall {
+    CheckSettings {
+        model: String,
+        effort: Option<String>,
+        fast: bool,
+    },
+    Submit {
+        request: RequestId,
+        input: AgentRequest,
+    },
+    SubmitScoped {
+        request: RequestId,
+        input: AgentRequest,
+        connection: AgentMcpConnection,
+    },
+    ReconcileSubmission {
+        request: RequestId,
+        input: AgentRequest,
+        cancel_pending: bool,
+    },
+    Input {
+        request: RequestId,
+        job: JobId,
+        input: AgentInput,
+    },
+    SetPermissions {
+        request: RequestId,
+        job: JobId,
+        permissions: AgentPermissions,
+    },
+    Status {
+        job: JobId,
+    },
+    Events {
+        job: JobId,
+        after: Option<EventCursor>,
+    },
+    Result {
+        job: JobId,
+    },
+    Cancel {
+        request: RequestId,
+        job: JobId,
+    },
+}
+
+pub(super) async fn serve(
+    writer: &mut (impl AsyncWrite + Unpin),
+    session: &CommandSession,
+    call: AgentCall,
+) -> io::Result<Result<Response, Error>> {
+    let response = match call {
+        AgentCall::CheckSettings { model, effort, fast } => session
+            .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
+        AgentCall::Submit { request, input } => session
+            .submit_agent(request, input)
+            .await
+            .map(Response::Accepted),
+        AgentCall::SubmitScoped { request, input, connection } => session
+            .submit_agent_scoped(request, input, connection)
+            .await
+            .map(Response::Accepted),
+        AgentCall::ReconcileSubmission { request, input, cancel_pending } => session
+            .reconcile_agent_submission(request, input, cancel_pending)
+            .await
+            .map(Response::AgentSubmission),
+        AgentCall::Input {
+            request,
+            job,
+            input,
+        } => session
+            .send_agent_input(request, job, input)
+            .await
+            .map(Response::AgentInput),
+        AgentCall::SetPermissions {
+            request,
+            job,
+            permissions,
+        } => session
+            .set_agent_permissions(request, job, permissions)
+            .await
+            .map(Response::AgentPermissions),
+        AgentCall::Status { job } => session.agent_status(job).await.map(Response::AgentStatus),
+        AgentCall::Result { job } => session.agent_result(job).await.map(Response::AgentResult),
+        AgentCall::Cancel { request, job } if job.0.starts_with("agent-") => {
+            session.cancel(request, job).await.map(Response::Accepted)
+        }
+        AgentCall::Cancel { .. } => Err(Error::NotFound),
+        AgentCall::Events { job, after } => {
+            let mut events = session.agent_events(job, after);
+            loop {
+                match events.next().await {
+                    Ok(Some(event)) => send(writer, Response::AgentProgress(event)).await?,
+                    Ok(None) => break Ok(Response::End),
+                    Err(error) => break Err(error),
+                }
+            }
+        }
+    };
+    Ok(response)
+}
+
+pub(super) struct OwnerKey(String);
+
+impl OwnerKey {
+    pub(super) fn generate() -> io::Result<Self> {
+        use std::fmt::Write;
+        let mut bytes = [0_u8; 32];
+        use rand::RngCore;
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(io::Error::other)?;
+        let mut key = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            write!(&mut key, "{byte:02x}").expect("write to string");
+        }
+        Ok(Self(key))
+    }
+
+    pub(super) fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub(super) fn matches(&self, candidate: &str) -> bool {
+        candidate.len() == self.0.len()
+            && candidate
+                .bytes()
+                .zip(self.0.bytes())
+                .fold(0, |diff, (a, b)| diff | (a ^ b))
+                == 0
+    }
+}

@@ -58,6 +58,7 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
         retry: Default::default(),
         input: Default::default(),
         cancel: Default::default(),
+        toryo_state: None,
         started: true.into(),
         drain_notice: Default::default(),
         capture_scope: Default::default(),

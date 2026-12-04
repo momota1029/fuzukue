@@ -1,18 +1,34 @@
-//! One newline-delimited JSON request per authenticated Unix socket connection.
+//! One newline-delimited JSON request per authenticated local connection.
 
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{connect_pipe, LocalServer};
+mod agent;
+pub use agent::AgentCall;
+
+#[cfg(unix)]
+use crate::{ActorId, ToryoCore};
 use crate::{
-    ActorId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId, JobProgress,
-    JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
+    AgentInputReceipt, AgentPermissionRevision, AgentProgress, AgentResult, AgentStatus,
+    ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId,
+    JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+#[cfg(unix)]
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -21,11 +37,22 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Agent {
+        owner_key: String,
+        call: AgentCall,
+    },
+    OwnerCommand {
+        owner_key: String,
+        command: Box<Request>,
+    },
     RegisterWorkspace {
         request: RequestId,
         #[serde(with = "crate::paths")]
         root: PathBuf,
         settings: RunSettings,
+    },
+    GetWorkspace {
+        workspace: WorkspaceId,
     },
     OpenWorkspace {
         request: RequestId,
@@ -63,6 +90,10 @@ pub enum Request {
     Result {
         job: JobId,
     },
+    ReadLog {
+        artifact: ArtifactId,
+        bytes: u64,
+    },
     Cancel {
         request: RequestId,
         job: JobId,
@@ -75,15 +106,25 @@ pub enum Request {
 pub enum Response {
     Authenticated,
     Workspace(Receipt<Workspace>),
+    WorkspaceInfo(Workspace),
     WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
     Progress(JobProgress),
     Result(JobResult),
+    Log(Vec<u8>),
+    AgentModel(String),
+    AgentSubmission(Option<Receipt<Job>>),
+    AgentInput(Receipt<AgentInputReceipt>),
+    AgentPermissions(Receipt<AgentPermissionRevision>),
+    AgentProgress(AgentProgress),
+    AgentStatus(AgentStatus),
+    AgentResult(AgentResult),
     End,
     Error(Error),
 }
 
+#[cfg(unix)]
 /// A local listener that trusts peers with the owner's effective Unix UID.
 ///
 /// The socket has a private parent directory. Each connection's kernel-reported
@@ -92,10 +133,12 @@ pub struct LocalServer {
     listener: UnixListener,
     session: CommandSession,
     uid: libc::uid_t,
+    owner_key: Option<Arc<agent::OwnerKey>>,
     path: PathBuf,
     _directory: TempDir,
 }
 
+#[cfg(unix)]
 impl LocalServer {
     pub fn bind(core: ToryoCore, actor: ActorId) -> io::Result<Self> {
         let directory = tempfile::Builder::new()
@@ -110,6 +153,7 @@ impl LocalServer {
             listener,
             session: CommandSession::new(core, actor),
             uid,
+            owner_key: None,
             path,
             _directory: directory,
         })
@@ -119,6 +163,19 @@ impl LocalServer {
         &self.path
     }
 
+    /// Enable the agent API and require the server-lifetime owner key for all
+    /// requests. Share the key only with the user-side client.
+    pub fn enable_agent_access(&mut self) -> io::Result<&str> {
+        if self.owner_key.is_none() {
+            self.owner_key = Some(Arc::new(agent::OwnerKey::generate()?));
+        }
+        Ok(self
+            .owner_key
+            .as_deref()
+            .expect("owner key enabled")
+            .expose())
+    }
+
     pub async fn serve(self) -> io::Result<()> {
         let mut connections = tokio::task::JoinSet::new();
         loop {
@@ -126,8 +183,10 @@ impl LocalServer {
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted?;
                     let session = self.session.clone();
-                    let uid = self.uid;
-                    connections.spawn(serve_connection(stream, uid, session));
+                    let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid);
+                    let owner_key = self.owner_key.clone();
+                    let (reader, writer) = stream.into_split();
+                    connections.spawn(serve_connection(reader, writer, authorized, session, owner_key));
                 }
                 // Connection failures are independent of jobs and of other peers.
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -137,12 +196,12 @@ impl LocalServer {
 }
 
 async fn serve_connection(
-    stream: UnixStream,
-    uid: libc::uid_t,
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    authorized: bool,
     session: CommandSession,
+    owner_key: Option<Arc<agent::OwnerKey>>,
 ) -> io::Result<()> {
-    let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == uid);
-    let (reader, mut writer) = stream.into_split();
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
@@ -172,7 +231,7 @@ async fn serve_connection(
     // A connection permits one request and keeps its write half open for the reply.
     tokio::select! {
         biased;
-        response = serve_request(&mut writer, &session, request) => response,
+        response = serve_request(&mut writer, &session, request, owner_key.as_deref()) => response,
         disconnected = reader.fill_buf() => disconnected.map(|_| ()),
     }
 }
@@ -181,8 +240,35 @@ async fn serve_request(
     writer: &mut (impl AsyncWrite + Unpin),
     session: &CommandSession,
     request: Request,
+    owner: Option<&agent::OwnerKey>,
 ) -> io::Result<()> {
+    let request = match request {
+        Request::Agent { owner_key, call } => {
+            let reply = if owner.is_some_and(|owner| owner.matches(&owner_key)) {
+                agent::serve(writer, session, call).await?
+            } else {
+                Err(Error::Forbidden)
+            };
+            return send(writer, reply.unwrap_or_else(Response::Error)).await;
+        }
+        Request::OwnerCommand { owner_key, command }
+            if owner.is_some_and(|owner| owner.matches(&owner_key)) =>
+        {
+            *command
+        }
+        request if owner.is_none() => request,
+        _ => return send(writer, Response::Error(Error::Forbidden)).await,
+    };
     let reply = match request {
+        Request::Agent { .. } | Request::OwnerCommand { .. } => Err(Error::InvalidInput),
+        Request::Status { ref job }
+        | Request::Result { ref job }
+        | Request::Events { ref job, .. }
+        | Request::Cancel { ref job, .. }
+            if job.0.starts_with("agent-") =>
+        {
+            Err(Error::Forbidden)
+        }
         Request::RegisterWorkspace {
             request,
             root,
@@ -191,6 +277,10 @@ async fn serve_request(
             .register_workspace(request, root, settings)
             .await
             .map(Response::Workspace),
+        Request::GetWorkspace { workspace } => session
+            .get_workspace(workspace)
+            .await
+            .map(Response::WorkspaceInfo),
         Request::OpenWorkspace { request, workspace } => session
             .open_workspace(request, workspace)
             .await
@@ -226,6 +316,9 @@ async fn serve_request(
             .map(Response::Accepted),
         Request::Status { job } => session.status(job).await.map(Response::Progress),
         Request::Result { job } => session.result(job).await.map(Response::Result),
+        Request::ReadLog { artifact, bytes } => {
+            session.read_log(artifact, bytes).await.map(Response::Log)
+        }
         Request::Cancel { request, job } => {
             session.cancel(request, job).await.map(Response::Accepted)
         }

@@ -51,7 +51,7 @@ pub(super) fn launch(
         cmd.env(SOURCE_ENV, source);
     }
     detach(&mut cmd);
-    cmd.spawn().context("start self-swap supervisor")?;
+    spawn_server_process(&mut cmd).context("start self-swap supervisor")?;
     Ok(())
 }
 
@@ -62,8 +62,15 @@ fn detach(cmd: &mut Command) {
     }
 }
 
+fn spawn_server_process(cmd: &mut Command) -> io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    { crate::toryo_key::spawn(cmd) }
+    #[cfg(not(target_os = "linux"))]
+    { cmd.spawn() }
+}
+
 fn spawn_with_etxtbsy_retry(mut cmd_factory: impl FnMut() -> Command) -> io::Result<Child> {
-    retry_etxtbsy(|| cmd_factory().spawn())
+    retry_etxtbsy(|| spawn_server_process(&mut cmd_factory()))
 }
 
 fn retry_etxtbsy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {

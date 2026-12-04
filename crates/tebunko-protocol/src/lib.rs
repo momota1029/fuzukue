@@ -11,6 +11,10 @@ pub enum Request {
     GetThread {
         thread_id: String,
     },
+    GetResult {
+        thread_id: String,
+        result_id: String,
+    },
     PostMessage {
         thread_id: String,
         client_request_id: String,
@@ -112,6 +116,7 @@ pub enum EventBody {
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
     Thread { thread: Thread },
+    Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
     Event { thread_id: String, event: Event },
     Error { code: String, message: String },

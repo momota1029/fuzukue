@@ -58,9 +58,12 @@ fn history_with_approval_receipts(
 }
 
 impl Hub {
-    pub(crate) fn init_approval_queue(&self, workspace: String, state_dir: &Path) {
-        self.approval_queue
-            .get_or_init(|| Queue::new(workspace, state_dir));
+    pub(crate) fn init_approval_queue(&self, workspace: String, state_dir: &Path) -> Result<()> {
+        if self.approval_queue.get().is_none() {
+            let queue = Queue::open(workspace, state_dir)?;
+            let _ = self.approval_queue.set(queue);
+        }
+        Ok(())
     }
 
     fn approval_queue(&self) -> Result<&Queue> {
@@ -143,22 +146,18 @@ impl Hub {
         }
         let Some(queue) = self.approval_queue.get() else { return };
         let job = approval_job(item, actor);
-        let previous = Self::latest_approval_anchor(inner, session, job);
+        let Some(previous) = Self::latest_approval_anchor(inner, session, job) else { return };
         if let Err(error) = queue.bind_mcp_tool(session, job, name, input, item, previous) {
             tracing::warn!(%error, "Could not link an approval to its transcript tool");
         }
     }
 
-    pub(super) fn history_with_approval_receipts(&self, session: &str, events: Vec<ServerEvent>) -> Vec<ServerEvent> {
-        let Some(queue) = self.approval_queue.get() else { return events };
-        let receipts = match queue.transcript_receipts(session) {
-            Ok(receipts) => receipts,
-            Err(error) => {
-                tracing::warn!(%error, "Could not load approval receipts");
-                return events;
-            }
-        };
-        history_with_approval_receipts(session, events, &receipts)
+    pub(super) fn history_with_approval_receipts(
+        &self, session: &str, events: Vec<ServerEvent>,
+    ) -> Result<Vec<ServerEvent>> {
+        let Some(queue) = self.approval_queue.get() else { return Ok(events) };
+        let receipts = queue.transcript_receipts(session)?;
+        Ok(history_with_approval_receipts(session, events, &receipts))
     }
 
     pub(crate) fn set_full_approval(
@@ -458,9 +457,10 @@ impl Hub {
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { break };
-                if let Err(error) = hub.restore_full_approval() {
+                let result = tokio::task::spawn_blocking(move || hub.restore_full_approval()).await
+                    .map_err(anyhow::Error::from).and_then(|result| result);
+                if let Err(error) = result {
                     tracing::warn!(%error, "could not update workspace approvals");
-                    // Retry storage failures without logging on every tick.
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
             }

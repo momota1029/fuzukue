@@ -270,6 +270,15 @@ for line in sys.stdin:
                     finish(thread_id, turn_id, json.dumps({"status": "complete", "detail": "The chapter check passed."}))
                 else:
                     finish(thread_id, turn_id, "The chapter failed to build.")
+        elif "read-only escalation fixture" in prompt:
+            assert config["approvalPolicy"] == "untrusted"
+            assert params["collaborationMode"]["mode"] == "plan"
+            rpc_id = f"{turn_id}-read-only-escalation"
+            matrix = {"accept": 0, "decline": 1, "thread": thread_id, "turn": turn_id}
+            approval_replies[rpc_id] = ("decline", matrix)
+            send(id=rpc_id, method="item/commandExecution/requestApproval",
+                 params={"threadId": thread_id, "turnId": turn_id,
+                         "itemId": rpc_id, "command": "true", "cwd": config["cwd"]})
         elif "allow-all approval matrix fixture" in prompt:
             assert config["sandbox"] == "danger-full-access" and config["approvalPolicy"] == "untrusted"
             if not config.get("ephemeral"):

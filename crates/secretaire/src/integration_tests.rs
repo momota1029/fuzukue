@@ -2168,7 +2168,7 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
             ("attention_patterns", "array"), ("attention_marked_lines", "boolean"), ("sources", "array"),
             ("route", "string"), ("operation_id", "string"), ("event", "object")],
             &["action"]),
-        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("touches", "array"),
+        ("delegate", &[("prompt", "string"), ("title", "string"), ("label", "string"), ("agent", "string"), ("issue", "integer"), ("plan_step", "boolean"), ("folder_grants", "array"), ("memory_items", "array"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("touches", "array"), ("read_only", "boolean"),
             ("isolation", "string"), ("backend", "string"), ("model", "string"), ("effort", "string"), ("artifacts", "array")], &["prompt"]),
         ("plan", &[("goal", "string"), ("context", "string"), ("long_running", "boolean"), ("pace", "string"), ("tier", "string"), ("min_tier", "string"), ("tier_reason", "string"), ("include_history", "boolean")],
             &["goal", "context"]),
@@ -6618,7 +6618,7 @@ for line in sys.stdin:
             assert!(AgentBackend::ALL.into_iter().all(|backend| backends.contains(&backend)), "{case}: {backends:?}");
         }
         for id in &ids {
-            app.delegates.interrupt_job(&session, id);
+            app.delegates.interrupt_job(&session, id)?;
         }
         fs::write(&gate, "")?;
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -6716,7 +6716,7 @@ async fn front_desk_cancels_queued_and_running_delegates_through_approval() -> R
     }
     for id in &ids {
         if !cancelled.contains(&id.as_str()) {
-            app.delegates.interrupt_job(&session, id);
+            app.delegates.interrupt_job(&session, id)?;
         }
     }
     fs::write(gate, "")?;
@@ -8188,7 +8188,7 @@ async fn queued_planner_worker_checks_paper_when_admitted() -> Result<()> {
     let job = crate::delegate::start_with_grants(&app, &session, step.task.clone(), None, None,
         step.agent.as_deref(), AgentCaller::Planner, step.routing.clone(), None, Vec::new(),
         Some(AgentSelection { backend: AgentBackend::Codex, model: None, effort: None }),
-        false, selection, Vec::new()).await?;
+        false, false, selection, Vec::new()).await?;
     app.hub.edit_threads(|store| {
         store.detach(&session, "papers/first")?;
         store.attach(&session, &["papers/second".into()])
@@ -11308,7 +11308,7 @@ async fn queued_worker_uses_captured_paper_in_developer_instructions() -> Result
         &app, &session, task.into(), None, None, None, fuzukue_proto::AgentCaller::FrontDesk,
         Default::default(), None, Vec::new(), Some(fuzukue_proto::AgentSelection {
             backend: fuzukue_proto::AgentBackend::Codex, model: None, effort: None,
-        }), false, preferences, Vec::new(),
+        }), false, false, preferences, Vec::new(),
     ).await?;
     app.hub.edit_threads(|store| {
         store.detach(&session, "papers/first")?;

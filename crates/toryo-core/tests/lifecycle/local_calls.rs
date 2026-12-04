@@ -71,7 +71,7 @@ impl Fixture {
             &path,
             Request::RegisterWorkspace {
                 request: "register".into(),
-                root,
+                root: root.clone(),
                 settings: RunSettings::default(),
             },
         )
@@ -80,6 +80,10 @@ impl Fixture {
             panic!("expected a workspace receipt");
         };
         let workspace = receipt.accepted.id;
+        let Response::WorkspaceInfo(info) = Self::call_at(
+            &path, Request::GetWorkspace { workspace: workspace.clone() },
+        ).await else { panic!("expected workspace information") };
+        assert_eq!(info.root, root);
         assert!(matches!(
             Self::call_at(
                 &path,

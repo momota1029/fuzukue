@@ -1,0 +1,326 @@
+use crate::{
+    jobs,
+    settings::{self, Settings},
+    store::{Action, Admission, Store, Turn},
+};
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tebunko_protocol::{EventBody, Request, Response};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+        TcpListener, TcpStream,
+    },
+    sync::watch,
+    task::JoinSet,
+    time::{interval, sleep, MissedTickBehavior},
+};
+
+const MAX_REQUEST: u64 = 1024 * 1024;
+
+pub struct Server {
+    pub home: PathBuf,
+    pub settings: Settings,
+    pub store: Store,
+    changed: watch::Sender<()>,
+}
+
+pub fn run() -> Result<()> {
+    let home = settings::home_from_args()?;
+    let settings = Settings::load(&home)?;
+    let store = Store::open(&home.join("conversations.sqlite3"))?;
+    let (changed, _) = watch::channel(());
+    let server = Arc::new(Server {
+        home,
+        settings,
+        store,
+        changed,
+    });
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(server.serve())
+}
+
+impl Server {
+    async fn serve(self: Arc<Self>) -> Result<()> {
+        let listener =
+            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, self.settings.port)).await?;
+        eprintln!("tebunko listening on {}", listener.local_addr()?);
+        let mut connections = JoinSet::new();
+        let mut jobs = JoinSet::new();
+        let mut running = HashSet::new();
+        let mut clock = interval(Duration::from_millis(250));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                client = listener.accept() => {
+                    let (stream, _) = client?;
+                    let server = Arc::clone(&self);
+                    connections.spawn(async move { server.client(stream).await });
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+                done = jobs.join_next(), if !jobs.is_empty() => {
+                    let thread = done.context("Missing tebunko job")??;
+                    running.remove(&thread);
+                }
+                _ = clock.tick() => {
+                    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+                    for schedule in &self.settings.recurring {
+                        match self.store.schedule(&schedule.name, &schedule.text, schedule.interval_seconds, now) {
+                            Ok(true) => { self.changed.send_replace(()); }
+                            Ok(false) => {}
+                            Err(error) => eprintln!("tebunko schedule {}: {error:#}", schedule.name),
+                        }
+                    }
+                    for turn in self.store.active_turns()? {
+                        if turn.pending && !turn.cancel {
+                            continue;
+                        }
+                        if running.insert(turn.thread_id.clone()) {
+                            let server = Arc::clone(&self);
+                            let thread = turn.thread_id.clone();
+                            jobs.spawn(async move {
+                                if let Err(error) = jobs::run(&server, turn).await {
+                                    eprintln!("tebunko turn in {thread}: {error:#}");
+                                    sleep(Duration::from_secs(3)).await;
+                                }
+                                thread
+                            });
+                        }
+                    }
+                }
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    pub fn checkpoint(
+        &self,
+        turn: &Turn,
+        work: Option<&Value>,
+        pending: Option<&str>,
+        events: &[EventBody],
+    ) -> Result<()> {
+        self.store.checkpoint(turn, work, pending, events)?;
+        if !events.is_empty() {
+            self.changed.send_replace(());
+        }
+        Ok(())
+    }
+
+    async fn client(&self, stream: TcpStream) -> Result<()> {
+        let (input, mut output) = stream.into_split();
+        let mut input = BufReader::new(input);
+        loop {
+            let mut frame = Vec::new();
+            if (&mut input)
+                .take(MAX_REQUEST)
+                .read_until(b'\n', &mut frame)
+                .await?
+                == 0
+            {
+                return Ok(());
+            }
+            if !frame.ends_with(b"\n") {
+                send(
+                    &mut output,
+                    error(
+                        "invalid_request",
+                        "Expected a complete request line of at most 1 MiB",
+                    ),
+                )
+                .await?;
+                return Ok(());
+            }
+            match serde_json::from_slice::<Request>(&frame) {
+                Ok(Request::Subscribe { thread_id, after }) => {
+                    return self
+                        .subscribe(&mut input, &mut output, thread_id, after)
+                        .await;
+                }
+                Ok(Request::GetResult {
+                    thread_id,
+                    result_id,
+                }) => {
+                    let linked = self.store.get(&thread_id)?.map_or(false, |thread| {
+                        thread.events.iter().any(|event| matches!(&event.body,
+                            EventBody::ResultLinked { toryo_host, job_id, result_id: id }
+                            if toryo_host == &self.settings.toryo.host && job_id == &result_id && id == &result_id))
+                    });
+                    let response = if !linked {
+                        missing()
+                    } else {
+                        match self
+                            .settings
+                            .toryo
+                            .agent(
+                                serde_json::json!({"op":"result", "job":result_id}),
+                                "agent_result",
+                            )
+                            .await
+                        {
+                            Ok(result) => Response::Result { result },
+                            Err(_) => error("toryo_unavailable", "Toryo result is unavailable"),
+                        }
+                    };
+                    send(&mut output, response).await?;
+                }
+                Ok(request) => {
+                    let response = match self.dispatch(request) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            eprintln!("tebunko conversation database: {error:#}");
+                            self::error("storage", "Conversation storage is unavailable")
+                        }
+                    };
+                    send(&mut output, response).await?;
+                }
+                Err(_) => {
+                    send(
+                        &mut output,
+                        error("invalid_request", "Invalid protocol request"),
+                    )
+                    .await?
+                }
+            }
+        }
+    }
+
+    fn dispatch(&self, request: Request) -> Result<Response> {
+        let action_response = |thread_id, action| match action {
+            Action::Accepted(cursor) => Response::Accepted { thread_id, cursor },
+            Action::Missing => missing(),
+            Action::Conflict => error("conflict", "The thread has no matching pending action"),
+        };
+        let response = match request {
+            Request::ListThreads => Response::Threads {
+                threads: self.store.list()?,
+            },
+            Request::CreateThread { title } => Response::Thread {
+                thread: self.store.create(&title)?,
+            },
+            Request::GetThread { thread_id } => self
+                .store
+                .get(&thread_id)?
+                .map_or_else(missing, |thread| Response::Thread { thread }),
+            Request::PostMessage {
+                thread_id,
+                client_request_id,
+                text,
+            } => {
+                if client_request_id.is_empty() {
+                    return Ok(error("invalid_request", "client_request_id is required"));
+                }
+                match self.store.admit(&thread_id, &client_request_id, &text)? {
+                    Admission::New(cursor) | Admission::Replay(cursor) => {
+                        Response::Accepted { thread_id, cursor }
+                    }
+                    Admission::Busy => error("busy", "The thread already has an active turn"),
+                    Admission::Conflict => error(
+                        "conflict",
+                        "The request ID was already used for different text",
+                    ),
+                    Admission::Missing => missing(),
+                }
+            }
+            Request::Answer {
+                thread_id,
+                prompt_id,
+                text,
+            } => {
+                let action = self.store.answer(&thread_id, &prompt_id, &text)?;
+                action_response(thread_id, action)
+            }
+            Request::Cancel { thread_id } => {
+                let action = self.store.cancel(&thread_id)?;
+                action_response(thread_id, action)
+            }
+            Request::Approve { thread_id, .. } => {
+                if self.store.last_cursor(&thread_id)?.is_none() {
+                    missing()
+                } else {
+                    error("conflict", "The thread has no matching pending approval")
+                }
+            }
+            Request::Subscribe { .. } | Request::GetResult { .. } => {
+                unreachable!("handled by client")
+            }
+        };
+        if matches!(response, Response::Accepted { .. }) {
+            self.changed.send_replace(());
+        }
+        Ok(response)
+    }
+
+    async fn subscribe(
+        &self,
+        reader: &mut BufReader<OwnedReadHalf>,
+        writer: &mut OwnedWriteHalf,
+        id: String,
+        mut after: u64,
+    ) -> Result<()> {
+        // Observe changes before the first query. Any commit racing the query
+        // either appears in its rows or wakes the waiter for the next query.
+        let mut changed = self.changed.subscribe();
+        let Some(last) = self.store.last_cursor(&id)? else {
+            return send(writer, missing()).await;
+        };
+        if after > last {
+            return send(
+                writer,
+                error("invalid_cursor", "The cursor is ahead of history"),
+            )
+            .await;
+        }
+        loop {
+            changed.borrow_and_update();
+            let events = self.store.events_after(&id, after)?;
+            if events.is_empty() {
+                tokio::select! {
+                    changed = changed.changed() => ensure!(changed.is_ok(), "tebunko is stopping"),
+                    _ = reader.fill_buf() => return Ok(()),
+                }
+            }
+            for event in events {
+                after = event.cursor;
+                send(
+                    writer,
+                    Response::Event {
+                        thread_id: id.clone(),
+                        event,
+                    },
+                )
+                .await?;
+            }
+        }
+    }
+}
+
+async fn send(output: &mut OwnedWriteHalf, response: Response) -> Result<()> {
+    let mut frame = serde_json::to_vec(&response)?;
+    frame.push(b'\n');
+    output.write_all(&frame).await?;
+    Ok(())
+}
+
+fn error(code: &str, text: &str) -> Response {
+    Response::Error {
+        code: code.into(),
+        message: text.into(),
+    }
+}
+
+fn missing() -> Response {
+    error("not_found", "Unknown thread")
+}
