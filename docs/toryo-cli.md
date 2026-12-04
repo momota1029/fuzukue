@@ -1,4 +1,4 @@
-# WSL で Toryo に直接ジョブを送る
+# WSL と Windows で Toryo に直接ジョブを送る
 
 WSL 内で起動した `toryo-server` に、`toryo` から Unix ソケットで接続します。CLI は標準入力から既存の Toryo ローカルプロトコルの JSON を 1 件読み、標準出力に応答を 1 件返します。操作種別はワークスペースの登録やオープンなら `owner`、エージェントジョブの提出や結果取得なら `agent` です。
 
@@ -9,6 +9,24 @@ toryo <socket> <owner-key-file|-> <owner|agent>
 `-` を指定すると、標準入力の 1 行目から owner key を読み、その後に JSON を読みます。下のスモークテストはジョブを提出する前にキーのファイルを削除し、ダンプを無効化したプロセスのメモリとローカルのソケットペアを使ってキーを渡します。同じ UID で読み取りアクセスが可能な作業役のために、実行中にキーのファイルを残さないようにします。
 
 実装結果のコミット、共有テスト、ローカルブランチへの統合の手順は [Toryo で実装・テスト・ローカル統合を行う](toryo-development.md) を参照してください。
+
+## Windows ネイティブでの手動起動
+
+Windows のコンソールで `toryo-server.exe` を起動します。管理ディレクトリと owner key ファイルはローカルディスクに置き、owner key ファイルにはワークスペース外の未作成のパスを指定します。
+
+```powershell
+$state = Join-Path $env:LOCALAPPDATA 'Toryo'
+$key = Join-Path $env:LOCALAPPDATA 'Toryo-owner.key'
+.\toryo-server.exe $state local-owner --agent-owner --owner-key-file $key
+```
+
+別のコンソールでは同じ `$state` と `$key` を指定します。
+
+```powershell
+'{"op":"status","job":"job-id"}' | .\toryo.exe $state $key owner
+```
+
+`toryo.exe` は管理ディレクトリ内の `endpoint` を読みます。サーバーが標準出力に表示したパイプ名も直接指定できます。起動したコンソールで Ctrl+C を押すと、実行中のジョブを中断し、状態を保存して終了します。再起動後も中断されたジョブは `Interrupted` のままです。再起動する際は前回の owner key ファイルを削除するか、新しいファイル名を指定します。
 
 ## 実際の Codex と MCP を使ったスモークテスト
 

@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{bail, Context};
@@ -8,17 +8,21 @@ async fn main() -> anyhow::Result<()> {
         local::{AgentCall, Request},
     };
 
-    const USAGE: &str = "usage: toryo <socket> <owner-key-file|-> <owner|agent>\n\
-        Read one JSON request from stdin. With '-', read the owner key from its first line.";
+    #[cfg(unix)]
+    const ENDPOINT: &str = "<socket>";
+    #[cfg(windows)]
+    const ENDPOINT: &str = "<management-directory|pipe>";
 
+    let usage = format!("usage: toryo {ENDPOINT} <owner-key-file|-> <owner|agent>\n\
+        Read one JSON request from stdin. With '-', read the owner key from its first line.");
     let mut args = std::env::args_os().skip(1);
-    let (Some(socket), Some(key_path), Some(kind), None) =
+    let (Some(address), Some(key_path), Some(kind), None) =
         (args.next(), args.next(), args.next(), args.next())
     else {
-        bail!("{USAGE}");
+        bail!("{usage}");
     };
     if kind != "owner" && kind != "agent" {
-        bail!("{USAGE}");
+        bail!("{usage}");
     }
 
     // The client also carries the owner credential while job processes are running.
@@ -50,20 +54,30 @@ async fn main() -> anyhow::Result<()> {
     stdin.read_to_string(&mut input)?;
     drop(stdin);
 
-    let endpoint = Endpoint::Unix(socket.into());
-    let response = if kind == "agent" {
-        let call: AgentCall = serde_json::from_str(&input)?;
-        endpoint.agent_call(key.trim(), call).await?
+    #[cfg(unix)]
+    let endpoint = Endpoint::Unix(address.into());
+    #[cfg(windows)]
+    let endpoint = if address.to_string_lossy().starts_with(r"\\.\pipe\") {
+        Endpoint::Windows(address.into())
     } else {
-        let command: Request = serde_json::from_str(&input)?;
-        endpoint.owner_call(key.trim(), command).await?
+        Endpoint::windows_discover(std::path::Path::new(&address))?
+    };
+    // Windows PowerShell may prefix redirected stdin with a UTF-8 BOM.
+    let input = input.trim_start_matches('\u{feff}');
+    let key = key.trim_start_matches('\u{feff}').trim();
+    let response = if kind == "agent" {
+        let call: AgentCall = serde_json::from_str(input).context("invalid agent request on stdin")?;
+        endpoint.agent_call(key, call).await?
+    } else {
+        let command: Request = serde_json::from_str(input).context("invalid owner request on stdin")?;
+        endpoint.owner_call(key, command).await?
     };
     println!("{}", serde_json::to_string(&response)?);
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn main() {
-    eprintln!("toryo requires a Unix socket");
+    eprintln!("toryo requires Unix or Windows");
     std::process::exit(1);
 }

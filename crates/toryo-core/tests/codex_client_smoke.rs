@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -7,8 +7,12 @@ use tokio::{
 };
 use toryo_core::{
     client::Endpoint,
-    local::{AgentCall, Request, Response},
-    AgentAdapter, AgentInput, AgentPermissions, AgentRequest, JobEnd, Mode, RunSettings,
+    local::{Request, Response},
+    RunSettings,
+};
+#[cfg(target_os = "linux")]
+use toryo_core::{
+    local::AgentCall, AgentAdapter, AgentInput, AgentPermissions, AgentRequest, JobEnd, Mode,
 };
 
 fn git(root: &Path, args: &[&str]) {
@@ -23,11 +27,13 @@ fn git(root: &Path, args: &[&str]) {
 
 #[tokio::test]
 async fn owner_key_file_keeps_credential_off_stdout() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let key_path = temp.path().join("owner-key");
+    let management = temp.path().join("management");
     let mut server = Command::new(env!("CARGO_BIN_EXE_toryo-server"))
-        .arg(temp.path().join("management"))
+        .arg(&management)
         .args(["test-owner", "--agent-owner", "--owner-key-file"])
         .arg(&key_path)
         .stdout(Stdio::piped())
@@ -37,16 +43,62 @@ async fn owner_key_file_keeps_credential_off_stdout() {
     let socket = lines.next_line().await.unwrap().unwrap();
     assert!(!socket.is_empty());
     assert!(tokio::time::timeout(Duration::from_millis(100), lines.next_line()).await.is_err());
+    #[cfg(unix)]
     assert_eq!(std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
     let key = std::fs::read_to_string(&key_path).unwrap();
     assert!(!key.trim().is_empty());
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     git(&workspace, &["init", "-q"]);
-    let response = Endpoint::Unix(socket.into()).owner_call(key.trim(), Request::RegisterWorkspace {
-        request: "register".into(), root: workspace, settings: RunSettings::default(),
-    }).await.unwrap();
-    assert!(matches!(response, Response::Workspace(_)));
+    #[cfg(unix)]
+    let endpoint = Endpoint::Unix(socket.into());
+    #[cfg(windows)]
+    let endpoint = {
+        assert!(
+            std::fs::read_to_string(management.join("endpoint")).unwrap().trim() == socket,
+            "expected only the named pipe on stdout"
+        );
+        Endpoint::windows_discover(&management).unwrap()
+    };
+    let request = Request::RegisterWorkspace {
+        request: "register".into(),
+        root: workspace,
+        settings: RunSettings::default(),
+    };
+    assert!(endpoint.owner_call("incorrect-key", request.clone()).await.is_err());
+    let Response::Workspace(receipt) = endpoint.owner_call(key.trim(), request).await.unwrap()
+    else {
+        panic!("expected a workspace receipt");
+    };
+    #[cfg(unix)]
+    let _ = receipt;
+    #[cfg(windows)]
+    {
+        use tokio::io::AsyncWriteExt as _;
+
+        let mut client = Command::new(env!("CARGO_BIN_EXE_toryo"))
+            .arg(&management)
+            .arg(&key_path)
+            .arg("owner")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let request = Request::GetWorkspace { workspace: receipt.accepted.id.clone() };
+        let mut input = client.stdin.take().unwrap();
+        input.write_all(b"\xef\xbb\xbf").await.unwrap();
+        input.write_all(&serde_json::to_vec(&request).unwrap()).await.unwrap();
+        drop(input);
+        let reply = tokio::time::timeout(Duration::from_secs(10), client.wait_with_output())
+            .await.unwrap().unwrap();
+        assert!(reply.status.success());
+        let Response::WorkspaceInfo(workspace) = serde_json::from_slice(&reply.stdout).unwrap()
+        else {
+            panic!("expected workspace from toryo.exe");
+        };
+        assert_eq!(workspace.id, receipt.accepted.id);
+    }
     server.kill().await.unwrap();
 }
 
@@ -66,6 +118,7 @@ async fn owner_key_stdout_compatibility_is_refused() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--agent-owner requires --owner-key-file"));
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "uses an authenticated Codex account and sends two model requests"]
 async fn standalone_codex_client_interactive_smoke() {

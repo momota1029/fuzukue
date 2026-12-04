@@ -32,6 +32,8 @@ use tokio::net::UnixListener;
 
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+pub(crate) const WINDOWS_ENDPOINT_FILE: &str = "endpoint";
 
 /// Operations available to the actor configured by the server owner.
 #[derive(Clone, Debug, Serialize, Deserialize)]

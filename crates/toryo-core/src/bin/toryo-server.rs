@@ -44,10 +44,6 @@ async fn serve(
     if owner_flag.is_some() && owner_file.is_none() {
         return Err("--agent-owner requires --owner-key-file".into());
     }
-    #[cfg(not(unix))]
-    if owner_file.is_some() {
-        return Err("private owner key files are supported only on Unix".into());
-    }
     #[cfg(target_os = "linux")]
     if owner_file.is_some() {
         // Keep the in-memory credential out of reach of same-user workers.
@@ -74,30 +70,43 @@ async fn serve(
         writeln!(file, "{key}")?;
         file.sync_all()?;
     }
-    #[cfg(not(unix))]
-    let _ = &mut server;
+    #[cfg(windows)]
+    if let Some(path) = owner_file {
+        server.write_owner_key_file(&path)?;
+    }
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(windows)]
     let mut interrupt = tokio::signal::windows::ctrl_c()?;
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    {
-        let mut output = io::stdout().lock();
-        writeln!(output, "{}", server.socket_path().display())?;
-        output.flush()?;
-    }
-    let result = tokio::select! {
-        result = server.serve() => result,
-        _ = interrupt.recv() => Ok(()),
-        _ = async {
-            #[cfg(unix)]
-            terminate.recv().await;
-            #[cfg(windows)]
-            std::future::pending::<()>().await;
-        } => Ok(()),
-    };
-    tokio::task::spawn_blocking(move || core.shutdown()).await??;
+    #[cfg(windows)]
+    let endpoint_file = server.publish_endpoint(&management)?;
+    let result = async {
+        {
+            let mut output = io::stdout().lock();
+            writeln!(output, "{}", server.socket_path().display())?;
+            output.flush()?;
+        }
+        tokio::select! {
+            result = server.serve() => result,
+            _ = interrupt.recv() => Ok(()),
+            _ = async {
+                #[cfg(unix)]
+                terminate.recv().await;
+                #[cfg(windows)]
+                std::future::pending::<()>().await;
+            } => Ok(()),
+        }
+    }.await;
+    // Hold the management lock until endpoint discovery has been cleaned up.
+    let shutdown = tokio::task::spawn_blocking({
+        let core = core.clone();
+        move || core.shutdown()
+    }).await;
+    #[cfg(windows)]
+    let _ = std::fs::remove_file(endpoint_file);
+    shutdown??;
     result?;
     Ok(())
 }

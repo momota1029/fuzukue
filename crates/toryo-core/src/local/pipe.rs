@@ -1,8 +1,10 @@
-use super::{serve_connection, CommandSession, REQUEST_TIMEOUT};
+use super::{serve_connection, CommandSession, REQUEST_TIMEOUT, WINDOWS_ENDPOINT_FILE};
 use crate::{ActorId, ToryoCore};
 use std::ffi::c_void;
-use std::io;
+use std::fs::File;
+use std::io::{self, Write};
 use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null_mut, NonNull};
@@ -10,7 +12,9 @@ use tokio::io::AsyncReadExt;
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_BUSY};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_PIPE_BUSY, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -19,7 +23,9 @@ use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, PSID,
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, SECURITY_IDENTIFICATION,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const PIPE_PREFIX: &str = r"\\.\pipe\fuzukue-toryo-";
@@ -85,6 +91,58 @@ impl LocalServer {
             .expose())
     }
 
+    /// Create a new owner key file accessible only to the Windows account running Toryo.
+    pub fn write_owner_key_file(&mut self, path: &Path) -> io::Result<()> {
+        let attributes = self.security.attributes();
+        let path = std::path::absolute(path)?;
+        let invalid_path =
+            || io::Error::new(io::ErrorKind::InvalidInput, "invalid owner key path");
+        let parent = path.parent().ok_or_else(invalid_path)?;
+        let name = path.file_name().ok_or_else(invalid_path)?;
+        let path = parent.canonicalize()?.join(name);
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(invalid_path());
+        }
+        wide.push(0);
+        // SAFETY: The path and descriptor are valid for this call. A successful
+        // call returns a new file handle which is then owned by File.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { File::from_raw_handle(handle) };
+        let result = (|| {
+            let key = self.enable_agent_access()?;
+            writeln!(file, "{key}")?;
+            file.sync_all()
+        })();
+        drop(file);
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        result
+    }
+
+    /// Publish the current pipe in the server's management directory.
+    pub fn publish_endpoint(&self, management: &Path) -> io::Result<PathBuf> {
+        let path = management.join(WINDOWS_ENDPOINT_FILE);
+        let mut temporary = tempfile::NamedTempFile::new_in(management)?;
+        writeln!(temporary, "{}", self.path.display())?;
+        temporary.persist(&path).map_err(|error| error.error)?;
+        Ok(path)
+    }
+
     pub async fn serve(mut self) -> io::Result<()> {
         let mut connections = tokio::task::JoinSet::new();
         loop {
@@ -114,11 +172,7 @@ impl LocalServer {
 }
 
 fn listen(path: &Path, security: &LocalAllocation, first: bool) -> io::Result<NamedPipeServer> {
-    let mut attrs = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: security.0.as_ptr(),
-        bInheritHandle: 0,
-    };
+    let mut attrs = security.attributes();
     // SAFETY: attrs and its security descriptor live through CreateNamedPipeW.
     unsafe {
         ServerOptions::new()
@@ -202,6 +256,14 @@ struct LocalAllocation(NonNull<c_void>);
 unsafe impl Send for LocalAllocation {}
 
 impl LocalAllocation {
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.as_ptr(),
+            bInheritHandle: 0,
+        }
+    }
+
     fn new(ptr: *mut c_void) -> io::Result<Self> {
         NonNull::new(ptr)
             .map(Self)
