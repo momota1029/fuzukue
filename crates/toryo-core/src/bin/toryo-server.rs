@@ -32,16 +32,28 @@ async fn serve(
         None => None,
     };
     let (Some(management), Some(actor), None) = (management, actor, args.next()) else {
-        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner [--owner-key-file <path>]]".into());
+        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner --owner-key-file <path>]".into());
     };
-    if owner_file.is_some() && owner_flag.is_none() {
-        return Err("--owner-key-file requires --agent-owner".into());
-    }
+
     if owner_flag
         .as_deref()
         .is_some_and(|flag| flag != "--agent-owner")
     {
         return Err("expected --agent-owner".into());
+    }
+    if owner_flag.is_some() && owner_file.is_none() {
+        return Err("--agent-owner requires --owner-key-file".into());
+    }
+    #[cfg(not(unix))]
+    if owner_file.is_some() {
+        return Err("private owner key files are supported only on Unix".into());
+    }
+    #[cfg(target_os = "linux")]
+    if owner_file.is_some() {
+        // Keep the in-memory credential out of reach of same-user workers.
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } == -1 {
+            return Err(io::Error::last_os_error().into());
+        }
     }
     if actor.is_empty() {
         return Err("actor ID must be nonempty".into());
@@ -53,11 +65,17 @@ async fn serve(
         ))
     })?;
     let mut server = LocalServer::bind(core.clone(), ActorId(actor))?;
-    let owner_key = if owner_flag.is_some() {
-        Some(server.enable_agent_access()?.to_owned())
-    } else {
-        None
-    };
+    #[cfg(unix)]
+    if let Some(path) = owner_file {
+        use std::os::unix::fs::OpenOptionsExt;
+        let key = server.enable_agent_access()?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true).create_new(true).mode(0o600).open(path)?;
+        writeln!(file, "{key}")?;
+        file.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = &mut server;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(windows)]
@@ -67,25 +85,6 @@ async fn serve(
     {
         let mut output = io::stdout().lock();
         writeln!(output, "{}", server.socket_path().display())?;
-        if let Some(key) = owner_key {
-            if let Some(path) = owner_file {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-                    writeln!(file, "{key}")?;
-                    file.sync_all()?;
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = path;
-                    return Err("private owner key files are supported only on Unix".into());
-                }
-            } else {
-                // Preserve the legacy pipe-based client interface.
-                writeln!(output, "{key}")?;
-            }
-        }
         output.flush()?;
     }
     let result = tokio::select! {

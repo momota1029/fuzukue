@@ -36,6 +36,8 @@ mod agents;
 mod agent_usage;
 mod isolated_model;
 mod delegate;
+#[cfg(target_os = "linux")]
+mod toryo_key;
 mod deferred_approvals;
 mod extensions;
 mod confined_fs;
@@ -724,8 +726,8 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     server_memory::configure_allocator();
     #[cfg(target_os = "linux")]
-    if !matches!(std::env::args().nth(1).as_deref(), Some("self-swap" | "service")) {
-        delegate::take_owner_key();
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("service")) {
+        toryo_key::take()?;
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = runtime.block_on(run_server());

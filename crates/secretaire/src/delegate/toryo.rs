@@ -136,22 +136,8 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 const OWNER_KEY_ENV: &str = "FUZUKUE_TORYO_OWNER_KEY";
-
-#[cfg(target_os = "linux")]
-static OWNER_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-/// Run before the server starts threads or child processes.
-#[cfg(target_os = "linux")]
-pub(crate) fn take_owner_key() {
-    OWNER_KEY.get_or_init(|| {
-        let key = std::env::var(OWNER_KEY_ENV).ok();
-        std::env::remove_var(OWNER_KEY_ENV);
-        key
-    });
-}
-
 #[cfg(target_os = "linux")]
 struct Config {
     endpoint: toryo_core::client::Endpoint,
@@ -165,10 +151,10 @@ impl Config {
     fn from_env() -> Result<Self> {
         let socket = PathBuf::from(std::env::var_os("FUZUKUE_TORYO_SOCKET").context("FUZUKUE_TORYO_SOCKET is required")?);
         ensure!(socket.is_absolute(), "Toryo socket must be an absolute path");
-        let owner = OWNER_KEY.get().cloned().flatten();
+        let owner = crate::toryo_key::get().map(str::to_owned);
         #[cfg(test)]
         let owner = owner.or_else(|| std::env::var(OWNER_KEY_ENV).ok());
-        let owner = owner.context("FUZUKUE_TORYO_OWNER_KEY is required")?;
+        let owner = owner.context("Toryo owner key is required")?;
         let workspace = std::env::var("FUZUKUE_TORYO_WORKSPACE").context("FUZUKUE_TORYO_WORKSPACE is required")?;
         ensure!(!owner.is_empty() && !workspace.is_empty(), "Toryo owner key and workspace are required");
         Ok(Self {
@@ -208,11 +194,31 @@ async fn cancel(config: &Config, job: &JobId, delegate: &str) -> Result<toryo_co
             .context("Toryo cancellation was not confirmed")?,
     };
     ensure!(matches!(response, Response::Accepted(_)), "Toryo did not accept cancellation");
+    Ok(terminal_result(config, job).await?.job.end)
+}
+
+#[cfg(target_os = "linux")]
+async fn terminal_result(config: &Config, job: &JobId) -> Result<toryo_core::AgentResult> {
+    use toryo_core::local::{AgentCall, Response};
     match config.endpoint.agent_call(&config.owner, AgentCall::Result { job: job.clone() }).await? {
-        Response::AgentResult(result) => Ok(result.job.end),
+        Response::AgentResult(result) => Ok(result),
         _ => anyhow::bail!("Toryo did not confirm a terminal result"),
     }
 }
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct CompletedBeforeCancel;
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for CompletedBeforeCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Toryo completed with Exit(0) before cancellation; the report will be recovered")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for CompletedBeforeCancel {}
 
 #[derive(Debug)]
 pub(super) struct CancelUnconfirmed(pub Option<String>);
@@ -322,6 +328,14 @@ fn finish(dir: &Path, record: &mut Submission) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn mark_reported(dir: &Path, delegate: &str) -> Result<()> {
+    if let Some(mut record) = load(dir, delegate)? {
+        finish(dir, &mut record)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 async fn cancel_submission(config: &Config, dir: &Path, record: &mut Submission) -> Result<()> {
     if record.finished {
         return clear_cancel(dir, &record.delegate);
@@ -336,6 +350,9 @@ async fn cancel_submission(config: &Config, dir: &Path, record: &mut Submission)
         Some(job) => Some(cancel(config, job, &record.delegate).await?),
         None => None,
     };
+    if end == Some(toryo_core::JobEnd::Exit(0)) {
+        return Err(CompletedBeforeCancel.into());
+    }
     finish(dir, record)?;
     match end {
         None | Some(toryo_core::JobEnd::Cancelled) => Ok(()),
@@ -373,6 +390,13 @@ pub(super) async fn recover_cancellations(app: &super::App) {
                 ).await;
                 match result {
                     Ok(result) if record.finished => report_recovered_cancellation(app, &record.delegate, result),
+                    Ok(Err(error)) if error.is::<CompletedBeforeCancel>() => {
+                        if let Err(error) = app.drain.replay_toryo(dir, &record.delegate)
+                            .and_then(|()| clear_cancel(dir, &record.delegate))
+                        {
+                            tracing::debug!(delegate = %record.delegate, %error, "Toryo report recovery");
+                        }
+                    }
                     Ok(Err(error)) => tracing::debug!(delegate = %record.delegate, %error, "Toryo cancellation recovery"),
                     _ => {}
                 }
@@ -512,6 +536,7 @@ pub(super) async fn run(
     metadata: &mut crate::agent_usage::RunMetadata,
     on_model: impl Fn(&crate::agent_usage::RunMetadata) + Send,
     reconciling: &std::sync::atomic::AtomicBool,
+    terminal_result_received: &mut bool,
 ) -> Result<String> {
     use fuzukue_proto::{Actor, PermissionMode, ServerEvent};
     use toryo_core::local::{AgentCall, Response};
@@ -551,6 +576,17 @@ pub(super) async fn run(
     reconciling.store(false, std::sync::atomic::Ordering::Release);
     let job = job?;
     let mut cancel_guard = CancelOnDrop { dir, delegate, armed: true };
+    let replay_status = if restoring {
+        match config.endpoint.agent_call(&config.owner, AgentCall::Status { job: job.clone() }).await {
+            Ok(Response::AgentStatus(status)) => Some(status),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if replay_status.as_ref().is_some_and(|status| status.job.state.is_terminal()) {
+        cancel_guard.armed = false;
+    }
     let actor = Actor::Codex { thread_id: job.0.clone(), parent_tool_use: Some(delegate.into()) };
     let mut cursor = None;
     let mut answer = String::new();
@@ -638,6 +674,13 @@ pub(super) async fn run(
                                 }
                             }
                             AgentEvent::Question { question } => {
+                                // Report replay also sees questions the worker already resolved.
+                                if replay_status.as_ref().is_some_and(|status|
+                                    progress.cursor.0 <= status.cursor.0
+                                        && !status.questions.iter().any(|open| open.id == question.id))
+                                {
+                                    continue;
+                                }
                                 if question.method == "item/tool/requestUserInput" {
                                     let app = app.clone();
                                     let session = session.to_owned();
@@ -674,11 +717,23 @@ pub(super) async fn run(
                     _ => anyhow::bail!("Toryo returned an unexpected progress response"),
                 };
                 if terminal {
-                    let Response::AgentResult(result) = config.endpoint.agent_call(&config.owner, AgentCall::Result { job: job.clone() }).await? else {
-                        anyhow::bail!("Toryo did not return a terminal result");
-                    };
+                    // The job has stopped. A lost result reply leaves the
+                    // assignment available for replay without requesting cancellation.
                     cancel_guard.armed = false;
-                    finish(dir, &mut record)?;
+                    reconciling.store(true, std::sync::atomic::Ordering::Release);
+                    let result = loop {
+                        match terminal_result(&config, &job).await {
+                            Ok(result) => break result,
+                            Err(error) if error.downcast_ref::<toryo_core::Error>()
+                                .is_some_and(|error| !matches!(error, toryo_core::Error::Unavailable)) => {
+                                return Err(error.context("Toryo terminal result is unavailable"));
+                            }
+                            Err(error) => tracing::debug!(%delegate, %error, "Retrying Toryo terminal result"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    };
+                    reconciling.store(false, std::sync::atomic::Ordering::Release);
+                    *terminal_result_received = true;
                     if let Some(last) = result.commands.last() {
                         metadata.model = last.effective.model.clone();
                         // Toryo does not yet report an independently confirmed effort.

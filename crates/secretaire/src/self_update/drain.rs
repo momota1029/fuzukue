@@ -171,6 +171,7 @@ impl Record {
 
 enum Completion {
     Finish(Option<String>),
+    Report(Record),
     DeliveryFailed { reason: String, at: i64 },
 }
 
@@ -354,7 +355,7 @@ impl Journal {
         }))
     }
 
-    fn recover_interrupted(&self, dir: &Path, previous: &[Record]) -> Result<()> {
+    pub(crate) fn recover_interrupted(&self, dir: &Path, previous: &[Record]) -> Result<()> {
         let interrupted: std::collections::HashSet<_> = previous.iter()
             .filter(|record| record.claimed
                 && (record.review.is_none() || record.review.as_deref() == Some(INTERRUPTED)))
@@ -466,6 +467,25 @@ impl Journal {
         self.resolve(dir, session, id, Completion::Finish(review));
     }
 
+    /// Replace an assignment with its report in one durable write.
+    pub(crate) fn finish_with_report(
+        &self, dir: &Path, session: &str, job: &str, id: String, turn: crate::delegate::DeskTurn,
+    ) -> bool {
+        let completion = Completion::Report(Record::pending(id, session, Work::Desk(turn)));
+        self.resolve(dir, session, job, completion)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn replay_toryo(&self, dir: &Path, job: &str) -> Result<()> {
+        self.edit(dir, "", |records| {
+            if let Some(record) = records.iter_mut().find(|record| record.id == job) {
+                record.claimed = false;
+                record.preparing = false;
+                record.review = None;
+            }
+        })
+    }
+
     /// Return true when the work can retry because it never reached submission.
     pub(crate) fn delivery_failed(&self, dir: &Path, session: &str, id: &str, reason: String) -> bool {
         self.resolve(dir, session, id, Completion::DeliveryFailed { reason, at: delivery_now() })
@@ -476,8 +496,13 @@ impl Journal {
         if let Err(error) = self.edit(dir, session, |records| {
             requeued = complete(records, id, &completion);
         }) {
+            let replacing_with_report = matches!(&completion, Completion::Report(_));
             self.0.lock().unwrap().completions.insert(id.into(), completion);
             tracing::warn!(%error, %session, %id, "could not save work completion");
+            // The desk can claim a report only after the write succeeds.
+            if replacing_with_report {
+                return false;
+            }
         }
         requeued
     }
@@ -535,6 +560,13 @@ impl Journal {
 }
 
 fn complete(records: &mut Vec<Record>, id: &str, completion: &Completion) -> bool {
+    if let Completion::Report(report) = completion {
+        if let Some(index) = records.iter().position(|record| record.id == id) {
+            records.remove(index);
+            records.push(report.clone());
+        }
+        return true;
+    }
     if matches!(completion, Completion::Finish(None)) {
         records.retain(|record| record.id != id);
     } else if let Some(record) = records.iter_mut().find(|record| record.id == id) {
@@ -544,7 +576,7 @@ fn complete(records: &mut Vec<Record>, id: &str, completion: &Completion) -> boo
                 return true;
             }
             Completion::DeliveryFailed { reason, .. } | Completion::Finish(Some(reason)) => reason,
-            Completion::Finish(None) => unreachable!(),
+            Completion::Finish(None) | Completion::Report(_) => unreachable!(),
         };
         record.preparing = false;
         record.review = Some(reason.clone());

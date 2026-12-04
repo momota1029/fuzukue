@@ -22,6 +22,7 @@ struct Fake {
     lose_lookup: AtomicBool,
     lookups: Mutex<Vec<toryo_core::RequestId>>,
     complete_on_cancel: AtomicBool,
+    lose_result: AtomicBool,
 }
 
 async fn reply(stream: &mut UnixStream, response: Response) -> Result<()> {
@@ -92,6 +93,15 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     id: request, accepted: job(JobState::Queued), expires_at: Time(u64::MAX),
                 }))
             }
+            AgentCall::Status { .. } => Response::AgentStatus(toryo_core::AgentStatus {
+                job: job(JobState::Succeeded),
+                cursor: EventCursor(5),
+                permissions: toryo_core::AgentPermissionRevision {
+                    revision: 0,
+                    permissions: toryo_core::AgentPermissions { mode: toryo_core::Mode::ReadOnly, allow_network: false },
+                },
+                running_command: None, running_permissions: None, questions: Vec::new(), inputs: Default::default(),
+            }),
             AgentCall::Events { after, .. } => {
                 let n = after.map_or(0, |cursor| cursor.0);
                 let event = match n {
@@ -101,7 +111,15 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                         method: "item/plan/delta".into(),
                         details: serde_json::json!({"itemId":"message","delta":"fixture progress"}),
                     },
-                    2 => AgentEvent::Native {
+                    2 => AgentEvent::Question {
+                        question: toryo_core::AgentQuestion {
+                            id: toryo_core::AgentInputId(2),
+                            command: toryo_core::AgentInputId(1),
+                            method: "item/commandExecution/requestApproval".into(),
+                            details: serde_json::json!({"command":"true"}),
+                        },
+                    },
+                    3 => AgentEvent::Native {
                         command: toryo_core::AgentInputId(1),
                         method: "item/completed".into(),
                         details: serde_json::json!({"item":{"id":"message","type":"plan","text":"fixture final plan"}}),
@@ -113,7 +131,11 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                             }
                         }
                         AgentEvent::State {
-                            state: if fake.cancelled.load(Ordering::Acquire) { JobState::Cancelled } else { JobState::Succeeded },
+                            state: if fake.cancelled.load(Ordering::Acquire) && !fake.complete_on_cancel.load(Ordering::Acquire) {
+                                JobState::Cancelled
+                            } else {
+                                JobState::Succeeded
+                            },
                             slot: None,
                         }
                     }
@@ -138,6 +160,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     Response::Accepted(Receipt { id: request, accepted: job(JobState::Cancelling), expires_at: Time(u64::MAX) })
                 }
             }
+            AgentCall::Result { .. } if fake.lose_result.swap(false, Ordering::AcqRel) => return Ok(()),
             AgentCall::Result { .. } => Response::AgentResult(AgentResult {
                 job: JobResult {
                     job: JobId("agent-fixture".into()),
@@ -171,6 +194,7 @@ enum Recovery {
     Cancel,
     Restart,
     RestartCancelled,
+    RestartTerminal,
 }
 
 async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recovery: Recovery, complete_on_cancel: bool) -> Result<()> {
@@ -183,9 +207,11 @@ async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recove
     let fake = Arc::new(Fake::default());
     fake.waiting.store(waiting, Ordering::Release);
     fake.fail_cancel.store(fail_cancel, Ordering::Release);
-    fake.lose_submit.store(recovery != Recovery::None, Ordering::Release);
+    fake.lose_submit.store(!matches!(recovery, Recovery::None | Recovery::RestartTerminal), Ordering::Release);
     fake.lose_lookup.store(matches!(recovery, Recovery::Cancel | Recovery::Restart | Recovery::RestartCancelled), Ordering::Release);
     fake.complete_on_cancel.store(complete_on_cancel, Ordering::Release);
+    let front_desk = mode == PermissionMode::AllowAll;
+    fake.lose_result.store(front_desk, Ordering::Release);
     let server_fake = fake.clone();
     let server_root = root.clone();
     let server = tokio::spawn(async move {
@@ -221,12 +247,13 @@ async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recove
     assert!(fake.requests.lock().unwrap().is_empty());
     let assignment = Assignment {
         prompt: "inspect fixture".into(), title: None, label: None, worktree: Some(root.clone()),
-        agent: None, selection: Some(selection), caller: None, adopted: None, routing: Default::default(),
+        agent: None, selection: Some(selection), caller: front_desk.then_some(AgentCaller::FrontDesk), adopted: None, routing: Default::default(),
         touches: Some(Vec::new()), issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(),
         exec_trusted: false, read_only: true, personal_preferences: None, memory_items: Vec::new(),
     };
     app.hub.edit_threads(|threads| threads.set_partner_permission(&session, mode))?;
     let (_, mut events) = app.hub.subscribe(u64::MAX);
+    let report_gate = if recovery == Recovery::RestartTerminal { Some(app.prompt_start.lock().await) } else { None };
     let (delegate, run) = launch_assignment(
         &app, &session, format!("{DELEGATE_JOB}{}", mail::session_key()), assignment, false,
     ).await?;
@@ -249,7 +276,7 @@ async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recove
         let input = input.as_ref().unwrap();
         assert!(input.plan);
         let policy = match mode {
-            PermissionMode::Default => toryo_core::CodexApproval::Untrusted,
+            PermissionMode::Default | PermissionMode::AllowAll => toryo_core::CodexApproval::Untrusted,
             PermissionMode::Plan => toryo_core::CodexApproval::ElicitationOnly,
             _ => unreachable!(),
         };
@@ -311,6 +338,44 @@ async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recove
         }
     }).await?;
 
+    if recovery == Recovery::RestartTerminal {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let ServerEvent::ToolResult { item, ok: true, .. } = events.recv().await?.event {
+                    if item == delegate {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            }
+        }).await.context("waiting for the terminal result before the desk report")??;
+        assert!(super::toryo::pending(&app.state_dir, &delegate)?);
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
+        drop(report_gate);
+
+        let restarted = Arc::new(App::new(root, app.addr.clone(), state.path().into(), app.hub.clone()));
+        let previous = restarted.drain.records(&restarted.state_dir)?;
+        restarted.drain.recover_interrupted(&restarted.state_dir, &previous)?;
+        let Some(Work::Delegate(assignment)) = previous.into_iter()
+            .find(|record| record.id == delegate).map(|record| record.work) else {
+            anyhow::bail!("missing assignment for Toryo report recovery");
+        };
+        restore_assignment(&restarted, session, delegate.clone(), assignment).await;
+        until(|| !super::toryo::pending(&restarted.state_dir, &delegate).unwrap()).await
+            .context("waiting for the replayed Toryo report")?;
+        let saved = restarted.drain.records(&restarted.state_dir)?;
+        assert!(!saved.iter().any(|record| record.id == delegate));
+        assert_eq!(saved.iter().filter(|record| matches!(&record.work,
+            Work::Desk(DeskTurn::Report { job, text, .. })
+            if job == &delegate && text.starts_with("fixture final plan"))).count(), 1);
+        assert_eq!(*fake.requests.lock().unwrap(), ids);
+        assert!(!fake.cancelled.load(Ordering::Acquire));
+        assert_eq!(fake.inputs.lock().unwrap().iter().filter(|input|
+            matches!(input, toryo_core::AgentInput::Approval { .. })).count(), 1);
+        server.abort();
+        return Ok(());
+    }
+
     if waiting {
         message_worker(&app, &session, &delegate, "follow-up fixture", false)?;
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -334,6 +399,17 @@ async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recove
     } else {
         let text = tokio::time::timeout(Duration::from_secs(10), run).await???;
         assert!(text.starts_with("fixture final plan\n\n"), "{text:?}");
+        assert!(!fake.cancelled.load(Ordering::Acquire));
+        assert!(fake.inputs.lock().unwrap().iter().any(|input| matches!(input,
+            toryo_core::AgentInput::Approval { question: toryo_core::AgentInputId(2), approve: false })));
+        if front_desk {
+            assert!(!fake.lose_result.load(Ordering::Acquire));
+            let saved = app.drain.records(&app.state_dir)?;
+            assert!(!saved.iter().any(|record| record.id == delegate));
+            assert!(saved.iter().any(|record| matches!(&record.work,
+                Work::Desk(DeskTurn::Report { job, text, .. })
+                if job == &delegate && text.starts_with("fixture final plan"))));
+        }
         if recovery == Recovery::Adopt {
             assert_eq!(*fake.requests.lock().unwrap(), ids);
             assert_eq!(*fake.lookups.lock().unwrap(), vec![toryo_core::RequestId(ids[0].clone())]);
@@ -373,19 +449,22 @@ async fn existing_route_keeps_approval() -> Result<()> {
         command
     })).is_ok());
     let session = app.hub.edit_threads(|threads| threads.create(None))?;
-    for mode in [PermissionMode::Default, PermissionMode::Plan] {
+    for mode in [PermissionMode::Default, PermissionMode::Plan, PermissionMode::AllowAll] {
         app.hub.edit_threads(|threads| threads.set_partner_permission(&session, mode))?;
         for read_only in [false, true] {
             let selection = AgentSelection { backend: AgentBackend::Codex, model: Some("gpt-5.4".into()), effort: None };
+            let escalation = read_only && mode == PermissionMode::AllowAll;
+            let prompt = if escalation { "read-only escalation fixture" } else { "permission-mode matrix fixture" };
             let assignment = Assignment {
-                prompt: "permission-mode matrix fixture".into(), title: None, label: None, worktree: Some(project.path().into()),
+                prompt: prompt.into(), title: None, label: None, worktree: Some(project.path().into()),
                 agent: None, selection: Some(selection), caller: None, adopted: None,
                 routing: Default::default(), touches: Some(Vec::new()), issue: None, isolation: None, blind_input: None,
                 folder_grants: Vec::new(), exec_trusted: false, read_only, personal_preferences: None, memory_items: Vec::new(),
             };
             let (_, run) = launch_assignment(&app, &session, format!("{DELEGATE_JOB}{}", mail::session_key()), assignment, false).await?;
             let text = tokio::time::timeout(Duration::from_secs(15), run).await???;
-            let expected = if read_only || mode == PermissionMode::Plan { "Draft plan" } else { "Ready" };
+            let expected = if escalation { "Matrix complete." }
+                else if read_only || mode == PermissionMode::Plan { "Draft plan" } else { "Ready" };
             assert!(text.starts_with(expected), "{text}");
         }
     }
@@ -393,11 +472,15 @@ async fn existing_route_keeps_approval() -> Result<()> {
         .map(serde_json::from_str::<serde_json::Value>).collect::<serde_json::Result<Vec<_>>>()?;
     let starts = requests.iter().filter(|request| request["method"] == "thread/start")
         .map(|request| &request["params"]).collect::<Vec<_>>();
-    assert_eq!(starts.len(), 4);
+    assert_eq!(starts.len(), 6);
     assert_eq!(starts[0]["approvalPolicy"], "untrusted");
     assert_eq!(starts[0]["approvalPolicy"], starts[1]["approvalPolicy"]);
     assert_eq!(starts[2]["approvalPolicy"]["granular"]["mcp_elicitations"], true);
     assert_eq!(starts[2]["approvalPolicy"], starts[3]["approvalPolicy"]);
+    assert_eq!(starts[4]["approvalPolicy"], "untrusted");
+    assert_eq!(starts[4]["approvalPolicy"], starts[5]["approvalPolicy"]);
+    assert!(requests.iter().any(|request| request["id"].as_str()
+        .is_some_and(|id| id.ends_with("-read-only-escalation")) && request["result"]["decision"] == "decline"));
     Ok(())
 }
 
@@ -408,6 +491,8 @@ fn toryo_route_admission_retry_view_and_cancellation() {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             exercise(PermissionMode::Default, false, false, Recovery::None, false).await.unwrap();
+            exercise(PermissionMode::AllowAll, false, false, Recovery::None, false).await.unwrap();
+            exercise(PermissionMode::AllowAll, false, false, Recovery::RestartTerminal, false).await.unwrap();
             exercise(PermissionMode::Plan, true, false, Recovery::None, false).await.unwrap();
             exercise(PermissionMode::Default, true, true, Recovery::None, false).await.unwrap();
             exercise(PermissionMode::Plan, true, false, Recovery::None, true).await.unwrap();
@@ -419,7 +504,9 @@ fn toryo_route_admission_retry_view_and_cancellation() {
     } else {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "delegate::toryo_route_tests::toryo_route_admission_retry_view_and_cancellation", "--nocapture"])
-            .env(MARKER, "1").status().unwrap();
+            .env(MARKER, "1")
+            // Keep the crash fixture's report gate separate from progress relaying.
+            .env("FUZUKUE_WORKER_RELAY", "0").status().unwrap();
         assert!(status.success());
     }
 }

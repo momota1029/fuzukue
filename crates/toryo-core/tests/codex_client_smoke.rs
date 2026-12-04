@@ -51,6 +51,22 @@ async fn owner_key_file_keeps_credential_off_stdout() {
 }
 
 #[tokio::test]
+async fn owner_key_stdout_compatibility_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        Command::new(env!("CARGO_BIN_EXE_toryo-server"))
+            .arg(temp.path().join("management"))
+            .args(["test-owner", "--agent-owner"])
+            .kill_on_drop(true)
+            .output(),
+    ).await.unwrap().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--agent-owner requires --owner-key-file"));
+}
+
+#[tokio::test]
 #[ignore = "uses an authenticated Codex account and sends two model requests"]
 async fn standalone_codex_client_interactive_smoke() {
     let temp = tempfile::tempdir().unwrap();
@@ -71,9 +87,11 @@ async fn standalone_codex_client_interactive_smoke() {
         ],
     );
 
+    let key_path = temp.path().join("owner-key");
     let mut server = Command::new(env!("CARGO_BIN_EXE_toryo-server"))
         .arg(temp.path().join("management"))
-        .args(["smoke-owner", "--agent-owner"])
+        .args(["smoke-owner", "--agent-owner", "--owner-key-file"])
+        .arg(&key_path)
         .stdout(Stdio::piped())
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -81,7 +99,8 @@ async fn standalone_codex_client_interactive_smoke() {
         .unwrap();
     let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
     let socket = lines.next_line().await.unwrap().unwrap();
-    let key = lines.next_line().await.unwrap().unwrap();
+    let key = std::fs::read_to_string(&key_path).unwrap().trim().to_owned();
+    std::fs::remove_file(&key_path).unwrap();
     let endpoint = Endpoint::Unix(socket.into());
 
     let Response::Workspace(receipt) = endpoint

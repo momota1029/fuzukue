@@ -121,7 +121,7 @@ Linux と macOS では `cargo run -p toryo-core --bin toryo-server -- <管理デ
 
 内蔵時は、利用者を認証したホストが `CommandSession` の `submit_agent`、`send_agent_input`、`set_agent_permissions`、`agent_status`、`agent_events`、`agent_result`、`cancel` を呼び出す。`ToryoCore::with_codex_adapter` に渡す `CodexAdapter` で実行ファイルと管理側の developer instructions を指定できる。
 
-Linux と macOS の単独サーバーは `toryo-server <管理ディレクトリ> <ActorId> --agent-owner` でエージェント仕事を有効にする。標準出力の1行目がソケットパス、2行目がサーバーの稼働中に使う利用者側のキーになる。キーは tebunko にだけ渡す。認証の挨拶を受信し、たとえば `{"op":"agent","owner_key":"…","call":{"op":"events","job":"agent-…","after":2}}` を送る。登録や観測など第1段階の操作は `{"op":"owner_command","owner_key":"…","command":{…}}` で包む。起動時のキーは再起動ごとに変わる。
+Linux と macOS の単独サーバーは `toryo-server <管理ディレクトリ> <ActorId> --agent-owner --owner-key-file <パス>` でエージェント仕事を有効にする。標準出力にソケットパスが出る。サーバーの稼働中に使う利用者側のキーは、指定したパスに権限 0600 の新規ファイルとして書き込まれる。キーは tebunko にだけ渡す。認証の挨拶を受信し、たとえば `{"op":"agent","owner_key":"…","call":{"op":"events","job":"agent-…","after":2}}` を送る。登録や観測など第1段階の操作は `{"op":"owner_command","owner_key":"…","command":{…}}` で包む。起動時のキーは再起動ごとに変わる。
 
 Codex CLI 0.173.0 の app-server を対象とする。モデル候補は `model/list` から取得し、`priority` を提示するモデルで Fast の要求を受理する。命令ごとに app-server を開き、`thread/start` または `thread/resume` に要求したサービス階層（Fast は `priority`、通常は `default`）を渡す。応答で作業場所、モデル、サービス階層の設定、サンドボックスと承認方針を照合した後、`turn/start` の利用者入力を送る。照合に失敗した命令には理由を記録する。
 

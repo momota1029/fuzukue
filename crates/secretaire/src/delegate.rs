@@ -8,8 +8,6 @@ pub(crate) use jobs::{Filter as JobFilter, View as JobView};
 use admission::WaitReason;
 mod relay;
 mod toryo;
-#[cfg(target_os = "linux")]
-pub(crate) use toryo::take_owner_key;
 #[cfg(all(test, target_os = "linux"))]
 mod toryo_route_tests;
 pub(crate) mod touches;
@@ -1086,6 +1084,8 @@ async fn launch_assignment(
     let mut invocation = Invocation::new(&app, &session, caller, &role, &job, &prompt, None);
     let run = tokio::spawn(async move {
         let mut toryo_requested = toryo_requested;
+        #[allow(unused_mut)]
+        let mut toryo_terminal = false;
         let job = task_job;
         let _payload_hold = payload_hold;
         let _approvals = WorkerApprovals { hub: &app.hub, job: &job };
@@ -1444,7 +1444,7 @@ async fn launch_assignment(
                         match model.selection.backend {
                             _ if toryo_requested => {
                                 #[cfg(target_os = "linux")]
-                                { toryo::run(&app, cwd, &session, &job, settings, approval, &task, &mut input, &launch, &mut metadata, on_model, &reconciling).await }
+                                { toryo::run(&app, cwd, &session, &job, settings, approval, &task, &mut input, &launch, &mut metadata, on_model, &reconciling, &mut toryo_terminal).await }
                                 #[cfg(not(target_os = "linux"))]
                                 { anyhow::bail!("Toryo delegation is supported on Linux/WSL") }
                             }
@@ -1703,7 +1703,7 @@ async fn launch_assignment(
         let changes_ja = render_changes(true);
         let (text, report) = {
             let mut job_record = record.lock().unwrap();
-            if let Some(reason) = &job_record.cancel_reason {
+            if let Some(reason) = job_record.cancel_reason.as_ref().filter(|_| !toryo_terminal || result.is_err()) {
                 let detail = result.as_ref().err()
                     .and_then(|error| error.downcast_ref::<toryo::CancelUnconfirmed>())
                     .map(ToString::to_string);
@@ -1773,7 +1773,7 @@ async fn launch_assignment(
             let directory = worktree.clone().unwrap_or_else(|| app.project_dir.clone());
             app.save_drain_checkpoint(&session, &job, wait, directory, context.clone(), result.is_ok());
         }
-        let review = ((toryo_requested && toryo::pending(&app.state_dir, &job).unwrap_or(true))
+        let review = ((toryo_requested && !toryo_terminal && toryo::pending(&app.state_dir, &job).unwrap_or(true))
             || (!claimed && result.is_err() && cancel.check().is_ok())
             || (claimed && result.is_err() && drained.is_some()))
             .then(|| context.clone());
@@ -1785,18 +1785,35 @@ async fn launch_assignment(
             images: Vec::new(),
         });
         let context = bounded_completion(&context, 16 * 1024);
+        let mut report_replaces_assignment = false;
+        let mut report_saved = true;
         if worktree.is_none() || caller.is_some() {
             // Queue the report before scheduling the planner. Both stay ordered with desk turns.
             let _start = app.prompt_start.lock().await;
             if let Some(notice) = recovery_notice {
                 crate::commands::notice(&app.hub, &session, notice);
             } else {
-                enqueue_desk(&app, &session, DeskTurn::Report { job: job.clone(), text: context.clone(), plan_failed: false });
+                let turn = DeskTurn::Report { job: job.clone(), text: context.clone(), plan_failed: false };
+                if toryo_terminal && !crate::canary() {
+                    report_replaces_assignment = true;
+                    let id = mail::session_key();
+                    report_saved = app.drain.finish_with_report(&app.state_dir, &session, &job, id.clone(), turn);
+                    if let Some(queue) = app.delegates.desk.lock().unwrap().get_mut(&session) {
+                        queue.relay.discard(&job);
+                    }
+                    if report_saved && !planner::is_paused(&app, &session) {
+                        wake_durable_desk(&app, &session, id);
+                    }
+                } else {
+                    enqueue_desk(&app, &session, turn);
+                }
             }
-            let summary = input.job.summary.lock().unwrap().as_deref().map(|text| bounded_completion(text, 4 * 1024));
-            planner::after_job(&app, &session, planner::JobReport {
-                job: &job, role: &role, approach: &input.job.approach, ok: result.is_ok(), text: &context, summary: summary.as_deref(),
-            });
+            if report_saved {
+                let summary = input.job.summary.lock().unwrap().as_deref().map(|text| bounded_completion(text, 4 * 1024));
+                planner::after_job(&app, &session, planner::JobReport {
+                    job: &job, role: &role, approach: &input.job.approach, ok: result.is_ok(), text: &context, summary: summary.as_deref(),
+                });
+            }
         }
         if let Some(worker) = adopted {
             let status = match &result {
@@ -1808,7 +1825,15 @@ async fn launch_assignment(
                 report_handoff(&app, &session, worker.role, context.clone());
             }
         }
-        app.drain.finish(&app.state_dir, &session, &job, review);
+        if !report_replaces_assignment {
+            app.drain.finish(&app.state_dir, &session, &job, review);
+        }
+        #[cfg(target_os = "linux")]
+        if toryo_terminal && report_saved {
+            if let Err(error) = toryo::mark_reported(&app.state_dir, &job) {
+                tracing::warn!(%job, %error, "could not finalize Toryo submission");
+            }
+        }
         app.delegates.running.lock().unwrap().remove(&job);
         drop(work);
         result.map(|_| context)
@@ -2800,25 +2825,31 @@ async fn monitor_attempt(
             attempt_cancel.cancel();
             // A stalled backend can also ignore interruption or fail to acknowledge it.
             let finished = tokio::time::timeout(STOP_GRACE, &mut run).await;
-            if watch.toryo_reconciliation.is_some()
-                && !matches!(&finished, Ok(Err(inner)) if inner.is::<crate::cancellation::Cancelled>())
-            {
-                let detail = match &finished {
-                    Ok(Err(inner)) => Some(format!("{inner:#}")),
-                    Ok(Ok(_)) => Some("Toryo completed before cancellation".into()),
-                    Err(_) => None,
-                };
-                let unconfirmed = toryo::CancelUnconfirmed(detail);
-                if error.is::<crate::cancellation::Cancelled>() {
-                    error = unconfirmed.into();
-                } else {
-                    error = error.context(unconfirmed);
+            match finished {
+                Ok(Ok(answer)) if watch.toryo_reconciliation.is_some()
+                    && error.is::<crate::cancellation::Cancelled>() => Ok(answer),
+                finished => {
+                    if watch.toryo_reconciliation.is_some()
+                        && !matches!(&finished, Ok(Err(inner)) if inner.is::<crate::cancellation::Cancelled>())
+                    {
+                        let detail = match &finished {
+                            Ok(Err(inner)) => Some(format!("{inner:#}")),
+                            Ok(Ok(_)) => Some("Toryo completed before cancellation".into()),
+                            Err(_) => None,
+                        };
+                        let unconfirmed = toryo::CancelUnconfirmed(detail);
+                        if error.is::<crate::cancellation::Cancelled>() {
+                            error = unconfirmed.into();
+                        } else {
+                            error = error.context(unconfirmed);
+                        }
+                    }
+                    if let (Some(stop), Ok(Ok(answer))) = (error.downcast_mut::<crate::tool_guard::WorkerStopped>(), finished) {
+                        stop.partial = answer;
+                    }
+                    Err(error)
                 }
             }
-            if let (Some(stop), Ok(Ok(answer))) = (error.downcast_mut::<crate::tool_guard::WorkerStopped>(), finished) {
-                stop.partial = answer;
-            }
-            Err(error)
         }
     };
     while let Ok(event) = events.try_recv() {
