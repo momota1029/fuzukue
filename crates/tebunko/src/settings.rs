@@ -45,11 +45,20 @@ pub struct Toryo {
     #[serde(skip)]
     pub stdin_owner_key: Option<String>,
     pub desk_workspace: String,
+    pub desk_snapshot: Option<String>,
     pub project_workspace: String,
     pub project_model: String,
     pub project_skills: Option<PathBuf>,
     #[serde(default)]
     pub writable: bool,
+    pub test: Option<ProjectTest>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectTest {
+    pub argv: Vec<String>,
+    pub timeout: u64,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +113,18 @@ impl Settings {
             route.desk_workspace != route.project_workspace,
             "Use a separate Toryo workspace for the desk roles"
         );
+        if let Some(test) = &route.test {
+            ensure!(
+                route.writable,
+                "Project tests require a writable Toryo workspace"
+            );
+            ensure!(
+                test.argv.first().is_some_and(|arg| !arg.trim().is_empty())
+                    && test.argv.iter().all(|arg| !arg.contains('\0'))
+                    && test.timeout > 0,
+                "Project tests need a nonempty argv and a positive timeout in milliseconds"
+            );
+        }
         if route.owner_key_file == Path::new("-") {
             let mut line = String::new();
             io::stdin()

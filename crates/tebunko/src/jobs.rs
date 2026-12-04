@@ -1,7 +1,7 @@
 use crate::{
     bridge::RemoteError,
     service::Server,
-    settings::{self, Skill},
+    settings::{self, ProjectTest, Skill},
     store::Turn,
 };
 use anyhow::{ensure, Context, Result};
@@ -25,6 +25,15 @@ Use the supplied conversation and project command handoff or project result to a
 You cannot dispatch work. Preserve the result, including any caveats, and keep conversational style out of artifacts.
 For a question handoff, ask that question directly in the user's language. Return only your user-facing text."#;
 
+const INTAKE: &str = r#"You are tebunko's front desk, the sole voice the user sees.
+Respond directly to the latest user message in the user's language, using the conversation history.
+Use only the supplied conversation. Do not call tools, read files, or run commands.
+If the user needs work in the project, acknowledge the specific request briefly without claiming it is done.
+Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
+Return one JSON object with no Markdown:
+{"action":"reply","text":"your answer to the user"}
+{"action":"work","text":"your short acknowledgment before project work begins"}"#;
+
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
 Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
 Keep the language and conventions appropriate to any artifacts. Return questions or blockers in your report."#;
@@ -35,9 +44,11 @@ struct Work {
     remote: Option<Remote>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 enum Phase {
+    #[default]
+    Intake,
     Command {
         project_result: Option<String>,
     },
@@ -52,21 +63,17 @@ enum Phase {
     },
 }
 
-impl Default for Phase {
-    fn default() -> Self {
-        Self::Command {
-            project_result: None,
-        }
-    }
-}
-
 impl Phase {
     fn label(&self) -> &str {
         match self {
             Self::Command { .. } => "Project command",
             Self::Project { .. } => "Project worker",
-            Self::Front { .. } => "Front desk",
+            Self::Intake | Self::Front { .. } => "Front desk",
         }
+    }
+
+    fn uses_desk(&self) -> bool {
+        !matches!(self, Self::Project { .. })
     }
 }
 
@@ -83,6 +90,17 @@ struct Remote {
     #[serde(default)]
     draft_id: Option<String>,
     unsupported_prompt: bool,
+    #[serde(default)]
+    refreshed_snapshot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test: Option<ProjectTest>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum IntakeDecision {
+    Reply { text: String },
+    Work { text: String },
 }
 
 #[derive(Deserialize)]
@@ -136,24 +154,33 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         "The turn is waiting for its original Toryo host {}",
         remote.host
     );
-    if remote.job.is_none() {
+    while let Some(remote) = work.remote.as_ref().filter(|remote| remote.job.is_none()) {
         let receipt = if server.store.cancel_requested(&turn)? {
-            let receipt = route.agent(json!({
-                "op":"reconcile_submission","request":remote.request,"input":remote.input,"cancel_pending":true,
-            }), "agent_submission").await?;
+            let receipt = route
+                .agent(remote.submission(true), "agent_submission")
+                .await?;
             if receipt.is_null() {
                 return finish(server, &turn, "cancelled", Vec::new());
             }
             receipt
         } else {
-            match route
-                .agent(
-                    json!({"op":"submit","request":remote.request,"input":remote.input}),
-                    "accepted",
-                )
-                .await
-            {
+            match route.agent(remote.submission(false), "accepted").await {
                 Ok(receipt) => receipt,
+                Err(error)
+                    if work.phase.uses_desk()
+                        && !remote.refreshed_snapshot
+                        && error.downcast_ref::<RemoteError>().is_some_and(|error| {
+                            matches!(error.kind(), "StaleVersion" | "VersionExpired")
+                        }) =>
+                {
+                    let old = text_field(&remote.input, "snapshot")?;
+                    let snapshot = desk_snapshot(server, Some(old)).await?;
+                    let remote = work.remote.as_mut().expect("prepared");
+                    remote.input["snapshot"] = json!(snapshot);
+                    remote.refreshed_snapshot = true;
+                    save(server, &turn, &work, &[])?;
+                    continue;
+                }
                 Err(error) if error.downcast_ref::<RemoteError>().is_some() && !retry(&error) => {
                     return failed(server, &turn, format!("{error:#}"));
                 }
@@ -241,13 +268,29 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         return finish(server, &turn, "failed", events);
     }
     let next = match work.phase {
+        Phase::Intake => match serde_json::from_str::<IntakeDecision>(json_text(&output)) {
+            Ok(IntakeDecision::Reply { text }) if !text.trim().is_empty() => {
+                events.push(Event::ReplyDelta { text });
+                return finish(server, &turn, "completed", events);
+            }
+            Ok(IntakeDecision::Work { text }) if !text.trim().is_empty() => {
+                events.push(Event::ReplyDelta {
+                    text: format!("{}\n\n", text.trim_end()),
+                });
+                Phase::Command {
+                    project_result: None,
+                }
+            }
+            _ => {
+                return failed(
+                    server,
+                    &turn,
+                    "Front desk did not return a valid reply".into(),
+                )
+            }
+        },
         Phase::Command { project_result } => {
-            let output = output.trim();
-            let decision = output
-                .strip_prefix("```json")
-                .and_then(|json| json.strip_suffix("```"))
-                .unwrap_or(output);
-            match serde_json::from_str::<Decision>(decision) {
+            match serde_json::from_str::<Decision>(json_text(&output)) {
                 Ok(Decision::Work {
                     instruction,
                     skills,
@@ -318,6 +361,14 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     )
 }
 
+fn json_text(output: &str) -> &str {
+    let output = output.trim();
+    output
+        .strip_prefix("```json")
+        .and_then(|json| json.strip_suffix("```"))
+        .unwrap_or(output)
+}
+
 async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> {
     let route = &server.settings.toryo;
     let thread = server
@@ -344,6 +395,13 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
     history.reverse();
 
     let (workspace, model, developer, message, writable) = match phase {
+        Phase::Intake => (
+            &route.desk_workspace,
+            &server.settings.models.front,
+            settings::role_instructions(&server.home, "front", INTAKE)?,
+            json!({"original_request":turn.text,"history":history}),
+            false,
+        ),
         Phase::Command { project_result } => {
             let catalog = catalog(server)?;
             let descriptions: BTreeMap<_, _> = catalog
@@ -404,21 +462,13 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
             false,
         ),
     };
-    let version = route
-        .command(
-            json!({"op":"observe_workspace","workspace":workspace}),
-            "version",
-        )
-        .await
-        .map_err(|error| {
-            if error.downcast_ref::<RemoteError>().is_none() {
-                error.context(RetryPrepare)
-            } else {
-                error
-            }
-        })?;
+    let snapshot = if phase.uses_desk() {
+        desk_snapshot(server, None).await?
+    } else {
+        observe(server, workspace).await?
+    };
     let input = json!({
-        "workspace":workspace, "snapshot":text_field(&version, "id")?, "adapter":"codex",
+        "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
         "model":model, "instruction":message.to_string(), "developer_instructions":developer,
         "codex_approval":"elicitation_only",
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":false},
@@ -437,7 +487,57 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
         draft: String::new(),
         draft_id: None,
         unsupported_prompt: false,
+        refreshed_snapshot: false,
+        test: if writable { route.test.clone() } else { None },
     })
+}
+
+impl Remote {
+    fn submission(&self, cancel_pending: bool) -> Value {
+        let op = match (cancel_pending, self.test.is_some()) {
+            (false, false) => "submit",
+            (false, true) => "develop",
+            (true, false) => "reconcile_submission",
+            (true, true) => "reconcile_development",
+        };
+        let mut call = json!({"op":op,"request":self.request,"input":self.input});
+        if let Some(test) = &self.test {
+            call["test"] = json!(test);
+        }
+        if cancel_pending {
+            call["cancel_pending"] = json!(true);
+        }
+        call
+    }
+}
+
+async fn desk_snapshot(server: &Server, rejected: Option<&str>) -> Result<String> {
+    let mut cached = server.desk_snapshot.lock().await;
+    if let Some(snapshot) = cached.as_ref().filter(|id| Some(id.as_str()) != rejected) {
+        return Ok(snapshot.clone());
+    }
+    let snapshot = observe(server, &server.settings.toryo.desk_workspace).await?;
+    *cached = Some(snapshot.clone());
+    Ok(snapshot)
+}
+
+async fn observe(server: &Server, workspace: &str) -> Result<String> {
+    let version = server
+        .settings
+        .toryo
+        .command(
+            json!({"op":"observe_workspace","workspace":workspace}),
+            "version",
+        )
+        .await
+        .map_err(|error| {
+            if error.downcast_ref::<RemoteError>().is_none() {
+                error.context(RetryPrepare)
+            } else {
+                error
+            }
+        })?;
+    Ok(text_field(&version, "id")?.to_owned())
 }
 
 fn catalog(server: &Server) -> Result<BTreeMap<String, std::path::PathBuf>> {

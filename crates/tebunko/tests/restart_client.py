@@ -65,7 +65,10 @@ def check_result(events, text):
     assert links[0]["job_id"] == results[0]["job_id"], events
     assert results[0]["result_id"], events
     reply = "".join(e["text"] for e in events if e["type"] == "reply_delta")
-    assert text == reply, events
+    assert "I’ll check.\n\n" + text == reply, events
+    acknowledgment = next(e for e in events if e["type"] == "reply_delta")
+    command = next(e for e in events if e.get("text") == "Project command preparing")
+    assert acknowledgment["cursor"] < command["cursor"] < links[0]["cursor"], events
     return results[0]
 
 
@@ -122,12 +125,22 @@ def exercise(args, log):
         assert result2["job_id"] != result["job_id"], second
 
         chat = request(address, op="create_thread", title="Interactive check")["thread"]["id"]
+        request(address, op="post_message", thread_id=chat, client_request_id="hello-1", text="hello")
+        plain = list(replay(address, chat, 0, terminal))
+        assert plain[-1]["outcome"] == "completed", plain
+        assert [e["text"] for e in plain if e["type"] == "reply_delta"] == ["Hello"], plain
+        assert all(
+            e["type"] in {"user_message", "reply_delta", "turn_finished"}
+            or (e["type"] == "progress" and e["text"].startswith("Front desk"))
+            for e in plain
+        ), plain
         with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
             send(conn, op="get_result", thread_id=chat, result_id=result["result_id"])
             assert recv(reader)["code"] == "not_found"
         post = dict(op="post_message", thread_id=chat, client_request_id="ask-1", text="ask")
         accepted = request(address, **post)
-        prompt = list(replay(address, chat, 0, lambda e: e["type"] == "question" or terminal(e)))[-1]
+        prompt = list(replay(address, chat, plain[-1]["cursor"],
+                             lambda e: e["type"] == "question" or terminal(e)))[-1]
         assert prompt["type"] == "question", prompt
 
         stop()

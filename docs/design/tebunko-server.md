@@ -41,6 +41,14 @@ user's signed-in Codex session. Use `-DisposableProject` to work on an existing
 disposable Git clone. Use `-Port` or `-Model` to override the defaults
 (`127.0.0.1:49943`, `gpt-6.2-sol`).
 
+Set the disposable project's test command with `-TestArgv` and optionally
+`-TestTimeoutMs`. For a Rust project, use the following PowerShell command.
+
+```powershell
+.\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin -DisposableProject C:\path\to\disposable-clone `
+    -TestArgv @('cargo', 'test', '--locked') -TestTimeoutMs 120000
+```
+
 Enter a thread title, press Enter, type a message, and click **Send**. **Get
 result** opens the project job's saved result. Edits are saved in Toryo's output
 snapshot. Close the client to stop tebunko, then press Ctrl+C in the separate
@@ -110,9 +118,10 @@ the cadence from there.
 
 - Put shared desk instructions in `AGENTS.md` and role instructions in
   `front/AGENTS.md` and `command/AGENTS.md` inside the tebunko home. The front
-  desk handles user-facing text. The project command role reads the original
-  request and recent conversation, chooses one unit of project work and its
-  skills, and reviews the resulting report before handing it back to the front
+  desk answers ordinary messages using the conversation. When it decides a
+  request needs project work, it sends a short acknowledgment before the
+  project command role starts. That role chooses one unit of work and its
+  skills, then reviews the worker's report before handing it back to the front
   desk. A conversation question pauses the turn until an answer arrives.
 - Put user skills in `skills/NAME/SKILL.md` and their supporting files alongside
   it. The configured project directory takes precedence for matching names.
@@ -121,9 +130,17 @@ the cadence from there.
   worker's pinned Toryo request. Binary files are encoded as base64. This
   candidate carries snapshots as developer-instruction data. Installing them
   into Codex's native skill directory is follow-up work.
-- Desk instructions stay with their roles. Toryo owns the project's execution
-  policy. Conversation questions use the existing `answer` operation. MCP
-  registration, approval authority, and the interactive console are deferred.
+- Toryo owns the project's execution policy. With `writable = true` and a
+  `[toryo.test]` table, tebunko submits project work using Toryo's `develop`
+  operation. The project worker can call `run_tests` on its current edits
+  during the request. The table contains `argv` (an array of strings) and
+  `timeout` (milliseconds) as shown here.
+
+  ```toml
+  [toryo.test]
+  argv = ["cargo", "test", "--locked"]
+  timeout = 120000
+  ```
 
 ## Read after restart
 

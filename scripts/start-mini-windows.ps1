@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [string]$DisposableProject,
     [ValidateRange(1, 65535)][int]$Port = 49943,
-    [string]$Model = 'gpt-6.2-sol'
+    [string]$Model = 'gpt-6.2-sol',
+    [string[]]$TestArgv,
+    [ValidateRange(1, [int]::MaxValue)][int]$TestTimeoutMs = 120000
 )
 $ErrorActionPreference = 'Stop'
 $binDir = (Resolve-Path -LiteralPath $Bin).Path
@@ -65,6 +67,8 @@ try {
         Start-Sleep -Milliseconds 100
     }
     $deskId = Open-Workspace $desk 'desk' 'ReadOnly'
+    $deskSnapshot = (Invoke-Owner @{op='observe_workspace'; workspace=$deskId}).id
+    if (!$deskSnapshot) { throw 'Toryo did not return a desk snapshot' }
     $projectId = Open-Workspace $project 'project' 'Writable'
     $config = @"
 port = $Port
@@ -76,10 +80,15 @@ host = "native-$(Split-Path $run -Leaf)"
 management_directory = '../toryo'
 owner_key_file = '-'
 desk_workspace = "$deskId"
+desk_snapshot = "$deskSnapshot"
 project_workspace = "$projectId"
 project_model = "$Model"
 writable = true
 "@
+    if ($TestArgv) {
+        $argvJson = ConvertTo-Json -InputObject $TestArgv -Compress
+        $config += "`n[toryo.test]`nargv = $argvJson`ntimeout = $TestTimeoutMs`n"
+    }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $utf8)
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $binDir 'tebunko.exe'), ('serve --home "{0}"' -f $serverHome))
     $start.UseShellExecute = $false

@@ -214,7 +214,7 @@ fn cleanup(scratch: &Path) -> io::Result<()> {
     removed
 }
 
-fn retry_cleanup(mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn retry_cleanup(mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     // A process image or profile file can still be locked briefly after the Job is empty.
     let start = Instant::now();
     loop {

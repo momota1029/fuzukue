@@ -568,11 +568,17 @@ impl Mini {
                     .children(self.threads.iter().map(|thread| {
                         let id = thread.id.clone();
                         Button::new(format!("thread-{id}"))
-                            .label(thread.title.clone())
+                            .accessibility_label(thread.title.clone())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_left()
+                                    .child(thread.title.clone()),
+                            )
                             .selected(self.selected.as_ref() == Some(&id))
                             .ghost()
                             .w_full()
-                            .justify_start()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.selected.as_ref() != Some(&id) {
                                     this.select(id.clone(), window, cx);
@@ -631,7 +637,9 @@ impl Mini {
                 Some(transcript) if transcript.pending.is_some() => {
                     Some("Waiting for a response in Tebunko")
                 }
-                Some(transcript) if transcript.active => Some("Replying"),
+                Some(transcript) if transcript.active => {
+                    Some(transcript.progress.as_deref().unwrap_or("Replying"))
+                }
                 None if self.selected.is_some() => Some("Loading history"),
                 _ => None,
             }
@@ -735,7 +743,14 @@ impl Mini {
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(title.to_owned()),
                     )
-                    .children(status.map(|text| div().text_sm().text_color(muted).child(text))),
+                    .children(status.map(|text| {
+                        div()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(text.to_owned())
+                    })),
             )
             .child(transcript)
             .children(self.selected.as_ref().and_then(|id| {
