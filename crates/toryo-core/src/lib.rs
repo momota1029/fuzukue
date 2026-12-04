@@ -11,6 +11,9 @@ mod jobs;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[path = "macos/cleanup.rs"]
+mod macos_cleanup;
 mod paths;
 mod policy;
 mod runner;

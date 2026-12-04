@@ -95,7 +95,11 @@ fn profile_args(rules: String, parameters: Vec<OsString>) -> Vec<OsString> {
 }
 
 /// macOS execution under the Codex-derived Seatbelt profile and a job process group.
-/// Unconfirmed jobs remain quarantined after supervisor loss.
+/// Jobs with unconfirmed process-group cleanup are quarantined. Descendants
+/// that leave the job's process group can survive cleanup.
+///
+/// The embedding process must leave this runner's direct children to the
+/// runner to reap and must keep SIGCHLD auto-reaping disabled.
 #[derive(Debug)]
 pub struct MacosSeatbeltRunner {
     unavailable: Option<String>,

@@ -133,6 +133,13 @@ jobs:
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "platform" and .executable != null) | .executable')"
           [[ -f "$executable" ]]
           { basename "$executable"; shasum -a 256 < "$executable"; } | tee evidence/macos-platform-sha256.txt
+      - name: Verify macOS process group cleanup regressions
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p toryo-core --lib cleanup_regression_ -- --nocapture 2>&1 | tee evidence/macos-cleanup.log
+          grep -Eq '^test result: ok\. 10 passed; 0 failed; 0 ignored;' evidence/macos-cleanup.log
       # Toryo Seatbelt gate: the matching test must be present in the candidate.
       - name: Verify macOS native Seatbelt launcher
         if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
