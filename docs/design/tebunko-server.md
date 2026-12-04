@@ -97,8 +97,16 @@ Use `list_threads` to discover a scheduled thread and `subscribe` to follow
 its progress. Use `get_thread` to retrieve the same ID, full event history,
 and the front desk result in `reply_delta`. The `result_linked` event gives the
 Toryo host, job ID, and result ID. The candidate fetches its native result by job
-ID. A new subscription can resume after the last applied cursor. The shared
-request, response, and event types are the ones from `fba995e`.
+ID. `get_result` takes `thread_id` and `result_id` and returns `type: result`
+with the native result in `result`, fetched through the configured bridge:
+
+```json
+{"op":"get_result","thread_id":"thread-1","result_id":"agent-1"}
+```
+
+Only results linked to that thread and the current Toryo host can be fetched.
+An unknown link returns `not_found`; an unavailable Toryo returns
+`toryo_unavailable`. A new subscription can resume after the last applied cursor.
 
 The restart exercise lives in
 [`restart_client.py`](../../crates/tebunko/tests/restart_client.py). Give it a

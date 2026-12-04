@@ -31,6 +31,10 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetResult { .. } => R::Error {
+            code: "not_found".into(),
+            message: "Result not found".into(),
+        },
         Q::ListThreads => R::Threads {
             threads: s
                 .threads

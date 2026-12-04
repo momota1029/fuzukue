@@ -149,6 +149,33 @@ impl Server {
                         .subscribe(&mut input, &mut output, thread_id, after)
                         .await;
                 }
+                Ok(Request::GetResult {
+                    thread_id,
+                    result_id,
+                }) => {
+                    let linked = self.store.get(&thread_id)?.map_or(false, |thread| {
+                        thread.events.iter().any(|event| matches!(&event.body,
+                            EventBody::ResultLinked { toryo_host, job_id, result_id: id }
+                            if toryo_host == &self.settings.toryo.host && job_id == &result_id && id == &result_id))
+                    });
+                    let response = if !linked {
+                        missing()
+                    } else {
+                        match self
+                            .settings
+                            .toryo
+                            .agent(
+                                serde_json::json!({"op":"result", "job":result_id}),
+                                "agent_result",
+                            )
+                            .await
+                        {
+                            Ok(result) => Response::Result { result },
+                            Err(_) => error("toryo_unavailable", "Toryo result is unavailable"),
+                        }
+                    };
+                    send(&mut output, response).await?;
+                }
                 Ok(request) => {
                     let response = match self.dispatch(request) {
                         Ok(response) => response,
@@ -226,7 +253,9 @@ impl Server {
                     error("conflict", "The thread has no matching pending approval")
                 }
             }
-            Request::Subscribe { .. } => unreachable!("subscription owns its connection"),
+            Request::Subscribe { .. } | Request::GetResult { .. } => {
+                unreachable!("handled by client")
+            }
         };
         if matches!(response, Response::Accepted { .. }) {
             self.changed.send_replace(());

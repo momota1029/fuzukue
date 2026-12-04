@@ -100,6 +100,9 @@ def exercise(args, log):
         remainder = list(replay(address, recurring, first[-1]["cursor"], terminal))
         result = check_result(first + remainder, args.expected)
         print(f"Resumed active job {result['job_id']} through cursor {remainder[-1]['cursor']}", flush=True)
+        saved_result = request(address, op="get_result", thread_id=recurring, result_id=result["result_id"])["result"]
+        assert saved_result["job"]["job"] == result["job_id"]
+        assert saved_result["job"]["end"] == {"Exit": 0}
 
         stop()
         server = start()
@@ -108,11 +111,20 @@ def exercise(args, log):
         assert thread["id"] == recurring, thread
         assert thread["events"][:len(first + remainder)] == first + remainder, thread
         assert check_result(thread["events"][:len(first + remainder)], args.expected) == result
+        recovered = request(address, op="get_result", thread_id=recurring, result_id=result["result_id"])["result"]
+        assert recovered == saved_result
+        with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
+            send(conn, op="get_result", thread_id=recurring, result_id="unknown")
+            assert recv(reader)["code"] == "not_found"
+        print("Retrieved the same native result through tebunko after restart", flush=True)
         second = list(replay(address, recurring, remainder[-1]["cursor"], terminal))
         result2 = check_result(second, args.expected)
         assert result2["job_id"] != result["job_id"], second
 
         chat = request(address, op="create_thread", title="Interactive check")["thread"]["id"]
+        with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
+            send(conn, op="get_result", thread_id=chat, result_id=result["result_id"])
+            assert recv(reader)["code"] == "not_found"
         post = dict(op="post_message", thread_id=chat, client_request_id="ask-1", text="ask")
         accepted = request(address, **post)
         prompt = list(replay(address, chat, 0, lambda e: e["type"] == "question" or terminal(e)))[-1]
