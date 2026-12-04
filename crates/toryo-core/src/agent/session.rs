@@ -1,6 +1,6 @@
 use super::{
     agent, AgentInput, AgentInputReceipt, AgentPermissionRevision, AgentPermissions, AgentProgress,
-    AgentRequest, AgentResult, AgentStatus,
+    AgentMcpConnection, AgentRequest, AgentResult, AgentStatus,
 };
 use crate::{now, CommandSession, Error, EventCursor, Job, JobId, Receipt, RequestId};
 use tokio::sync::watch;
@@ -15,6 +15,15 @@ impl CommandSession {
     ) -> Result<Receipt<Job>, Error> {
         self.call(move |core, actor| core.submit_agent(actor, &request, input))
             .await
+    }
+
+    pub async fn submit_agent_scoped(
+        &self,
+        request: RequestId,
+        input: AgentRequest,
+        connection: AgentMcpConnection,
+    ) -> Result<Receipt<Job>, Error> {
+        self.call(move |core, actor| core.submit_agent_scoped(actor, &request, input, Some(connection))).await
     }
 
     pub async fn send_agent_input(

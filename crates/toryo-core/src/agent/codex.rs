@@ -307,6 +307,11 @@ async fn execute_turn(
         let cwd = cwd
             .to_str()
             .ok_or("Codex requires a Unicode working directory")?;
+        let connection = if request.mcp_tools.is_some() {
+            Some(run.inner.lock().map_err(|_| "Toryo runtime unavailable")?
+                .agent_mcp.get(&run.entry.job.id).cloned()
+                .ok_or("Scoped MCP connection is unavailable")?)
+        } else { None };
         let grant = command.grant.permissions;
         let sandbox = match grant.mode {
             Mode::ReadOnly => "read-only",
@@ -321,6 +326,13 @@ async fn execute_turn(
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
         });
+        if let (Some(connection), Some(tools)) = (connection.as_ref(), request.mcp_tools.as_ref()) {
+            params["config"]["mcp_servers"] = json!({"fuzukue": {
+                "url": connection.url,
+                "http_headers": {"Authorization": format!("Bearer {}", connection.bearer)},
+                "enabled_tools": tools
+            }});
+        }
         if let Some(instructions) = developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
@@ -353,10 +365,17 @@ async fn execute_turn(
                 Some(run.stop),
             )
             .await?;
-        if !servers["data"].as_array().is_some_and(Vec::is_empty)
-            || !servers["nextCursor"].is_null()
-        {
-            return Err("Codex has MCP servers outside the Toryo job's grants".into());
+        let listed = servers["data"].as_array().ok_or("Codex returned invalid MCP status")?;
+        if !servers["nextCursor"].is_null() {
+            return Err("Codex MCP server list was incomplete".into());
+        }
+        match request.mcp_tools.as_ref() {
+            None if listed.is_empty() => {}
+            Some(tools) if listed.len() == 1 && listed[0]["name"] == "fuzukue"
+                && listed[0]["toolsError"].is_null()
+                && listed[0]["tools"].as_object().is_some_and(|actual|
+                    actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name))) => {}
+            _ => return Err("Codex has MCP servers or tools outside the Toryo job's grants".into()),
         }
         *thread = Some(id.clone());
         Ok((id, model))

@@ -1,6 +1,6 @@
 use super::{send, Response};
 use crate::{
-    AgentInput, AgentPermissions, AgentRequest, CommandSession, Error, EventCursor, JobId,
+    AgentInput, AgentMcpConnection, AgentPermissions, AgentRequest, CommandSession, Error, EventCursor, JobId,
     RequestId,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,11 @@ pub enum AgentCall {
     Submit {
         request: RequestId,
         input: AgentRequest,
+    },
+    SubmitScoped {
+        request: RequestId,
+        input: AgentRequest,
+        connection: AgentMcpConnection,
     },
     Input {
         request: RequestId,
@@ -48,6 +53,10 @@ pub(super) async fn serve(
     let response = match call {
         AgentCall::Submit { request, input } => session
             .submit_agent(request, input)
+            .await
+            .map(Response::Accepted),
+        AgentCall::SubmitScoped { request, input, connection } => session
+            .submit_agent_scoped(request, input, connection)
             .await
             .map(Response::Accepted),
         AgentCall::Input {

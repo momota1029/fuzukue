@@ -31,6 +31,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         model: "ordinary".into(),
         instruction: "ask".into(),
         effort: None,
+        mcp_tools: None,
         fast: false,
         permissions: grant(Mode::Writable),
     };
@@ -232,6 +233,37 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
             .await,
         Err(Error::AgentInputClosed)
     );
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_scoped_mcp_is_transient_and_tool_limited() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "scoped".into();
+    input.mcp_tools = Some(vec!["fs_read".into()]);
+    let connection = AgentMcpConnection {
+        url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
+        bearer: "fixture-secret".into(),
+    };
+    let session = CommandSession::new(core.clone(), owner());
+    assert!(matches!(
+        session.submit_agent("missing-connection".into(), input.clone()).await,
+        Err(Error::InvalidInput)
+    ));
+    let mut bad = connection.clone();
+    bad.url = "http://example.com/mcp".into();
+    assert!(matches!(
+        session.submit_agent_scoped("bad-connection".into(), input.clone(), bad).await,
+        Err(Error::InvalidInput)
+    ));
+    let job = session.submit_agent_scoped("scoped".into(), input, connection).await.unwrap().accepted.id;
+    let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0));
+    assert!(!serde_json::to_string(&result).unwrap().contains("fixture-secret"));
+    let state = fs::read_to_string(temp.path().join("management/state.json")).unwrap();
+    assert!(!state.contains("fixture-secret"));
+    assert!(!state.contains("127.0.0.1:1234"));
     core.shutdown().unwrap();
 }
 

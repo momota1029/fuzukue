@@ -23,6 +23,7 @@ def complete(status="completed", error=None):
 
 
 sandbox = None
+scoped = False
 pending = None
 for line in sys.stdin:
     request = json.loads(line)
@@ -51,6 +52,14 @@ for line in sys.stdin:
             assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
             assert params["approvalPolicy"] == "on-request"
             sandbox = params["sandbox"]
+            servers = params["config"].get("mcp_servers", {})
+            scoped = bool(servers)
+            if scoped:
+                assert servers == {"fuzukue": {
+                    "url": "http://127.0.0.1:1234/mcp?job=fixture",
+                    "http_headers": {"Authorization": "Bearer fixture-secret"},
+                    "enabled_tools": ["fs_read"],
+                }}
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
             assert params["developerInstructions"] == "Toryo fixture host instruction"
@@ -68,7 +77,7 @@ for line in sys.stdin:
                    serviceTier=acknowledged_tier, approvalPolicy="on-request",
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
-            result(request, data=[], nextCursor=None)
+            result(request, data=[{"name": "fuzukue", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
         case "turn/start":
             assert params["threadId"] == "thread"
             assert params["input"][0]["type"] == "text"

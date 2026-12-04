@@ -29,9 +29,25 @@ pub struct AgentRequest {
     pub instruction: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The allowed tools for the job-scoped MCP server. Connection details are transient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tools: Option<Vec<String>>,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
+}
+
+/// A transient connection to the host's scoped MCP server. Never persist this value.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentMcpConnection {
+    pub url: String,
+    pub bearer: String,
+}
+
+impl std::fmt::Debug for AgentMcpConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentMcpConnection([redacted])")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -375,6 +391,32 @@ fn allowed(workspace: &Workspace, permissions: AgentPermissions) -> Result<(), E
     Ok(())
 }
 
+fn validate_mcp(tools: Option<&[String]>, connection: Option<&AgentMcpConnection>) -> Result<(), Error> {
+    match (tools, connection) {
+        (None, None) => Ok(()),
+        (Some(tools), Some(connection)) => {
+            let unique: std::collections::BTreeSet<_> = tools.iter().collect();
+            if tools.is_empty() || unique.len() != tools.len() || tools.iter().any(|name|
+                name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+                || connection.bearer.is_empty()
+                || connection.bearer.bytes().any(|c| c.is_ascii_control())
+            {
+                return Err(Error::InvalidInput);
+            }
+            let url = url::Url::parse(&connection.url).map_err(|_| Error::InvalidInput)?;
+            let loopback = url.host_str().and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback());
+            if url.scheme() != "http" || !loopback || !url.username().is_empty()
+                || url.password().is_some() || url.fragment().is_some()
+            {
+                return Err(Error::InvalidInput);
+            }
+            Ok(())
+        }
+        _ => Err(Error::InvalidInput),
+    }
+}
+
 impl ToryoCore {
     /// Accept a Codex job on a pinned workspace version. The actor comes from the
     /// embedding host's authenticated user session.
@@ -382,15 +424,31 @@ impl ToryoCore {
         &self,
         actor: &ActorId,
         request: &RequestId,
-        mut input: AgentRequest,
+        input: AgentRequest,
     ) -> Result<Receipt<Job>, Error> {
+        self.submit_agent_scoped(actor, request, input, None)
+    }
+
+    /// Submit with transient MCP connection details; the connection is never journaled.
+    pub fn submit_agent_scoped(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        validate_mcp(input.mcp_tools.as_deref(), connection.as_ref())?;
         input.model = input.model.trim().to_owned();
         let operation = Operation::SubmitAgent(input.clone());
         {
             let runtime = self.inner.lock()?;
             runtime.state.workspace(actor, &input.workspace)?;
             if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
-                return Ok(receipt.job());
+                let receipt = receipt.job();
+                if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
+                    return Err(Error::RequestConflict);
+                }
+                return Ok(receipt);
             }
         }
         if input.model.is_empty() || input.instruction.trim().is_empty() {
@@ -407,7 +465,11 @@ impl ToryoCore {
         let mut runtime = self.inner.lock()?;
         let workspace = runtime.state.workspace(actor, &input.workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
-            return Ok(receipt.job());
+            let receipt = receipt.job();
+            if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
+                return Err(Error::RequestConflict);
+            }
+            return Ok(receipt);
         }
         if runtime.shutting_down {
             return Err(Error::Unavailable);
@@ -443,6 +505,7 @@ impl ToryoCore {
             slot: None,
             state: JobState::Queued,
         };
+        let job_id = job.id.clone();
         state.jobs.insert(
             job.id.clone(),
             JobEntry {
@@ -477,6 +540,9 @@ impl ToryoCore {
             Accepted::Submit(job),
         )?;
         let _ = staging.keep();
+        if let Some(connection) = connection {
+            runtime.agent_mcp.insert(job_id, connection);
+        }
         self.inner.schedule_dispatch();
         Ok(receipt.job())
     }

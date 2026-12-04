@@ -99,6 +99,7 @@ async fn standalone_codex_client_interactive_smoke() {
         model: std::env::var("TORYO_CODEX_SMOKE_MODEL").expect("select a model"),
         instruction: "Reply with only FIRST. Do not use tools.".into(),
         effort: None,
+        mcp_tools: None,
         fast: false,
         permissions: AgentPermissions {
             mode: Mode::ReadOnly,

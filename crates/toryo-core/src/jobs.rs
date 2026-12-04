@@ -354,6 +354,9 @@ impl ToryoCore {
             expires(self.inner.retention.requests),
         );
         self.inner.commit(&mut runtime, state)?;
+        if status == JobState::Queued {
+            runtime.agent_mcp.remove(job);
+        }
         if let Some(stop) = runtime.active.get(job) {
             stop.request(StopReason::Cancel);
         }
@@ -552,7 +555,9 @@ impl Inner {
                         Vec::new(),
                         expires(self.retention.results),
                     );
-                    self.commit_or_fault(runtime, state);
+                    if self.commit_or_fault(runtime, state) {
+                        runtime.agent_mcp.remove(&id);
+                    }
                 }
                 Next::Run(id, slot, policy) => {
                     let entry = state.jobs.get_mut(&id).expect("queued job");
@@ -578,6 +583,7 @@ impl Inner {
                         .is_err()
                     {
                         runtime.active.remove(&id);
+                        runtime.agent_mcp.remove(&id);
                         let mut state = runtime.state.clone();
                         let job = state.jobs[&id].job.clone();
                         terminal(
@@ -731,6 +737,7 @@ impl Inner {
             );
         }
         runtime.active.remove(&entry.job.id);
+        runtime.agent_mcp.remove(&entry.job.id);
         if self.commit_or_fault(&mut runtime, state) {
             self.dispatch(&mut runtime);
         }

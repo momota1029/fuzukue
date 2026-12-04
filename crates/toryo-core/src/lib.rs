@@ -99,6 +99,7 @@ struct Inner {
 struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
+    agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
     storage_fault: bool,
     shutting_down: bool,
 }
@@ -165,6 +166,7 @@ impl ToryoCore {
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),
+                agent_mcp: BTreeMap::new(),
                 storage_fault: false,
                 shutting_down: false,
             }),
