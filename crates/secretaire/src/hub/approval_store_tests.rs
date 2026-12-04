@@ -23,7 +23,7 @@ fn legacy_read(queue: &Queue) -> Result<LegacyStore> {
 #[test]
 fn streaming_threshold_preserves_completed_record_offsets() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let at = now();
     let mut first = queue.new_record("first".into(), request(), at);
     first.summary.state = ApprovalState::Denied;
@@ -53,7 +53,7 @@ fn streaming_threshold_preserves_completed_record_offsets() -> Result<()> {
 #[test]
 fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let at = now();
     let mut pending = queue.new_record("pending".into(), request(), at);
     pending.summary.reason = "文字列 containing \"escaped braces } ]\"".into();
@@ -71,6 +71,7 @@ fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
         folder_sweep: Vec::new(),
     };
     crate::durable::json(&dir.path().join(FILE), &legacy)?;
+    let queue = Queue::open("workspace".into(), dir.path())?;
     assert!(queue.lookup("granted")?.unwrap().0.automatic);
     assert_eq!(queue.lookup("denied")?.unwrap().0.state, ApprovalState::Denied);
     queue.decide("pending", ApprovalDecision::Deny, "desktop", Some("longer decision".repeat(16)))?;
@@ -87,7 +88,7 @@ fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
     assert_eq!(rollback.records[2].history[1].reason.as_deref(), Some("保留"));
     assert!(rollback.records.iter().all(|record| !record.unstarted()));
     drop(queue);
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let request = request();
     assert!(!queue.consume_once("granted", &request.owner, &request.action)?);
     assert_eq!(queue.authorize_full(request.clone())?, FullAuthorization::AlreadyConsumed);
@@ -95,197 +96,61 @@ fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
     let rollback_record = queue.new_record("from-rollback".into(), request, at);
     rollback.records.push(rollback_record);
     crate::durable::json(&dir.path().join(FILE), &rollback)?;
-    let reopened = Queue::new("workspace".into(), dir.path());
+    let reopened = Queue::open("workspace".into(), dir.path())?;
     assert_eq!(reopened.pending()?.0[0].approval_id, "from-rollback");
     assert_eq!(reopened.full_settings(None)?.audit[0].approval_id, "granted");
     Ok(())
 }
 
-
 #[test]
-fn a_cold_hub_returns_retry_without_reopening_an_approval() -> Result<()> {
+fn approval_queue_opens_before_the_first_decision_and_preserves_consumption() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
-    let request = request();
+    let queue = Queue::open("workspace".into(), dir.path())?;
     queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
-    assert_eq!(queue.authorize_full(request.clone())?, FullAuthorization::Granted);
-    let before = fs::read(dir.path().join(FILE))?;
+    let used = request();
+    assert_eq!(queue.authorize_full(used.clone())?, FullAuthorization::Granted);
+    let mut pending = request();
+    pending.action.args["operation"] = json!("pending");
+    let id = queue.register_deferred(pending, "binding".into())?;
     drop(queue);
 
     let hub = Hub::new();
-    hub.init_background_approval_queue("workspace".into(), dir.path());
-    let queue = hub.approval_queue.get().unwrap();
-    // Holding the loader gate represents concurrent background recovery.
-    // A request must return while the gate is held.
-    std::thread::scope(|scope| -> Result<()> {
-        let gate = queue.loading.lock().unwrap();
-        let (done, result) = mpsc::channel();
-        let hub_ref = &hub;
-        let request_ref = &request;
-        scope.spawn(move || {
-            done.send(hub_ref.authorize_full_approval(request_ref.clone())).unwrap();
-        });
-        let decision = result.recv_timeout(std::time::Duration::from_secs(2));
-        drop(gate);
-        let error = decision?.unwrap_err();
-        assert!(error.is::<ApprovalRecovering>());
-        Ok(())
-    })?;
-    assert_eq!(fs::read(dir.path().join(FILE))?, before);
-
-    hub.restore_full_approval()?;
-    assert_eq!(hub.authorize_full_approval(request)?, FullAuthorization::AlreadyConsumed);
-    assert!(hub.pending_approvals()?.0.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn approval_decisions_wait_through_failed_load_and_write_retries() -> Result<()> {
-    use std::{sync::Arc, time::Duration};
-
-    let dir = TestDir::new();
-    let first = Hub::new();
-    first.init_approval_queue("workspace".into(), dir.path());
-    let one = first.register_approval(request())?;
-    let mut second = request();
-    second.action.args = json!({"different": true});
-    let two = first.register_approval(second)?;
-    drop(first);
-
-    let path = dir.path().join(FILE);
-    let backup = dir.path().join("backup");
-    let obstruct = || -> Result<()> {
-        fs::rename(&path, &backup)?;
-        fs::create_dir(&path)?;
-        Ok(())
-    };
-    let repair = || -> Result<()> {
-        fs::remove_dir(&path)?;
-        fs::rename(&backup, &path)?;
-        Ok(())
-    };
-    obstruct()?;
-    let hub = Arc::new(Hub::new());
-    hub.init_background_approval_queue("workspace".into(), dir.path());
-    assert!(hub.restore_full_approval().is_err());
-    hub.watch_approval_expiry();
-
-    for (index, id) in [one, two].iter().enumerate() {
-        if index > 0 {
-            obstruct()?;
-            let error = hub.decide_approval(id, ApprovalDecision::Deny, "desktop", None).unwrap_err();
-            assert!(error.to_string().contains("could not save"));
-        }
-        let response = crate::approval_decision_response(&hub, index as u64, id, ApprovalDecision::Deny, "desktop", None);
-        tokio::pin!(response);
-        assert!(tokio::time::timeout(Duration::from_millis(30), &mut response).await.is_err());
-        repair()?;
-        let fuzukue_proto::ServerEvent::ApprovalDecisionResult { request, result } =
-            tokio::time::timeout(Duration::from_secs(4), response).await?
-        else { panic!("expected a decision response") };
-        assert_eq!(request, index as u64);
-        assert_eq!(result.unwrap().state, ApprovalState::Denied);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn transcript_approval_receipts_wait_for_cold_tool_bindings_and_native_audit() -> Result<()> {
-    use fuzukue_proto::{Actor, ApprovalReceipt, ServerEvent};
-
-    let dir = TestDir::new();
-    let state = TestDir::new();
-    let hub = Hub::with_timeline(state.path());
-    hub.init_approval_queue("workspace".into(), state.path());
-    hub.load_threads(dir.path(), state.path());
-    let session = hub.edit_threads(|threads| threads.create(None))?;
-    hub.approval_queue.get().unwrap().set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
-    let prompt = ServerEvent::UserPrompt {
-        session: session.clone(), item: "prompt".into(), text: "Fixture".into(),
-        paths: vec![], to_worker: false,
-    };
-    let input = json!({"limit": 7});
-    hub.publish(prompt.clone());
-    let registration = crate::full_approval::desk_registration(
-        &session, "claude", "mcp/git_log", "rpc", &input,
-    );
-    assert_eq!(hub.authorize_full_approval(registration.clone())?, FullAuthorization::Granted);
-    drop(hub);
-
-    let cold = std::sync::Arc::new(Hub::with_timeline(state.path()));
-    cold.init_background_approval_queue("workspace".into(), state.path());
-    cold.load_threads(dir.path(), state.path());
-    // Restore the live anchor the tool event would observe during publication.
-    cold.publish(prompt);
-    cold.publish(ServerEvent::ToolCall {
-        session: session.clone(), item: "tools".into(), actor: Actor::Claude,
-        name: "mcp__fuzukue__git_log".into(), input,
-    });
-    crate::full_approval::observe_worker_tool(&cold, &session, "delegate:fixture", "codex", "exec", "native");
-    let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel();
-    let thread = session.clone();
-    crate::reply_with_approval_history(cold.clone(), reply,
-        move |hub| hub.thread_tail_mode(thread.clone(), 1, false),
-        |error| ServerEvent::Error { message: error });
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(30), replies.recv()).await.is_err());
-    cold.restore_full_approval()?;
-
-    let response = tokio::time::timeout(std::time::Duration::from_secs(3), replies.recv()).await?;
-    let Some(ServerEvent::ThreadTail { events, .. }) = response else {
-        anyhow::bail!("expected transcript tail, got {response:?}");
-    };
-    let receipt = events.iter().find_map(|event| match event {
-        ServerEvent::LocalNotice { localized: Some(message), .. } => ApprovalReceipt::from_message(message),
-        _ => None,
-    }).expect("transcript must contain an approval receipt");
-    assert_eq!(receipt.tool_item.as_deref(), Some("tools"));
-    assert_eq!(cold.authorize_full_approval(registration)?, FullAuthorization::AlreadyConsumed);
-    let audit = cold.full_approval_settings(None)?.audit;
-    assert_eq!(audit.len(), 2);
-    assert!(audit.iter().any(|entry| entry.job == "delegate:fixture"));
-
-    let input = json!({"limit": 8});
-    assert_eq!(cold.authorize_full_approval(crate::full_approval::desk_registration(
-        &session, "claude", "mcp/git_log", "later-rpc", &input,
-    ))?, FullAuthorization::Granted);
-    let path = state.path().join(FILE);
-    let backup = state.path().join("backup");
-    fs::rename(&path, &backup)?;
-    fs::create_dir(&path)?;
-    cold.publish(ServerEvent::ToolCall {
-        session: session.clone(), item: "later-tool".into(), actor: Actor::Claude,
-        name: "mcp__fuzukue__git_log".into(), input,
-    });
-    assert!(cold.check_approval_recovery().unwrap_err().is::<ApprovalRecovering>());
-    fs::remove_dir(&path)?;
-    fs::rename(&backup, &path)?;
-    cold.restore_full_approval()?;
-    let ServerEvent::ThreadTail { events, .. } = cold.thread_tail_mode(session, 2, false)? else {
-        anyhow::bail!("expected transcript tail after retry");
-    };
-    assert!(events.iter().any(|event| matches!(event,
-        ServerEvent::LocalNotice { localized: Some(message), .. }
-            if ApprovalReceipt::from_message(message).is_some_and(|receipt| receipt.tool_item.as_deref() == Some("later-tool"))
-    )));
+    hub.init_approval_queue("workspace".into(), dir.path())?;
+    assert_eq!(hub.approval_binding(&id)?.as_deref(), Some("binding"));
+    assert_eq!(hub.authorize_full_approval(used)?, FullAuthorization::AlreadyConsumed);
+    hub.decide_approval(&id, ApprovalDecision::Deny, "desktop", None)?;
+    let reopened = Queue::open("workspace".into(), dir.path())?;
+    assert_eq!(reopened.lookup(&id)?.unwrap().0.state, ApprovalState::Denied);
     Ok(())
 }
 
 #[test]
-fn a_fresh_background_queue_can_take_its_first_approval_immediately() -> Result<()> {
-    let dir = TestDir::new();
-    let hub = Hub::new();
-    hub.init_background_approval_queue("workspace".into(), dir.path());
-    let id = hub.register_approval(request())?;
-    assert_eq!(hub.pending_approvals()?.0[0].approval_id, id);
+fn invalid_approval_index_prevents_workspace_admission() -> Result<()> {
+    let home = TestDir::new();
+    let project = home.path().join("project");
+    fs::create_dir(&project)?;
+    let state = TestDir::new();
+    let app = crate::workspaces::App::with_delegate_config(
+        home.path().to_owned(), project, state.path().to_owned(),
+        String::new(), None, Default::default(), Default::default(),
+    )?;
+    let file = state.path().join(FILE);
+    fs::write(&file, b"invalid approval queue")?;
+    let error = app.select(None).err().expect("invalid approvals must block admission");
+    assert!(format!("{error:#}").contains("could not decode the approval queue"));
+    assert_eq!(fs::read(&file)?, b"invalid approval queue");
+    fs::remove_file(&file)?;
+    assert!(app.select(None).is_ok());
     Ok(())
 }
+
 
 #[test]
 fn approval_write_failure_keeps_the_last_durable_decision() -> Result<()> {
     let dir = TestDir::new();
     let state = dir.path().join("state");
     let backup = dir.path().join("state-before-failure");
-    let queue = Queue::new("workspace".into(), &state);
+    let queue = Queue::open("workspace".into(), &state)?;
     let request = request();
     let id = queue.register(request.clone())?;
     queue.decide(&id, GRANT_ONCE, "desktop", None)?;
@@ -321,7 +186,7 @@ fn approval_memory_kib() -> (u64, u64) {
 #[ignore = "synthetic 60k-record memory and mutation measurement"]
 fn synthetic_approval_memory() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let fixture = Queue::open("workspace".into(), dir.path())?;
     let file = dir.path().join(FILE);
     let at = now();
     crate::durable::write(&file, |output| {
@@ -332,7 +197,7 @@ fn synthetic_approval_memory() -> Result<()> {
             }
             let mut registration = request();
             registration.action.args["payload"] = Value::String("x".repeat(150));
-            let mut record = queue.new_record(format!("apr_{index:032x}"), registration, at);
+            let mut record = fixture.new_record(format!("apr_{index:032x}"), registration, at);
             if index < 60_371 {
                 record.grant_automatic(at - 25 * HOUR_MS, FULL_MODE_PRINCIPAL, "synthetic-mode");
                 record.consume(at);
@@ -342,16 +207,19 @@ fn synthetic_approval_memory() -> Result<()> {
         output.write_all(b"]}")?;
         Ok(())
     })?;
+    drop(fixture);
     let before = approval_memory_kib();
     let start = Instant::now();
-    assert_eq!(queue.pending()?.0.len(), 6);
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let load_ms = start.elapsed().as_millis();
+    assert_eq!(queue.pending()?.0.len(), 6);
     let loaded = approval_memory_kib();
     let (records, estimated_bytes) = queue.try_cache_size().unwrap();
     let start = Instant::now();
     queue.decide(&format!("apr_{:032x}", 60_376), ApprovalDecision::Deny, "synthetic", None)?;
     let decision_ms = start.elapsed().as_millis();
     let after = approval_memory_kib();
+    eprintln!("synthetic approvals records={records} file_bytes={} estimated_bytes={estimated_bytes} baseline_rss_pss_kib={before:?} loaded_rss_pss_kib={loaded:?} after_rss_pss_kib={after:?} load_ms={load_ms} decision_ms={decision_ms}", file.metadata()?.len());
     eprintln!("synthetic approvals records={records} file_bytes={} estimated_bytes={estimated_bytes} baseline_rss_pss_kib={before:?} loaded_rss_pss_kib={loaded:?} after_rss_pss_kib={after:?} load_ms={load_ms} decision_ms={decision_ms}", file.metadata()?.len());
     Ok(())
 }
@@ -383,14 +251,14 @@ fn request() -> Registration {
 
 fn hub(dir: &Path) -> Hub {
     let hub = Hub::new();
-    hub.init_approval_queue("workspace".into(), dir);
+    hub.init_approval_queue("workspace".into(), dir).unwrap();
     hub
 }
 
 #[test]
 fn full_approval_grants_one_claim_and_masks_its_history() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let request = || {
         let mut request = request();
         request.action.tool = "fs_write".into();
@@ -449,10 +317,11 @@ fn approval_receipts_follow_their_tool_and_job_across_restart() -> Result<()> {
     let job = "delegate:fixture";
     let hub = hub(temp.path());
     hub.approval_queue.get().unwrap().set_full_mode(ENABLE_FULL, "fixture", vec![], vec![])?;
-    hub.publish(ServerEvent::UserPrompt {
+    let prompt = ServerEvent::UserPrompt {
         session: session.into(), item: "prompt".into(), text: "Fixture".into(),
         paths: vec![], to_worker: false,
-    });
+    };
+    hub.publish(prompt.clone());
 
     let call = |item: &str, actor, name: &str, input| ServerEvent::ToolCall {
         session: session.into(), item: item.into(), actor, name: name.into(), input,
@@ -461,7 +330,13 @@ fn approval_receipts_follow_their_tool_and_job_across_restart() -> Result<()> {
     assert_eq!(hub.authorize_full_approval(crate::full_approval::desk_registration(
         session, "claude", "mcp/git_log", "before-log", &json!({"limit": 2}),
     ))?, FullAuthorization::Granted);
+    drop(hub);
+
+    let hub = self::hub(temp.path());
+    hub.publish(prompt);
     hub.publish(log.clone());
+    let persisted = legacy_read(hub.approval_queue.get().unwrap())?;
+    assert_eq!(persisted.records[0].summary.tool_item.as_deref(), Some("log"));
 
     let later = call("later", Actor::Claude, "mcp__fuzukue__git_log", json!({"limit": 4}));
     hub.publish(later.clone());
@@ -506,7 +381,7 @@ fn approval_receipts_follow_their_tool_and_job_across_restart() -> Result<()> {
 #[test]
 fn full_approval_expiry_and_until_disabled() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let change = FullApprovalChange::Full {
         duration: FullApprovalDuration::EightHours,
     };
@@ -536,7 +411,7 @@ const ENABLE_FULL: FullApprovalChange = FullApprovalChange::Full {
 #[test]
 fn deferred_recovery_selects_only_unstarted_bound_requests_after_reload() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let registration = |tool: &str, sequence: u64| {
         let mut registration = request();
         registration.action.tool = tool.into();
@@ -559,7 +434,7 @@ fn deferred_recovery_selects_only_unstarted_bound_requests_after_reload() -> Res
     queue.register(registration("exec", 5))?;
     deferred("other", 6)?;
 
-    let reopened = Queue::new("workspace".into(), dir.path());
+    let reopened = Queue::open("workspace".into(), dir.path())?;
     assert_eq!(reopened.deferred_recovery_ids(&["run_tests", "exec"])?, [pending, granted]);
     Ok(())
 }
@@ -568,7 +443,7 @@ fn deferred_recovery_selects_only_unstarted_bound_requests_after_reload() -> Res
 fn full_sweep_and_human_decision_record_one_winner() -> Result<()> {
     for _ in 0..8 {
         let dir = TestDir::new();
-        let queue = Queue::new("workspace".into(), dir.path());
+        let queue = Queue::open("workspace".into(), dir.path())?;
         let registration = request();
         let (owner, action) = (registration.owner.clone(), registration.action.clone());
         let id = queue.register(registration)?;
@@ -609,7 +484,7 @@ fn full_sweep_and_human_decision_record_one_winner() -> Result<()> {
 #[test]
 fn full_approval_preserves_an_active_legacy_lease() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let eligible = queue.register(request())?;
     let mut control_plane = request();
     control_plane.owner = crate::full_approval::desk_owner("thread-1");
@@ -643,7 +518,7 @@ fn full_approval_preserves_an_active_legacy_lease() -> Result<()> {
 #[test]
 fn consumed_full_approval_is_idempotent_across_toggles_and_restart() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
     let id = queue.register(request())?;
     assert_eq!(queue.authorize_full(request())?, FullAuthorization::Granted);
@@ -653,7 +528,7 @@ fn consumed_full_approval_is_idempotent_across_toggles_and_restart() -> Result<(
     assert_eq!(queue.authorize_full(request())?, FullAuthorization::AlreadyConsumed);
     drop(queue);
 
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     assert!(queue.full_settings(None)?.active.is_some());
     assert_eq!(queue.register(request())?, id);
     assert_eq!(queue.authorize_full(request())?, FullAuthorization::AlreadyConsumed);
@@ -669,7 +544,7 @@ fn consumed_full_approval_is_idempotent_across_toggles_and_restart() -> Result<(
 #[test]
 fn deferred_requests_wait_for_a_person_and_never_return_a_decided_record() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
     // The same operation was already granted by full mode and consumed.
     let earlier = queue.register(request())?;
@@ -685,7 +560,7 @@ fn deferred_requests_wait_for_a_person_and_never_return_a_decided_record() -> Re
     // Enabling the mode again and loading the saved queue leave it to a person.
     queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
     drop(queue);
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     assert_eq!(state(&queue, &first).state, ApprovalState::Pending);
 
     let owner = request().owner;
@@ -703,7 +578,7 @@ fn deferred_requests_wait_for_a_person_and_never_return_a_decided_record() -> Re
 #[test]
 fn earlier_leases_with_duplicate_full_grants_cannot_run_twice() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
     let first = queue.register(request())?;
     let replay = "legacy-duplicate";
@@ -717,7 +592,7 @@ fn earlier_leases_with_duplicate_full_grants_cannot_run_twice() -> Result<()> {
     })?;
     drop(queue);
 
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let request = request();
     assert!(!queue.consume_once(&first, &request.owner, &request.action)?);
     assert!(!queue.consume_once(replay, &request.owner, &request.action)?);
@@ -831,7 +706,7 @@ fn only_one_matching_retry_consumes_a_once_grant() -> Result<()> {
 #[test]
 fn expiry_and_consumption_are_serialized_at_the_deadline() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let request = request();
     let (owner, action, deadline) = (
         request.owner.clone(),
@@ -984,7 +859,7 @@ fn denied_withdrawn_and_expired_requests_cannot_be_granted_or_consumed() -> Resu
 #[test]
 fn scoped_and_time_limited_decisions_use_their_explicit_deadlines() -> Result<()> {
     let dir = TestDir::new();
-    let queue = Queue::new("workspace".into(), dir.path());
+    let queue = Queue::open("workspace".into(), dir.path())?;
     let deadline = now() + 120_000;
     for scope in [
         ApprovalGrantScope::Scoped {

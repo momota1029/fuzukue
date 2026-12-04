@@ -395,7 +395,6 @@ pub struct Codex {
     request_context: Mutex<Option<(String, Option<String>)>>,
     /// クライアントに見せる承認 ID → JSON-RPC の要求 ID
     approvals: Mutex<HashMap<String, PendingApproval>>,
-    recovering_approvals: Mutex<HashMap<String, (String, Arc<crate::cancellation::Cancellation>)>>,
     models: OnceCell<Vec<CodexModel>>,
     hub: Arc<Hub>,
     usage: Arc<Usage>,
@@ -452,7 +451,6 @@ impl Codex {
             threads: Mutex::new(HashMap::new()),
             request_context: Mutex::new(None),
             approvals: Mutex::new(HashMap::new()),
-            recovering_approvals: Mutex::default(),
             models: OnceCell::new(),
             hub,
             usage,
@@ -1433,7 +1431,6 @@ impl Codex {
     }
 
     pub async fn interrupt(&self, thread_id: &str) -> Result<()> {
-        self.cancel_recovering_approvals(Some(thread_id), None);
         let turn = self.threads.lock().unwrap().get_mut(thread_id).and_then(|t| {
             t.trusted_approval_turn = false;
             t.pending_preference_hash = None;
@@ -1489,20 +1486,7 @@ impl Codex {
         });
     }
 
-    fn cancel_recovering_approvals(&self, thread: Option<&str>, rpc_id: Option<&Value>) {
-        let rpc_id = rpc_id.map(Value::to_string);
-        self.recovering_approvals.lock().unwrap().retain(|id, (owner, cancel)| {
-            let matches = thread.is_none_or(|thread| owner == thread)
-                && rpc_id.as_ref().is_none_or(|rpc_id| id == rpc_id);
-            if matches {
-                cancel.cancel();
-            }
-            !matches
-        });
-    }
-
     fn cancel_approvals(&self, thread: Option<&str>, rpc_id: Option<&Value>) {
-        self.cancel_recovering_approvals(thread, rpc_id);
         self.approvals.lock().unwrap().retain(|request, approval| {
             let matches = thread.is_none_or(|thread| approval.thread_id == thread)
                 && rpc_id.is_none_or(|id| &approval.rpc_id == id);
@@ -1765,92 +1749,23 @@ impl Codex {
                 let _ = self.write(json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": "decline" } })).await;
             }
             (Some(summary), Some((_, _, false))) => {
-                self.answer_approval_request(thread_id, id, summary, permissions, full).await;
+                use crate::hub::approval_store::FullAuthorization::*;
+                let reply = match self.register_approval(thread_id, id.clone(), summary, ApprovalResponse::CommandOrPermission(permissions.clone()), full) {
+                    Ok(Human | AlreadyConsumed) => return,
+                    Ok(Granted) => json!({
+                        "jsonrpc": "2.0", "id": id, "result": approval_result(permissions, "accept"),
+                    }),
+                    Err(error) => {
+                        tracing::warn!(%error, thread_id, "Codex approval could not be registered");
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.to_string()}})
+                    }
+                };
+                let _ = self.write(reply).await;
             }
             _ => {
                 self.request_unsupported(method, id, thread_id, None, false);
             }
         }
-    }
-
-    async fn answer_approval_request(
-        self: &Arc<Self>, thread_id: &str, id: Value, summary: fuzukue_proto::LocalizedMessage,
-        permissions: Option<Value>, full: Option<crate::hub::approval_store::Registration>,
-    ) {
-        use crate::hub::approval_store::{ApprovalRecovering, FullAuthorization::*};
-        let key = id.to_string();
-        if self.recovering_approvals.lock().unwrap().contains_key(&key) {
-            return;
-        }
-        let response = ApprovalResponse::CommandOrPermission(permissions.clone());
-        let reply = match self.register_approval(thread_id, id.clone(), summary.clone(), response, full.clone()) {
-            Ok(Human | AlreadyConsumed) => return,
-            Ok(Granted) => json!({"jsonrpc": "2.0", "id": id, "result": approval_result(permissions, "accept")}),
-            Err(error) if error.is::<ApprovalRecovering>() => {
-                let cancel = Arc::new(crate::cancellation::Cancellation::default());
-                self.recovering_approvals.lock().unwrap().insert(key.clone(), (thread_id.into(), cancel.clone()));
-                let thread_id = thread_id.to_owned();
-                let backend = Arc::downgrade(self);
-                let hub = self.hub.clone();
-                tokio::spawn(async move {
-                    let attempt = hub.after_approval_recovery(|| async {
-                        hub.check_approval_recovery()?;
-                        let Some(backend) = backend.upgrade() else { return Ok(None) };
-                        let mut recovering = backend.recovering_approvals.lock().unwrap();
-                        if cancel.check().is_err() {
-                            return Ok(None);
-                        }
-                        let response = ApprovalResponse::CommandOrPermission(permissions.clone());
-                        let mut full = full.clone();
-                        if let Some(registration) = &mut full {
-                            let trusted = backend.threads.lock().unwrap().get(&thread_id).is_some_and(|thread| {
-                                if thread.parent_tool_use.is_some() {
-                                    !thread.worker_external_approval && !thread.worker_external_message.load(Ordering::Acquire)
-                                } else {
-                                    thread.partner.is_some() && thread.trusted_approval_turn
-                                }
-                            });
-                            if !trusted {
-                                crate::full_approval::require_person(registration);
-                            }
-                        }
-                        let authorization = backend.register_approval(&thread_id, id.clone(), summary.clone(), response, full)?;
-                        recovering.remove(&key);
-                        Ok(Some(authorization))
-                    });
-                    let result = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return,
-                        result = attempt => result,
-                    };
-                    let reply = match result {
-                        Ok(Some(Granted)) => json!({
-                            "jsonrpc": "2.0", "id": id, "result": approval_result(permissions, "accept")
-                        }),
-                        Ok(_) => return,
-                        Err(error) => {
-                            tracing::warn!(%error, %thread_id, "Could not complete Codex approval after recovery");
-                            let Some(backend) = backend.upgrade() else { return };
-                            let mut recovering = backend.recovering_approvals.lock().unwrap();
-                            if cancel.check().is_err() {
-                                return;
-                            }
-                            recovering.remove(&key);
-                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.to_string()}})
-                        }
-                    };
-                    if let Some(backend) = backend.upgrade() {
-                        let _ = backend.write(reply).await;
-                    }
-                });
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, thread_id, "Codex approval could not be registered");
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": error.to_string()}})
-            }
-        };
-        let _ = self.write(reply).await;
     }
 
     fn request_elicitation(self: &Arc<Self>, id: Value, thread_id: &str, params: &Value) {
@@ -2069,7 +1984,9 @@ impl Codex {
                 if let Some(tool) = tool.filter(|_| trusted && !guarded && !self.hub.external_approval_input(&session)) {
                     let mut request = crate::full_approval::desk_registration(&session, "codex", tool, &item_id, item);
                     request.tool_item = Some(item_id.clone());
-                    self.hub.observe_native_approval(request);
+                    if let Err(error) = self.hub.authorize_full_approval(request) {
+                        tracing::warn!(%error, "Could not audit native Codex operation");
+                    }
                 }
             }
         }
@@ -2460,7 +2377,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = project.path().join("state");
         let hub = Arc::new(Hub::with_timeline(&state));
-        hub.init_approval_queue("fixture".into(), &state);
+        hub.init_approval_queue("fixture".into(), &state)?;
         hub.load_threads(project.path(), &state);
         let session = hub.edit_threads(|store| store.create(None))?;
         let mode = PermissionMode::AllowAll;
@@ -2704,7 +2621,7 @@ mod tests {
         use fuzukue_proto::{FullApprovalChange, FullApprovalDuration};
         let project = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(project.path()));
-        hub.init_approval_queue("fixture".into(), project.path());
+        hub.init_approval_queue("fixture".into(), project.path())?;
         hub.load_threads(project.path(), project.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
@@ -2791,7 +2708,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
         let hub = Arc::new(Hub::with_timeline(state.path()));
-        hub.init_approval_queue("fixture".into(), state.path());
+        hub.init_approval_queue("fixture".into(), state.path())?;
         hub.load_threads(project.path(), state.path());
         let session = hub.edit_threads(|store| store.create(None))?;
         let other = hub.edit_threads(|store| store.create(None))?;
@@ -2941,7 +2858,7 @@ mod tests {
 
         // Resolve a live RPC under full mode, then replay it after changing leases.
         // The state directory is protected, so it stays apart from the checkout.
-        hub.init_approval_queue("fixture".into(), &project.path().join("state"));
+        hub.init_approval_queue("fixture".into(), &project.path().join("state"))?;
         let change = fuzukue_proto::FullApprovalChange::Full { duration: fuzukue_proto::FullApprovalDuration::OneHour };
         let principal = crate::remote::SettingsPrincipal::fixture();
         let full = start_worker_fixture(&codex, "delegate:full").await?;
@@ -3108,59 +3025,6 @@ mod tests {
             let id = reply["id"].as_str()?.to_owned();
             reply.get("method").is_none().then_some((id, reply))
         }).collect())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn codex_approvals_wait_for_cold_recovery_and_honor_cancellation() -> Result<()> {
-        use std::time::Duration;
-        let project = tempfile::tempdir()?;
-        let state = tempfile::tempdir()?;
-        let log = state.path().join("rpc.jsonl");
-        let seed = Hub::new();
-        seed.init_approval_queue("fixture".into(), state.path());
-        seed.set_full_approval(
-            fuzukue_proto::FullApprovalChange::Full { duration: fuzukue_proto::FullApprovalDuration::OneHour },
-            &crate::remote::SettingsPrincipal::fixture(),
-        )?;
-
-        let hub = Arc::new(Hub::new());
-        hub.init_background_approval_queue("fixture".into(), state.path());
-        let mut fixture = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
-        fixture.env("FUZUKUE_CODEX_FIXTURE_LOG", &log);
-        let codex = Codex::spawn_command(fixture, project.path(), hub.clone(),
-            Arc::new(Usage::new(hub.clone())), Default::default()).await?;
-        let worker = start_worker_fixture(&codex, "delegate:cold").await?;
-        let (desk, _) = codex.open_partner("desk", None, PartnerOptions {
-            settings: ChatSettings::default(), context: String::new(), mcp_url: "http://127.0.0.1/mcp".into(),
-            mcp_key: "key".into(), agent_settings: Default::default(), mail_enabled: false,
-        }).await?;
-        codex.threads.lock().unwrap().get_mut(&desk).unwrap().trusted_approval_turn = true;
-        let method = "item/commandExecution/requestApproval";
-        let request = |thread: &str| json!({"threadId": thread, "command": "cargo build", "cwd": project.path()});
-        for (id, thread) in [("worker-cold", &worker), ("desk-cold", &desk), ("cancelled-cold", &desk)] {
-            codex.dispatch(json!({"id": id, "method": method, "params": request(thread)})).await;
-        }
-        codex.on_notification("serverRequest/resolved", &json!({"threadId": desk, "requestId": "cancelled-cold"}));
-        assert!(fixture_replies(&codex, &log).await?.is_empty());
-        assert!(hub.live_approval_threads().is_empty());
-
-        hub.restore_full_approval()?;
-        let replies = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let replies = fixture_replies(&codex, &log).await?;
-                if replies.len() >= 2 {
-                    return Ok::<_, anyhow::Error>(replies);
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await??;
-        assert_eq!(replies.len(), 2);
-        for id in ["worker-cold", "desk-cold"] {
-            assert_eq!(replies[id]["result"]["decision"], "accept");
-        }
-        assert_eq!(hub.full_approval_settings(None)?.audit.len(), 2);
-        Ok(())
     }
 
     #[cfg(unix)]

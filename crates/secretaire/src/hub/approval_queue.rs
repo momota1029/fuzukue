@@ -9,7 +9,7 @@ use tokio::sync::broadcast;
 
 use super::{
     ApprovalWaiter, Hub, Inner,
-    approval_store::{Action, ApprovalRecovering, FullAuthorization, Queue, Registration, ToolBinding, eligible_for_full},
+    approval_store::{Action, FullAuthorization, Queue, Registration, eligible_for_full},
 };
 
 #[cfg(test)]
@@ -58,31 +58,12 @@ fn history_with_approval_receipts(
 }
 
 impl Hub {
-    #[cfg(test)]
-    pub(crate) fn init_approval_queue(&self, workspace: String, state_dir: &Path) {
-        self.approval_queue
-            .get_or_init(|| Queue::new(workspace, state_dir));
-    }
-
-    pub(crate) fn init_background_approval_queue(&self, workspace: String, state_dir: &Path) {
-        self.approval_queue.get_or_init(|| Queue::new_background(workspace, state_dir));
-    }
-
-    #[cfg(not(test))]
-    pub(crate) fn start_approval_restore(self: &Arc<Self>) {
-        let hub = Arc::downgrade(self);
-        let restore = move || {
-            if let Some(hub) = hub.upgrade() {
-                if let Err(error) = hub.restore_full_approval() {
-                    tracing::warn!(%error, "Could not restore workspace approvals");
-                }
-            }
-        };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(restore);
-        } else {
-            std::thread::spawn(restore);
+    pub(crate) fn init_approval_queue(&self, workspace: String, state_dir: &Path) -> Result<()> {
+        if self.approval_queue.get().is_none() {
+            let queue = Queue::open(workspace, state_dir)?;
+            let _ = self.approval_queue.set(queue);
         }
+        Ok(())
     }
 
     fn approval_queue(&self) -> Result<&Queue> {
@@ -166,11 +147,7 @@ impl Hub {
         let Some(queue) = self.approval_queue.get() else { return };
         let job = approval_job(item, actor);
         let Some(previous) = Self::latest_approval_anchor(inner, session, job) else { return };
-        let binding = ToolBinding {
-            thread: session.clone(), job: job.into(), name: name.clone(), item: item.clone(),
-            previous: previous.into(), fingerprint: crate::full_approval::fingerprint(input),
-        };
-        if let Err(error) = queue.bind_mcp_tool(binding) {
+        if let Err(error) = queue.bind_mcp_tool(session, job, name, input, item, previous) {
             tracing::warn!(%error, "Could not link an approval to its transcript tool");
         }
     }
@@ -181,54 +158,6 @@ impl Hub {
         let Some(queue) = self.approval_queue.get() else { return Ok(events) };
         let receipts = queue.transcript_receipts(session)?;
         Ok(history_with_approval_receipts(session, events, &receipts))
-    }
-
-    pub(crate) fn observe_native_approval(&self, mut request: Registration) {
-        let Some(queue) = self.approval_queue.get().filter(|_| !crate::canary()) else { return };
-        let inner = self.inner.lock().unwrap();
-        let (full, thread) = Self::automatic_modes(&inner, &request);
-        if !full && !thread {
-            return;
-        }
-        Self::prepare_approval_registration(&inner, &mut request);
-        if let Err(error) = queue.observe_native(request, full, thread) {
-            tracing::warn!(%error, "Could not persist an observed native approval; queued for retry");
-        }
-    }
-
-    pub(crate) fn check_approval_recovery(&self) -> Result<()> {
-        self.approval_queue.get().map_or(Ok(()), Queue::check_ready)
-    }
-
-    /// Retry only operations that reported recovery before making any durable change.
-    /// Dropping the future cancels the wait.
-    pub(crate) async fn after_approval_recovery<T, Fut>(
-        &self, mut attempt: impl FnMut() -> Fut,
-    ) -> Result<T>
-    where
-        Fut: std::future::Future<Output = Result<T>>,
-    {
-        let deadline = Self::approval_recovery_deadline();
-        loop {
-            match attempt().await {
-                Err(error) if error.is::<ApprovalRecovering>() => self.wait_for_approval_recovery(deadline).await?,
-                result => return result,
-            }
-        }
-    }
-
-    pub(crate) fn approval_recovery_deadline() -> tokio::time::Instant {
-        tokio::time::Instant::now() + Duration::from_secs(60)
-    }
-
-    pub(crate) async fn wait_for_approval_recovery(&self, deadline: tokio::time::Instant) -> Result<()> {
-        let queue = self.approval_queue()?;
-        if tokio::time::timeout_at(deadline, queue.recovered()).await.is_err()
-            || tokio::time::Instant::now() >= deadline
-        {
-            return Err(ApprovalRecovering.into());
-        }
-        Ok(())
     }
 
     pub(crate) fn set_full_approval(
@@ -282,13 +211,8 @@ impl Hub {
     }
 
     pub(crate) fn restore_full_approval(&self) -> Result<()> {
-        let queue = self.approval_queue.get();
-        if let Some(queue) = queue {
-            // Index recovery is independent of transcript and folder state.
-            queue.prepare()?;
-        }
         let mut inner = self.inner.lock().unwrap();
-        if let Some(queue) = queue {
+        if let Some(queue) = self.approval_queue.get() {
             queue.sweep_restored_mode(|owner| inner.threads.as_ref().is_none_or(|store| {
                 !store.contains(&owner.thread) || store.uses_legacy_permission_lease(&owner.thread)
             }))?;
@@ -530,20 +454,14 @@ impl Hub {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last_warning: Option<tokio::time::Instant> = None;
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { break };
-                let result = tokio::task::spawn_blocking(move || hub.restore_full_approval()).await;
-                let error = match result {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(error)) => error,
-                    Err(error) => error.into(),
-                };
-                let now = tokio::time::Instant::now();
-                if last_warning.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(30)) {
+                let result = tokio::task::spawn_blocking(move || hub.restore_full_approval()).await
+                    .map_err(anyhow::Error::from).and_then(|result| result);
+                if let Err(error) = result {
                     tracing::warn!(%error, "could not update workspace approvals");
-                    last_warning = Some(now);
+                    tokio::time::sleep(Duration::from_secs(30)).await;
                 }
             }
         });
