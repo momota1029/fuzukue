@@ -19,6 +19,11 @@ pub enum AgentCall {
         request: RequestId,
         input: AgentRequest,
     },
+    Develop {
+        request: RequestId,
+        input: AgentRequest,
+        test: crate::TestSpec,
+    },
     SubmitScoped {
         request: RequestId,
         input: AgentRequest,
@@ -73,6 +78,9 @@ pub(super) async fn serve(
             .submit_agent(request, input)
             .await
             .map(Response::Accepted),
+        AgentCall::Develop { request, input, test } => session.call(move |core, actor| {
+            core.submit_configured_agent(actor, &request, input, Default::default(), None, Some(test))
+        }).await.map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)
             .await

@@ -27,6 +27,10 @@ mod paths;
 mod policy;
 mod runner;
 mod skills;
+mod shared_build;
+#[cfg(unix)]
+mod build_mcp;
+pub use shared_build::{BuildReport, TestSpec};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup_probe;
 mod store;
@@ -88,6 +92,7 @@ pub struct ToryoCore {
 
 struct Inner {
     store: Store,
+    build_lock: Mutex<()>,
     runtime: Mutex<Runtime>,
     changed: Condvar,
     async_changed: watch::Sender<()>,
@@ -174,6 +179,7 @@ impl ToryoCore {
         let (dispatch_wake, wakeups) = mpsc::sync_channel(1);
         let inner = Arc::new(Inner {
             store,
+            build_lock: Mutex::new(()),
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),

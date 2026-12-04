@@ -8,6 +8,7 @@ license = "(MIT OR Apache-2.0) AND Apache-2.0"
 
 [dependencies]
 anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 rand = "0.8"
 serde.workspace = true
 serde_json.workspace = true

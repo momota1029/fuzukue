@@ -288,6 +288,30 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         .unwrap()
         .unwrap();
     assert_eq!(outcome.job.end, JobEnd::Exit(0));
+    let root = temp.path().join("workspace");
+    let published = outcome.job.git.as_ref().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    assert_eq!(
+        git(&["show", &format!("{}:artifact.txt", published.reference)]),
+        b"first-command"
+    );
+    assert_eq!(
+        git(&["rev-parse", &published.reference]),
+        git(&["rev-parse", &published.commit.0])
+    );
+    assert_eq!(
+        git(&["rev-parse", &format!("{}^", published.commit.0)]),
+        git(&["rev-parse", "HEAD"])
+    );
+    assert!(git(&["status", "--porcelain"]).is_empty());
     assert_eq!(outcome.commands.len(), 2);
     assert_eq!(outcome.requested, input);
     assert_eq!(

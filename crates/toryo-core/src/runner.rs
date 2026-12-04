@@ -123,6 +123,10 @@ pub trait Runner: Send + Sync + 'static {
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome;
 
+    fn run_shared(&self, context: RunContext<'_>, _cache: &Path) -> RunOutcome {
+        self.run(context)
+    }
+
     /// Idempotently confirm that this job and all descendants have stopped.
     /// The core calls the original runner by name when termination is uncertain.
     /// Success permits backend cleanup and leaves the job's recorded result intact.

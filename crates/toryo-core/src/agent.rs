@@ -246,6 +246,8 @@ pub struct AgentResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AgentEntry {
+    #[serde(default)]
+    pub(crate) shared_test: Option<TestSpec>,
     request: AgentRequest,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,6 +273,7 @@ impl AgentEntry {
             request,
             model,
             codex_thread_id: None,
+            shared_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
             questions: BTreeMap::new(),
@@ -495,10 +498,23 @@ impl ToryoCore {
         &self,
         actor: &ActorId,
         request: &RequestId,
-        mut input: AgentRequest,
+        input: AgentRequest,
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
+        self.submit_configured_agent(actor, request, input, skills, connection, None)
+    }
+
+    pub(crate) fn submit_configured_agent(
+        &self, actor: &ActorId, request: &RequestId, mut input: AgentRequest,
+        skills: SkillSnapshot, connection: Option<AgentMcpConnection>, test: Option<TestSpec>,
+    ) -> Result<Receipt<Job>, Error> {
+        if let Some(test) = &test {
+            test.validate()?;
+            if input.mcp_tools.is_some() || !skills.skills().is_empty() || connection.is_some() {
+                return Err(Error::InvalidInput);
+            }
+        }
         validate_mcp(input.mcp_tools.as_deref(), connection.as_ref())?;
         let approved: std::collections::BTreeSet<_> = input.mcp_auto_approve.iter().collect();
         if approved.len() != input.mcp_auto_approve.len()
@@ -507,7 +523,9 @@ impl ToryoCore {
             return Err(Error::InvalidInput);
         }
         input.model = input.model.trim().to_owned();
-        let operation = if skills.skills().is_empty() {
+        let operation = if let Some(test) = &test {
+            Operation::Develop(input.clone(), test.clone())
+        } else if skills.skills().is_empty() {
             Operation::SubmitAgent(input.clone())
         } else {
             Operation::SubmitAgentWithSkills(input.clone(), skills.clone())
@@ -594,7 +612,7 @@ impl ToryoCore {
                 },
                 skills,
                 mcp: Default::default(),
-                agent: Some(AgentEntry::new(input, model)),
+                agent: Some(AgentEntry { shared_test: test, ..AgentEntry::new(input, model) }),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -848,7 +866,7 @@ fn agent_mut<'a>(state: &'a mut State, job: &JobId) -> &'a mut AgentEntry {
 }
 
 pub(crate) struct AgentRun<'a> {
-    pub(crate) inner: &'a Inner,
+    pub(crate) inner: &'a Arc<Inner>,
     pub(crate) entry: &'a JobEntry,
     pub(crate) stop: &'a StopToken,
     pub(crate) investigation: Option<&'a str>,

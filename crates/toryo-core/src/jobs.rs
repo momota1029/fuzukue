@@ -658,7 +658,7 @@ impl Inner {
             outcome
         } else if let Some(policy) = &entry.policy {
             let cwd = work.join(&entry.command.cwd);
-            self.runner.run(RunContext {
+            let context = RunContext {
                 job: &entry.job.id,
                 input: &entry.job.input,
                 command: &entry.command,
@@ -675,7 +675,12 @@ impl Inner {
                 stdout: &stdout,
                 stderr: &stderr,
                 stop: &stop,
-            })
+            };
+            if entry.job.placement == Placement::SharedBuild {
+                self.run_shared(&entry.job.ws, context)
+            } else {
+                self.runner.run(context)
+            }
         } else {
             RunOutcome::StartFailed
         };

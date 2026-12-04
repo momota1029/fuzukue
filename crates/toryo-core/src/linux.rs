@@ -104,6 +104,16 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.execute(context, None)
+    }
+
+    fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
+        self.execute(context, Some(cache))
+    }
+}
+
+impl LinuxSandboxRunner {
+    fn execute(&self, context: RunContext<'_>, cache: Option<&Path>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
@@ -124,6 +134,14 @@ impl Runner for LinuxSandboxRunner {
             Mode::Writable => "--bind",
         };
         let mut command = sandbox(program, context.allow_network);
+        if let Some(cache) = cache {
+            if let Some(toolchain) = std::env::var_os("TORYO_RUST_TOOLCHAIN") {
+                command.arg("--ro-bind").arg(toolchain).arg("/opt/rust")
+                    .args(["--setenv", "PATH", "/opt/rust/bin:/usr/bin:/bin"]);
+            }
+            command.arg("--bind").arg(cache).arg("/build")
+                .args(["--setenv", "CARGO_TARGET_DIR", "/build/target", "--setenv", "CARGO_HOME", "/build/cargo", "--setenv", "XDG_CACHE_HOME", "/build/cache"]);
+        }
         command
             .arg(mount)
             .arg(context.working_tree)

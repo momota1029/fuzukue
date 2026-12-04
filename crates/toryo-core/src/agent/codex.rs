@@ -346,6 +346,11 @@ async fn execute_turn(
     turn_started: &mut bool,
     developer_instructions: Option<&str>,
 ) -> Result<JobEnd, Failure> {
+    let shared = if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
+        Some(crate::build_mcp::Server::bind(run, command, test).await.map_err(Failure::Startup)?)
+    } else {
+        None
+    };
     let plan = async {
         rpc.initialize().await?;
         let (request, expected) = run.settings();
@@ -356,7 +361,15 @@ async fn execute_turn(
         let cwd = cwd
             .to_str()
             .ok_or("Codex requires a Unicode working directory")?;
-        let connection = if request.mcp_tools.is_some() {
+        let builtin = vec!["run_tests".to_owned()];
+        let (server_name, tools, approved_tools) = if shared.is_some() {
+            ("toryo", Some(&builtin), &builtin)
+        } else {
+            ("fuzukue", request.mcp_tools.as_ref(), &request.mcp_auto_approve)
+        };
+        let connection = if let Some(server) = &shared {
+            Some(server.connection.clone())
+        } else if request.mcp_tools.is_some() {
             Some(run.inner.lock().map_err(|_| "Toryo runtime unavailable")?
                 .agent_mcp.get(&run.entry.job.id).cloned()
                 .ok_or("Scoped MCP connection is unavailable")?)
@@ -376,18 +389,22 @@ async fn execute_turn(
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
         });
-        if let (Some(connection), Some(tools)) = (connection.as_ref(), request.mcp_tools.as_ref()) {
-            let approved: serde_json::Map<String, Value> = request.mcp_auto_approve.iter()
+        if let (Some(connection), Some(tools)) = (connection.as_ref(), tools) {
+            let approved: serde_json::Map<String, Value> = approved_tools.iter()
                 .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
-            params["config"]["mcp_servers"] = json!({"fuzukue": {
+            params["config"]["mcp_servers"] = json!({(server_name): {
                 "url": connection.url,
                 "http_headers": {"Authorization": format!("Bearer {}", connection.bearer)},
                 "enabled_tools": tools,
                 "tools": approved
             }});
+            if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
+                params["config"]["mcp_servers"][server_name]["tool_timeout_sec"] = json!(test.timeout / 1000 + 600);
+            }
         }
         let instructions = [
             run.investigation,
+            shared.as_ref().map(|_| "Use the Toryo run_tests MCP tool for builds and tests. It tests your current changes in the shared build environment."),
             developer_instructions,
             request.developer_instructions.as_deref(),
         ]
@@ -436,9 +453,9 @@ async fn execute_turn(
         if !servers["nextCursor"].is_null() {
             return Err("Codex MCP server list was incomplete".into());
         }
-        match request.mcp_tools.as_ref() {
+        match tools {
             None if listed.is_empty() => {}
-            Some(tools) if listed.len() == 1 && listed[0]["name"] == "fuzukue"
+            Some(tools) if listed.len() == 1 && listed[0]["name"] == server_name
                 && connection.as_ref().and_then(|connection| url::Url::parse(&connection.url).ok())
                     .is_some_and(|url| listed[0]["httpOrigin"] == url.origin().ascii_serialization())
                 && listed[0]["pluginId"].is_null() && listed[0]["environmentId"].is_null()
