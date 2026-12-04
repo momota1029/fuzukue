@@ -58,9 +58,31 @@ fn history_with_approval_receipts(
 }
 
 impl Hub {
+    #[cfg(test)]
     pub(crate) fn init_approval_queue(&self, workspace: String, state_dir: &Path) {
         self.approval_queue
             .get_or_init(|| Queue::new(workspace, state_dir));
+    }
+
+    pub(crate) fn init_background_approval_queue(&self, workspace: String, state_dir: &Path) {
+        self.approval_queue.get_or_init(|| Queue::new_background(workspace, state_dir));
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn start_approval_restore(self: &Arc<Self>) {
+        let hub = Arc::downgrade(self);
+        let restore = move || {
+            if let Some(hub) = hub.upgrade() {
+                if let Err(error) = hub.restore_full_approval() {
+                    tracing::warn!(%error, "Could not restore workspace approvals");
+                }
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(restore);
+        } else {
+            std::thread::spawn(restore);
+        }
     }
 
     fn approval_queue(&self) -> Result<&Queue> {
@@ -212,8 +234,13 @@ impl Hub {
     }
 
     pub(crate) fn restore_full_approval(&self) -> Result<()> {
+        let queue = self.approval_queue.get();
+        if let Some(queue) = queue {
+            // Index recovery is independent of transcript and folder state.
+            queue.prepare()?;
+        }
         let mut inner = self.inner.lock().unwrap();
-        if let Some(queue) = self.approval_queue.get() {
+        if let Some(queue) = queue {
             queue.sweep_restored_mode(|owner| inner.threads.as_ref().is_none_or(|store| {
                 !store.contains(&owner.thread) || store.uses_legacy_permission_lease(&owner.thread)
             }))?;
@@ -458,11 +485,15 @@ impl Hub {
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { break };
-                if let Err(error) = hub.restore_full_approval() {
-                    tracing::warn!(%error, "could not update workspace approvals");
-                    // Retry storage failures without logging on every tick.
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                }
+                let result = tokio::task::spawn_blocking(move || hub.restore_full_approval()).await;
+                let error = match result {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error,
+                    Err(error) => error.into(),
+                };
+                tracing::warn!(%error, "could not update workspace approvals");
+                // Retry storage failures without logging on every tick.
+                tokio::time::sleep(Duration::from_secs(30)).await;
             }
         });
     }

@@ -16,6 +16,10 @@ use serde_json::value::RawValue;
 
 use super::*;
 
+// A slice lets serde borrow each raw record and find its byte range directly.
+// Bound the temporary file buffer, then use the streaming decoder for larger files.
+const MAX_BUFFERED_QUEUE_BYTES: u64 = 96 * 1024 * 1024;
+
 pub(super) fn key(value: impl Hash) -> u64 {
     let mut hash = DefaultHasher::new();
     value.hash(&mut hash);
@@ -164,22 +168,27 @@ impl Changes {
 
 // serde_json's reader reports bytes consumed from Read, one byte at a time.
 // Capture the end of each raw JSON object before advancing to its separator.
-struct PositionReader<R> {
+struct PositionReader<'a, R> {
     input: R,
-    position: Cell<u64>,
+    position: &'a Cell<u64>,
 }
 
-impl<R: Read> Read for &PositionReader<RefCell<R>> {
+impl<R: Read> Read for PositionReader<'_, R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        let size = self.input.borrow_mut().read(output)?;
+        let size = self.input.read(output)?;
         self.position.set(self.position.get() + size as u64);
         Ok(size)
     }
 }
 
+enum Offsets<'a> {
+    Slice(&'a [u8]),
+    Stream(&'a Cell<u64>),
+}
+
 struct FileSeed<'a> {
     workspace: &'a str,
-    position: &'a Cell<u64>,
+    offsets: Offsets<'a>,
 }
 
 impl<'de> DeserializeSeed<'de> for FileSeed<'_> {
@@ -243,13 +252,27 @@ impl<'de> Visitor<'de> for RecordsSeed<'_> {
 
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
         let mut records = Vec::new();
-        while let Some(raw) = seq.next_element::<Box<RawValue>>()? {
-            let end = self.0.position.get();
+        let mut index_record = |raw: &RawValue, start| -> Result<(), S::Error> {
             let record: Record = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
             if record.summary.workspace != self.0.workspace {
                 return Err(de::Error::custom("approval queue belongs to another workspace"));
             }
-            records.push(IndexedRecord::new(record, end - raw.get().len() as u64..end));
+            records.push(IndexedRecord::new(record, start..start + raw.get().len() as u64));
+            Ok(())
+        };
+        match self.0.offsets {
+            Offsets::Slice(bytes) => {
+                while let Some(raw) = seq.next_element::<&RawValue>()? {
+                    // serde's slice reader borrows RawValue from the input.
+                    let start = raw.get().as_ptr() as usize - bytes.as_ptr() as usize;
+                    index_record(raw, start as u64)?;
+                }
+            }
+            Offsets::Stream(position) => {
+                while let Some(raw) = seq.next_element::<Box<RawValue>>()? {
+                    index_record(&raw, position.get() - raw.get().len() as u64)?;
+                }
+            }
         }
         Ok(records)
     }
@@ -261,14 +284,28 @@ pub(super) fn load(path: &Path, workspace: &str) -> Result<Store> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Store::default()),
         Err(error) => return Err(error).context("could not read the approval queue"),
     };
-    let input = PositionReader {
-        input: RefCell::new(BufReader::new(&mut file)),
-        position: Cell::new(0),
+    let start = Instant::now();
+    let length = file.metadata()?.len();
+    let mut store = if length <= MAX_BUFFERED_QUEUE_BYTES {
+        let mut bytes = Vec::with_capacity(length as usize);
+        (&mut file).take(MAX_BUFFERED_QUEUE_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 == length, "approval queue length changed while loading");
+        let mut de = serde_json::Deserializer::from_slice(&bytes);
+        let store = FileSeed { workspace, offsets: Offsets::Slice(&bytes) }.deserialize(&mut de)
+            .context("could not decode the approval queue")?;
+        de.end().context("could not finish decoding the approval queue")?;
+        store
+    } else {
+        let position = Cell::new(0);
+        let input = PositionReader { input: BufReader::new(&mut file), position: &position };
+        let mut de = serde_json::Deserializer::from_reader(input);
+        let store = FileSeed { workspace, offsets: Offsets::Stream(&position) }.deserialize(&mut de)
+            .context("could not decode the approval queue")?;
+        de.end().context("could not finish decoding the approval queue")?;
+        store
     };
-    let mut de = serde_json::Deserializer::from_reader(&input);
-    let mut store = FileSeed { workspace, position: &input.position }.deserialize(&mut de)
-        .context("could not decode the approval queue")?;
-    de.end().context("could not finish decoding the approval queue")?;
+    tracing::debug!(queue_file_bytes = length, approval_records = store.records.index.len(),
+        index_us = start.elapsed().as_micros() as u64, "approval queue indexed");
     store.records.file = Some(RefCell::new(file));
     Ok(store)
 }

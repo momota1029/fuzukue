@@ -267,6 +267,8 @@ pub(crate) struct Queue {
     dir: PathBuf,
     // The same lock covers deadline checks, durable changes and update publication.
     store: Mutex<Option<Store>>,
+    background_load: bool,
+    loading: Mutex<()>,
     mode_changes: tokio::sync::watch::Sender<()>,
     updates: broadcast::Sender<ApprovalSummary>,
 }
@@ -277,9 +279,38 @@ impl Queue {
             workspace,
             dir: dir.into(),
             store: Mutex::new(None),
+            background_load: false,
+            loading: Mutex::new(()),
             mode_changes: tokio::sync::watch::channel(()).0,
             updates: broadcast::channel(128).0,
         }
+    }
+
+    pub(super) fn new_background(workspace: String, dir: &Path) -> Self {
+        let mut queue = Self::new(workspace, dir);
+        queue.background_load = true;
+        // Fresh workspaces have no history or legacy lease to restore.
+        if matches!(dir.join(FILE).try_exists(), Ok(false))
+            && matches!(dir.join(FULL_MODE_FILE).try_exists(), Ok(false))
+        {
+            *queue.store.get_mut().unwrap() = Some(Store::default());
+        }
+        queue
+    }
+
+    pub(super) fn prepare(&self) -> Result<()> {
+        if !self.background_load {
+            return Ok(());
+        }
+        let _loading = self.loading.lock().unwrap();
+        if self.store.lock().unwrap().as_ref().is_some_and(|store| !store.reload) {
+            return Ok(());
+        }
+        // Cold decoding can take a disk-sized read. Keep the queue mutex
+        // available so requests made during recovery return promptly.
+        let loaded = self.load_with_legacy_mode()?;
+        *self.store.lock().unwrap() = Some(loaded);
+        Ok(())
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -294,6 +325,14 @@ impl Queue {
 
     fn load(&self) -> Result<Store> {
         disk::load(&self.dir.join(FILE), &self.workspace)
+    }
+
+    fn load_with_legacy_mode(&self) -> Result<Store> {
+        let mut loaded = self.load()?;
+        if loaded.full_mode.is_none() {
+            loaded.full_mode = self.load_full_mode()?.map(|mode| ModeState { active: Some(mode) });
+        }
+        Ok(loaded)
     }
 
     #[cfg(test)]
@@ -512,11 +551,8 @@ impl Queue {
         let mut store = self.store.lock().unwrap();
         let now = clock();
         if store.as_ref().is_none_or(|store| store.reload) {
-            let mut loaded = self.load()?;
-            if loaded.full_mode.is_none() {
-                loaded.full_mode = self.load_full_mode()?.map(|mode| ModeState { active: Some(mode) });
-            }
-            *store = Some(loaded);
+            ensure!(!self.background_load, "Approval history is loading. Retry this operation shortly.");
+            *store = Some(self.load_with_legacy_mode()?);
         }
         let store = store.as_mut().unwrap();
         self.close_matching(store, now, |record| record.deadline() <= now, None)?;

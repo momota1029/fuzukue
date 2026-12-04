@@ -256,14 +256,20 @@ impl Workspace {
         if let Err(error) = inbox::clean_partials(&project_dir, &state_dir) {
             tracing::warn!(%error, workspace = %id, "Could not clean partial inbox uploads");
         }
+        #[cfg(test)]
         hub.init_approval_queue(id.clone(), &state_dir);
+        #[cfg(not(test))]
+        hub.init_background_approval_queue(id.clone(), &state_dir);
         let research_issues = workshop::Queue::new(&project_dir, &state_dir, &id);
         let indexing = std::time::Instant::now();
         let saved = hub.load_threads_with_root(&project_dir, &state_dir, root);
         workspace_switch::phase("thread_index_load", indexing);
+        #[cfg(test)]
         if let Err(error) = hub.restore_full_approval() {
             tracing::warn!(%error, workspace = %id, "Could not restore full approvals");
         }
+        #[cfg(not(test))]
+        hub.start_approval_restore();
         let mut workspace = Self {
             usage: Usage::with_codex(hub.clone(), codex_usage),
             session_stats: Arc::default(),

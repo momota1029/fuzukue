@@ -73,6 +73,53 @@ fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
 
 
 #[test]
+fn a_cold_hub_returns_retry_without_reopening_an_approval() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::new("workspace".into(), dir.path());
+    let request = request();
+    queue.set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
+    assert_eq!(queue.authorize_full(request.clone())?, FullAuthorization::Granted);
+    let before = fs::read(dir.path().join(FILE))?;
+    drop(queue);
+
+    let hub = Hub::new();
+    hub.init_background_approval_queue("workspace".into(), dir.path());
+    let queue = hub.approval_queue.get().unwrap();
+    // Holding the loader gate represents concurrent background recovery.
+    // A request must return while the gate is held.
+    std::thread::scope(|scope| -> Result<()> {
+        let gate = queue.loading.lock().unwrap();
+        let (done, result) = mpsc::channel();
+        let hub_ref = &hub;
+        let request_ref = &request;
+        scope.spawn(move || {
+            done.send(hub_ref.authorize_full_approval(request_ref.clone())).unwrap();
+        });
+        let decision = result.recv_timeout(std::time::Duration::from_secs(2));
+        drop(gate);
+        let error = decision?.unwrap_err();
+        assert!(error.to_string().contains("Approval history is loading"));
+        Ok(())
+    })?;
+    assert_eq!(fs::read(dir.path().join(FILE))?, before);
+
+    hub.restore_full_approval()?;
+    assert_eq!(hub.authorize_full_approval(request)?, FullAuthorization::AlreadyConsumed);
+    assert!(hub.pending_approvals()?.0.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_fresh_background_queue_can_take_its_first_approval_immediately() -> Result<()> {
+    let dir = TestDir::new();
+    let hub = Hub::new();
+    hub.init_background_approval_queue("workspace".into(), dir.path());
+    let id = hub.register_approval(request())?;
+    assert_eq!(hub.pending_approvals()?.0[0].approval_id, id);
+    Ok(())
+}
+
+#[test]
 fn approval_write_failure_keeps_the_last_durable_decision() -> Result<()> {
     let dir = TestDir::new();
     let state = dir.path().join("state");
