@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fuzukue-i18n", "crates/fuzukue-proto", "crates/secretaire", "crates/fuzukue-cards", "crates/fuzukue-reading", "crates/fuzukue-view", "crates/fuzukue-extension-api", "examples/extensions/memo-stats", "crates/toryo-core"]
+members = ["crates/fuzukue-i18n", "crates/fuzukue-proto", "crates/secretaire", "crates/fuzukue-cards", "crates/fuzukue-reading", "crates/fuzukue-view", "crates/fuzukue-extension-api", "examples/extensions/memo-stats", "crates/toryo-core", "crates/fuzukue-terminal"]
 # fuzukue はデスクトップ用。Linux の UI キャプチャも別のマニフェストからビルドする。
 exclude = ["crates/fuzukue", "vendor/gpui-pre", "vendor/gpui-pre-windows"]
 

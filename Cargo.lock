@@ -1095,6 +1095,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuzukue-terminal"
+version = "0.1.0"
+dependencies = [
+ "async-channel 2.5.0",
+ "async-trait",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fuzukue-view"
 version = "0.1.0"
 dependencies = [
