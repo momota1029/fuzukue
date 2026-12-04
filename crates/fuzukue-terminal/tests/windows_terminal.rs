@@ -1,7 +1,16 @@
 #![cfg(windows)]
 
 use fuzukue_terminal::{TerminalEvent, TerminalSession, TerminalSize, TerminalTarget};
-use std::{future::Future, io, time::Duration};
+use std::{
+    future::Future,
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::WAIT_OBJECT_0,
+    System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -47,11 +56,16 @@ async fn terminal_windows_close_rejects_further_input_and_resize() {
         TerminalSize::default(),
     )
     .unwrap();
-    let first = tokio::time::timeout(TIMEOUT, session.read_event())
+    tokio::time::timeout(TIMEOUT, read_until(&session, b"PS "))
         .await
-        .expect("Windows terminal produced no startup output")
-        .unwrap();
-    assert!(matches!(first, Some(TerminalEvent::Output(_))));
+        .expect("PowerShell prompt did not appear");
+    let pid = shell_pid(&session, b"Write-Output ('fz-' + 'pid=' + $PID)\r").await;
+    // SAFETY: OpenProcess returns a new handle for the reported shell PID.
+    let process = unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid.parse().unwrap());
+        assert!(!handle.is_null(), "{}", io::Error::last_os_error());
+        OwnedHandle::from_raw_handle(handle)
+    };
     session.close();
     session.close();
     assert_eq!(
@@ -71,6 +85,9 @@ async fn terminal_windows_close_rejects_further_input_and_resize() {
     })
     .await
     .expect("terminal event stream stayed open after close");
+    // SAFETY: process owns a live handle with synchronization rights.
+    let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), 30_000) };
+    assert_eq!(wait, WAIT_OBJECT_0, "PowerShell survived terminal close");
 }
 
 #[tokio::test]
@@ -108,7 +125,7 @@ async fn terminal_wsl_uses_distribution_directory_and_forwards_resize() {
 
 #[tokio::test]
 #[ignore = "requires WSL and a distro with a POSIX-style default shell"]
-async fn terminal_wsl_close_hangs_up_the_linux_shell() {
+async fn terminal_wsl_drop_hangs_up_the_linux_shell() {
     let distribution = std::env::var("FUZUKUE_TEST_WSL_DISTRIBUTION").ok();
     let session = TerminalSession::open(
         TerminalTarget::Wsl {
@@ -119,34 +136,8 @@ async fn terminal_wsl_close_hangs_up_the_linux_shell() {
     )
     .unwrap();
     enter_posix_shell(&session).await;
-    let (_, pid) = tokio::time::timeout(TIMEOUT, async {
-        tokio::join!(
-            async {
-                session
-                    .write_input(b"printf 'fz-%s=%s\\n' pid \"$$\"\r")
-                    .await
-                    .unwrap();
-            },
-            async {
-                let mut output = Vec::new();
-                while let Some(TerminalEvent::Output(bytes)) = session.read_event().await.unwrap() {
-                    output.extend(bytes);
-                    let output_text = String::from_utf8_lossy(&output);
-                    if let Some((_, tail)) = output_text.split_once("fz-pid=") {
-                        let digits = tail.trim_start_matches(|ch: char| ch.is_ascii_digit());
-                        let pid = &tail[..tail.len() - digits.len()];
-                        if !pid.is_empty() && !digits.is_empty() {
-                            return pid.to_owned();
-                        }
-                    }
-                }
-                panic!("WSL shell did not report its PID");
-            },
-        )
-    })
-    .await
-    .expect("WSL terminal I/O timed out");
-    session.close();
+    let pid = shell_pid(&session, b"printf 'fz-%s=%s\\n' pid \"$$\"\r").await;
+    drop(session);
 
     let result = wsl(distribution.as_deref())
         .args([
@@ -217,6 +208,32 @@ fn wsl(distribution: Option<&str>) -> std::process::Command {
         command.args(["--distribution", distribution]);
     }
     command
+}
+
+async fn shell_pid(session: &TerminalSession, command: &[u8]) -> String {
+    let (_, pid) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(
+            async { session.write_input(command).await.unwrap() },
+            async {
+                let mut output = Vec::new();
+                while let Some(TerminalEvent::Output(bytes)) = session.read_event().await.unwrap() {
+                    output.extend(bytes);
+                    let output_text = String::from_utf8_lossy(&output);
+                    if let Some((_, tail)) = output_text.split_once("fz-pid=") {
+                        let suffix = tail.trim_start_matches(|ch: char| ch.is_ascii_digit());
+                        let pid = &tail[..tail.len() - suffix.len()];
+                        if !pid.is_empty() && !suffix.is_empty() {
+                            return pid.to_owned();
+                        }
+                    }
+                }
+                panic!("terminal did not report its shell PID");
+            },
+        )
+    })
+    .await
+    .expect("waiting for the terminal shell PID timed out");
+    pid
 }
 
 async fn enter_posix_shell(session: &TerminalSession) {

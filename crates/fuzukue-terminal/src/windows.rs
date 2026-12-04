@@ -165,14 +165,14 @@ impl Host {
         } = self;
         input.close();
         drop(commands);
-        // Let the console hang up its attached clients, including wsl.exe,
-        // before considering forced termination of the Windows process.
-        drop(console);
         let exit = match result {
-            Ok(Some(code)) => Ok(code),
-            Ok(None) => stop_process(&process),
+            Ok(Some(code)) => {
+                drop(console);
+                Ok(code)
+            }
+            Ok(None) => close_process(console, &process),
             Err(err) => {
-                let _ = stop_process(&process);
+                let _ = close_process(console, &process);
                 Err(err)
             }
         };
@@ -256,6 +256,19 @@ fn read_output(
 fn broken_pipe(err: &io::Error) -> bool {
     err.raw_os_error()
         .is_some_and(|code| code as u32 == ERROR_BROKEN_PIPE || code as u32 == ERROR_NO_DATA)
+}
+
+fn close_process(console: Console, process: &Process) -> io::Result<u32> {
+    let mut console = Some(console);
+    thread::scope(|scope| {
+        // Let the console hang up its clients. ClosePseudoConsole can block
+        // on older Windows versions, so wait and terminate independently.
+        // If the thread cannot start, release the console after stopping the process.
+        let _ = thread::Builder::new()
+            .name("fuzukue-terminal-close".into())
+            .spawn_scoped(scope, || drop(console.take()));
+        stop_process(process)
+    })
 }
 
 fn stop_process(process: &Process) -> io::Result<u32> {
