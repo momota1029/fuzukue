@@ -4376,7 +4376,8 @@ impl Store {
     pub(crate) fn prepare_event(&self, event: &ServerEvent) {
         let Some(thread) = history_session(event).and_then(|id| self.threads.get(id)) else { return };
         // Load before append so this event reaches the transcript exactly once.
-        if !matches!(event, ServerEvent::TurnActivity { .. } | ServerEvent::ThreadRestored { .. }) {
+        if !matches!(event, ServerEvent::TurnActivity { .. } | ServerEvent::ThreadRestored { .. }
+            | ServerEvent::ReplyFinalized { .. }) {
             thread.transcript.get();
         }
     }
@@ -4404,7 +4405,9 @@ impl Store {
             thread.active = *running;
             return Ok(false);
         }
-        if matches!(event, ServerEvent::ThreadRestored { .. }) {
+        // Finalization is a broadcast-only event; neither transcript observation
+        // nor payload capture changes anything for it.
+        if matches!(event, ServerEvent::ThreadRestored { .. } | ServerEvent::ReplyFinalized { .. }) {
             return Ok(false);
         }
         thread.transcript.check()?;
@@ -4876,6 +4879,62 @@ mod archive_tests {
         assert_eq!(items(&events), expected);
         let refreshed: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
         assert_eq!(refreshed["revision"], cache["revision"]);
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_finalized_idle_cache() -> anyhow::Result<()> {
+        use super::*;
+        let project = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let hub = crate::hub::Hub::with_timeline(state.path());
+        hub.load_threads(project.path(), state.path());
+        let session = hub.edit_threads(|threads| threads.create(None))?;
+        let text = "x".repeat(4 * 1024 * 1024);
+        hub.publish(ServerEvent::TextDelta {
+            session: session.clone(), item: "synthetic".into(), actor: Actor::Claude, text: text.clone(),
+        });
+        hub.publish(ServerEvent::TurnEnded { session: session.clone(), actor: Actor::Claude });
+        let finalized = ServerEvent::ReplyFinalized {
+            session: session.clone(), item: "synthetic".into(), actor: Actor::Claude,
+        };
+        hub.publish(finalized.clone());
+        hub.edit_threads(|threads| {
+            let slot = &threads.threads[&session].transcript;
+            eprintln!("synthetic: after finalized dirty={} evictable={} weight={}",
+                slot.dirty.get(), slot.can_evict(), slot.loaded.get().unwrap().preview_weight());
+            assert!(!slot.dirty.get());
+            threads.trim_idle_transcripts(std::time::Duration::ZERO, |_| false);
+            assert!(threads.threads[&session].transcript.loaded.get().is_none());
+            Ok(())
+        })?;
+        // A cold finalization must not reload the transcript.
+        hub.publish(finalized.clone());
+        assert!(hub.read_threads(|threads| threads.threads[&session].transcript.loaded.get().is_none()));
+
+        // A genuine late event must stay dirty until its checkpoint succeeds.
+        hub.publish(ServerEvent::TextDelta {
+            session: session.clone(), item: "synthetic".into(), actor: Actor::Claude, text: "late".into(),
+        });
+        hub.publish(finalized);
+        hub.edit_threads(|threads| {
+            let slot = &threads.threads[&session].transcript;
+            assert!(slot.dirty.get());
+            assert!(!slot.can_evict());
+            threads.trim_idle_transcripts(std::time::Duration::ZERO, |_| false);
+            assert!(threads.threads[&session].transcript.loaded.get().is_some());
+            Ok(())
+        })?;
+        hub.flush_dirty_transcripts(true)?;
+        hub.edit_threads(|threads| {
+            let slot = &threads.threads[&session].transcript;
+            assert!(!slot.dirty.get());
+            assert!(slot.can_evict());
+            threads.trim_idle_transcripts(std::time::Duration::ZERO, |_| false);
+            assert!(threads.threads[&session].transcript.loaded.get().is_none());
+            assert_eq!(threads.threads[&session].transcript.items[0].text, format!("{text}late"));
+            Ok(())
+        })?;
         Ok(())
     }
 
