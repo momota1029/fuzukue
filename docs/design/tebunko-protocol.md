@@ -92,7 +92,8 @@ Windows, Command+Enter on macOS). The fixture interval in the example spaces
 out streamed events so individual reply chunks are visible. The client loads
 each selected thread's history and resumes its dedicated subscription from
 the last cursor it applied. It keeps unsent drafts in memory while switching
-threads. Job links, progress and result links appear in the transcript. Answer a
+threads. Job progress updates a single status in the conversation header.
+Failures and links to saved project results appear in the transcript. Answer a
 question in the composer, approve or decline an approval, or cancel the active
 job. These commands use separate connections from the subscription.
 

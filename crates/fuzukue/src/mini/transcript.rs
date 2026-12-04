@@ -19,6 +19,7 @@ pub(crate) struct Transcript {
     pub(crate) cursor: u64,
     pub(crate) active: bool,
     pub(crate) pending: Option<Pending>,
+    pub(crate) progress: Option<String>,
     reply: Option<usize>,
 }
 
@@ -42,6 +43,7 @@ impl Transcript {
             EventBody::UserMessage { text, .. } => {
                 self.active = true;
                 self.reply = None;
+                self.progress = None;
                 self.push(Role::User, text);
             }
             EventBody::ReplyDelta { text } => {
@@ -98,21 +100,24 @@ impl Transcript {
                 self.active = false;
                 self.pending = None;
                 self.reply = None;
+                let progress = self.progress.take();
                 if outcome != "completed" {
-                    self.push(Role::Status, outcome);
+                    let text = match (outcome.as_str(), progress) {
+                        ("failed", Some(detail)) => format!("Failed: {detail}"),
+                        ("failed", None) => "Failed".into(),
+                        ("cancelled", _) => "Cancelled".into(),
+                        _ => outcome,
+                    };
+                    self.push(Role::Status, text);
                 }
             }
-            EventBody::Progress { text } => self.push(Role::Status, text),
-            EventBody::JobLinked { toryo_host, job_id } => {
-                self.push(Role::Status, format!("Job {job_id} on {toryo_host}"))
+            EventBody::Progress { text } => self.progress = Some(text),
+            EventBody::JobLinked { .. } => {
+                self.progress = Some("Project job accepted".into());
             }
-            EventBody::ResultLinked {
-                toryo_host,
-                job_id,
-                result_id,
-            } => self.lines.push(Line {
+            EventBody::ResultLinked { result_id, .. } => self.lines.push(Line {
                 role: Role::Status,
-                text: format!("Result {result_id} for job {job_id} on {toryo_host}"),
+                text: "Project result".into(),
                 result_id: Some(result_id),
             }),
         }
@@ -188,7 +193,8 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
         transcript.apply(event);
     }
     assert_eq!(transcript.cursor, 5);
-    assert_eq!(transcript.lines.len(), 5);
+    assert_eq!(transcript.lines.len(), 3);
+    assert_eq!(transcript.progress.as_deref(), Some("working"));
     assert_eq!(transcript.pending.as_ref().unwrap().id, "prompt");
     transcript.apply(Event {
         cursor: 6,
@@ -199,4 +205,27 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
     });
     assert!(transcript.pending.is_none());
     assert_eq!(transcript.lines.last().unwrap().text, "yes");
+}
+
+#[cfg(test)]
+#[test]
+fn progress_replaces_previous_status_and_failure_remains_in_history() {
+    let mut transcript = Transcript::default();
+    for (cursor, text) in [(1, "Queued"), (2, "Running"), (3, "Workspace closed")] {
+        transcript.apply(Event {
+            cursor,
+            body: EventBody::Progress { text: text.into() },
+        });
+        assert_eq!(transcript.progress.as_deref(), Some(text));
+        assert!(transcript.lines.is_empty());
+    }
+    transcript.apply(Event {
+        cursor: 4,
+        body: EventBody::TurnFinished {
+            outcome: "failed".into(),
+        },
+    });
+    assert!(transcript.progress.is_none());
+    assert_eq!(transcript.lines.len(), 1);
+    assert_eq!(transcript.lines[0].text, "Failed: Workspace closed");
 }
