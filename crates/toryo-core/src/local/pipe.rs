@@ -146,6 +146,13 @@ pub async fn connect_pipe(path: &Path) -> io::Result<NamedPipeClient> {
     })
     .await??;
     let user = TokenUserSid::current()?;
+    // SAFETY: The SID borrows the live user token information buffer.
+    unsafe { verify_pipe_owner(&pipe, user.sid())? };
+    Ok(pipe)
+}
+
+// expected_sid must point to a live Windows SID.
+unsafe fn verify_pipe_owner(pipe: &NamedPipeClient, expected_sid: PSID) -> io::Result<()> {
     let mut owner = null_mut();
     let mut descriptor = null_mut();
     // SAFETY: The pipe handle is live. Windows fills owner with a pointer inside descriptor.
@@ -166,13 +173,13 @@ pub async fn connect_pipe(path: &Path) -> io::Result<NamedPipeClient> {
     }
     let _descriptor = LocalAllocation::new(descriptor)?;
     // SAFETY: Both SIDs point into live allocations and came from Windows.
-    if owner.is_null() || unsafe { EqualSid(user.sid(), owner) } == 0 {
+    if owner.is_null() || unsafe { EqualSid(expected_sid, owner) } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Toryo pipe has a different owner",
         ));
     }
-    Ok(pipe)
+    Ok(())
 }
 
 struct LocalAllocation(NonNull<c_void>);
@@ -250,5 +257,78 @@ impl TokenUserSid {
             std::slice::from_raw_parts(sid, length)
         };
         String::from_utf16(units).map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::{
+        Authorization::ConvertStringSidToSidW, CreateRestrictedToken, ImpersonateLoggedOnUser,
+        RevertToSelf, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE,
+    };
+
+    #[tokio::test]
+    async fn named_pipe_checks_owner_and_restricts_peer_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let core = ToryoCore::open(directory.path()).unwrap();
+        let server = LocalServer::bind(core, "pipe-test".into()).unwrap();
+        let path = server.socket_path();
+
+        // Give the test peer only the Everyone SID for the restricted access check.
+        let mut everyone = null_mut();
+        let sid: Vec<u16> = "S-1-1-0".encode_utf16().chain([0]).collect();
+        // SAFETY: sid is NUL-terminated and the output pointers are valid.
+        let restricted = unsafe {
+            assert_ne!(ConvertStringSidToSidW(sid.as_ptr(), &mut everyone), 0);
+            let mut token = null_mut();
+            assert_ne!(
+                OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_QUERY | TOKEN_DUPLICATE,
+                    &mut token
+                ),
+                0
+            );
+            let token = OwnedHandle::from_raw_handle(token);
+            let mut sid = SID_AND_ATTRIBUTES {
+                Sid: everyone,
+                Attributes: 0,
+            };
+            let mut restricted = null_mut();
+            assert_ne!(
+                CreateRestrictedToken(
+                    token.as_raw_handle(),
+                    0,
+                    0,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    1,
+                    &mut sid,
+                    &mut restricted
+                ),
+                0
+            );
+            OwnedHandle::from_raw_handle(restricted)
+        };
+        let everyone = LocalAllocation::new(everyone.cast()).unwrap();
+
+        // SAFETY: the restricted token is live. Revert on this thread before any await.
+        let denied = unsafe {
+            assert_ne!(ImpersonateLoggedOnUser(restricted.as_raw_handle()), 0);
+            let result = ClientOptions::new().open(path);
+            assert_ne!(RevertToSelf(), 0);
+            result
+        };
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+
+        let pipe = connect_pipe(path).await.unwrap();
+        // SAFETY: everyone owns a live SID returned by Windows.
+        let mismatched = unsafe { verify_pipe_owner(&pipe, everyone.0.as_ptr()) };
+        assert_eq!(
+            mismatched.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 }
