@@ -50,25 +50,40 @@ struct Heap {
 }
 
 impl Heap {
-    // Global totals follow the per-arena heaps. Fast and ordinary free chunks
-    // are counted separately. Thread-cache chunks can appear as in use.
+    // Use process-wide totals. Older glibc reports fastbin bytes separately;
+    // glibc 2.43 removed fastbins. Thread-cache chunks can appear as in use.
     fn from_xml(xml: &str) -> Option<Self> {
         let doc = roxmltree::Document::parse(xml).ok()?;
         let root = doc.root_element();
         if !root.has_tag_name("malloc") {
             return None;
         }
-        let metric = |tag, kind, attr| -> Option<u64> {
-            root.children().find(|node| node.has_tag_name(tag) && node.attribute("type") == Some(kind))?
-                .attribute(attr)?.parse().ok()
+        let metric = |tag, kind| {
+            root.children()
+                .find(|node| node.has_tag_name(tag) && node.attribute("type") == Some(kind))
         };
-        let system = metric("system", "current", "size")?;
-        let free_bytes = metric("total", "fast", "size")?.checked_add(metric("total", "rest", "size")?)?;
+        let size = |node: roxmltree::Node<'_, '_>| -> Option<u64> {
+            node.attribute("size")?.parse().ok()
+        };
+        let fast_bytes = match metric("total", "fast") {
+            Some(total) => size(total)?,
+            None => {
+                // A per-arena fast total indicates a missing process-wide total.
+                if root.descendants().any(|node| {
+                    node.has_tag_name("total") && node.attribute("type") == Some("fast")
+                }) {
+                    return None;
+                }
+                0
+            }
+        };
+        let system = size(metric("system", "current")?)?;
+        let free_bytes = fast_bytes.checked_add(size(metric("total", "rest")?)?)?;
         Some(Self {
             arenas: root.children().filter(|node| node.has_tag_name("heap")).count(),
             used_bytes: system.checked_sub(free_bytes)?,
             free_bytes,
-            mmap_bytes: metric("total", "mmap", "size")?,
+            mmap_bytes: size(metric("total", "mmap")?)?,
         })
     }
 
@@ -180,17 +195,46 @@ mod tests {
     #[test]
     fn reads_process_totals_without_double_counting_arenas() {
         let xml = r#"<malloc version="1">
-            <heap nr="0"><system type="current" size="100"/></heap>
-            <heap nr="1"><system type="current" size="70"/></heap>
-            <total type="fast" size="10"/>
-            <total type="rest" size="60"/>
-            <total type="mmap" size="30"/>
+            <heap nr="0">
+                <total type="fast" count="1" size="10"/>
+                <total type="rest" count="2" size="40"/>
+                <system type="current" size="100"/>
+            </heap>
+            <heap nr="1">
+                <total type="fast" count="0" size="0"/>
+                <total type="rest" count="1" size="20"/>
+                <system type="current" size="70"/>
+            </heap>
+            <total type="fast" count="1" size="10"/>
+            <total type="rest" count="3" size="60"/>
+            <total type="mmap" count="1" size="30"/>
             <system type="current" size="170"/>
         </malloc>"#;
         assert_eq!(Heap::from_xml(xml), Some(Heap {
             arenas: 2, used_bytes: 100, free_bytes: 70, mmap_bytes: 30,
         }));
+        let fast_total = r#"<total type="fast" count="1" size="10"/>"#;
+        let (before, after) = xml.rsplit_once(fast_total).unwrap();
+        assert!(Heap::from_xml(&format!("{before}{after}")).is_none());
+        let malformed = format!(r#"{before}<total type="fast" size="unknown"/>{after}"#);
+        assert!(Heap::from_xml(&malformed).is_none());
         assert!(Heap::from_xml("<malloc/>").is_none());
+    }
+
+    #[test]
+    fn reads_process_totals_without_fastbins() {
+        let xml = r#"<malloc version="1">
+            <heap nr="0">
+                <total type="rest" count="53" size="180148"/>
+                <system type="current" size="1597440"/>
+            </heap>
+            <total type="rest" count="53" size="180148"/>
+            <total type="mmap" count="2" size="401408"/>
+            <system type="current" size="1597440"/>
+        </malloc>"#;
+        assert_eq!(Heap::from_xml(xml), Some(Heap {
+            arenas: 1, used_bytes: 1_417_292, free_bytes: 180_148, mmap_bytes: 401_408,
+        }));
     }
 
     #[test]
