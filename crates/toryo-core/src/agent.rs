@@ -506,8 +506,13 @@ impl ToryoCore {
     }
 
     pub(crate) fn submit_configured_agent(
-        &self, actor: &ActorId, request: &RequestId, mut input: AgentRequest,
-        skills: SkillSnapshot, connection: Option<AgentMcpConnection>, test: Option<TestSpec>,
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+        test: Option<TestSpec>,
         repair: Option<(&str, &CommitId)>,
     ) -> Result<Receipt<Job>, Error> {
         if let Some(test) = &test {
@@ -588,15 +593,20 @@ impl ToryoCore {
         }
         let (staging, directory, version) = if let Some((id, commit)) = repair {
             let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
-            if item.workspace != input.workspace || !item.can_repair()
-                || item.attempts.last().map(|t| &t.git.commit) != Some(commit) {
+            if item.workspace != input.workspace
+                || !item.can_repair()
+                || item.attempts.last().map(|t| &t.git.commit) != Some(commit)
+            {
                 return Err(Error::StaleVersion);
             }
             let staging = self.inner.store.new_job()?;
             queue::materialize(workspace, commit, &staging.path().join("input"))?;
             let version = Version {
-                id: input.snapshot.clone(), ws: input.workspace.clone(), source: Source::IntegrationTrial(id.to_owned()),
-                base_commit: Some(commit.clone()), expires_at: expires(self.inner.retention.versions),
+                id: input.snapshot.clone(),
+                ws: input.workspace.clone(),
+                source: Source::IntegrationTrial(id.to_owned()),
+                base_commit: Some(commit.clone()),
+                expires_at: expires(self.inner.retention.versions),
             };
             self.inner.finish_pin(staging, version)?
         } else {

@@ -67,7 +67,7 @@ pub(crate) fn publish(
         {
             continue;
         }
-        if output.join(&path).is_dir() {
+        if fs::symlink_metadata(output.join(&path)).is_ok_and(|m| m.is_dir()) {
             continue;
         }
         paths.write_all(name)?;

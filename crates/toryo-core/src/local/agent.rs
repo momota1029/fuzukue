@@ -12,6 +12,7 @@ use tokio::io::AsyncWrite;
 pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
+    GitResult { job: JobId },
     Repair { item: String },
     IntegrateNext { workspace: crate::WorkspaceId, target: String },
     CheckSettings {
@@ -76,10 +77,26 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
-        AgentCall::Repair { item } => session.call(move |core, actor| core.repair(actor, &item)).await.map(|item| Response::Queue(vec![item])),
-        AgentCall::Enqueue { job, target, test } => session.call(move |core, actor| core.enqueue(actor, &job, target, test)).await.map(|item| Response::Queue(vec![item])),
-        AgentCall::Queue { workspace, target } => session.call(move |core, actor| core.queue(actor, &workspace, &target)).await.map(Response::Queue),
-        AgentCall::IntegrateNext { workspace, target } => session.call(move |core, actor| core.integrate_next(actor, &workspace, &target)).await.map(|item| Response::Queue(item.into_iter().collect())),
+        AgentCall::GitResult { job } => session
+            .call(move |core, actor| core.agent_git_result(actor, &job))
+            .await
+            .map(Response::GitResult),
+        AgentCall::Repair { item } => session
+            .call(move |core, actor| core.repair(actor, &item))
+            .await
+            .map(|item| Response::Queue(vec![item])),
+        AgentCall::Enqueue { job, target, test } => session
+            .call(move |core, actor| core.enqueue(actor, &job, target, test))
+            .await
+            .map(|item| Response::Queue(vec![item])),
+        AgentCall::Queue { workspace, target } => session
+            .call(move |core, actor| core.queue(actor, &workspace, &target))
+            .await
+            .map(Response::Queue),
+        AgentCall::IntegrateNext { workspace, target } => session
+            .call(move |core, actor| core.integrate_next(actor, &workspace, &target))
+            .await
+            .map(|item| Response::Queue(item.into_iter().collect())),
         AgentCall::CheckSettings { model, effort, fast } => session
             .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
         AgentCall::Submit { request, input } => session

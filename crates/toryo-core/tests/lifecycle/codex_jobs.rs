@@ -192,9 +192,69 @@ async fn codex_thread_id_is_saved_while_the_turn_is_running() {
 }
 
 #[tokio::test]
+async fn queue_retests_a_moved_target_and_retains_a_failed_trial() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "integration"]);
+    input.instruction = "queue fixture".into();
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("implement".into(), input).await.unwrap().accepted.id;
+    assert_eq!(session.agent_result(job.clone()).await.unwrap().job.end, JobEnd::Exit(0));
+    let spec = TestSpec { argv: vec!["controlled".into()], timeout: 10000 };
+    let queued = core.enqueue(&owner(), &job, "integration".into(), spec.clone()).unwrap();
+    assert_eq!(queued, core.enqueue(&owner(), &job, "integration".into(), spec).unwrap());
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&temp.path().join("management"));
+    open(&core, &ws, "reopen");
+    let advance = || {
+        let core = core.clone();
+        let ws = ws.clone();
+        std::thread::spawn(move || core.integrate_next(&owner(), &ws, "integration").unwrap().unwrap())
+    };
+    let first = advance();
+    let build = builds.recv_timeout(WAIT).unwrap();
+    assert_eq!(build.input, "original");
+    assert_eq!(core.integrate_next(&owner(), &ws, "integration"), Err(Error::WorkspaceBusy));
+    fs::write(root.join("source.txt"), "new target").unwrap();
+    super::git(&root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qam", "external advance"]);
+    super::git(&root, &["update-ref", "refs/heads/integration", "HEAD"]);
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let held = first.join().unwrap();
+    assert_eq!(held.status, QueueStatus::Pending);
+    assert!(held.attempts[0].test.as_ref().unwrap().passed);
+    super::git(&root, &["diff", "--exit-code", "HEAD", "integration"]);
+
+    let second = advance();
+    let build = builds.recv_timeout(WAIT).unwrap();
+    assert_eq!(build.input, "new target");
+    build.finish.send(RunOutcome::Exit(1)).unwrap();
+    let failed = second.join().unwrap();
+    assert_eq!(failed.status, QueueStatus::Failed);
+    assert_ne!(failed.attempts[0].base, failed.attempts[1].base);
+    let last = &failed.attempts[1];
+    assert!(!last.test.as_ref().unwrap().passed);
+    assert!(last.log_directory.join("merge.stdout").is_file());
+    super::git(&root, &["cat-file", "-e", &last.git.reference]);
+    super::git(&root, &["diff", "--exit-code", "HEAD", "integration"]);
+    assert_eq!(core.queue(&owner(), &ws, "integration").unwrap(), vec![failed]);
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let root = temp.path().join("workspace");
+    fs::write(root.join("local.txt"), "staged").unwrap();
+    super::git(&root, &["add", "local.txt"]);
+    fs::write(root.join("local.txt"), "working").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    input.snapshot = core.observe_workspace(&owner(), &input.workspace).unwrap().id;
     input.model = "fast".into();
     input.fast = true;
     let session = CommandSession::new(core.clone(), owner());
@@ -288,8 +348,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         .unwrap()
         .unwrap();
     assert_eq!(outcome.job.end, JobEnd::Exit(0));
-    let root = temp.path().join("workspace");
-    let published = outcome.job.git.as_ref().unwrap();
+    let published = core.agent_git_result(&owner(), &job).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
             .current_dir(&root)
@@ -311,7 +370,11 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         git(&["rev-parse", &format!("{}^", published.commit.0)]),
         git(&["rev-parse", "HEAD"])
     );
-    assert!(git(&["status", "--porcelain"]).is_empty());
+    assert_eq!(git(&["show", &format!("{}:local.txt", published.reference)]), b"working");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(git(&["show", ":local.txt"]), b"staged");
+    assert_eq!(fs::read(root.join("local.txt")).unwrap(), b"working");
+    assert!(!root.join("artifact.txt").exists());
     assert_eq!(outcome.commands.len(), 2);
     assert_eq!(outcome.requested, input);
     assert_eq!(

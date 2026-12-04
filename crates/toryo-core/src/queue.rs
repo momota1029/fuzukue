@@ -95,12 +95,7 @@ impl ToryoCore {
                 Err(Error::RequestConflict)
             };
         }
-        let result = entry.result.as_ref().ok_or(Error::Pending)?;
-        let git = result
-            .git
-            .as_ref()
-            .filter(|_| result.end == JobEnd::Exit(0))
-            .ok_or(Error::InvalidInput)?;
+        let git = self.inner.store.published(entry)?;
         let mut state = rt.state.clone();
         let item = QueueItem {
             id: state.allocate("integration"),
@@ -161,12 +156,15 @@ impl ToryoCore {
                 .find(|q| {
                     &q.workspace == workspace
                         && q.target == target
-                        && matches!(q.status, QueueStatus::Pending | QueueStatus::Repairing)
+                        && !matches!(q.status, QueueStatus::Promoted | QueueStatus::Returned)
                 })
                 .cloned()
             else {
                 return Ok(None);
             };
+            if matches!(item.status, QueueStatus::Conflict | QueueStatus::Failed) {
+                return Ok(Some(item));
+            }
             let entry = rt.state.job(actor, &item.job)?.clone();
             rt.integrating.insert(key.clone(), stop.clone());
             (ws, entry, item)
@@ -235,7 +233,7 @@ impl ToryoCore {
         let conflict = merge.status.code() == Some(1);
         if !merge.status.success() && !conflict {
             item.message = format!("Git merge failed. See {}", directory.display());
-            item.status = item.on_failure(QueueStatus::Failed);
+            item.status = QueueStatus::Returned;
             return self.record_queue(item);
         }
         let tree = std::str::from_utf8(
@@ -294,7 +292,17 @@ impl ToryoCore {
         }
         let stage = tempfile::tempdir_in(&directory)?;
         let source = stage.path().join("source");
-        materialize(ws, &commit, &source)?;
+        match materialize(ws, &commit, &source) {
+            Ok(()) => {}
+            Err(Error::OutsideWorkspace) => {
+                item.status = QueueStatus::Returned;
+                item.message =
+                    "Trial contains a submodule or a path outside the workspace input policy."
+                        .into();
+                return self.record_queue(item);
+            }
+            Err(error) => return Err(error),
+        }
         let report = self.inner.test_tree(
             entry,
             &source,
@@ -345,7 +353,7 @@ impl ToryoCore {
                 &target.0,
                 &trial.git.commit.0,
             ]))?;
-            // CAS the exact base tested, even if another writer races the checkout check.
+            // Refuse promotion if another writer advanced the target since testing.
             let update = git::command(root)
                 .args([
                     "update-ref",

@@ -26,7 +26,10 @@ impl ToryoCore {
             )
         };
         let Some(trial) = item.attempts.last() else {
-            return Err(Error::InvalidInput);
+            let mut returned = item;
+            returned.status = QueueStatus::Returned;
+            self.record_queue(&returned)?;
+            return Ok(returned);
         };
         let merge = excerpt(&trial.log_directory.join("merge.stdout"))?;
         let tests = trial
@@ -77,7 +80,7 @@ impl ToryoCore {
         let trial = item.attempts.last().ok_or(Error::InvalidInput)?;
         let directory = self.inner.store.job(&entry).join("output");
         let marker = handback(item);
-        let reason = if result.end != JobEnd::Exit(0) || result.git.is_none() {
+        let reason = if result.end != JobEnd::Exit(0) {
             Some(format!("Merge agent {} ended with {:?}.", id.0, result.end))
         } else if let Some(file) = git::open_regular(&directory, Path::new(&marker))? {
             let mut bytes = Vec::new();
@@ -87,7 +90,7 @@ impl ToryoCore {
                 String::from_utf8_lossy(&bytes)
             ))
         } else {
-            let commit = &result.git.as_ref().unwrap().commit;
+            let commit = self.inner.store.published(&entry)?.commit;
             let diff = git::command(&ws.workspace.root)
                 .args([
                     "diff",

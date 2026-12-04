@@ -193,6 +193,13 @@ impl ToryoCore {
         Ok(receipt.job())
     }
 
+    /// Read the managed Git ref of a successfully published writable agent result.
+    pub fn agent_git_result(&self, actor: &ActorId, job: &JobId) -> Result<GitResult, Error> {
+        let rt = self.inner.lock()?;
+        let entry = rt.state.job(actor, job)?;
+        self.inner.store.published(entry)
+    }
+
     /// Load the skill snapshot belonging to an authenticated actor's job.
     pub fn get_job_skills(&self, actor: &ActorId, job: &JobId) -> Result<SkillSnapshot, Error> {
         let runtime = self.inner.lock()?;
@@ -846,6 +853,19 @@ struct Completion {
     interrupted_copy: bool,
 }
 
+impl Store {
+    pub(crate) fn published(&self, entry: &JobEntry) -> Result<GitResult, Error> {
+        let result = entry.result.as_ref().ok_or(Error::Pending)?;
+        if entry.agent.is_none() || result.end != JobEnd::Exit(0)
+            || !matches!(result.output, SavedOutput::Snapshot { .. }) {
+            return Err(Error::NotFound);
+        }
+        let file = File::open(self.job(entry).join("completion.json"))?;
+        let completion: Completion = serde_json::from_reader(file)?;
+        completion.git.ok_or(Error::NotFound)
+    }
+}
+
 impl Completion {
     fn store(&self, directory: &Path) -> Result<(), Error> {
         write_json(&directory.join("completion.json"), self)?;
@@ -879,7 +899,6 @@ impl Completion {
         };
         let entry = state.jobs.get_mut(&job.id).expect("known job");
         terminal(entry, self.end, output, self.artifacts, self.expires_at);
-        entry.result.as_mut().expect("terminal result").git = self.git;
         if self.execution_applied {
             entry.result.as_mut().expect("terminal result").execution =
                 entry.policy.clone().map(|mut policy| {
@@ -976,7 +995,6 @@ fn terminal(
     };
     entry.result = Some(JobResult {
         job: entry.job.id.clone(),
-        git: None,
         end,
         output,
         artifacts,

@@ -18,6 +18,8 @@ use std::time::Duration;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+const BUILD_RUNTIME: &[&str] = &["/etc/alternatives", "/usr/include", "/usr/libexec"];
+
 const RUNTIME: &[&str] = &[
     "/usr/bin",
     "/usr/lib",
@@ -135,12 +137,27 @@ impl LinuxSandboxRunner {
         };
         let mut command = sandbox(program, context.allow_network);
         if let Some(cache) = cache {
+            for directory in BUILD_RUNTIME {
+                command.args(["--ro-bind-try", directory, directory]);
+            }
             if let Some(toolchain) = std::env::var_os("TORYO_RUST_TOOLCHAIN") {
-                command.arg("--ro-bind").arg(toolchain).arg("/opt/rust")
+                command
+                    .arg("--ro-bind")
+                    .arg(toolchain)
+                    .arg("/opt/rust")
                     .args(["--setenv", "PATH", "/opt/rust/bin:/usr/bin:/bin"]);
             }
-            command.arg("--bind").arg(cache).arg("/build")
-                .args(["--setenv", "CARGO_TARGET_DIR", "/build/target", "--setenv", "CARGO_HOME", "/build/cargo", "--setenv", "XDG_CACHE_HOME", "/build/cache"]);
+            command.arg("--bind").arg(cache).arg("/build").args([
+                "--setenv",
+                "CARGO_TARGET_DIR",
+                "/build/target",
+                "--setenv",
+                "CARGO_HOME",
+                "/build/cargo",
+                "--setenv",
+                "XDG_CACHE_HOME",
+                "/build/cache",
+            ]);
         }
         command
             .arg(mount)
@@ -284,11 +301,16 @@ fn sandbox(program: &Path, allow_network: bool) -> Command {
 }
 
 pub(crate) fn overlaps_runtime(path: &Path) -> bool {
-    RUNTIME.iter().any(|directory| {
-        Path::new(directory)
-            .canonicalize()
-            .is_ok_and(|directory| crate::git::overlaps(path, &directory))
-    })
+    RUNTIME
+        .iter()
+        .chain(BUILD_RUNTIME)
+        .map(PathBuf::from)
+        .chain(std::env::var_os("TORYO_RUST_TOOLCHAIN").map(PathBuf::from))
+        .any(|directory| {
+            directory
+                .canonicalize()
+                .is_ok_and(|directory| crate::git::overlaps(path, &directory))
+        })
 }
 
 #[derive(Deserialize)]

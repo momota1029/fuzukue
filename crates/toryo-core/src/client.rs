@@ -122,22 +122,25 @@ impl Endpoint {
         owner_key: &str,
         call: crate::local::AgentCall,
     ) -> Result<Response> {
-        let timeout = if matches!(
-            call,
-            crate::local::AgentCall::Result { .. } | crate::local::AgentCall::Events { .. }
-        ) {
-            RESULT_TIMEOUT
-        } else {
-            CALL_TIMEOUT
+        use crate::local::AgentCall;
+        let timeout = match call {
+            AgentCall::IntegrateNext { .. } => None,
+            AgentCall::Result { .. } | AgentCall::Events { .. } => Some(RESULT_TIMEOUT),
+            _ => Some(CALL_TIMEOUT),
         };
-        self.call_value(
-            serde_json::to_value(Request::Agent {
-                owner_key: owner_key.to_owned(),
-                call,
-            })?,
-            timeout,
-        )
-        .await
+        let request = serde_json::to_value(Request::Agent {
+            owner_key: owner_key.to_owned(),
+            call,
+        })?;
+        if let Some(timeout) = timeout {
+            self.call_value(request, timeout).await
+        } else {
+            // A queue step can wait for another build and then run the full test timeout.
+            match self.exchange(request).await? {
+                Response::Error(error) => Err(error.into()),
+                response => Ok(response),
+            }
+        }
     }
 
     async fn call(&self, request: Request) -> Result<Response> {
