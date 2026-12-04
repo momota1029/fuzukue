@@ -1,8 +1,9 @@
 //! One newline-delimited JSON request per authenticated Unix socket connection.
 
 use crate::{
-    ActorId, Command, CommandSession, Error, EventCursor, Job, JobId, JobProgress, JobResult,
-    Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace, WorkspaceId,
+    ActorId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId, JobProgress,
+    JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
+    WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -29,6 +30,19 @@ pub enum Request {
     OpenWorkspace {
         request: RequestId,
         workspace: WorkspaceId,
+    },
+    CloseWorkspace {
+        request: RequestId,
+        workspace: WorkspaceId,
+    },
+    WorkspaceExecution {
+        workspace: WorkspaceId,
+        mode: Mode,
+    },
+    ApproveWeakIsolation {
+        request: RequestId,
+        workspace: WorkspaceId,
+        reviewed: ExecutionPolicy,
     },
     ObserveWorkspace {
         workspace: WorkspaceId,
@@ -61,6 +75,7 @@ pub enum Request {
 pub enum Response {
     Authenticated,
     Workspace(Receipt<Workspace>),
+    WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
     Progress(JobProgress),
@@ -178,6 +193,22 @@ async fn serve_request(
             .map(Response::Workspace),
         Request::OpenWorkspace { request, workspace } => session
             .open_workspace(request, workspace)
+            .await
+            .map(Response::Workspace),
+        Request::CloseWorkspace { request, workspace } => session
+            .close_workspace(request, workspace)
+            .await
+            .map(Response::Workspace),
+        Request::WorkspaceExecution { workspace, mode } => session
+            .workspace_execution(workspace, mode)
+            .await
+            .map(Response::WorkspaceExecution),
+        Request::ApproveWeakIsolation {
+            request,
+            workspace,
+            reviewed,
+        } => session
+            .approve_weak_isolation(request, workspace, reviewed)
             .await
             .map(Response::Workspace),
         Request::ObserveWorkspace { workspace } => session

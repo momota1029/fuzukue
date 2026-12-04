@@ -1,7 +1,7 @@
 use crate::store::JobEntry;
 use crate::{
-    now, ActorId, Command, Error, Job, JobId, JobResult, Receipt, RequestId, RunSettings,
-    SnapshotId, ToryoCore, Version, Workspace, WorkspaceId,
+    now, ActorId, Command, Error, ExecutionPolicy, Job, JobId, JobResult, Mode, Receipt, RequestId,
+    RunSettings, SnapshotId, ToryoCore, Version, Workspace, WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -67,6 +67,39 @@ impl CommandSession {
     ) -> Result<Receipt<Workspace>, Error> {
         self.call(move |core, actor| core.open_workspace(actor, &request, &workspace))
             .await
+    }
+
+    /// Close the workspace, stopping active jobs and holding queued jobs for reopening.
+    pub async fn close_workspace(
+        &self,
+        request: RequestId,
+        workspace: WorkspaceId,
+    ) -> Result<Receipt<Workspace>, Error> {
+        self.call(move |core, actor| core.close_workspace(actor, &request, &workspace))
+            .await
+    }
+
+    /// Inspect the execution policy and its approval status for this mode.
+    pub async fn workspace_execution(
+        &self,
+        workspace: WorkspaceId,
+        mode: Mode,
+    ) -> Result<WorkspaceExecution, Error> {
+        self.call(move |core, actor| core.workspace_execution(actor, &workspace, mode))
+            .await
+    }
+
+    /// Approve the exact policy reviewed by the owner of a closed workspace.
+    pub async fn approve_weak_isolation(
+        &self,
+        request: RequestId,
+        workspace: WorkspaceId,
+        reviewed: ExecutionPolicy,
+    ) -> Result<Receipt<Workspace>, Error> {
+        self.call(move |core, actor| {
+            core.approve_weak_isolation(actor, &request, &workspace, &reviewed)
+        })
+        .await
     }
 
     /// Observe the workspace before submitting a command against that version.

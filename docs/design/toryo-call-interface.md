@@ -67,4 +67,6 @@
 
 Linux と macOS では `cargo run -p toryo-core --bin toryo-server -- <管理ディレクトリ> <ActorId>` で単独起動できる。標準出力の最初の行に Unix ソケットのパスを出す。サーバーは接続のたびに OS が返す相手の UID を検査し、自身の有効 UID と一致する接続を起動時の主体に結び付ける。この主体の権限は、同じ UID のローカルクライアントで共有される。
 
+承認が必要な実行モードでは、登録後に `workspace_execution` でそのモードの方針を取得する。所有者が内容を確認し、取得した `policy` を `approve_weak_isolation` の `reviewed` に渡す。承認はワークスペースが閉じている間に行う。すでに開いている場合は `close_workspace` で閉じ、承認の後に `open_workspace` を呼ぶ。
+
 接続ごとにサーバーの `{"type":"authenticated"}` を受け取ってから、改行で終わる JSON 要求を一つ送り、応答が終わるまで接続の送信側も開いておく。たとえば `{"op":"events","job":"job-0000000000000003","after":2}` に対しては、`progress` が順に届き、最後に `end` が届く。要求と応答の型は [ローカル通信](../../crates/toryo-core/src/local.rs)を参照。

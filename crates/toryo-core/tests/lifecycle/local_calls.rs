@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use toryo_core::local::{LocalServer, Request, Response};
@@ -48,10 +49,21 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_runner(|runner| Arc::new(runner)).await
+    }
+
+    async fn with_runner(make_runner: impl FnOnce(Controlled) -> Arc<dyn Runner>) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         repo(&root);
-        let (core, started) = core(&temp.path().join("management"));
+        let (send, started) = mpsc::channel();
+        let core = ToryoCore::with_components(
+            temp.path().join("management"),
+            Arc::new(CopyBackend),
+            make_runner(Controlled(send)),
+            Retention::default(),
+        )
+        .unwrap();
         let server = LocalServer::bind(core.clone(), owner()).unwrap();
         let path = server.socket_path().to_owned();
         let server = tokio::spawn(server.serve());
@@ -145,6 +157,266 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_workspace_approval_from_fresh_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    repo(&root);
+    let core = ToryoCore::open(temp.path().join("management")).unwrap();
+    let server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let path = server.socket_path().to_owned();
+    let server = tokio::spawn(server.serve());
+    let Response::Workspace(registered) = Fixture::call_at(
+        &path,
+        Request::RegisterWorkspace {
+            request: "register".into(),
+            root,
+            settings: RunSettings {
+                // Linux requires approval when the workspace opts into networking.
+                allow_network: cfg!(target_os = "linux"),
+                ..RunSettings::default()
+            },
+        },
+    )
+    .await
+    else {
+        panic!("expected a workspace receipt");
+    };
+    assert_eq!(registered.accepted.state, WorkspaceState::Closed);
+    let workspace = registered.accepted.id;
+    let open = Request::OpenWorkspace {
+        request: "open".into(),
+        workspace: workspace.clone(),
+    };
+    assert_eq!(
+        Fixture::call_at(&path, open.clone()).await,
+        Response::Error(Error::SandboxUnavailable)
+    );
+    let inspect = |mode| Request::WorkspaceExecution {
+        workspace: workspace.clone(),
+        mode,
+    };
+    let approve = |request: &str, reviewed| Request::ApproveWeakIsolation {
+        request: request.into(),
+        workspace: workspace.clone(),
+        reviewed,
+    };
+    let Response::WorkspaceExecution(read_only) =
+        Fixture::call_at(&path, inspect(Mode::ReadOnly)).await
+    else {
+        panic!("expected the execution policy");
+    };
+    assert!(read_only.approval_required && !read_only.approved);
+    assert_eq!(read_only.policy.unavailable, None);
+    let mut stale = read_only.policy.clone();
+    stale.revision += 1;
+    assert_eq!(
+        Fixture::call_at(&path, approve("approve", stale)).await,
+        Response::Error(Error::SandboxUnavailable)
+    );
+
+    let close = Request::CloseWorkspace {
+        request: "close".into(),
+        workspace: workspace.clone(),
+    };
+    let outsider = LocalServer::bind(core, "other-actor".into()).unwrap();
+    let outsider_path = outsider.socket_path().to_owned();
+    let outsider = tokio::spawn(outsider.serve());
+    let grant = approve("approve", read_only.policy);
+    for request in [inspect(Mode::ReadOnly), grant.clone(), close.clone()] {
+        assert_eq!(
+            Fixture::call_at(&outsider_path, request).await,
+            Response::Error(Error::Forbidden)
+        );
+    }
+    outsider.abort();
+    assert!(outsider.await.unwrap_err().is_cancelled());
+
+    let approved = Fixture::call_at(&path, grant.clone()).await;
+    assert!(matches!(&approved, Response::Workspace(receipt)
+        if receipt.accepted.state == WorkspaceState::Closed));
+    assert_eq!(Fixture::call_at(&path, grant).await, approved);
+    assert!(matches!(
+        Fixture::call_at(&path, inspect(Mode::ReadOnly)).await,
+        Response::WorkspaceExecution(execution) if execution.approved
+    ));
+    assert!(matches!(
+        Fixture::call_at(&path, open).await,
+        Response::Workspace(_)
+    ));
+
+    let Response::WorkspaceExecution(writable) =
+        Fixture::call_at(&path, inspect(Mode::Writable)).await
+    else {
+        panic!("expected the writable execution policy");
+    };
+    assert!(writable.approval_required && !writable.approved);
+    let grant_write = approve("approve-write", writable.policy);
+    assert_eq!(
+        Fixture::call_at(&path, grant_write.clone()).await,
+        Response::Error(Error::WorkspaceBusy)
+    );
+
+    let Response::Version(version) = Fixture::call_at(
+        &path,
+        Request::ObserveWorkspace {
+            workspace: workspace.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("expected an observed version");
+    };
+    let submit = |mode| {
+        let mut cmd = command(mode, Placement::Auto);
+        cmd.argv = vec!["/bin/cat".into(), "source.txt".into()];
+        Request::Submit {
+            request: "submit".into(),
+            workspace: workspace.clone(),
+            snapshot: version.id.clone(),
+            command: cmd,
+        }
+    };
+    assert_eq!(
+        Fixture::call_at(&path, submit(Mode::Writable)).await,
+        Response::Error(Error::SandboxUnavailable)
+    );
+    let Response::Accepted(receipt) = Fixture::call_at(&path, submit(Mode::ReadOnly)).await else {
+        panic!("expected the durable job receipt");
+    };
+    let Response::Result(result) = Fixture::call_at(
+        &path,
+        Request::Result {
+            job: receipt.accepted.id,
+        },
+    )
+    .await
+    else {
+        panic!("expected a job result");
+    };
+    assert_eq!(result.end, JobEnd::Exit(0));
+    let execution = result.execution.expect("expected applied execution policy");
+    #[cfg(target_os = "macos")]
+    assert_eq!(execution.runner, "macos-seatbelt");
+    #[cfg(target_os = "linux")]
+    assert_eq!(execution.runner, "bubblewrap");
+
+    assert!(matches!(
+        Fixture::call_at(&path, close).await,
+        Response::Workspace(_)
+    ));
+    assert!(matches!(
+        Fixture::call_at(&path, grant_write).await,
+        Response::Workspace(_)
+    ));
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+struct DispatchGate {
+    runner: Controlled,
+    checks_before_pause: Arc<Mutex<usize>>,
+    paused: mpsc::Sender<()>,
+    resume: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Runner for DispatchGate {
+    fn name(&self) -> &'static str {
+        self.runner.name()
+    }
+
+    fn isolation(&self) -> IsolationCapabilities {
+        self.runner.isolation()
+    }
+
+    fn controls(&self, _: Mode) -> Vec<ControlReport> {
+        let pause = {
+            let mut checks = self.checks_before_pause.lock().unwrap();
+            let pause = *checks == 1;
+            *checks = checks.saturating_sub(1);
+            pause
+        };
+        if pause {
+            self.paused.send(()).unwrap();
+            // Dropping the sender also releases dispatch if a test assertion fails.
+            let _ = self.resume.lock().unwrap().recv();
+        }
+        Vec::new()
+    }
+
+    fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.runner.run(context)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_receipt_arrives_while_dispatch_is_blocked() {
+    for socket in [false, true] {
+        let checks_before_pause = Arc::new(Mutex::new(0));
+        let (paused, dispatch_entered) = mpsc::channel();
+        let (release_dispatch, resume) = mpsc::channel();
+        let fixture = Fixture::with_runner(|runner| {
+            Arc::new(DispatchGate {
+                runner,
+                checks_before_pause: checks_before_pause.clone(),
+                paused,
+                resume: Mutex::new(resume),
+            })
+        })
+        .await;
+        let session = CommandSession::new(fixture.core.clone(), owner());
+        // The first check validates acceptance. The second is dispatch revalidation.
+        *checks_before_pause.lock().unwrap() = 2;
+        let cmd = command(Mode::ReadOnly, Placement::Auto);
+        let receipt = async {
+            if socket {
+                let Response::Accepted(receipt) = fixture.call(fixture.submission(cmd)).await
+                else {
+                    panic!("expected the durable job receipt");
+                };
+                receipt
+            } else {
+                session
+                    .submit(
+                        "submit".into(),
+                        fixture.workspace.clone(),
+                        fixture.snapshot.clone(),
+                        cmd,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let (paused, receipt) = tokio::join!(
+            tokio::task::spawn_blocking(move || dispatch_entered.recv_timeout(WAIT)),
+            tokio::time::timeout(WAIT, receipt)
+        );
+        paused
+            .unwrap()
+            .expect("dispatch did not reach revalidation");
+        let receipt = receipt.expect("dispatch must not hold back the acceptance receipt");
+        assert_eq!(receipt.accepted.state, JobState::Queued);
+        assert!(matches!(
+            fixture.started.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        release_dispatch.send(()).unwrap();
+
+        let started = fixture.started();
+        let job = receipt.accepted.id;
+        assert_eq!(started.job, job);
+        started.finish.send(RunOutcome::Exit(0)).unwrap();
+        assert_eq!(
+            tokio::time::timeout(WAIT, session.result(job))
+                .await
+                .unwrap()
+                .unwrap()
+                .end,
+            JobEnd::Exit(0)
+        );
     }
 }
 

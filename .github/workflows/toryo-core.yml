@@ -151,6 +151,13 @@ jobs:
           status=$?
           printf '%s\n' "$output" | tee evidence/macos-launcher.log
           [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
+      - name: Verify standalone workspace approval on macOS
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p toryo-core --test lifecycle local_calls::standalone_workspace_approval_from_fresh_registration -- --exact --nocapture 2>&1 | tee evidence/macos-standalone-approval.log
+          grep -Fq '1 passed; 0 failed' evidence/macos-standalone-approval.log
       - name: Verify macOS network permissions through the public API
         if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
         env:

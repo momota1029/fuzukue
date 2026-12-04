@@ -575,6 +575,78 @@ fn registration_replay_authorization_and_deletion_survive_restart() {
 }
 
 #[test]
+fn shutdown_stops_active_jobs_and_preserves_acceptance_for_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (service, starts) = core(&management);
+    let ws = register(&service, &root, "register", 1);
+    open(&service, &ws, "open");
+    let snapshot = service.observe_workspace(&owner(), &ws).unwrap().id;
+    let cmd = command(Mode::ReadOnly, Placement::Auto);
+    let running = service
+        .submit_command(&owner(), &"running".into(), &ws, &snapshot, cmd.clone())
+        .unwrap();
+    let started = starts.recv_timeout(WAIT).unwrap();
+    assert_eq!(started.job, running.accepted.id);
+    let queued = service
+        .submit_command(&owner(), &"queued".into(), &ws, &snapshot, cmd.clone())
+        .unwrap();
+
+    let shutting_down = service.clone();
+    let shutdown = thread::spawn(move || shutting_down.shutdown());
+    until(|| (started.stop.reason() == Some(StopReason::Close)).then_some(()));
+    assert_eq!(
+        service.submit_command(&owner(), &"late".into(), &ws, &snapshot, cmd.clone()),
+        Err(Error::Unavailable)
+    );
+    started
+        .finish
+        .send(RunOutcome::Stopped { started: true })
+        .unwrap();
+    shutdown.join().unwrap().unwrap();
+    assert_eq!(result(&service, &started.job).end, JobEnd::Interrupted);
+    assert_eq!(
+        service
+            .get_job(&owner(), &queued.accepted.id)
+            .unwrap()
+            .state,
+        JobState::Queued
+    );
+    assert!(starts.try_recv().is_err());
+    drop(service);
+
+    let (send, starts) = mpsc::channel();
+    let runner = Arc::new(Controlled(send));
+    let restarted = until(|| {
+        match ToryoCore::with_components(
+            &management,
+            Arc::new(CopyBackend),
+            runner.clone(),
+            Retention::default(),
+        ) {
+            Err(Error::AlreadyInUse) => None,
+            result => Some(result.unwrap()),
+        }
+    });
+    assert_eq!(
+        restarted
+            .submit_command(&owner(), &"queued".into(), &ws, &snapshot, cmd)
+            .unwrap(),
+        queued
+    );
+    assert_eq!(result(&restarted, &started.job).end, JobEnd::Interrupted);
+    assert!(starts.try_recv().is_err());
+    open(&restarted, &ws, "reopen");
+    let resumed = starts.recv_timeout(WAIT).unwrap();
+    assert_eq!(resumed.job, queued.accepted.id);
+    assert_eq!(resumed.version, snapshot);
+    resumed.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&restarted, &resumed.job).end, JobEnd::Exit(0));
+}
+
+#[test]
 fn closes_running_work_and_resumes_only_queued_fixed_input() {
     let dir = tempfile::tempdir().unwrap();
     let management = dir.path().join("management");

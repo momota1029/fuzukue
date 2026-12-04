@@ -56,6 +56,9 @@ impl ToryoCore {
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
             return Ok(receipt.job());
         }
+        if runtime.shutting_down {
+            return Err(Error::Unavailable);
+        }
         match entry.workspace.state {
             WorkspaceState::Open => {}
             WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
@@ -147,7 +150,7 @@ impl ToryoCore {
         );
         self.inner.commit(&mut runtime, state)?;
         let _ = staging.keep();
-        self.inner.dispatch(&mut runtime);
+        self.inner.schedule_dispatch();
         Ok(receipt.job())
     }
 
@@ -359,6 +362,24 @@ enum Next {
 }
 
 impl Inner {
+    pub(crate) fn start_dispatcher(wakeups: mpsc::Receiver<Arc<Self>>) -> Result<(), Error> {
+        thread::Builder::new()
+            .name("toryo-dispatch".into())
+            .spawn(move || {
+                while let Ok(inner) = wakeups.recv() {
+                    let Ok(mut runtime) = inner.lock() else { break };
+                    inner.dispatch(&mut runtime);
+                }
+            })?;
+        Ok(())
+    }
+
+    pub(crate) fn schedule_dispatch(self: &Arc<Self>) {
+        // A pending wake covers every committed job and keeps the core alive
+        // until the dispatch pass. The idle dispatcher holds only the receiver.
+        let _ = self.dispatch_wake.try_send(Arc::clone(self));
+    }
+
     fn next(&self, state: &State) -> Option<Next> {
         let mut shared_claimed = state.jobs.values().any(|entry| {
             entry.job.placement == Placement::SharedBuild
@@ -424,6 +445,9 @@ impl Inner {
     }
 
     pub(crate) fn dispatch(self: &Arc<Self>, runtime: &mut Runtime) {
+        if runtime.shutting_down {
+            return;
+        }
         while !runtime.storage_fault {
             let Some(next) = self.next(&runtime.state) else {
                 return;

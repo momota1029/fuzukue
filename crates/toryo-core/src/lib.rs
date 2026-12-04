@@ -46,7 +46,7 @@ pub use windows::WindowsAppContainerRunner;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{State, Store};
 use tokio::sync::watch;
@@ -81,6 +81,7 @@ struct Inner {
     runtime: Mutex<Runtime>,
     changed: Condvar,
     async_changed: watch::Sender<()>,
+    dispatch_wake: mpsc::SyncSender<Arc<Inner>>,
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
     retention: Retention,
@@ -90,6 +91,7 @@ struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
     storage_fault: bool,
+    shutting_down: bool,
 }
 
 impl ToryoCore {
@@ -131,21 +133,46 @@ impl ToryoCore {
             state.record_job_progress();
             store.save(&state)?;
         }
-        Ok(Self {
-            inner: Arc::new(Inner {
-                store,
-                runtime: Mutex::new(Runtime {
-                    state,
-                    active: BTreeMap::new(),
-                    storage_fault: false,
-                }),
-                changed: Condvar::new(),
-                async_changed: watch::Sender::new(()),
-                backend,
-                runner,
-                retention,
+        let (dispatch_wake, wakeups) = mpsc::sync_channel(1);
+        let inner = Arc::new(Inner {
+            store,
+            runtime: Mutex::new(Runtime {
+                state,
+                active: BTreeMap::new(),
+                storage_fault: false,
+                shutting_down: false,
             }),
-        })
+            changed: Condvar::new(),
+            async_changed: watch::Sender::new(()),
+            dispatch_wake,
+            backend,
+            runner,
+            retention,
+        });
+        Inner::start_dispatcher(wakeups)?;
+        Ok(Self { inner })
+    }
+
+    /// Stop accepting and dispatching commands, and wait for active jobs to stop
+    /// and commit their results. Queued jobs remain durable for reopening the
+    /// workspace after a restart.
+    pub fn shutdown(&self) -> Result<(), Error> {
+        let mut runtime = self.inner.runtime.lock().map_err(|_| Error::Unavailable)?;
+        runtime.shutting_down = true;
+        for stop in runtime.active.values() {
+            stop.request(StopReason::Close);
+        }
+        while !runtime.active.is_empty() && !runtime.storage_fault {
+            runtime = self
+                .inner
+                .changed
+                .wait(runtime)
+                .map_err(|_| Error::Unavailable)?;
+        }
+        if runtime.storage_fault {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
     }
 
     /// Return the configured capabilities. Use `workspace_execution` for a launch

@@ -15,7 +15,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if actor.is_empty() {
         return Err("actor ID must be nonempty".into());
     }
-    let server = LocalServer::bind(ToryoCore::open(management)?, ActorId(actor))?;
+    let core = ToryoCore::open(management)?;
+    let server = LocalServer::bind(core.clone(), ActorId(actor))?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     {
@@ -23,11 +24,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(output, "{}", server.socket_path().display())?;
         output.flush()?;
     }
-    tokio::select! {
-        result = server.serve() => result?,
-        _ = interrupt.recv() => {},
-        _ = terminate.recv() => {},
-    }
+    let result = tokio::select! {
+        result = server.serve() => result,
+        _ = interrupt.recv() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+    };
+    tokio::task::spawn_blocking(move || core.shutdown()).await??;
+    result?;
     Ok(())
 }
 
