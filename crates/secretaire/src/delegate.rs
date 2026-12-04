@@ -137,6 +137,7 @@ struct RunningJob {
     help_context: Mutex<Option<(AgentBackend, PermissionMode)>>,
     input: Mutex<Option<mpsc::UnboundedSender<String>>>,
     cancel: Arc<Cancellation>,
+    toryo_state: Option<PathBuf>,
     started: std::sync::atomic::AtomicBool,
     drain_notice: Mutex<Option<i64>>,
     capture_scope: Mutex<Option<crate::capture::WorkerStorage>>,
@@ -144,6 +145,31 @@ struct RunningJob {
     exec_revoked: std::sync::atomic::AtomicBool,
     workspace_read_scope: Mutex<Option<crate::mcp::workspace_read::ReadScope>>,
     workspace_write_scope: Mutex<Option<Arc<crate::mcp::workspace_write::Scope>>>,
+}
+
+impl RunningJob {
+    fn request_stop(&self, id: &str) -> Result<()> {
+        let persisted = self.toryo_state.as_ref().map(|dir| toryo::request_cancel(dir, id)).transpose();
+        self.cancel.cancel();
+        persisted.map(drop)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn recover_toryo_cancellations(app: &App) {
+    toryo::recover_cancellations(app).await;
+}
+
+pub(crate) fn pending_toryo_submission(dir: &Path, id: &str) -> Result<bool> {
+    toryo::pending(dir, id)
+}
+
+pub(crate) fn cancel_pending_toryo(dir: &Path, id: &str) -> Result<bool> {
+    if toryo::pending(dir, id)? {
+        toryo::request_cancel(dir, id)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 struct Question {
@@ -278,13 +304,13 @@ impl Workers {
         Ok(())
     }
 
-    pub fn interrupt_job(&self, session: &str, id: &str) -> bool {
+    pub fn interrupt_job(&self, session: &str, id: &str) -> Result<bool> {
         let jobs = self.running.lock().unwrap();
         if let Some(job) = jobs.get(id).filter(|job| job.session == session) {
-            job.cancel.cancel();
-            return true;
+            job.request_stop(id)?;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     #[cfg(test)]
@@ -432,15 +458,16 @@ impl Workers {
         (!title.is_empty()).then_some(title)
     }
 
-    pub(crate) fn stop_thread(&self, session: &str) {
+    pub(crate) fn stop_thread(&self, session: &str) -> Result<()> {
         if let Some(queue) = self.desk.lock().unwrap().get_mut(session) {
             queue.turns.clear();
             queue.relay = relay::Queue::default();
             queue.changed.notify_one();
         }
-        for job in self.running.lock().unwrap().values().filter(|job| job.session == session) {
-            job.cancel.cancel();
+        for (id, job) in self.running.lock().unwrap().iter().filter(|(_, job)| job.session == session) {
+            job.request_stop(id)?;
         }
+        Ok(())
     }
 
     pub(crate) fn stoppable_job_sessions(&self) -> BTreeSet<String> {
@@ -480,10 +507,12 @@ impl Workers {
     }
 
     pub(crate) fn interrupt_for_swap(&self, wait: i64) {
-        for job in self.running.lock().unwrap().values() {
+        for (id, job) in self.running.lock().unwrap().iter() {
             if job.started.load(std::sync::atomic::Ordering::Acquire) {
                 *job.drain_notice.lock().unwrap() = Some(wait);
-                job.cancel.cancel();
+                if let Err(error) = job.request_stop(id) {
+                    tracing::warn!(%error, %id, "Could not save worker cancellation");
+                }
             }
         }
     }
@@ -829,7 +858,7 @@ pub(crate) async fn restore_assignment(app: &Arc<App>, session: String, id: Stri
     if app.delegates.running.lock().unwrap().contains_key(&id) {
         return;
     }
-    if request.caller.is_none() {
+    if request.caller.is_none() && !toryo::pending(&app.state_dir, &id).unwrap_or(false) {
         app.drain.finish(&app.state_dir, &session, &id, Some("This handoff or Issue assignment needs its original request to be reviewed before retrying.".into()));
         return;
     }
@@ -842,17 +871,18 @@ async fn launch_assignment(
     app: &Arc<App>, session: &str, job: String, request: Assignment, restore: bool,
 ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
     let Assignment { prompt, title, label, worktree, agent, selection, caller, adopted, mut routing, touches, issue, isolation, blind_input, folder_grants, exec_trusted, read_only, personal_preferences, memory_items } = request.clone();
-    // A read-only assignment keeps plan permissions if the conversation changes modes.
-    let permission = move |app: &App, session: &str, external| {
-        if read_only { PermissionMode::Plan } else { app.worker_permission(session, external) }
-    };
     let blind = isolation.is_some();
-    let selector = match std::env::var("FUZUKUE_DELEGATE_BACKEND") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("Invalid delegation backend selector"),
+    let restoring_toryo = restore && toryo::load(&app.state_dir, &job)?.is_some();
+    let selected_toryo = if restoring_toryo {
+        true
+    } else {
+        let selector = match std::env::var("FUZUKUE_DELEGATE_BACKEND") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("Invalid delegation backend selector"),
+        };
+        toryo::backend(selector.as_deref())? == toryo::Backend::Toryo
     };
-    let selected_toryo = toryo::backend(selector.as_deref())? == toryo::Backend::Toryo;
     app.hub.validate_worker_grants(session, &folder_grants)?;
     let is_planner = request.is_planner();
     let agent = agent.as_deref();
@@ -867,14 +897,12 @@ async fn launch_assignment(
         else if exec_trusted { Some("実行権限の指定") }
         else if is_planner { Some("方針の作業役") }
         else if !cfg!(target_os = "linux") { Some("Linux/WSL 以外の環境") }
-        else if permission(app, session, !crate::mcp::exec::trusted_session(app, session)) != PermissionMode::Plan {
+        else if !read_only && app.worker_permission(session, !crate::mcp::exec::trusted_session(app, session)) != PermissionMode::Plan {
             Some("プラン以外の権限")
         } else { None };
-    let toryo_requested = selected_toryo && reason.is_none();
-    if restore && !toryo_requested && toryo::load(&app.state_dir, &job)?.is_some() {
-        anyhow::bail!("Toryo submission may already exist; the existing backend cannot restart it");
-    }
+    let toryo_requested = restoring_toryo || selected_toryo && reason.is_none();
     let execution_route = Arc::new(Mutex::new(selected_toryo.then(|| match reason {
+        _ if restoring_toryo => ("toryo".to_owned(), "Toryo の提出を照合中".to_owned()),
         Some(reason) => ("existing".to_owned(), format!("{reason}は Toryo の対象外")),
         None => ("toryo".to_owned(), "Toryo の事前確認中".to_owned()),
     })));
@@ -975,6 +1003,7 @@ async fn launch_assignment(
         external_message: Default::default(),
         approach: prompt.chars().take(1600).collect(), summary: Mutex::default(), retry: Mutex::default(),
         input: Mutex::new((!blind).then(|| tx.clone())), cancel: Arc::default(),
+        toryo_state: toryo_requested.then(|| app.state_dir.clone()),
         started: false.into(), drain_notice: Default::default(),
         capture_scope: Default::default(),
         exec: Default::default(),
@@ -1176,12 +1205,11 @@ async fn launch_assignment(
                 attempts.push(attempt);
                 return Ok((timer, result, None));
             }
-            let permission_mode = permission(&app, &session, input.job.external_approval);
-            if toryo_requested && (permission_mode != PermissionMode::Plan
+            let session_mode = app.worker_permission(&session, input.job.external_approval);
+            let permission_mode = if read_only || restoring_toryo { PermissionMode::Plan } else { session_mode };
+            let approval = crate::codex::codex_approval(session_mode);
+            if toryo_requested && !restoring_toryo && (permission_mode != PermissionMode::Plan
                 || model.selection.backend != AgentBackend::Codex || model.selection.model.is_none()) {
-                if toryo::load(&app.state_dir, &job)?.is_some() {
-                    anyhow::bail!("Toryo submission may already exist; the existing backend cannot restart it");
-                }
                 toryo_requested = false;
                 *execution_route.lock().unwrap() = Some(("existing".into(),
                     "選択されたモデルまたは権限は Toryo の対象外".into()));
@@ -1349,23 +1377,13 @@ async fn launch_assignment(
                 }
                 let settings = ChatSettings { permission_mode, ..model.selection.chat_settings() };
                 #[cfg(target_os = "linux")]
-                if toryo_requested {
-                    let previous = match toryo::load(&app.state_dir, &job) {
-                        Ok(record) => record.is_some(),
-                        Err(error) => break Err(error),
-                    };
+                if toryo_requested && !restoring_toryo {
                     let support = tokio::select! {
                         _ = cancel.cancelled() => break Err(crate::cancellation::Cancelled.into()),
                         support = toryo::preflight(cwd, &settings, &launch) => support,
                     };
                     match support {
                         Err(reason) => {
-                            if previous {
-                                *execution_route.lock().unwrap() = Some(("toryo".into(),
-                                    format!("提出済みの可能性があるため切替不可: {reason}")));
-                                publish(&app, &session, &job, &model.selection, &active_decision, Some(started_at), None);
-                                break Err(anyhow::anyhow!("Toryo submission may already exist; {reason}"));
-                            }
                             toryo_requested = false;
                             *execution_route.lock().unwrap() = Some(("existing".into(), reason.into()));
                         }
@@ -1416,19 +1434,20 @@ async fn launch_assignment(
                         publish(&app, &session, &job, &record.selection, &active_decision, Some(started_at), None);
                     }
                 };
+                let reconciling = std::sync::atomic::AtomicBool::new(false);
                 let run = async {
                     let backend = async {
                         let memory = crate::memory::worker_attachment(&app, &memory_items).await?;
                         let instructions = if recover { recovery::INSTRUCTIONS } else { "" };
                         let task = format!("{task}{memory}{instructions}");
                         match model.selection.backend {
-                            AgentBackend::Codex if toryo_requested => {
+                            _ if toryo_requested => {
                                 #[cfg(target_os = "linux")]
-                                { toryo::run(&app, cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model).await }
+                                { toryo::run(&app, cwd, &session, &job, settings, approval, &task, &mut input, &launch, &mut metadata, on_model, &reconciling).await }
                                 #[cfg(not(target_os = "linux"))]
                                 { anyhow::bail!("Toryo delegation is supported on Linux/WSL") }
                             }
-                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover).await,
+                            AgentBackend::Codex => app.worker_codex(&launch, Some(&processes)).await?.run_worker(cwd, &session, &job, settings, &task, &mut input, &launch, &mut metadata, on_model, adopted.as_ref().map(|worker| worker.thread_id.as_str()), recover, read_only.then_some(approval)).await,
                             AgentBackend::Claude => claude::run_worker(&app, cwd, &session, &job, settings, &task, &mut input, &launch, &processes, &mut metadata, on_model).await,
                         }
                     };
@@ -1451,7 +1470,7 @@ async fn launch_assignment(
                     run, &cancel, &attempt_cancel, events, &session, &job,
                     AttemptWatch::new(Duration::from_secs(crate::capture::worker_tool_timeout(&launch.tools)), |kind| processes.usage(kind))
                         .with_tool_guard(tool_guard.guard.clone()).with_legacy_test_check(!recover)
-                        .with_remote_cancellation(toryo_requested),
+                        .with_toryo_reconciliation(toryo_requested.then_some(&reconciling)),
                     |event| {
                         if recover {
                             evidence.observe(event, &session, &job);
@@ -1753,7 +1772,8 @@ async fn launch_assignment(
             let directory = worktree.clone().unwrap_or_else(|| app.project_dir.clone());
             app.save_drain_checkpoint(&session, &job, wait, directory, context.clone(), result.is_ok());
         }
-        let review = ((!claimed && result.is_err() && cancel.check().is_ok())
+        let review = ((toryo_requested && toryo::pending(&app.state_dir, &job).unwrap_or(true))
+            || (!claimed && result.is_err() && cancel.check().is_ok())
             || (claimed && result.is_err() && drained.is_some()))
             .then(|| context.clone());
         invocation.routed(decision, attempts);
@@ -2465,18 +2485,18 @@ enum ToolWait {
     Command(CommandWait),
 }
 
-struct AttemptWatch<F> {
+struct AttemptWatch<'a, F> {
     tools: HashMap<String, ToolWait>,
     tool_timeout: Duration,
     usage: F,
     tool_guard: Option<Arc<crate::tool_guard::Guard>>,
     legacy_test_check: bool,
-    remote_cancellation: bool,
+    toryo_reconciliation: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
-impl<F: FnMut(CommandKind) -> UsageSample> AttemptWatch<F> {
+impl<'a, F: FnMut(CommandKind) -> UsageSample> AttemptWatch<'a, F> {
     fn new(tool_timeout: Duration, usage: F) -> Self {
-        Self { tools: HashMap::new(), tool_timeout, usage, tool_guard: None, legacy_test_check: true, remote_cancellation: false }
+        Self { tools: HashMap::new(), tool_timeout, usage, tool_guard: None, legacy_test_check: true, toryo_reconciliation: None }
     }
 
     fn with_tool_guard(mut self, guard: Arc<crate::tool_guard::Guard>) -> Self {
@@ -2489,8 +2509,8 @@ impl<F: FnMut(CommandKind) -> UsageSample> AttemptWatch<F> {
         self
     }
 
-    fn with_remote_cancellation(mut self, enabled: bool) -> Self {
-        self.remote_cancellation = enabled;
+    fn with_toryo_reconciliation(mut self, reconciling: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        self.toryo_reconciliation = reconciling;
         self
     }
 
@@ -2674,7 +2694,7 @@ async fn monitor_attempt(
     mut events: tokio::sync::broadcast::Receiver<crate::hub::WorkerEvent>,
     session: &str,
     job: &str,
-    mut watch: AttemptWatch<impl FnMut(CommandKind) -> UsageSample>,
+    mut watch: AttemptWatch<'_, impl FnMut(CommandKind) -> UsageSample>,
     mut observe: impl FnMut(&crate::hub::WorkerEvent),
 ) -> (Result<String>, String) {
     let mut idle_until = AttemptInstant::now() + WORKER_IDLE;
@@ -2708,6 +2728,10 @@ async fn monitor_attempt(
             },
             _ = tokio::time::sleep_until(deadline), if approvals.is_empty() => {
                 let now = AttemptInstant::now();
+                if watch.toryo_reconciliation.is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Acquire)) {
+                    idle_until = now + WORKER_IDLE;
+                    continue;
+                }
                 if !watch.expired(now) && (watch.wake().is_some() || now < idle_until) {
                     continue;
                 }
@@ -2775,7 +2799,7 @@ async fn monitor_attempt(
             attempt_cancel.cancel();
             // A stalled backend can also ignore interruption or fail to acknowledge it.
             let finished = tokio::time::timeout(STOP_GRACE, &mut run).await;
-            if watch.remote_cancellation
+            if watch.toryo_reconciliation.is_some()
                 && !matches!(&finished, Ok(Err(inner)) if inner.is::<crate::cancellation::Cancelled>())
             {
                 let detail = match &finished {
@@ -3657,6 +3681,7 @@ async fn mcp_review_findings_respect_authenticated_worker_access() -> Result<()>
             retry: Default::default(),
             input: Default::default(),
             cancel: Default::default(),
+            toryo_state: None,
             started: true.into(),
             drain_notice: Default::default(),
             capture_scope: Default::default(),
@@ -3787,6 +3812,7 @@ async fn mcp_reading_tools_respect_authenticated_worker_access() -> Result<()> {
             retry: Default::default(),
             input: Default::default(),
             cancel: Default::default(),
+            toryo_state: None,
             started: true.into(),
             drain_notice: Default::default(),
             capture_scope: Default::default(),

@@ -32,6 +32,15 @@ impl CommandSession {
         self.call(move |core, actor| core.submit_agent_scoped(actor, &request, input, Some(connection))).await
     }
 
+    pub async fn reconcile_agent_submission(
+        &self,
+        request: RequestId,
+        input: AgentRequest,
+        cancel_pending: bool,
+    ) -> Result<Option<Receipt<Job>>, Error> {
+        self.call(move |core, actor| core.reconcile_agent_submission(actor, &request, input, cancel_pending)).await
+    }
+
     pub async fn send_agent_input(
         &self,
         request: RequestId,

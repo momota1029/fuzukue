@@ -35,6 +35,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         mcp_tools: None,
         mcp_auto_approve: Vec::new(),
         plan: false,
+        codex_approval: None,
         fast: false,
         permissions: grant(Mode::Writable),
     };
@@ -289,6 +290,43 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
     let state = fs::read_to_string(temp.path().join("management/state.json")).unwrap();
     assert!(!state.contains("fixture-secret"));
     assert!(!state.contains("127.0.0.1:1234"));
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn scoped_submission_reconciles_without_credentials_and_fences_cancelled_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "scoped".into();
+    input.permissions = grant(Mode::ReadOnly);
+    input.plan = true;
+    input.mcp_tools = Some(vec!["fs_read".into()]);
+    input.mcp_auto_approve = vec!["fs_read".into()];
+    let connection = AgentMcpConnection {
+        url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
+        bearer: "fixture-secret".into(),
+    };
+    let session = CommandSession::new(core.clone(), owner());
+    for (policy, instructions) in [
+        (CodexApproval::Untrusted, "Untrusted scoped job rules"),
+        (CodexApproval::ElicitationOnly, "Plan scoped job rules"),
+    ] {
+        input.codex_approval = Some(policy);
+        input.developer_instructions = Some(instructions.into());
+        let request = RequestId(instructions.into());
+        assert_eq!(session.reconcile_agent_submission(request.clone(), input.clone(), false).await.unwrap(), None);
+        let accepted = session.submit_agent_scoped(request.clone(), input.clone(), connection.clone()).await.unwrap();
+        assert_eq!(session.reconcile_agent_submission(request.clone(), input.clone(), false).await.unwrap(), Some(accepted.clone()));
+        assert_eq!(session.reconcile_agent_submission(request, input.clone(), true).await.unwrap(), Some(accepted.clone()));
+        let result = timeout(WAIT, session.agent_result(accepted.accepted.id)).await.unwrap().unwrap();
+        assert_eq!(result.job.end, JobEnd::Exit(0));
+    }
+    let request = RequestId("cancelled-before-acceptance".into());
+    assert_eq!(session.reconcile_agent_submission(request.clone(), input.clone(), true).await.unwrap(), None);
+    assert_eq!(session.submit_agent_scoped(request.clone(), input.clone(), connection).await, Err(Error::AgentInputClosed));
+    assert_eq!(session.reconcile_agent_submission(request.clone(), input.clone(), true).await.unwrap(), None);
+    input.instruction.push_str(" changed");
+    assert_eq!(session.reconcile_agent_submission(request, input, true).await, Err(Error::RequestConflict));
     core.shutdown().unwrap();
 }
 

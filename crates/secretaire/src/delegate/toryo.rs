@@ -29,6 +29,8 @@ pub(super) struct Submission {
     pub request_id: RequestId,
     pub input: AgentRequest,
     pub job: Option<JobId>,
+    #[serde(default)]
+    finished: bool,
 }
 
 fn path(dir: &Path, delegate: &str) -> PathBuf {
@@ -49,14 +51,41 @@ pub(super) fn load(dir: &Path, delegate: &str) -> Result<Option<Submission>> {
 }
 
 pub(super) fn save(dir: &Path, record: &Submission) -> Result<()> {
-    let path = path(dir, &record.delegate);
+    write_record(&path(dir, &record.delegate), record)
+}
+
+fn cancel_path(dir: &Path, delegate: &str) -> PathBuf {
+    path(dir, delegate).with_extension("cancel")
+}
+
+pub(super) fn request_cancel(dir: &Path, delegate: &str) -> Result<()> {
+    write_record(&cancel_path(dir, delegate), &delegate)
+}
+
+fn cancel_requested(dir: &Path, delegate: &str) -> Result<bool> {
+    Ok(cancel_path(dir, delegate).try_exists()?)
+}
+
+fn clear_cancel(dir: &Path, delegate: &str) -> Result<()> {
+    match std::fs::remove_file(cancel_path(dir, delegate)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn pending(dir: &Path, delegate: &str) -> Result<bool> {
+    Ok(load(dir, delegate)?.is_some_and(|record| !record.finished))
+}
+
+fn write_record(path: &Path, record: &impl Serialize) -> Result<()> {
     let parent = path.parent().context("Missing Toryo record directory")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut file, record)?;
     file.flush()?;
     file.as_file().sync_all()?;
-    file.persist(&path)?;
+    file.persist(path)?;
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())
@@ -92,10 +121,12 @@ mod tests {
                 mcp_tools: None,
                 mcp_auto_approve: Vec::new(),
                 plan: false,
+                codex_approval: None,
                 fast: false,
                 permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
             },
             job: None,
+            finished: false,
         };
         save(dir.path(), &record).unwrap();
         assert_eq!(load(dir.path(), &record.delegate).unwrap(), Some(record.clone()));
@@ -122,7 +153,6 @@ pub(crate) fn take_owner_key() {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Clone)]
 struct Config {
     endpoint: toryo_core::client::Endpoint,
     socket: PathBuf,
@@ -166,7 +196,7 @@ async fn send_input(config: &Config, job: &JobId, id: RequestId, input: toryo_co
 }
 
 #[cfg(target_os = "linux")]
-async fn cancel(config: &Config, job: &JobId, delegate: &str) -> Result<()> {
+async fn cancel(config: &Config, job: &JobId, delegate: &str) -> Result<toryo_core::JobEnd> {
     use toryo_core::local::{AgentCall, Response};
     let call = AgentCall::Cancel {
         request: RequestId(format!("{delegate}:cancel")),
@@ -179,8 +209,7 @@ async fn cancel(config: &Config, job: &JobId, delegate: &str) -> Result<()> {
     };
     ensure!(matches!(response, Response::Accepted(_)), "Toryo did not accept cancellation");
     match config.endpoint.agent_call(&config.owner, AgentCall::Result { job: job.clone() }).await? {
-        Response::AgentResult(result) if result.job.end == toryo_core::JobEnd::Cancelled => Ok(()),
-        Response::AgentResult(result) => anyhow::bail!("Toryo ended with {:?}, not a confirmed cancellation", result.job.end),
+        Response::AgentResult(result) => Ok(result.job.end),
         _ => anyhow::bail!("Toryo did not confirm a terminal result"),
     }
 }
@@ -205,6 +234,7 @@ async fn prepare(
     delegate: &str,
     model: String,
     effort: Option<String>,
+    approval: toryo_core::CodexApproval,
     prompt: String,
     instructions: String,
     tools: Vec<String>,
@@ -235,15 +265,11 @@ async fn prepare(
             .filter(|(name, value)| tools.contains(name) && value["approval_mode"] == "approve")
             .map(|(name, _)| name.clone()).collect(),
         plan: true,
+        codex_approval: Some(approval),
         fast: false,
         permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
     };
 
-    if let Some(record) = load(state_dir, delegate)? {
-        ensure!(record.socket == config.socket, "The original Toryo server is no longer available for this delegation");
-        ensure!(record.input == expected(record.input.snapshot.clone()), "The saved Toryo submission differs from this assignment");
-        return Ok(record);
-    }
     let Response::Version(version) = config.endpoint.owner_call(&config.owner, Request::ObserveWorkspace {
         workspace: config.workspace.clone(),
     }).await? else {
@@ -255,76 +281,219 @@ async fn prepare(
         request_id: RequestId(format!("{delegate}:submit")),
         input: expected(version.id),
         job: None,
+        finished: false,
     };
     save(state_dir, &record)?;
     Ok(record)
 }
 
 #[cfg(target_os = "linux")]
-async fn submit(
-    config: Config,
-    state_dir: PathBuf,
-    mut record: Submission,
-    connection: toryo_core::AgentMcpConnection,
-    stop: std::sync::Arc<crate::cancellation::Cancellation>,
-) -> Result<JobId> {
+async fn reconcile(config: &Config, record: &Submission, cancel_pending: bool) -> Result<Option<JobId>> {
     use toryo_core::local::{AgentCall, Response};
-    if let Some(job) = record.job.clone() {
-        if stop.check().is_err() {
-            cancel(&config, &job, &record.delegate).await?;
-            return Err(crate::cancellation::Cancelled.into());
-        }
-        return Ok(job);
-    }
-    let call = AgentCall::SubmitScoped {
-        request: record.request_id.clone(),
-        input: record.input.clone(),
-        connection,
+    ensure!(record.socket == config.socket, "The original Toryo server is unavailable");
+    let call = AgentCall::ReconcileSubmission {
+        request: record.request_id.clone(), input: record.input.clone(), cancel_pending,
     };
-    let response = match config.endpoint.agent_call(&config.owner, call.clone()).await {
-        Ok(response) => response,
-        Err(error) if error.downcast_ref::<toryo_core::Error>().is_some() => return Err(error),
-        Err(_) => config.endpoint.agent_call(&config.owner, call).await
-            .context("Toryo submission outcome is uncertain; retain the saved request for retry")?,
-    };
-    let Response::Accepted(receipt) = response else {
-        anyhow::bail!("Toryo returned an unexpected submission receipt");
-    };
-    let job = receipt.accepted.id;
-    record.job = Some(job.clone());
-    if let Err(error) = save(&state_dir, &record) {
-        if cancel(&config, &job, &record.delegate).await.is_err() {
-            return Err(error.context("Could not save the Toryo job association; cancellation was not confirmed"));
-        }
-        return Err(error.context("Could not save the Toryo job association; cancellation was requested"));
+    match config.endpoint.agent_call(&config.owner, call).await? {
+        Response::AgentSubmission(receipt) => Ok(receipt.map(|receipt| receipt.accepted.id)),
+        _ => anyhow::bail!("Toryo returned an unexpected reconciliation response"),
     }
-    if stop.check().is_err() {
-        cancel(&config, &job, &record.delegate).await?;
-        return Err(crate::cancellation::Cancelled.into());
-    }
-    Ok(job)
 }
 
 #[cfg(target_os = "linux")]
-struct CancelOnDrop {
-    config: Config,
-    job: JobId,
-    delegate: String,
+fn associate(dir: &Path, record: &mut Submission, job: JobId) {
+    record.job = Some(job);
+    if let Err(error) = save(dir, record) {
+        tracing::warn!(delegate = %record.delegate, %error, "Could not save the Toryo job ID; the request ID is still available");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish(dir: &Path, record: &mut Submission) -> Result<()> {
+    record.finished = true;
+    if let Err(error) = save(dir, record) {
+        record.finished = false;
+        return Err(error);
+    }
+    if let Err(error) = clear_cancel(dir, &record.delegate) {
+        tracing::debug!(delegate = %record.delegate, %error, "Could not remove resolved Toryo cancellation intent");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn cancel_submission(config: &Config, dir: &Path, record: &mut Submission) -> Result<()> {
+    if record.finished {
+        return clear_cancel(dir, &record.delegate);
+    }
+    ensure!(record.socket == config.socket, "The original Toryo server is unavailable");
+    if record.job.is_none() {
+        if let Some(job) = reconcile(config, record, true).await? {
+            associate(dir, record, job);
+        }
+    }
+    let end = match &record.job {
+        Some(job) => Some(cancel(config, job, &record.delegate).await?),
+        None => None,
+    };
+    finish(dir, record)?;
+    match end {
+        None | Some(toryo_core::JobEnd::Cancelled) => Ok(()),
+        Some(end) => anyhow::bail!("Toryo completed with {end:?} before cancellation"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn recover_cancellations(app: &super::App) {
+    let Ok(config) = Config::from_env() else { return };
+    let dir = &app.state_dir;
+    let Ok(entries) = std::fs::read_dir(dir.join("toryo-delegates")) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("cancel") {
+            continue;
+        }
+        let result = (|| -> Result<_> {
+            let delegate: String = serde_json::from_slice(&std::fs::read(&path)?)?;
+            ensure!(path == cancel_path(dir, &delegate), "Invalid Toryo cancellation record");
+            if app.delegates.running.lock().unwrap().contains_key(&delegate) {
+                return Ok(None);
+            }
+            if let Some(record) = load(dir, &delegate)?.filter(|record| !record.finished) {
+                return Ok(Some(record));
+            }
+            clear_cancel(dir, &delegate)?;
+            Ok(None)
+        })();
+        match result {
+            Ok(Some(mut record)) => {
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    cancel_submission(&config, dir, &mut record),
+                ).await;
+                match result {
+                    Ok(result) if record.finished => report_recovered_cancellation(app, &record.delegate, result),
+                    Ok(Err(error)) => tracing::debug!(delegate = %record.delegate, %error, "Toryo cancellation recovery"),
+                    _ => {}
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "Could not read Toryo cancellation intent"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn report_recovered_cancellation(app: &super::App, delegate: &str, result: Result<()>) {
+    let Ok(records) = app.drain.records(&app.state_dir) else { return };
+    let Some(record) = records.into_iter().find(|record| record.id == delegate) else { return };
+    let text = match result {
+        Ok(()) => format!("Toryo confirmed cancellation for {delegate}."),
+        Err(error) => format!("Toryo cancellation for {delegate}: {error}"),
+    };
+    app.hub.publish(fuzukue_proto::ServerEvent::LocalNotice {
+        session: record.session.clone(), item: crate::mail::session_key(), text, localized: None,
+    });
+    app.drain.finish(&app.state_dir, &record.session, delegate, None);
+}
+
+#[cfg(target_os = "linux")]
+async fn submit(
+    config: &Config,
+    state_dir: &Path,
+    record: &mut Submission,
+    connection: toryo_core::AgentMcpConnection,
+    stop: &crate::cancellation::Cancellation,
+    restoring: bool,
+    can_resubmit: bool,
+    report_uncertain: impl FnOnce() + Send,
+) -> Result<JobId> {
+    use toryo_core::local::{AgentCall, Response};
+    let mut lookup = restoring;
+    let mut attempted = false;
+    let mut report_uncertain = Some(report_uncertain);
+    loop {
+        if stop.check().is_err() || cancel_requested(state_dir, &record.delegate)? {
+            request_cancel(state_dir, &record.delegate)?;
+            cancel_submission(config, state_dir, record).await?;
+            return Err(crate::cancellation::Cancelled.into());
+        }
+        if let Some(job) = &record.job {
+            return Ok(job.clone());
+        }
+        if lookup {
+            let result = tokio::select! {
+                _ = stop.cancelled() => continue,
+                result = reconcile(config, record, false) => result,
+            };
+            match result {
+                Ok(Some(job)) => {
+                    associate(state_dir, record, job);
+                    continue;
+                }
+                Ok(None) if !can_resubmit => {
+                    // A delayed original submit might still be in flight.
+                    request_cancel(state_dir, &record.delegate)?;
+                    cancel_submission(config, state_dir, record).await?;
+                    anyhow::bail!("The saved Toryo assignment can no longer be submitted with its original permissions and tools");
+                }
+                Ok(None) => lookup = false,
+                Err(error) if matches!(error.downcast_ref::<toryo_core::Error>(),
+                    Some(toryo_core::Error::RequestExpired | toryo_core::Error::RequestConflict)) => {
+                    return Err(error.context("Toryo submission is still unconfirmed"));
+                }
+                Err(_) => {}
+            }
+        }
+        if !lookup {
+            let call = AgentCall::SubmitScoped {
+                request: record.request_id.clone(), input: record.input.clone(), connection: connection.clone(),
+            };
+            let result = tokio::select! {
+                _ = stop.cancelled() => continue,
+                result = config.endpoint.agent_call(&config.owner, call) => result,
+            };
+            match result {
+                Ok(Response::Accepted(receipt)) => {
+                    associate(state_dir, record, receipt.accepted.id);
+                    continue;
+                }
+                Err(error) if !attempted && !restoring
+                    && error.downcast_ref::<toryo_core::Error>().is_some_and(|error| !matches!(error, toryo_core::Error::Unavailable)) => {
+                    finish(state_dir, record)?;
+                    return Err(error);
+                }
+                _ if !attempted && !restoring => {
+                    attempted = true;
+                    continue;
+                }
+                _ => lookup = true,
+            }
+        }
+        if let Some(report) = report_uncertain.take() {
+            report();
+        }
+        tokio::select! {
+            _ = stop.cancelled() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct CancelOnDrop<'a> {
+    dir: &'a Path,
+    delegate: &'a str,
     armed: bool,
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for CancelOnDrop {
+impl Drop for CancelOnDrop<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let config = self.config.clone();
-            let job = self.job.clone();
-            let delegate = self.delegate.clone();
-            tokio::spawn(async move {
-                if let Err(error) = cancel(&config, &job, &delegate).await {
-                    tracing::warn!(%delegate, %error, "Toryo cancellation was not confirmed");
-                }
-            });
+            if let Err(error) = request_cancel(self.dir, self.delegate) {
+                tracing::warn!(delegate = self.delegate, %error, "Could not save Toryo cancellation intent");
+            }
         }
     }
 }
@@ -336,29 +505,52 @@ pub(super) async fn run(
     session: &str,
     delegate: &str,
     settings: fuzukue_proto::ChatSettings,
+    approval: toryo_core::CodexApproval,
     prompt: &str,
     steering: &mut super::JobInput,
     launch: &super::WorkerLaunch,
     metadata: &mut crate::agent_usage::RunMetadata,
     on_model: impl Fn(&crate::agent_usage::RunMetadata) + Send,
+    reconciling: &std::sync::atomic::AtomicBool,
 ) -> Result<String> {
     use fuzukue_proto::{Actor, PermissionMode, ServerEvent};
     use toryo_core::local::{AgentCall, Response};
     use toryo_core::{AgentEvent, AgentInput, JobEnd};
 
     ensure!(settings.permission_mode == PermissionMode::Plan, "Toryo currently supports plan-only assignments");
-    let model = settings.model.clone().context("Toryo requires an explicit Codex model")?;
     let url = launch.mcp_url.clone().context("Toryo requires the job-scoped MCP server")?;
     ensure!(!launch.tools.is_empty() && !launch.key.is_empty(), "Toryo requires scoped worker tools");
     let config = Config::from_env()?;
-    let record = prepare(&config, &app.state_dir, cwd, delegate, model, settings.effort.clone(),
-        prompt.into(), launch.instructions.clone(), launch.tools.clone()).await?;
+    let dir = &app.state_dir;
     let stop = steering.cancellation();
-    stop.check()?;
+    let saved = load(dir, delegate)?;
+    let restoring = saved.is_some();
+    let mut record = if let Some(record) = saved {
+        ensure!(!record.finished, "This Toryo submission already reached a terminal state");
+        ensure!(record.socket == config.socket, "The original Toryo server is unavailable");
+        record
+    } else {
+        stop.check()?;
+        let model = settings.model.clone().context("Toryo requires an explicit Codex model")?;
+        prepare(&config, dir, cwd, delegate, model, settings.effort.clone(), approval,
+            prompt.into(), launch.instructions.clone(), launch.tools.clone()).await?
+    };
+    let can_resubmit = record.input.codex_approval == Some(approval)
+        && settings.model.as_ref() == Some(&record.input.model) && record.input.effort == settings.effort
+        && record.input.workspace == config.workspace
+        && record.input.mcp_tools.as_ref() == Some(&launch.tools);
     let connection = toryo_core::AgentMcpConnection { url, bearer: launch.key.clone() };
-    let task = tokio::spawn(submit(config.clone(), app.state_dir.clone(), record, connection, stop.clone()));
-    let job = task.await.context("Toryo submission supervisor stopped")??;
-    let mut cancel_guard = CancelOnDrop { config: config.clone(), job: job.clone(), delegate: delegate.into(), armed: true };
+    let job = submit(&config, dir, &mut record, connection, &stop, restoring, can_resubmit, || {
+        reconciling.store(true, std::sync::atomic::Ordering::Release);
+        app.hub.publish(ServerEvent::LocalNotice {
+            session: session.into(), item: crate::mail::session_key(),
+            text: format!("Toryo submission for {delegate} is unconfirmed. Reconciliation will retry with the saved request ID."),
+            localized: None,
+        });
+    }).await;
+    reconciling.store(false, std::sync::atomic::Ordering::Release);
+    let job = job?;
+    let mut cancel_guard = CancelOnDrop { dir, delegate, armed: true };
     let actor = Actor::Codex { thread_id: job.0.clone(), parent_tool_use: Some(delegate.into()) };
     let mut cursor = None;
     let mut answer = String::new();
@@ -369,8 +561,9 @@ pub(super) async fn run(
         let events = config.endpoint.agent_call(&config.owner, AgentCall::Events { job: job.clone(), after: cursor });
         tokio::select! {
             _ = stop.cancelled() => {
-                cancel(&config, &job, delegate).await?;
+                request_cancel(dir, delegate)?;
                 cancel_guard.armed = false;
+                cancel_submission(&config, dir, &mut record).await?;
                 return Err(crate::cancellation::Cancelled.into());
             }
             Some(text) = steering.recv() => {
@@ -485,6 +678,7 @@ pub(super) async fn run(
                         anyhow::bail!("Toryo did not return a terminal result");
                     };
                     cancel_guard.armed = false;
+                    finish(dir, &mut record)?;
                     if let Some(last) = result.commands.last() {
                         metadata.model = last.effective.model.clone();
                         // Toryo does not yet report an independently confirmed effort.

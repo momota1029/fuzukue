@@ -41,9 +41,35 @@ pub struct AgentRequest {
     /// Use Codex plan collaboration mode with read-only permissions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,
+    /// Native approval policy. An omitted policy keeps the adapter default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_approval: Option<CodexApproval>,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexApproval {
+    Untrusted,
+    OnRequest,
+    ElicitationOnly,
+}
+
+impl CodexApproval {
+    pub fn native_policy(self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Untrusted => json!("untrusted"),
+            Self::OnRequest => json!("on-request"),
+            // The native "never" policy would also suppress MCP elicitations.
+            Self::ElicitationOnly => json!({"granular": {
+                "mcp_elicitations": true, "rules": false, "sandbox_approval": false,
+                "request_permissions": false, "skill_approval": false,
+            }}),
+        }
+    }
 }
 
 /// A transient connection to the host's scoped MCP server. Never persist this value.
@@ -433,7 +459,7 @@ impl ToryoCore {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
             adapter: AgentAdapter::Codex, model, instruction: String::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
-            plan: false, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
+            plan: false, codex_approval: None, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
         self.inner.codex.validate(&self.inner.store.root, &input)
@@ -471,7 +497,7 @@ impl ToryoCore {
             let runtime = self.inner.lock()?;
             runtime.state.workspace(actor, &input.workspace)?;
             if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
-                let receipt = receipt.job();
+                let receipt = submission_job(receipt)?;
                 if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
                     return Err(Error::RequestConflict);
                 }
@@ -493,7 +519,7 @@ impl ToryoCore {
         let mut runtime = self.inner.lock()?;
         let workspace = runtime.state.workspace(actor, &input.workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
-            let receipt = receipt.job();
+            let receipt = submission_job(receipt)?;
             if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
                 return Err(Error::RequestConflict);
             }
@@ -573,6 +599,34 @@ impl ToryoCore {
         }
         self.inner.schedule_dispatch();
         Ok(receipt.job())
+    }
+
+    /// Look up the original scoped submission without its transient MCP credentials.
+    /// When cancelling, fence a missing submission against any in-flight retry.
+    pub fn reconcile_agent_submission(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+        cancel_pending: bool,
+    ) -> Result<Option<Receipt<Job>>, Error> {
+        input.model = input.model.trim().to_owned();
+        let mut runtime = self.inner.lock()?;
+        let workspace = input.workspace.clone();
+        let operation = Operation::SubmitAgent(input);
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return match receipt.accepted {
+                Accepted::AgentSubmissionCancelled => Ok(None),
+                _ => submission_job(receipt).map(Some),
+            };
+        }
+        if cancel_pending {
+            runtime.state.workspace(actor, &workspace)?;
+            let state = runtime.state.clone();
+            accept(&self.inner, &mut runtime, state, actor, request, operation,
+                Accepted::AgentSubmissionCancelled)?;
+        }
+        Ok(None)
     }
 
     /// Accept a follow-up instruction, question answer, or native approval response.
@@ -741,6 +795,14 @@ fn accept(
     );
     inner.commit(runtime, state)?;
     Ok(receipt)
+}
+
+fn submission_job(receipt: Receipt<Accepted>) -> Result<Receipt<Job>, Error> {
+    match receipt.accepted {
+        Accepted::Submit(_) => Ok(receipt.job()),
+        Accepted::AgentSubmissionCancelled => Err(Error::AgentInputClosed),
+        _ => Err(Error::RequestConflict),
+    }
 }
 
 fn input_receipt(receipt: Receipt<Accepted>) -> Receipt<AgentInputReceipt> {

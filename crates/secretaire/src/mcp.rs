@@ -505,7 +505,7 @@ impl Tool {
                     "label": { "type": "string", "description": harness_text!("Optional display name within 40 columns (20 full-width characters). The server derives it from title if omitted and reports any shortening.", "一覧で表示する任意の名前。表示幅 40 桁（全角 20 字）以内。省略時は題名から作り、短縮した場合は結果に記載する。") },
                     "agent": { "type": "string", "description": harness_text!("Name from list_agents or the plan’s next steps. Defaults to the thread’s worker.", "list_agents または方針の next にある名前。省略時はスレッドの既定の作業役。") },
                     "touches": { "type": "array", "items": { "type": "string" }, "description": harness_text!("Workspace-relative write globs. Use [] for read-only work. If omitted, the server estimates the write set from the prompt or previous job.", "変更予定のワークスペース相対パスの glob。読み取りだけの場合は []。省略時は依頼文または前の作業から推定する。") },
-                    "read_only": { "type": "boolean", "description": harness_text!("Run this ordinary Codex assignment with plan permissions. Supply an explicit Codex model and touches: [].", "通常の Codex 作業をプラン権限で実行する。Codex のモデルと touches: [] を明示する。") },
+                    "read_only": { "type": "boolean", "description": harness_text!("Run this ordinary Codex assignment in read-only Plan collaboration with the session’s command approval policy. Supply an explicit Codex model and touches: [].", "通常の Codex 作業を読み取り専用のプランモードで実行し、コマンドの承認方針は会話の設定を引き継ぐ。Codex のモデルと touches: [] を明示する。") },
                     "tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "min_tier": {"type": "string", "enum": ["light", "standard", "heavy"]},
                     "tier_reason": {"type": "string", "description": harness_text!("Give a reason when requesting heavy.", "heavy を指定する場合は理由を書く。")},

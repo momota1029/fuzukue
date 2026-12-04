@@ -3080,7 +3080,9 @@ async fn serve_workspace(
                 Ok(ClientMsg::Interrupt { session }) if protocol < 14 && !app.hub.thread_active(&session)
                     && app.delegates.only_job(&session).is_some() => {
                     if let Some(job) = app.delegates.only_job(&session) {
-                        app.delegates.interrupt_job(&session, &job);
+                        if let Err(error) = app.delegates.interrupt_job(&session, &job) {
+                            app.hub.publish(ServerEvent::Error { message: error.to_string() });
+                        }
                     }
                 }
                 Ok(ClientMsg::SearchDecks { query }) if protocol >= 13 => {
@@ -4546,7 +4548,7 @@ async fn stop_thread(app: &Workspace, session: &str) -> anyhow::Result<()> {
     app.watches.pause_thread(session)?;
     planner::pause_thread_goal(app, session)?;
     app.drain.stop_thread(&app.state_dir, session)?;
-    app.delegates.stop_thread(session);
+    app.delegates.stop_thread(session)?;
     if app.has_running_tests() || app.active_build().is_some() {
         app.stopped_background_waits.lock().unwrap().insert(session.into());
     }
@@ -4770,7 +4772,7 @@ async fn handle_prompt_admitted(
         }
         ClientMsg::DismissJob { session, job } => app.hub.dismiss_delegate(&session, &job)?,
         ClientMsg::StopWorker { session, job } => {
-            anyhow::ensure!(app.delegates.interrupt_job(&session, &job), "作業役のジョブは終了した");
+            anyhow::ensure!(app.delegates.interrupt_job(&session, &job)? || app.drain.stop_toryo(&app.state_dir, &session, &job)?, "作業役のジョブは終了した");
             app.hub.withdraw_approvals_for(&session, Some(&job), "worker job stopped")?;
         }
         prompt @ (ClientMsg::Prompt { .. } | ClientMsg::PromptWithAttachments { .. }

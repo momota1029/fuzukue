@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(status["backend"], "codex");
         assert_eq!(status["model"], "fixture");
         assert!(status.get("worktree").is_none());
-        app.delegates.interrupt_job(&session, &job);
+        let _ = app.delegates.interrupt_job(&session, &job);
         assert!(task.await?.is_err());
         Ok(())
     }

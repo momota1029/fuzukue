@@ -360,13 +360,25 @@ impl Journal {
                 && (record.review.is_none() || record.review.as_deref() == Some(INTERRUPTED)))
             .map(|record| record.id.as_str())
             .collect();
-        if interrupted.is_empty() {
+        let mut toryo = BTreeSet::new();
+        for record in previous.iter().filter(|record| matches!(record.work, Work::Delegate(_))) {
+            if crate::delegate::pending_toryo_submission(dir, &record.id)? {
+                toryo.insert(record.id.as_str());
+            }
+        }
+        if interrupted.is_empty() && toryo.is_empty() {
             return Ok(());
         }
         let now = delivery_now();
         self.edit(dir, "", |records| {
-            for record in records.iter_mut().filter(|record| record.claimed && interrupted.contains(record.id.as_str())) {
-                if record.preparing {
+            for record in records {
+                if toryo.contains(record.id.as_str()) {
+                    record.claimed = false;
+                    record.preparing = false;
+                    record.review = None;
+                } else if !record.claimed || !interrupted.contains(record.id.as_str()) {
+                    continue;
+                } else if record.preparing {
                     record.requeue(PREPARATION_INTERRUPTED.into(), now);
                 } else if !record.planner_retried && matches!(&record.work, Work::Delegate(request) if request.is_planner()) {
                     // Persist the retry marker before the scheduler can claim this assignment again.
@@ -418,7 +430,21 @@ impl Journal {
         Ok(())
     }
 
+    pub(crate) fn stop_toryo(&self, dir: &Path, session: &str, id: &str) -> Result<bool> {
+        if self.records(dir)?.iter().any(|record| {
+            record.session == session && record.id == id && matches!(record.work, Work::Delegate(_))
+        }) {
+            return crate::delegate::cancel_pending_toryo(dir, id);
+        }
+        Ok(false)
+    }
+
     pub(crate) fn stop_thread(&self, dir: &Path, session: &str) -> Result<()> {
+        for record in self.records(dir)?.iter().filter(|record| {
+            record.session == session && matches!(record.work, Work::Delegate(_))
+        }) {
+            crate::delegate::cancel_pending_toryo(dir, &record.id)?;
+        }
         self.edit(dir, session, |records| {
             for record in records.iter_mut().filter(|record| {
                 record.session == session && record.can_stop()
@@ -552,8 +578,15 @@ pub(crate) fn start(app: &Arc<Workspace>) {
     // Capture only records from the previous process, before clients can submit work.
     let mut previous = app.drain.records(&app.state_dir).ok();
     tokio::spawn(async move {
+        #[cfg(target_os = "linux")]
+        let mut toryo_recovery = tokio::time::Instant::now();
         loop {
             let Some(app) = weak.upgrade() else { break };
+            #[cfg(target_os = "linux")]
+            if tokio::time::Instant::now() >= toryo_recovery {
+                crate::delegate::recover_toryo_cancellations(&app).await;
+                toryo_recovery = tokio::time::Instant::now() + Duration::from_secs(1);
+            }
             let orphan_age = app.registry.upgrade().and_then(|app| {
                 app.self_update.get().map(|update| update.orphan_approval_age())
             }).unwrap_or(ORPHAN_APPROVAL_AGE);

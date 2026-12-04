@@ -19,6 +19,8 @@ struct Fake {
     waiting: AtomicBool,
     fail_cancel: AtomicBool,
     lose_submit: AtomicBool,
+    lose_lookup: AtomicBool,
+    lookups: Mutex<Vec<toryo_core::RequestId>>,
     complete_on_cancel: AtomicBool,
 }
 
@@ -80,6 +82,15 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                 drop(ids);
                 if first || fake.lose_submit.load(Ordering::Acquire) { return Ok(()); }
                 Response::Accepted(Receipt { id: request, accepted: job(JobState::Queued), expires_at: Time(u64::MAX) })
+            }
+            AgentCall::ReconcileSubmission { request, input, .. } => {
+                fake.lookups.lock().unwrap().push(request.clone());
+                if fake.lose_lookup.load(Ordering::Acquire) { return Ok(()); }
+                let accepted = fake.input.lock().unwrap();
+                assert!(accepted.as_ref().is_none_or(|accepted| accepted == &input));
+                Response::AgentSubmission(accepted.as_ref().map(|_| Receipt {
+                    id: request, accepted: job(JobState::Queued), expires_at: Time(u64::MAX),
+                }))
             }
             AgentCall::Events { after, .. } => {
                 let n = after.map_or(0, |cursor| cursor.0);
@@ -144,7 +155,25 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
     reply(&mut stream, response).await
 }
 
-async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_on_cancel: bool) -> Result<()> {
+async fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Recovery {
+    None,
+    Adopt,
+    Cancel,
+    Restart,
+    RestartCancelled,
+}
+
+async fn exercise(mode: PermissionMode, waiting: bool, fail_cancel: bool, recovery: Recovery, complete_on_cancel: bool) -> Result<()> {
     let project = tempfile::tempdir()?;
     let state = tempfile::tempdir()?;
     let socket_dir = tempfile::tempdir()?;
@@ -154,7 +183,8 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
     let fake = Arc::new(Fake::default());
     fake.waiting.store(waiting, Ordering::Release);
     fake.fail_cancel.store(fail_cancel, Ordering::Release);
-    fake.lose_submit.store(lose_submit, Ordering::Release);
+    fake.lose_submit.store(recovery != Recovery::None, Ordering::Release);
+    fake.lose_lookup.store(matches!(recovery, Recovery::Cancel | Recovery::Restart | Recovery::RestartCancelled), Ordering::Release);
     fake.complete_on_cancel.store(complete_on_cancel, Ordering::Release);
     let server_fake = fake.clone();
     let server_root = root.clone();
@@ -195,6 +225,8 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
         touches: Some(Vec::new()), issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(),
         exec_trusted: false, read_only: true, personal_preferences: None, memory_items: Vec::new(),
     };
+    app.hub.edit_threads(|threads| threads.set_partner_permission(&session, mode))?;
+    let (_, mut events) = app.hub.subscribe(u64::MAX);
     let (delegate, run) = launch_assignment(
         &app, &session, format!("{DELEGATE_JOB}{}", mail::session_key()), assignment, false,
     ).await?;
@@ -216,24 +248,58 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
         let input = fake.input.lock().unwrap();
         let input = input.as_ref().unwrap();
         assert!(input.plan);
+        let policy = match mode {
+            PermissionMode::Default => toryo_core::CodexApproval::Untrusted,
+            PermissionMode::Plan => toryo_core::CodexApproval::ElicitationOnly,
+            _ => unreachable!(),
+        };
+        assert_eq!(input.codex_approval, Some(policy));
         assert_eq!(input.permissions.mode, toryo_core::Mode::ReadOnly);
         assert!(!input.permissions.allow_network);
     }
-    if lose_submit {
-        let error = tokio::time::timeout(Duration::from_secs(10), run).await??.unwrap_err();
-        assert!(format!("{error:#}").contains("submission outcome is uncertain"));
+    if matches!(recovery, Recovery::Cancel | Recovery::Restart | Recovery::RestartCancelled) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let ServerEvent::LocalNotice { text, .. } = events.recv().await?.event {
+                    if text.contains("submission") && text.contains("unconfirmed") && text.contains(&delegate) {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            }
+        }).await??;
+        until(|| !fake.lookups.lock().unwrap().is_empty()).await?;
         let record = super::toryo::load(&app.state_dir, &delegate)?.context("missing uncertain request")?;
         assert!(record.job.is_none());
-        let status = app.delegates.job_status(&app, &delegate, Default::default())?;
-        assert_eq!(status["execution_backend"], "toryo");
-        app.hub.edit_threads(|threads| threads.set_partner_permission(&session, PermissionMode::Auto))?;
-        let request = Assignment {
-            prompt: "inspect fixture".into(), title: None, label: None, worktree: Some(root),
-            agent: None, selection: None, caller: None, adopted: None, routing: Default::default(),
-            touches: None, issue: None, isolation: None, blind_input: None, folder_grants: Vec::new(),
-            exec_trusted: false, read_only: false, personal_preferences: None, memory_items: Vec::new(),
-        };
-        assert!(launch_assignment(&app, &session, delegate, request, true).await.is_err());
+        assert_eq!(record.request_id.0, ids[0]);
+        if matches!(recovery, Recovery::Cancel | Recovery::RestartCancelled) {
+            app.delegates.cancel_job(&delegate, "fixture cancel while submission is uncertain")?;
+        }
+        if recovery == Recovery::Cancel {
+            fake.lose_lookup.store(false, Ordering::Release);
+            let _ = tokio::time::timeout(Duration::from_secs(10), run).await??.unwrap_err();
+            // If the immediate cancellation RPC raced the dropped reply, the recovery loop owns it.
+            crate::self_update::drain::start(&app);
+            until(|| fake.cancelled.load(Ordering::Acquire)).await?;
+        } else {
+            run.abort();
+            assert!(run.await.unwrap_err().is_cancelled());
+            assert!(!fake.cancelled.load(Ordering::Acquire));
+            let restarted = Arc::new(App::new(root, app.addr.clone(), state.path().into(), app.hub.clone()));
+            assert!(restarted.worker_codex_command.set(Box::new(|| tokio::process::Command::new("/bin/false"))).is_ok());
+            std::env::remove_var("FUZUKUE_DELEGATE_BACKEND");
+            fake.lose_lookup.store(false, Ordering::Release);
+            crate::self_update::drain::start(&restarted);
+            until(|| !super::toryo::pending(&restarted.state_dir, &delegate).unwrap()).await?;
+            if recovery == Recovery::Restart {
+                until(|| restarted.delegates.job_status(&restarted, &delegate, Default::default())
+                    .is_ok_and(|status| status["state"] == "finished")).await?;
+                assert!(!fake.cancelled.load(Ordering::Acquire));
+            } else {
+                assert!(fake.cancelled.load(Ordering::Acquire));
+            }
+        }
+        assert_eq!(*fake.requests.lock().unwrap(), ids);
+        assert!(fake.lookups.lock().unwrap().iter().all(|id| id.0 == ids[0]));
         server.abort();
         return Ok(());
     }
@@ -268,6 +334,10 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
     } else {
         let text = tokio::time::timeout(Duration::from_secs(10), run).await???;
         assert!(text.starts_with("fixture final plan\n\n"), "{text:?}");
+        if recovery == Recovery::Adopt {
+            assert_eq!(*fake.requests.lock().unwrap(), ids);
+            assert_eq!(*fake.lookups.lock().unwrap(), vec![toryo_core::RequestId(ids[0].clone())]);
+        }
         let status = app.delegates.job_status(&app, &delegate, Default::default())?;
         assert_eq!(status["id"], delegate);
         assert_eq!(status["state"], "finished");
@@ -290,17 +360,61 @@ async fn exercise(waiting: bool, fail_cancel: bool, lose_submit: bool, complete_
     Ok(())
 }
 
+async fn existing_route_keeps_approval() -> Result<()> {
+    std::env::remove_var("FUZUKUE_DELEGATE_BACKEND");
+    let project = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let log = state.path().join("rpc.jsonl");
+    let app = Arc::new(App::new(project.path().into(), "127.0.0.1:1234".into(), state.path().into(), Arc::new(crate::Hub::new())));
+    let fixture_log = log.clone();
+    assert!(app.worker_codex_command.set(Box::new(move || {
+        let mut command = tokio::process::Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/codex"));
+        command.env("FUZUKUE_CODEX_FIXTURE_LOG", &fixture_log);
+        command
+    })).is_ok());
+    let session = app.hub.edit_threads(|threads| threads.create(None))?;
+    for mode in [PermissionMode::Default, PermissionMode::Plan] {
+        app.hub.edit_threads(|threads| threads.set_partner_permission(&session, mode))?;
+        for read_only in [false, true] {
+            let selection = AgentSelection { backend: AgentBackend::Codex, model: Some("gpt-5.4".into()), effort: None };
+            let assignment = Assignment {
+                prompt: "permission-mode matrix fixture".into(), title: None, label: None, worktree: Some(project.path().into()),
+                agent: None, selection: Some(selection), caller: None, adopted: None,
+                routing: Default::default(), touches: Some(Vec::new()), issue: None, isolation: None, blind_input: None,
+                folder_grants: Vec::new(), exec_trusted: false, read_only, personal_preferences: None, memory_items: Vec::new(),
+            };
+            let (_, run) = launch_assignment(&app, &session, format!("{DELEGATE_JOB}{}", mail::session_key()), assignment, false).await?;
+            let text = tokio::time::timeout(Duration::from_secs(15), run).await???;
+            let expected = if read_only || mode == PermissionMode::Plan { "Draft plan" } else { "Ready" };
+            assert!(text.starts_with(expected), "{text}");
+        }
+    }
+    let requests = std::fs::read_to_string(log)?.lines()
+        .map(serde_json::from_str::<serde_json::Value>).collect::<serde_json::Result<Vec<_>>>()?;
+    let starts = requests.iter().filter(|request| request["method"] == "thread/start")
+        .map(|request| &request["params"]).collect::<Vec<_>>();
+    assert_eq!(starts.len(), 4);
+    assert_eq!(starts[0]["approvalPolicy"], "untrusted");
+    assert_eq!(starts[0]["approvalPolicy"], starts[1]["approvalPolicy"]);
+    assert_eq!(starts[2]["approvalPolicy"]["granular"]["mcp_elicitations"], true);
+    assert_eq!(starts[2]["approvalPolicy"], starts[3]["approvalPolicy"]);
+    Ok(())
+}
+
 #[test]
 fn toryo_route_admission_retry_view_and_cancellation() {
     const MARKER: &str = "FUZUKUE_TORYO_ROUTE_TEST_CHILD";
     if std::env::var_os(MARKER).is_some() {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            exercise(false, false, false, false).await.unwrap();
-            exercise(true, false, false, false).await.unwrap();
-            exercise(true, true, false, false).await.unwrap();
-            exercise(true, false, false, true).await.unwrap();
-            exercise(false, false, true, false).await.unwrap();
+            exercise(PermissionMode::Default, false, false, Recovery::None, false).await.unwrap();
+            exercise(PermissionMode::Plan, true, false, Recovery::None, false).await.unwrap();
+            exercise(PermissionMode::Default, true, true, Recovery::None, false).await.unwrap();
+            exercise(PermissionMode::Plan, true, false, Recovery::None, true).await.unwrap();
+            for recovery in [Recovery::Adopt, Recovery::Cancel, Recovery::Restart, Recovery::RestartCancelled] {
+                exercise(PermissionMode::Default, false, false, recovery, false).await.unwrap();
+            }
+            existing_route_keeps_approval().await.unwrap();
         });
     } else {
         let status = std::process::Command::new(std::env::current_exe().unwrap())

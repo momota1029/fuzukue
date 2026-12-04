@@ -24,6 +24,11 @@ pub enum AgentCall {
         input: AgentRequest,
         connection: AgentMcpConnection,
     },
+    ReconcileSubmission {
+        request: RequestId,
+        input: AgentRequest,
+        cancel_pending: bool,
+    },
     Input {
         request: RequestId,
         job: JobId,
@@ -66,6 +71,10 @@ pub(super) async fn serve(
             .submit_agent_scoped(request, input, connection)
             .await
             .map(Response::Accepted),
+        AgentCall::ReconcileSubmission { request, input, cancel_pending } => session
+            .reconcile_agent_submission(request, input, cancel_pending)
+            .await
+            .map(Response::AgentSubmission),
         AgentCall::Input {
             request,
             job,

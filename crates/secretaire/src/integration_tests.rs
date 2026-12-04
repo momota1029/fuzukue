@@ -6618,7 +6618,7 @@ for line in sys.stdin:
             assert!(AgentBackend::ALL.into_iter().all(|backend| backends.contains(&backend)), "{case}: {backends:?}");
         }
         for id in &ids {
-            app.delegates.interrupt_job(&session, id);
+            app.delegates.interrupt_job(&session, id)?;
         }
         fs::write(&gate, "")?;
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -6716,7 +6716,7 @@ async fn front_desk_cancels_queued_and_running_delegates_through_approval() -> R
     }
     for id in &ids {
         if !cancelled.contains(&id.as_str()) {
-            app.delegates.interrupt_job(&session, id);
+            app.delegates.interrupt_job(&session, id)?;
         }
     }
     fs::write(gate, "")?;

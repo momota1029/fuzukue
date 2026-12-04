@@ -678,7 +678,7 @@ impl Inventory {
             job.id
         );
         ensure!(
-            workers.interrupt_job(&job.session, &job.id),
+            workers.interrupt_job(&job.session, &job.id)?,
             "Job {} has already finished",
             job.id
         );

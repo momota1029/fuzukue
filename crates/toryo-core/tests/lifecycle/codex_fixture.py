@@ -50,7 +50,15 @@ for line in sys.stdin:
         case "thread/start" | "thread/resume":
             assert pathlib.Path("source.txt").read_text() == "original"
             assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
-            assert params["approvalPolicy"] == "on-request"
+            approval = "on-request"
+            instructions = params["developerInstructions"]
+            if instructions.endswith("Untrusted scoped job rules"):
+                approval = "untrusted"
+            elif instructions.endswith("Plan scoped job rules"):
+                approval = {"granular": {
+                    "mcp_elicitations": True, "rules": False, "sandbox_approval": False,
+                    "request_permissions": False, "skill_approval": False}}
+            assert params["approvalPolicy"] == approval
             sandbox = params["sandbox"]
             servers = params["config"].get("mcp_servers", {})
             scoped = bool(servers)
@@ -65,8 +73,10 @@ for line in sys.stdin:
             assert "input" not in params
             expected_instructions = "Toryo fixture host instruction"
             if scoped:
-                expected_instructions += "\n\nScoped job rules"
-            assert params["developerInstructions"] == expected_instructions
+                scoped_rules = {"untrusted": "Untrusted scoped job rules",
+                                "on-request": "Scoped job rules"}
+                expected_instructions += "\n\n" + (scoped_rules[approval] if isinstance(approval, str) else "Plan scoped job rules")
+            assert instructions == expected_instructions
             fast_models = {"fixture-fast", "fast-bad-echo"}
             expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
@@ -78,7 +88,7 @@ for line in sys.stdin:
             result(request, thread={"id": "thread"}, cwd=params["cwd"],
                    runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                    model="fallback" if params["model"] == "bad-echo" else params["model"],
-                   serviceTier=acknowledged_tier, approvalPolicy="on-request",
+                   serviceTier=acknowledged_tier, approvalPolicy=approval,
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
             result(request, data=[{"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)

@@ -90,7 +90,7 @@ mod tests {
             external_approval: false,
             external_message: Default::default(),
             summary: Default::default(), retry: Default::default(), tools: Default::default(),
-            input: Default::default(), cancel: Default::default(), started: true.into(),
+            input: Default::default(), cancel: Default::default(), toryo_state: None, started: true.into(),
             drain_notice: Default::default(), capture_scope: Default::default(),
             exec: Default::default(), exec_revoked: false.into(),
             workspace_read_scope: Default::default(),

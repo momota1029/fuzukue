@@ -318,9 +318,10 @@ async fn execute_turn(
             Mode::Writable => "workspace-write",
         };
         let service_tier = if request.fast { "priority" } else { "default" };
+        let approval = request.codex_approval.unwrap_or(super::CodexApproval::OnRequest).native_policy();
         let mut params = json!({
             "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
-            "approvalPolicy":"on-request", "approvalsReviewer":"user", "sandbox":sandbox,
+            "approvalPolicy":approval, "approvalsReviewer":"user", "sandbox":sandbox,
             "config": {"sandbox_workspace_write": {
                 "writable_roots": [], "network_access": grant.allow_network,
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
@@ -356,6 +357,7 @@ async fn execute_turn(
             service_tier,
             cwd,
             command,
+            &approval,
         )?;
         let id = opened["thread"]["id"]
             .as_str()
@@ -433,6 +435,7 @@ fn verify_thread(
     service_tier: &str,
     cwd: &str,
     command: &AgentCommand,
+    approval: &Value,
 ) -> Result<(), String> {
     if opened["model"] != model {
         return Err(format!("Codex did not confirm model {model}"));
@@ -464,7 +467,7 @@ fn verify_thread(
     };
     if !sandbox_matches
         || sandbox["networkAccess"] != grant.allow_network
-        || opened["approvalPolicy"] != "on-request"
+        || &opened["approvalPolicy"] != approval
         || opened["approvalsReviewer"] != "user"
     {
         return Err(

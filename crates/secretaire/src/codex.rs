@@ -128,20 +128,21 @@ impl PartnerOptions {
     }
 }
 
-fn approval_policy(mode: PermissionMode) -> Value {
+pub(crate) fn codex_approval(mode: PermissionMode) -> toryo_core::CodexApproval {
+    use toryo_core::CodexApproval;
     match mode {
-        PermissionMode::Default | PermissionMode::AllowAll => json!("untrusted"),
-        PermissionMode::Plan => elicitation_only_policy(),
-        _ => json!("on-request"),
+        PermissionMode::Default | PermissionMode::AllowAll => CodexApproval::Untrusted,
+        PermissionMode::Plan => CodexApproval::ElicitationOnly,
+        _ => CodexApproval::OnRequest,
     }
 }
 
+fn approval_policy(mode: PermissionMode) -> Value {
+    codex_approval(mode).native_policy()
+}
+
 fn elicitation_only_policy() -> Value {
-    // "never" also makes Codex decline MCP elicitations before sending a request.
-    json!({"granular": {
-        "mcp_elicitations": true, "rules": false, "sandbox_approval": false,
-        "request_permissions": false, "skill_approval": false,
-    }})
+    toryo_core::CodexApproval::ElicitationOnly.native_policy()
 }
 
 fn collaboration(mode: PermissionMode, model: &str, effort: Option<&str>) -> Value {
@@ -751,7 +752,7 @@ impl Codex {
         // A legacy worker can start before its parent tool event arrives.
         let parent_tool_use = Some(parent_tool_use.unwrap_or_else(|| format!("codex-run:{}", crate::mail::session_key())));
         let settings = ChatSettings { permission_mode: mode, ..Default::default() };
-        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, Some(settings), None, Some(launch), preferences).await
+        self.start_thread_with_policy(&self.project_dir, session, parent_tool_use, false, Some(settings), None, Some(launch), preferences, None).await
     }
 
     pub async fn run_worker(
@@ -759,12 +760,13 @@ impl Codex {
         steering: &mut crate::delegate::JobInput, launch: &crate::delegate::WorkerLaunch,
         metadata: &mut RunMetadata, on_model: impl Fn(&RunMetadata) + Send, resume: Option<&str>,
         bounded_edit: bool,
+        approval: Option<toryo_core::CodexApproval>,
     ) -> Result<String> {
         anyhow::ensure!(launch.scope.is_some(), "worker filesystem scope is missing");
         let cancel = steering.cancellation();
         cancel.check()?;
         let thread = self.start_thread_with_policy(
-            cwd, session, Some(job.into()), false, Some(settings), resume, Some(launch), "",
+            cwd, session, Some(job.into()), false, Some(settings), resume, Some(launch), "", approval,
         ).await?;
         if let Some(thread) = self.threads.lock().unwrap().get_mut(&thread) {
             thread.worker_external_approval = steering.external_approval();
@@ -845,7 +847,7 @@ impl Codex {
         launch: Option<&crate::delegate::WorkerLaunch>,
     ) -> Result<String> {
         cancel.check()?;
-        let thread = self.start_thread_with_policy(project, session, None, true, Some(settings), None, launch, "").await?;
+        let thread = self.start_thread_with_policy(project, session, None, true, Some(settings), None, launch, "", None).await?;
         let result = self.run_turn_with_schema(
             &thread, prompt, &[], Some(schema), Some(cancel), None, TurnKind::Conversation, None, None, || Ok(()), || {},
         ).await;
@@ -861,7 +863,7 @@ impl Codex {
         use std::time::Duration;
         let dir = tempfile::tempdir()?;
         let thread = tokio::time::timeout(Duration::from_secs(10), self.start_thread_with_policy(
-            dir.path(), session, None, true, Some(settings), None, Some(launch), "",
+            dir.path(), session, None, true, Some(settings), None, Some(launch), "", None,
         )).await??;
         let mut cleanup = SummaryThread { codex: self.clone(), thread: Some(thread.clone()) };
         let result = tokio::time::timeout(timeout,
@@ -919,6 +921,7 @@ impl Codex {
         saved: Option<&str>,
         launch: Option<&crate::delegate::WorkerLaunch>,
         preferences: &str,
+        approval: Option<toryo_core::CodexApproval>,
     ) -> Result<String> {
         let mut skill_roots = self.skill_roots.lock().await;
         *self.request_context.lock().unwrap() = Some((session.into(), parent_tool_use.clone()));
@@ -1071,6 +1074,9 @@ impl Codex {
                     "tools": crate::mcp::codex_tool_policy(Some(&launch.tools)),
                 }
             });
+        }
+        if let Some(approval) = approval {
+            params["approvalPolicy"] = approval.native_policy();
         }
         let requested_approval = params["approvalPolicy"].clone();
         let (r, fresh) = if let Some(id) = saved.filter(|_| scope.is_some()) {
@@ -2527,7 +2533,7 @@ mod tests {
             tools: crate::mcp::planning_tool_names(true),
         };
         let thread = codex.start_thread_with_policy(project.path(), "owner", None, true,
-            Some(ChatSettings::default()), None, Some(&launch), "").await?;
+            Some(ChatSettings::default()), None, Some(&launch), "", None).await?;
         let requests: Vec<Value> = std::fs::read_to_string(log)?.lines()
             .map(serde_json::from_str).collect::<serde_json::Result<_>>()?;
         let start = &requests.iter().find(|item| item["method"] == "thread/start").context("missing thread/start")?["params"];

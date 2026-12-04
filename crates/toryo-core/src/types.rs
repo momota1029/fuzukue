@@ -380,6 +380,7 @@ pub enum Accepted {
     SetWorkspaceNetworkAccess(Workspace),
     AgentInput(crate::AgentInputReceipt),
     AgentPermissions(crate::AgentPermissionRevision),
+    AgentSubmissionCancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
