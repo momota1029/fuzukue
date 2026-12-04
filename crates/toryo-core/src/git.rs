@@ -104,21 +104,26 @@ pub(crate) fn has_unmerged(root: &Path) -> Result<bool, Error> {
     Ok(!git_bytes(root, &["ls-files", "--unmerged", "-z"])?.is_empty())
 }
 
-fn git(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<Output> {
+pub(crate) fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
-    command
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .args(["-c", "core.fsmonitor=false", "--literal-pathspecs"])
-        .args(args)
-        .args(paths);
+    command.current_dir(root).stdin(Stdio::null()).args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "--literal-pathspecs",
+    ]);
     for (name, _) in
         std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
     {
         command.env_remove(name);
     }
     command.env("GIT_OPTIONAL_LOCKS", "0");
-    command.output()
+    command
+}
+
+fn git(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<Output> {
+    command(root).args(args).args(paths).output()
 }
 
 fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
@@ -287,7 +292,7 @@ pub(crate) fn capture(
 // Increment when a change to the exclusion rules needs to be checked against older pins.
 pub(crate) const INPUT_POLICY: u32 = 1;
 
-fn excluded_input(settings: &RunSettings, path: &Path) -> bool {
+pub(crate) fn excluded_input(settings: &RunSettings, path: &Path) -> bool {
     settings
         .excluded_inputs
         .iter()

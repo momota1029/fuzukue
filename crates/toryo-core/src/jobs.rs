@@ -586,7 +586,11 @@ impl Inner {
                     if let Some(note) = investigation.as_mut().filter(|_| work.agent.is_some()) {
                         if let Some(thread) = note.conversation.thread_id.take() {
                             // Only one active job may use a recovered conversation.
-                            if !runtime.resuming_codex.values().any(|active| *active == thread) {
+                            if !runtime
+                                .resuming_codex
+                                .values()
+                                .any(|active| *active == thread)
+                            {
                                 runtime.resuming_codex.insert(id.clone(), thread.clone());
                                 note.conversation.thread_id = Some(thread);
                             }
@@ -736,7 +740,7 @@ impl Inner {
             Some(StopReason::Close) if self.backend.preserves_interruptions() => stop_reason,
             reason => reason,
         };
-        let end = match (outcome, stop_reason) {
+        let mut end = match (outcome, stop_reason) {
             _ if interrupted_copy => JobEnd::Interrupted,
             (RunOutcome::Unknown { .. }, _) => JobEnd::Unknown,
             (RunOutcome::SandboxUnavailable { os_error }, _) if !quarantine => {
@@ -755,7 +759,16 @@ impl Inner {
             ) => JobEnd::StartFailed,
         };
 
+        let mut git = None;
+        if end == JobEnd::Exit(0) && output_saved && entry.agent.is_some() {
+            match git_result::publish(&runtime.state.workspaces[&entry.job.ws], &entry, &directory)
+            {
+                Ok(result) => git = Some(result),
+                Err(_) => end = JobEnd::SaveFailed,
+            }
+        }
         let completion = Completion {
+            git,
             end,
             output_saved,
             writable: writable && !interrupted_copy,
@@ -805,6 +818,8 @@ impl Inner {
 
 #[derive(Deserialize, Serialize)]
 struct Completion {
+    #[serde(default)]
+    git: Option<GitResult>,
     end: JobEnd,
     output_saved: bool,
     writable: bool,
@@ -850,6 +865,7 @@ impl Completion {
         };
         let entry = state.jobs.get_mut(&job.id).expect("known job");
         terminal(entry, self.end, output, self.artifacts, self.expires_at);
+        entry.result.as_mut().expect("terminal result").git = self.git;
         if self.execution_applied {
             entry.result.as_mut().expect("terminal result").execution =
                 entry.policy.clone().map(|mut policy| {
@@ -946,6 +962,7 @@ fn terminal(
     };
     entry.result = Some(JobResult {
         job: entry.job.id.clone(),
+        git: None,
         end,
         output,
         artifacts,
@@ -1011,6 +1028,7 @@ pub(crate) fn recover(
         let copy = CopyBackend.preserves_interruptions()
             && state.workspaces[&job.ws].opened_with.as_deref() == Some(CopyBackend.name());
         let mut completion = Completion::load(&directory).unwrap_or_else(|| Completion {
+            git: None,
             end: if copy {
                 JobEnd::Interrupted
             } else {
@@ -1162,7 +1180,11 @@ impl Inner {
             return Err(Error::RecoveryRequired);
         }
         let mut jobs = Vec::new();
-        for slot in entry.slots.iter().filter(|slot| slot.state == SlotState::Quarantined) {
+        for slot in entry
+            .slots
+            .iter()
+            .filter(|slot| slot.state == SlotState::Quarantined)
+        {
             let job = state
                 .jobs
                 .values()
@@ -1182,7 +1204,12 @@ impl Inner {
         {
             return Err(Error::RecoveryRequired);
         }
-        for slot in &mut state.workspaces.get_mut(id).expect("workspace exists").slots {
+        for slot in &mut state
+            .workspaces
+            .get_mut(id)
+            .expect("workspace exists")
+            .slots
+        {
             if slot.state == SlotState::Quarantined {
                 recycle_slot(slot);
             }

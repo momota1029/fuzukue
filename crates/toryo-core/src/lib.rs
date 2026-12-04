@@ -10,6 +10,7 @@ mod backend;
 pub mod client;
 mod command_session;
 mod git;
+mod git_result;
 mod interrupted;
 mod jobs;
 #[cfg(target_os = "linux")]

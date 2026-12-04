@@ -280,10 +280,18 @@ pub enum SavedOutput {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GitResult {
+    pub commit: CommitId,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
     pub job: JobId,
     pub end: JobEnd,
     pub output: SavedOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitResult>,
     pub artifacts: Vec<ArtifactRef>,
     /// Launch controls and process termination evidence when the supervisor recorded a start.
     #[serde(default)]
