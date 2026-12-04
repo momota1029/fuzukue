@@ -55,7 +55,7 @@ impl CodexAdapter {
                     transport::Server::start(self, cwd, None).map_err(Error::AgentSettings)?;
                 let result = async {
                     rpc.initialize().await?;
-                    native_model(&mut rpc, &request.model, request.fast).await
+                    native_model(&mut rpc, &request.model, request.fast, request.effort.as_deref()).await
                 }
                 .await;
                 rpc.shutdown().await.map_err(Error::AgentSettings)?;
@@ -223,6 +223,7 @@ async fn native_model(
     rpc: &mut transport::Server,
     requested: &str,
     fast: bool,
+    effort: Option<&str>,
 ) -> Result<String, String> {
     let mut cursor = Value::Null;
     let mut seen = std::collections::BTreeSet::new();
@@ -250,6 +251,13 @@ async fn native_model(
                         .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"));
                 if !advertises_fast {
                     return Err(format!("Codex model {requested} does not advertise Fast"));
+                }
+            }
+            if let Some(effort) = effort {
+                let supported = model["supportedReasoningEfforts"].as_array()
+                    .is_some_and(|values| values.iter().any(|value| value["reasoningEffort"] == effort));
+                if !supported {
+                    return Err(format!("Codex model {requested} does not support effort {effort}"));
                 }
             }
             return model["model"]
@@ -292,7 +300,7 @@ async fn execute_turn(
     let plan = async {
         rpc.initialize().await?;
         let (request, expected) = run.settings();
-        let model = native_model(rpc, expected, request.fast).await?;
+        let model = native_model(rpc, expected, request.fast, request.effort.as_deref()).await?;
         if model != expected {
             return Err(format!("Codex catalog remapped {expected} to {model}"));
         }
@@ -366,9 +374,13 @@ async fn execute_turn(
     // The native response verified the thread settings. A turn inherits them.
     // Starting a turn can consume the input before the response reaches this process.
     *turn_started = true;
-    let started = rpc.call("turn/start", json!({
+    let mut params = json!({
         "threadId":thread_id, "input":[{"type":"text","text":command.text,"text_elements":[]}]
-    }), None).await.map_err(Failure::Turn)?;
+    });
+    if let Some(effort) = run.settings().0.effort.as_deref() {
+        params["effort"] = json!(effort);
+    }
+    let started = rpc.call("turn/start", params, None).await.map_err(Failure::Turn)?;
     effective.model = Some(model);
     // A thread setting does not identify the provider's serving tier.
     let turn_id = started["turn"]["id"]

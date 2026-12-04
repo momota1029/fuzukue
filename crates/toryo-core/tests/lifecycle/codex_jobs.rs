@@ -30,6 +30,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         adapter: AgentAdapter::Codex,
         model: "ordinary".into(),
         instruction: "ask".into(),
+        effort: None,
         fast: false,
         permissions: grant(Mode::Writable),
     };
@@ -231,6 +232,30 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
             .await,
         Err(Error::AgentInputClosed)
     );
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_effort_is_optional_checked_and_forwarded() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let json = serde_json::to_value(&input).unwrap();
+    assert!(json.get("effort").is_none());
+    assert_eq!(serde_json::from_value::<AgentRequest>(json).unwrap(), input);
+
+    let session = CommandSession::new(core.clone(), owner());
+    input.effort = Some("unsupported".into());
+    assert!(matches!(
+        session.submit_agent("unsupported-effort".into(), input.clone()).await,
+        Err(Error::AgentSettings(reason)) if reason.contains("does not support effort")
+    ));
+    assert_eq!(core.get_request(&owner(), &"unsupported-effort".into()), Err(Error::NotFound));
+
+    input.effort = Some("high".into());
+    input.instruction = "effort-high".into();
+    let job = session.submit_agent("high-effort".into(), input).await.unwrap().accepted.id;
+    let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0));
     core.shutdown().unwrap();
 }
 

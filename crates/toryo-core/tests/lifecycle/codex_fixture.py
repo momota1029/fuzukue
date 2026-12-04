@@ -36,7 +36,8 @@ for line in sys.stdin:
             assert params["includeHidden"] is True
             if params["cursor"] is None:
                 result(request, data=[
-                    {"id": "ordinary", "model": "fixture-ordinary", "serviceTiers": []},
+                    {"id": "ordinary", "model": "fixture-ordinary", "serviceTiers": [],
+                     "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
                     {"id": "bad-echo", "model": "bad-echo", "serviceTiers": []},
                 ], nextCursor="second-page")
             else:
@@ -72,6 +73,10 @@ for line in sys.stdin:
             assert params["threadId"] == "thread"
             assert params["input"][0]["type"] == "text"
             text = params["input"][0]["text"]
+            if text == "effort-high":
+                assert params["effort"] == "high"
+            else:
+                assert "effort" not in params
             # The turn can begin before the RPC response arrives.
             notify("turn/started", turn={"id": "turn"})
             result(request, turn={"id": "turn", "status": "inProgress"})
