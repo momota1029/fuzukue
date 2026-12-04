@@ -191,10 +191,6 @@ async fn standalone_workspace_approval_from_fresh_registration() {
         request: "open".into(),
         workspace: workspace.clone(),
     };
-    assert_eq!(
-        Fixture::call_at(&path, open.clone()).await,
-        Response::Error(Error::SandboxUnavailable)
-    );
     let inspect = |mode| Request::WorkspaceExecution {
         workspace: workspace.clone(),
         mode,
@@ -210,7 +206,26 @@ async fn standalone_workspace_approval_from_fresh_registration() {
         panic!("expected the execution policy");
     };
     assert!(read_only.approval_required && !read_only.approved);
-    assert_eq!(read_only.policy.unavailable, None);
+    if let Some(reason) = &read_only.policy.unavailable {
+        assert_eq!(
+            Fixture::call_at(&path, open).await,
+            Response::Error(Error::SandboxUnavailableWithReason(reason.clone()))
+        );
+        assert_eq!(
+            Fixture::call_at(&path, approve("approve", read_only.policy.clone())).await,
+            Response::Error(Error::SandboxUnavailable)
+        );
+        let sandbox_required =
+            cfg!(target_os = "macos") || std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_some();
+        assert!(!sandbox_required, "A native sandbox is required: {reason}");
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        return;
+    }
+    assert_eq!(
+        Fixture::call_at(&path, open.clone()).await,
+        Response::Error(Error::SandboxUnavailable)
+    );
     let mut stale = read_only.policy.clone();
     stale.revision += 1;
     assert_eq!(
