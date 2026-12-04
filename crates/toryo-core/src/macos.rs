@@ -95,8 +95,9 @@ fn profile_args(rules: String, parameters: Vec<OsString>) -> Vec<OsString> {
 }
 
 /// macOS execution under the Codex-derived Seatbelt profile and a job process group.
-/// Jobs with unconfirmed process-group cleanup are quarantined. Descendants
-/// that leave the job's process group can survive cleanup.
+/// Process-group cleanup is best effort. Jobs with unresolved cleanup are
+/// quarantined. Descendants that leave the group can survive cleanup. A
+/// pending join to the original group can also complete after the final probe.
 ///
 /// The embedding process must leave this runner's direct children to the
 /// runner to reap and must keep SIGCHLD auto-reaping disabled.

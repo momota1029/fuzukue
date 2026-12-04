@@ -19,7 +19,8 @@ pub(crate) trait ProcessGroup {
     fn signal_leader(&mut self) -> io::Result<()>;
     fn group_members(&mut self) -> GroupMembers;
     fn reap_leader(&mut self) -> io::Result<i32>;
-    // Read-only. This must include members that are still being created.
+    // Read-only and best effort. True means the query found no current members.
+    // A pending join can still complete after the probe.
     fn group_is_empty(&mut self) -> io::Result<bool>;
 
     fn pause(&mut self, began: Instant, timeout: Duration) -> bool {
@@ -119,14 +120,16 @@ fn stop_group(process: &mut impl ProcessGroup, trace: &mut StartupTrace) -> io::
         .reap_leader()
         .map_err(|error| cleanup_error(trace, "reap leader", error))?;
     trace.status = Some(status);
+
+    // Finish best-effort cleanup when the probe observes no members.
     while !process
         .group_is_empty()
-        .map_err(|error| cleanup_error(trace, "verify stopped process group", error))?
+        .map_err(|error| cleanup_error(trace, "check process group after reaping", error))?
     {
         if !process.pause(began, CLEANUP_TIMEOUT) {
             return Err(cleanup_error(
                 trace,
-                "verify stopped process group",
+                "check process group after reaping",
                 io::ErrorKind::TimedOut.into(),
             ));
         }

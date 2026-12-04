@@ -251,7 +251,9 @@ impl ProcessGroup for ChildGroup {
     fn group_is_empty(&mut self) -> io::Result<bool> {
         // XNU's getpriority(PRIO_PGRP) walks the locked kernel group list,
         // including new children that proc_listpgrppids cannot yet see.
-        // ESRCH means the group is absent or its member list is empty.
+        // ESRCH reports that the query found no members. A pending join can
+        // hold a reference to the group across the empty interval and add a
+        // member after the probe.
         // Clear errno because -1 is also a valid nice value.
         let priority = unsafe {
             *libc::__error() = 0;
