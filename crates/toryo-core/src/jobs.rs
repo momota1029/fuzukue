@@ -296,6 +296,16 @@ impl ToryoCore {
         snapshot: &SnapshotId,
         path: &Path,
     ) -> Result<Vec<u8>, Error> {
+        self.read_saved_file_bytes(actor, snapshot, path, None)
+    }
+
+    pub(crate) fn read_saved_file_bytes(
+        &self,
+        actor: &ActorId,
+        snapshot: &SnapshotId,
+        path: &Path,
+        range: Option<ByteRange>,
+    ) -> Result<Vec<u8>, Error> {
         let runtime = self.inner.lock()?;
         let (job, version) = runtime
             .state
@@ -320,8 +330,13 @@ impl ToryoCore {
 
         let file = git::open_regular(&directory, &Path::new("output").join(path))?
             .ok_or(Error::NotFound)?;
-        let end = file.metadata()?.len();
-        read_bytes(file, ByteRange { start: 0, end })
+        let length = file.metadata()?.len();
+        let range = range.unwrap_or(ByteRange { start: 0, end: length });
+        let end = range.end.min(length);
+        if range.start > end {
+            return Err(Error::InvalidRange);
+        }
+        read_bytes(file, ByteRange { start: range.start, end })
     }
 
     /// Cancel a queued job immediately or request termination of a running job.

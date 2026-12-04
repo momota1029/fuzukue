@@ -182,6 +182,22 @@ impl CommandSession {
         .await
     }
 
+    /// Read up to 64 KiB of a saved output file, starting at the given byte offset.
+    pub async fn read_saved_file(
+        &self,
+        snapshot: SnapshotId,
+        path: PathBuf,
+        offset: u64,
+        bytes: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let range = ByteRange {
+            start: offset,
+            end: offset.saturating_add(bytes.min(64 * 1024)),
+        };
+        self.call(move |core, actor| core.read_saved_file_bytes(actor, &snapshot, &path, Some(range)))
+            .await
+    }
+
     /// Ask the core to cancel the job using a separate idempotency key.
     pub async fn cancel(&self, request: RequestId, job: JobId) -> Result<Receipt<Job>, Error> {
         self.call(move |core, actor| core.cancel_job(actor, &request, &job))

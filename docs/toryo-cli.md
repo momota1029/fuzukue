@@ -28,6 +28,37 @@ $key = Join-Path $env:LOCALAPPDATA 'Toryo-owner.key'
 
 `toryo.exe` は管理ディレクトリ内の `endpoint` を読みます。サーバーが標準出力に表示したパイプ名も直接指定できます。起動したコンソールで Ctrl+C を押すと、実行中のジョブを中断し、状態を保存して終了します。再起動後も中断されたジョブは `Interrupted` のままです。再起動する際は前回の owner key ファイルを削除するか、新しいファイル名を指定します。
 
+### Windows のワークスペースとコマンド結果
+
+JSON のパスには UTF-16 コード単位の配列を指定します。PowerShell ではパス文字列を `ToCharArray()` で分けて `[int[]]` に変換します。
+
+```powershell
+function Invoke-Toryo([hashtable]$Request) {
+    $Request | ConvertTo-Json -Depth 32 -Compress |
+        .\toryo.exe $state $key owner | ConvertFrom-Json
+}
+$repo = (Resolve-Path -LiteralPath 'C:\src\実験 repo').Path
+$workspace = (Invoke-Toryo @{
+    op = 'register_workspace'; request = 'register-1'
+    root = [int[]]$repo.ToCharArray()
+    settings = @{ slots = 1; allowed_ignored_inputs = @() }
+}).value.accepted.id
+```
+
+`workspace_execution` で使うモードのポリシーを確認します。承認が必要な場合は、内容を確認してから `approve_weak_isolation` の `reviewed` にそのポリシーを渡します。`open_workspace` の後、`observe_workspace` が返すスナップショット ID を `submit` に指定します。コマンドの `cwd` も UTF-16 コード単位の配列で、ルート直下で実行するときは `[]` です。
+
+`Writable` ジョブでは元のワークスペースとは別に出力を保存します。`result` の `output.Snapshot.version.id` を使ってファイルを取得できます。たとえば `$result` に `result` 応答の `value` が入っているとき、以下は `成果物.txt` の先頭を読みます。
+
+```powershell
+$file = Invoke-Toryo @{
+    op = 'read_saved_file'; snapshot = $result.output.Snapshot.version.id
+    path = [int[]]'成果物.txt'.ToCharArray()
+    offset = 0; bytes = 65536
+}
+```
+
+`saved_file` 応答の `value` はバイト配列です。一度に最大 65,536 バイトを読みます。続きは受け取ったバイト数だけ `offset` を進めて読み、空の配列で終端に達します。標準出力と標準エラーは `result` の `artifacts` から ID を取得し、`read_log` で読みます。
+
 ## 実際の Codex と MCP を使ったスモークテスト
 
 WSL の作業ツリーで実行します。認証済みの `codex`、Python 3、Git、Toryo が利用できる Linux の分離機能が必要です。`gpt-6.2-sol` はこの手順で使ったモデルです。Codex のカタログが異なる場合は、利用できるモデル ID を選びます。

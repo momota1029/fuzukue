@@ -2112,6 +2112,13 @@ fn option_a_excludes_inputs_and_authorizes_durable_output_and_log_reads() {
         .read_saved_file(&owner(), &version.id, path)
         .unwrap();
     assert!(bytes == artifact, "committed output bytes differ");
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let session = CommandSession::new(reopened.clone(), owner());
+    let read = |offset| session.read_saved_file(version.id.clone(), path.into(), offset, 64);
+    let length = artifact.len() as u64;
+    assert!(runtime.block_on(read(3)).is_ok_and(|bytes| bytes == artifact[3..]));
+    assert!(runtime.block_on(read(length)).is_ok_and(|bytes| bytes.is_empty()));
+    assert_eq!(runtime.block_on(read(length + 1)), Err(Error::InvalidRange));
     for path in OPTION_A_EXCLUDED {
         assert_eq!(
             reopened

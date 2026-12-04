@@ -96,6 +96,13 @@ pub enum Request {
         artifact: ArtifactId,
         bytes: u64,
     },
+    ReadSavedFile {
+        snapshot: SnapshotId,
+        #[serde(with = "crate::paths")]
+        path: PathBuf,
+        offset: u64,
+        bytes: u64,
+    },
     Cancel {
         request: RequestId,
         job: JobId,
@@ -115,6 +122,7 @@ pub enum Response {
     Progress(JobProgress),
     Result(JobResult),
     Log(Vec<u8>),
+    SavedFile(Vec<u8>),
     AgentModel(String),
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
@@ -260,7 +268,8 @@ async fn serve_request(
         {
             *command
         }
-        request if owner.is_none() => request,
+        // Saved snapshots can include agent output from a previous owner-key session.
+        request if owner.is_none() && !matches!(request, Request::ReadSavedFile { .. }) => request,
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
@@ -323,6 +332,10 @@ async fn serve_request(
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
         }
+        Request::ReadSavedFile { snapshot, path, offset, bytes } => session
+            .read_saved_file(snapshot, path, offset, bytes)
+            .await
+            .map(Response::SavedFile),
         Request::Cancel { request, job } => {
             session.cancel(request, job).await.map(Response::Accepted)
         }
