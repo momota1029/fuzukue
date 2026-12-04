@@ -84,13 +84,46 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
+            (APPLICATION_ID, 2) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
             _ => bail!("Expected a tebunko conversation database"),
         }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE codex_threads (
+                    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+                    codex_id TEXT NOT NULL
+                );
+                PRAGMA user_version = 2;",
+            )?;
+        }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
+    }
+
+    pub fn codex_thread(&self, thread_id: &str) -> Result<Option<String>> {
+        self.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT codex_id FROM codex_threads WHERE thread_id = ?1",
+                    [thread_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn set_codex_thread(&self, thread_id: &str, codex_id: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO codex_threads(thread_id, codex_id) VALUES (?1, ?2)
+                 ON CONFLICT(thread_id) DO UPDATE SET codex_id = excluded.codex_id",
+                params![thread_id, codex_id],
+            )?;
+            Ok(())
+        })
     }
 
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -506,6 +539,46 @@ mod tests {
             matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
         );
         assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
+        Ok(())
+    }
+
+    #[test]
+    fn codex_thread_mapping_survives_reopen_and_replacement() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let first = db.create("first")?.id;
+        let second = db.create("second")?.id;
+        assert_eq!(db.codex_thread(&first)?, None);
+        db.set_codex_thread(&first, "codex-1")?;
+        db.set_codex_thread(&second, "codex-2")?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.codex_thread(&first)?.as_deref(), Some("codex-1"));
+        assert_eq!(db.codex_thread(&second)?.as_deref(), Some("codex-2"));
+        db.set_codex_thread(&first, "codex-3")?;
+        assert_eq!(db.codex_thread(&first)?.as_deref(), Some("codex-3"));
+        assert!(db.set_codex_thread("missing", "codex-4").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn version_one_database_migrates_without_losing_threads() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("existing")?.id;
+        drop(db);
+        let conn = Connection::open(&path)?;
+        conn.execute_batch("DROP TABLE codex_threads; PRAGMA user_version = 1;")?;
+        drop(conn);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.get(&id)?.unwrap().title, "existing");
+        assert_eq!(db.codex_thread(&id)?, None);
+        db.set_codex_thread(&id, "resumed")?;
+        assert_eq!(db.codex_thread(&id)?.as_deref(), Some("resumed"));
         Ok(())
     }
 
