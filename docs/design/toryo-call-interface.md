@@ -1,6 +1,6 @@
 # toryo 呼び出しインターフェース草案
 
-`main` の `99b05db`（`toryo-core` v0 第1段階）を基準に、エージェントの呼び出しと常駐ツールの接続を整理する。[core 設計案](toryo-core-api.md)・[v0 契約](toryo-core-api-v0.md)・[分離設計](fuzukue-tebunko-toryo.md)を参照した。
+`main` の `99b05db`（`toryo-core` v0 第1段階）を基準に、エージェントの呼び出しと常駐ツールの接続を整理する。[core 設計案](toryo-core-api.md)・[v0 契約](toryo-core-api-v0.md)・[分離設計](fuzukue-tebunko-toryo.md)を参照した。インストールについての利用者決定は[別紙](toryo-install.md)に記録する。
 
 ## A. 利用者が決めた方針・要望
 
