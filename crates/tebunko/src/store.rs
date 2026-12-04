@@ -1,0 +1,536 @@
+//! The server's conversation store. Each visible transition is committed with its events.
+
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde_json::Value;
+use std::{path::Path, sync::Mutex};
+use tebunko_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
+
+pub struct Store(Mutex<Connection>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    New(u64),
+    Replay(u64),
+    Busy,
+    Conflict,
+    Missing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Accepted(u64),
+    Conflict,
+    Missing,
+}
+
+pub struct Turn {
+    pub thread_id: String,
+    pub cursor: i64,
+    pub text: String,
+    pub work: Option<Value>,
+    pub pending: bool,
+    pub cancel: bool,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut conn = Connection::open(path)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
+            0 => {
+                tx.execute_batch(
+                    "CREATE TABLE threads (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL
+                    );
+                    CREATE TABLE events (
+                        thread_id TEXT NOT NULL REFERENCES threads(id),
+                        cursor INTEGER NOT NULL,
+                        body TEXT NOT NULL,
+                        PRIMARY KEY (thread_id, cursor)
+                    );
+                    CREATE TABLE turns (
+                        thread_id TEXT NOT NULL,
+                        cursor INTEGER NOT NULL,
+                        request_id TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        work TEXT,
+                        pending TEXT,
+                        cancel_cursor INTEGER,
+                        finished INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (thread_id, cursor),
+                        UNIQUE (thread_id, request_id),
+                        FOREIGN KEY (thread_id, cursor) REFERENCES events(thread_id, cursor)
+                    );
+                    CREATE UNIQUE INDEX active_turn ON turns(thread_id) WHERE finished = 0;
+                    CREATE TABLE schedules (
+                        name TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL REFERENCES threads(id),
+                        next_at INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 1;",
+                )?;
+            }
+            1 => {}
+            version => bail!("Unsupported conversation database version {version}"),
+        }
+        tx.commit()?;
+        Ok(Self(Mutex::new(conn)))
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Conversation database lock poisoned"))?;
+        f(&conn)
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut conn = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Conversation database lock poisoned"))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub fn create(&self, title: &str) -> Result<Thread> {
+        self.write(|tx| create(tx, title))
+    }
+
+    pub fn list(&self) -> Result<Vec<ThreadSummary>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, EXISTS(SELECT 1 FROM turns WHERE thread_id = id AND finished = 0)
+                 FROM threads ORDER BY rowid DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(ThreadSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    active: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<Thread>> {
+        self.read(|conn| {
+            let Some(title) = title(conn, id)? else {
+                return Ok(None);
+            };
+            let turn = active(conn, id)?;
+            let pending = match turn.as_ref().and_then(|turn| turn.1.as_ref()) {
+                Some(prompt) => Some(Pending {
+                    id: prompt.clone(),
+                    kind: PromptKind::Question,
+                }),
+                None => None,
+            };
+            Ok(Some(Thread {
+                id: id.to_owned(),
+                title,
+                active: turn.is_some(),
+                pending,
+                events: events_after(conn, id, 0, i64::MAX)?,
+            }))
+        })
+    }
+
+    pub fn last_cursor(&self, id: &str) -> Result<Option<u64>> {
+        self.read(|conn| {
+            title(conn, id)?
+                .map(|_| Ok(last_cursor(conn, id)? as u64))
+                .transpose()
+        })
+    }
+
+    pub fn events_after(&self, id: &str, after: u64) -> Result<Vec<Event>> {
+        self.read(|conn| events_after(conn, id, i64::try_from(after)?, 128))
+    }
+
+    pub fn admit(&self, id: &str, request: &str, text: &str) -> Result<Admission> {
+        self.write(|tx| admit(tx, id, request, text))
+    }
+
+    /// A due occurrence is admitted in the same transaction that advances its clock.
+    /// After downtime, run one occurrence and continue the cadence from its admission.
+    pub fn schedule(&self, name: &str, text: &str, interval: i64, now: i64) -> Result<bool> {
+        self.write(|tx| {
+            let schedule = tx
+                .query_row(
+                    "SELECT thread_id, next_at FROM schedules WHERE name = ?1",
+                    [name],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            let (id, due) = match schedule {
+                Some(schedule) => schedule,
+                None => {
+                    let thread = create(tx, name)?;
+                    tx.execute(
+                        "INSERT INTO schedules VALUES (?1, ?2, ?3)",
+                        params![name, thread.id, now],
+                    )?;
+                    (thread.id, now)
+                }
+            };
+            if due <= now && active(tx, &id)?.is_none() {
+                let request = format!("scheduled:{due}");
+                if !matches!(admit(tx, &id, &request, text)?, Admission::New(_)) {
+                    bail!("Could not admit scheduled occurrence {name}");
+                }
+                tx.execute(
+                    "UPDATE schedules SET next_at = ?2 WHERE name = ?1",
+                    params![
+                        name,
+                        now.checked_add(interval)
+                            .context("Schedule time overflow")?
+                    ],
+                )?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+
+    pub fn active_turns(&self) -> Result<Vec<Turn>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT thread_id, cursor, text, work, pending IS NOT NULL, cancel_cursor IS NOT NULL
+                 FROM turns WHERE finished = 0",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?, row.get(4)?, row.get(5)?))
+            })?;
+            rows.map(|row| {
+                let (thread_id, cursor, text, work, pending, cancel) = row?;
+                Ok(Turn {
+                    thread_id, cursor, text, pending, cancel,
+                    work: work.map(|work| serde_json::from_str(&work)).transpose()?,
+                })
+            }).collect()
+        })
+    }
+
+    /// Update an active turn's checkpoint and publish its events in one transaction.
+    pub fn checkpoint(
+        &self,
+        turn: &Turn,
+        work: Option<&Value>,
+        pending: Option<&str>,
+        events: &[EventBody],
+    ) -> Result<()> {
+        self.write(|tx| {
+            let finished = events
+                .iter()
+                .any(|event| matches!(event, EventBody::TurnFinished { .. }));
+            let work = work.map(serde_json::to_string).transpose()?;
+            let changed = tx.execute(
+                "UPDATE turns SET work = ?3, pending = ?4, finished = ?5
+                 WHERE thread_id = ?1 AND cursor = ?2 AND finished = 0",
+                params![turn.thread_id, turn.cursor, work, pending, finished],
+            )?;
+            if changed != 1 {
+                bail!("Turn is no longer active");
+            }
+            for event in events {
+                append(tx, &turn.thread_id, event)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn answer(&self, id: &str, prompt_id: &str, text: &str) -> Result<Action> {
+        self.write(|tx| {
+            if title(tx, id)?.is_none() {
+                return Ok(Action::Missing);
+            }
+            let Some((turn, Some(pending), None)) = active(tx, id)? else {
+                return Ok(Action::Conflict);
+            };
+            if pending != prompt_id {
+                return Ok(Action::Conflict);
+            }
+            let cursor = append(
+                tx,
+                id,
+                &EventBody::Answered {
+                    prompt_id: prompt_id.to_owned(),
+                    text: text.to_owned(),
+                },
+            )?;
+            tx.execute(
+                "UPDATE turns SET pending = NULL, work = NULL WHERE thread_id = ?1 AND cursor = ?2",
+                params![id, turn],
+            )?;
+            Ok(Action::Accepted(cursor as u64))
+        })
+    }
+
+    pub fn cancel_requested(&self, turn: &Turn) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT cancel_cursor IS NOT NULL FROM turns WHERE thread_id = ?1 AND cursor = ?2",
+                params![turn.thread_id, turn.cursor],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Persist cancellation intent. A worker confirms the terminal outcome.
+    pub fn cancel(&self, id: &str) -> Result<Action> {
+        self.write(|tx| {
+            if title(tx, id)?.is_none() {
+                return Ok(Action::Missing);
+            }
+            let Some((turn, _, previous)) = active(tx, id)? else {
+                return Ok(Action::Conflict);
+            };
+            if let Some(cursor) = previous {
+                return Ok(Action::Accepted(cursor as u64));
+            }
+            let cursor = append(
+                tx,
+                id,
+                &EventBody::Progress {
+                    text: "Cancellation requested".into(),
+                },
+            )?;
+            tx.execute(
+                "UPDATE turns SET cancel_cursor = ?3 WHERE thread_id = ?1 AND cursor = ?2",
+                params![id, turn, cursor],
+            )?;
+            Ok(Action::Accepted(cursor as u64))
+        })
+    }
+}
+
+fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
+    let id = tx.query_row(
+        "INSERT INTO threads(id, title) VALUES ('thread-' || lower(hex(randomblob(16))), ?1)
+         RETURNING id",
+        [title],
+        |row| row.get(0),
+    )?;
+    Ok(Thread {
+        id,
+        title: title.to_owned(),
+        active: false,
+        pending: None,
+        events: Vec::new(),
+    })
+}
+
+fn title(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT title FROM threads WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+type Active = (i64, Option<String>, Option<i64>);
+
+fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
+    Ok(conn.query_row(
+        "SELECT cursor, pending, cancel_cursor FROM turns WHERE thread_id = ?1 AND finished = 0", [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?)
+}
+
+fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
+    if title(tx, id)?.is_none() {
+        return Ok(Admission::Missing);
+    }
+    let previous = tx
+        .query_row(
+            "SELECT cursor, text FROM turns WHERE thread_id = ?1 AND request_id = ?2",
+            params![id, request],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    if let Some((cursor, previous)) = previous {
+        return Ok(if previous == text {
+            Admission::Replay(cursor as u64)
+        } else {
+            Admission::Conflict
+        });
+    }
+    if active(tx, id)?.is_some() {
+        return Ok(Admission::Busy);
+    }
+    let cursor = append(
+        tx,
+        id,
+        &EventBody::UserMessage {
+            client_request_id: request.to_owned(),
+            text: text.to_owned(),
+        },
+    )?;
+    tx.execute(
+        "INSERT INTO turns(thread_id, cursor, request_id, text) VALUES (?1, ?2, ?3, ?4)",
+        params![id, cursor, request, text],
+    )?;
+    Ok(Admission::New(cursor as u64))
+}
+
+fn last_cursor(conn: &Connection, id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(cursor), 0) FROM events WHERE thread_id = ?1",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+fn append(tx: &Transaction<'_>, id: &str, body: &EventBody) -> Result<i64> {
+    let cursor = last_cursor(tx, id)? + 1;
+    tx.execute(
+        "INSERT INTO events VALUES (?1, ?2, ?3)",
+        params![id, cursor, serde_json::to_string(body)?],
+    )?;
+    Ok(cursor)
+}
+
+fn events_after(conn: &Connection, id: &str, after: i64, limit: i64) -> Result<Vec<Event>> {
+    let mut stmt = conn.prepare(
+        "SELECT cursor, body FROM events WHERE thread_id = ?1 AND cursor > ?2 ORDER BY cursor LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![id, after, limit], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (cursor, body) = row?;
+        let body = serde_json::from_str(&body).context("Invalid stored conversation event")?;
+        Ok(Event {
+            cursor: cursor as u64,
+            body,
+        })
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn restart_retains_admission_checkpoint_and_replay() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let thread = db.create("Work")?;
+        let id = &thread.id;
+        assert_eq!(db.admit(id, "client-1", "hello")?, Admission::New(1));
+        assert_eq!(db.admit(id, "client-2", "hello")?, Admission::Busy);
+        let turn = &db.active_turns()?[0];
+        db.checkpoint(
+            turn,
+            Some(&json!({"job":"agent-1","cursor":3})),
+            None,
+            &[
+                EventBody::JobLinked {
+                    toryo_host: "wsl".into(),
+                    job_id: "agent-1".into(),
+                },
+                EventBody::Progress {
+                    text: "Working".into(),
+                },
+            ],
+        )?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.admit(id, "client-1", "hello")?, Admission::Replay(1));
+        assert_eq!(db.admit(id, "client-1", "changed")?, Admission::Conflict);
+        assert_eq!(
+            db.active_turns()?[0].work,
+            Some(json!({"job":"agent-1","cursor":3}))
+        );
+        assert_eq!(
+            db.events_after(id, 1)?
+                .iter()
+                .map(|e| e.cursor)
+                .collect::<Vec<_>>(),
+            [2, 3]
+        );
+        db.checkpoint(
+            &db.active_turns()?[0],
+            None,
+            None,
+            &[
+                EventBody::ReplyDelta {
+                    text: "Finished".into(),
+                },
+                EventBody::ResultLinked {
+                    toryo_host: "wsl".into(),
+                    job_id: "agent-1".into(),
+                    result_id: "agent-1".into(),
+                },
+                EventBody::TurnFinished {
+                    outcome: "completed".into(),
+                },
+            ],
+        )?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        let thread = db.get(id)?.unwrap();
+        assert!(!thread.active);
+        assert_eq!(thread.events.len(), 6);
+        assert!(
+            matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
+        );
+        assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
+        Ok(())
+    }
+
+    #[test]
+    fn schedule_and_prompt_are_durable_and_single_use() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        db.schedule("Daily", "check", 60, 100)?;
+        let turn = &db.active_turns()?[0];
+        let id = turn.thread_id.clone();
+        db.checkpoint(
+            turn,
+            None,
+            Some("q1"),
+            &[EventBody::Question {
+                prompt_id: "q1".into(),
+                text: "Which one?".into(),
+            }],
+        )?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        db.schedule("Daily", "check", 60, 700)?;
+        assert_eq!(db.list()?.len(), 1);
+        assert_eq!(db.get(&id)?.unwrap().pending.unwrap().id, "q1");
+        assert_eq!(db.answer(&id, "q1", "first")?, Action::Accepted(3));
+        assert_eq!(db.answer(&id, "q1", "duplicate")?, Action::Conflict);
+        assert_eq!(db.cancel(&id)?, Action::Accepted(4));
+        assert_eq!(db.cancel(&id)?, Action::Accepted(4));
+        db.checkpoint(
+            &db.active_turns()?[0],
+            None,
+            None,
+            &[EventBody::TurnFinished {
+                outcome: "cancelled".into(),
+            }],
+        )?;
+        db.schedule("Daily", "check", 60, 700)?;
+        db.schedule("Daily", "check", 60, 700)?;
+        assert_eq!(db.active_turns()?[0].cursor, 6);
+        assert_eq!(db.get(&id)?.unwrap().events.len(), 6);
+        Ok(())
+    }
+}
