@@ -321,9 +321,11 @@ pub(super) fn compile(dir: &Path, builder: &str) -> Result<()> {
     use fuzukue_cards::latex_book::Engine;
     use fuzukue_cards::tex_build::{self, DirectBuild};
 
-    let cache = dir.join(".texcache");
+    // Keep the cache relative to the command's working directory and avoid
+    // dot-prefixed names so LuaTeX can write it in restricted mode.
+    let cache = "texcache";
     let out = dir.join(".temp");
-    fs::create_dir_all(&cache)?;
+    fs::create_dir_all(dir.join(cache))?;
     fs::create_dir_all(&out)?;
     let source = Path::new("main.tex");
     let transcript = out.join("fuzukue-build-output.txt");
@@ -341,7 +343,7 @@ pub(super) fn compile(dir: &Path, builder: &str) -> Result<()> {
     let path = std::env::join_paths(tex_build::search_paths(std::env::var_os("PATH").as_deref()))?;
     let mut run = |command: &mut std::process::Command| -> Result<std::process::Output> {
         use std::io::Write as _;
-        command.env("TEXMFCACHE", &cache).env("PATH", &path);
+        command.env("TEXMFCACHE", cache).env("PATH", &path);
         let program = command.get_program().to_string_lossy().into_owned();
         writeln!(log, "{}", message("tex-build-command", "command", &format!("{command:?}")))?;
         let output = command.output().map_err(|error| {
