@@ -226,6 +226,20 @@ pub(crate) fn capture(
     settings: &RunSettings,
     destination: &Path,
 ) -> Result<Capture, Error> {
+    capture_inner(root, settings, Some(destination))
+}
+
+/// Fingerprint the same eligible files without creating a temporary copy.
+#[cfg(any(windows, test))]
+pub(crate) fn fingerprint(root: &Path, settings: &RunSettings) -> Result<Capture, Error> {
+    capture_inner(root, settings, None)
+}
+
+fn capture_inner(
+    root: &Path,
+    settings: &RunSettings,
+    destination: Option<&Path>,
+) -> Result<Capture, Error> {
     let base = base_commit(root)?;
     let listed = git_bytes(
         root,
@@ -258,6 +272,11 @@ pub(crate) fn capture(
         add_paths(&mut files, &ignored.stdout)?;
     }
 
+    #[cfg(windows)]
+    if let Some(destination) = destination {
+        return capture_parallel(root, settings, destination, base, files);
+    }
+
     let mut digest = Sha256::new();
     let mut stamps = Vec::new();
     for (name, path) in files {
@@ -270,23 +289,28 @@ pub(crate) fn capture(
         let metadata = source.metadata()?;
         let mode = file_mode(&metadata);
         let stamp = FileStamp::of(metadata);
-        let target = destination.join(&path);
-        fs::create_dir_all(target.parent().ok_or(Error::OutsideWorkspace)?)?;
-        let copied = io::copy(&mut source, &mut File::create_new(&target)?)?;
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update(mode.to_le_bytes());
+        digest.update(stamp.len.to_le_bytes());
+        let copied = if let Some(destination) = destination {
+            let target = destination.join(&path);
+            fs::create_dir_all(target.parent().ok_or(Error::OutsideWorkspace)?)?;
+            let copied = io::copy(&mut source, &mut File::create_new(&target)?)?;
+            io::copy(&mut File::open(&target)?, &mut digest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o777))?;
+            }
+            copied
+        } else {
+            io::copy(&mut source, &mut digest)?
+        };
         if copied != stamp.len || FileStamp::of(source.metadata()?) != stamp {
             return Err(Error::StaleVersion);
         }
         stamps.push(stamp);
-        digest.update((name.len() as u64).to_le_bytes());
-        digest.update(name);
-        digest.update(mode.to_le_bytes());
-        digest.update(copied.to_le_bytes());
-        io::copy(&mut File::open(&target)?, &mut digest)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o777))?;
-        }
         #[cfg(test)]
         AFTER_CAPTURE_FILE.with_borrow_mut(|hook| {
             if let Some(hook) = hook {
@@ -295,6 +319,85 @@ pub(crate) fn capture(
         });
     }
 
+    if base != base_commit(root)? {
+        return Err(Error::StaleVersion);
+    }
+    Ok(Capture {
+        fingerprint: Fingerprint {
+            base,
+            digest: digest.finalize().into(),
+        },
+        files: stamps,
+    })
+}
+
+// Copy independent files concurrently, then hash the actual copies in Git path order.
+// Workers never expose their files to a job, and the caller compares this capture
+// with a separate fingerprint before accepting it.
+#[cfg(windows)]
+fn capture_parallel(
+    root: &Path,
+    settings: &RunSettings,
+    destination: &Path,
+    base: Option<CommitId>,
+    files: BTreeSet<(Vec<u8>, PathBuf)>,
+) -> Result<Capture, Error> {
+    let files: Vec<_> = files
+        .into_iter()
+        .filter(|(_, path)| !excluded_input(settings, path))
+        .collect();
+    let chunk_size = files.len().div_ceil(8).max(1);
+    let copied = std::thread::scope(|scope| -> Result<Vec<_>, Error> {
+        let workers: Vec<_> = files
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(_, path)| {
+                            let Some(mut source) = open_regular(root, path)? else {
+                                return Ok(None);
+                            };
+                            let metadata = source.metadata()?;
+                            let mode = file_mode(&metadata);
+                            let stamp = FileStamp::of(metadata);
+                            let target = destination.join(path);
+                            fs::create_dir_all(target.parent().ok_or(Error::OutsideWorkspace)?)?;
+                            let count = io::copy(&mut source, &mut File::create_new(target)?)?;
+                            if count != stamp.len || FileStamp::of(source.metadata()?) != stamp {
+                                return Err(Error::StaleVersion);
+                            }
+                            Ok(Some((stamp, mode)))
+                        })
+                        .collect::<Result<Vec<_>, Error>>()
+                })
+            })
+            .collect();
+        let mut copied = Vec::with_capacity(files.len());
+        for worker in workers {
+            copied.extend(worker.join().map_err(|_| Error::Unavailable)??);
+        }
+        Ok(copied)
+    })?;
+    let mut digest = Sha256::new();
+    let mut stamps = Vec::new();
+    for ((name, path), copied) in files.into_iter().zip(copied) {
+        let Some((stamp, mode)) = copied else {
+            continue;
+        };
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update(mode.to_le_bytes());
+        digest.update(stamp.len.to_le_bytes());
+        io::copy(&mut File::open(destination.join(&path))?, &mut digest)?;
+        stamps.push(stamp);
+        #[cfg(test)]
+        AFTER_CAPTURE_FILE.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(&path);
+            }
+        });
+    }
     if base != base_commit(root)? {
         return Err(Error::StaleVersion);
     }

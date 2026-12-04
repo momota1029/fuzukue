@@ -179,7 +179,7 @@ fn run_in_profile(
             dir
         }
     };
-    storage::copy_contents(context.working_tree, &work)?;
+    storage::copy_input(context.working_tree, &work)?;
     let cwd = work.join(&context.command.cwd);
     let Some(executable) = executable(&context.command.argv[0], &work, &cwd, system) else {
         return Ok((RunOutcome::StartFailed, None));

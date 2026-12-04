@@ -20,8 +20,13 @@ impl ToryoCore {
     ) -> Result<Version, Error> {
         let mut runtime = self.inner.lock()?;
         let entry = runtime.state.workspace(actor, workspace)?;
-        let staging = self.inner.store.observe()?;
-        let fingerprint = capture(entry, staging.path())?;
+        #[cfg(not(windows))]
+        let fingerprint = {
+            let staging = self.inner.store.observe()?;
+            capture(entry, staging.path())?
+        };
+        #[cfg(windows)]
+        let fingerprint = observe(entry)?;
         let mut state = runtime.state.clone();
         let version = Version {
             id: SnapshotId(state.allocate("snapshot")),
@@ -401,20 +406,46 @@ fn read_bytes(mut file: File, range: ByteRange) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// Observation retains only the fingerprint, so Windows need not create a copy.
+#[cfg(windows)]
+fn observe(entry: &WorkspaceEntry) -> Result<git::Fingerprint, Error> {
+    let workspace = &entry.workspace;
+    for _ in 0..3 {
+        git::verify(&workspace.root, &entry.identity)?;
+        let first = git::fingerprint(&workspace.root, &workspace.settings);
+        let second = git::fingerprint(&workspace.root, &workspace.settings);
+        git::verify(&workspace.root, &entry.identity)?;
+        match (first, second) {
+            (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
+            (Ok(_), Ok(_))
+            | (Err(Error::StaleVersion), Ok(_) | Err(Error::StaleVersion))
+            | (Ok(_), Err(Error::StaleVersion)) => continue,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+        }
+    }
+    Err(Error::Unavailable)
+}
+
 fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprint, Error> {
     let workspace = &entry.workspace;
-    let parent = destination.parent().ok_or(Error::Unavailable)?;
-    let verification = tempfile::tempdir_in(parent)?;
+    #[cfg(not(windows))]
+    let verification = tempfile::tempdir_in(destination.parent().ok_or(Error::Unavailable)?)?;
+    #[cfg(not(windows))]
     let probe = verification.path().join("probe");
     for attempt in 0..3 {
         if attempt > 0 {
             fs::remove_dir_all(destination)?;
             fs::create_dir(destination)?;
+            #[cfg(not(windows))]
             fs::remove_dir_all(&probe)?;
         }
+        #[cfg(not(windows))]
         fs::create_dir(&probe)?;
         git::verify(&workspace.root, &entry.identity)?;
+        #[cfg(not(windows))]
         let first = git::capture(&workspace.root, &workspace.settings, &probe);
+        #[cfg(windows)]
+        let first = git::fingerprint(&workspace.root, &workspace.settings);
         let second = git::capture(&workspace.root, &workspace.settings, destination);
         git::verify(&workspace.root, &entry.identity)?;
         match (first, second) {

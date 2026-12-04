@@ -61,6 +61,7 @@ impl Store {
         self.root.join("jobs").join(&entry.directory)
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn observe(&self) -> io::Result<tempfile::TempDir> {
         tempfile::tempdir_in(&self.root)
     }

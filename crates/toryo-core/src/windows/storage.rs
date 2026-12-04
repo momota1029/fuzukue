@@ -207,27 +207,77 @@ pub(super) fn copy_contents(from: &Path, to: &Path) -> io::Result<()> {
             fs::create_dir(&target)?;
             copy_contents(&source, &target)?;
         } else if metadata.is_file() {
-            let mut input = OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&source)?;
-            // SAFETY: the handle is live and the API fills this fixed-size structure.
-            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
-            if unsafe { GetFileInformationByHandle(input.as_raw_handle(), &mut info) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.nNumberOfLinks != 1
-            {
-                return Err(unsupported_file());
-            }
-            // Copy only the default data stream. The destination inherits the
-            // supervisor's ACL rather than any ACL or stream created by a job.
-            io::copy(&mut input, &mut File::create_new(&target)?)?;
+            copy_file(&source, &target)?;
         } else {
             return Err(unsupported_file());
         }
     }
     Ok(())
+}
+
+fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(source)?;
+    // SAFETY: the handle is live and the API fills this fixed-size structure.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    if unsafe { GetFileInformationByHandle(input.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.nNumberOfLinks != 1 {
+        return Err(unsupported_file());
+    }
+    // Copy only the default stream; the new file inherits the supervisor's ACL.
+    io::copy(&mut input, &mut File::create_new(target)?)?;
+    Ok(())
+}
+
+/// Populate the container before its process starts, using independent files.
+pub(super) fn copy_input(from: &Path, to: &Path) -> io::Result<()> {
+    fn collect(from: &Path, to: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
+        plain_directory(from)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let source = entry.path();
+            let target = to.join(entry.file_name());
+            let metadata = fs::symlink_metadata(&source)?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(unsupported_file());
+            }
+            if metadata.is_dir() {
+                fs::create_dir(&target)?;
+                collect(&source, &target, files)?;
+            } else if metadata.is_file() {
+                files.push((source, target));
+            } else {
+                return Err(unsupported_file());
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    collect(from, to, &mut files)?;
+    let chunk_size = files.len().div_ceil(32).max(1);
+    std::thread::scope(|scope| -> io::Result<()> {
+        let workers: Vec<_> = files
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    for (source, target) in chunk {
+                        copy_file(source, target)?;
+                    }
+                    Ok::<_, io::Error>(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("input copy worker failed"))??;
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn import_output(
@@ -266,4 +316,38 @@ fn unsupported_file() -> io::Error {
         io::ErrorKind::InvalidData,
         "Toryo requires plain directories and singly linked regular files",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_input_copy_preserves_contents_and_rejects_hardlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let output = temp.path().join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        fs::create_dir(source.join("nested")).unwrap();
+        for i in 0..16 {
+            fs::write(source.join("nested").join(i.to_string()), i.to_string()).unwrap();
+        }
+        copy_input(&source, &output).unwrap();
+        for i in 0..16 {
+            assert_eq!(
+                fs::read_to_string(output.join("nested").join(i.to_string())).unwrap(),
+                i.to_string()
+            );
+        }
+        fs::write(output.join("nested/0"), "changed").unwrap();
+        assert_eq!(fs::read_to_string(source.join("nested/0")).unwrap(), "0");
+        fs::hard_link(source.join("nested/0"), source.join("link")).unwrap();
+        let rejected = temp.path().join("rejected");
+        fs::create_dir(&rejected).unwrap();
+        assert!(copy_input(&source, &rejected).is_err());
+        let rejected_import = temp.path().join("rejected-import");
+        fs::create_dir(&rejected_import).unwrap();
+        assert!(copy_contents(&source, &rejected_import).is_err());
+    }
 }
