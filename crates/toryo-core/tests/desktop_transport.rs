@@ -149,6 +149,12 @@ async fn desktop_transport_runs_and_reads_a_job() {
         panic!("expected a workspace receipt")
     };
     let workspace = receipt.accepted.id;
+    #[cfg(windows)]
+    {
+        let client = toryo_core::client::Endpoint::Windows(server.endpoint.clone());
+        let prepared = client.prepare(workspace.0.clone()).await.unwrap();
+        assert_eq!(prepared.id, workspace);
+    }
     let Response::WorkspaceExecution(execution) = server
         .call(Request::WorkspaceExecution {
             workspace: workspace.clone(),
@@ -248,4 +254,43 @@ async fn desktop_transport_runs_and_reads_a_job() {
 #[test]
 fn prints_fixture() {
     println!("{OUTPUT}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires WSL interop with this distro selected as the Windows default"]
+async fn wsl_client_uses_default_and_explicit_distribution() {
+    use toryo_core::client::Endpoint;
+
+    let explicit = std::env::var("TORYO_TEST_WSL_DISTRO").unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("実行 repo");
+    std::fs::create_dir(&root).unwrap();
+    assert!(std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap()
+        .success());
+
+    let bridge = temp.path().join("Toryo bridge");
+    std::os::unix::fs::symlink(SERVER, &bridge).unwrap();
+    let server = Server::start(&temp.path().join("management")).await;
+    let endpoint = |distro: &str| {
+        Endpoint::wsl(
+            distro.into(),
+            bridge.to_str().unwrap().into(),
+            server.endpoint.to_str().unwrap().into(),
+        )
+        .unwrap()
+    };
+    let workspace = endpoint("")
+        .prepare(root.to_str().unwrap().into())
+        .await
+        .unwrap();
+    let selected = endpoint(&explicit)
+        .prepare(workspace.id.0.clone())
+        .await
+        .unwrap();
+    assert_eq!(selected.id, workspace.id);
 }
