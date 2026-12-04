@@ -321,7 +321,15 @@ fn client(mut stream: TcpStream, state: Arc<Mutex<State>>, path: PathBuf) -> io:
     }
     Ok(())
 }
-fn main() -> io::Result<()> {
+fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
+        return tebunko::service::run();
+    }
+    fixture()?;
+    Ok(())
+}
+
+fn fixture() -> io::Result<()> {
     let path = PathBuf::from(
         std::env::args()
             .nth(1)

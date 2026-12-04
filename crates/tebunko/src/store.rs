@@ -38,8 +38,18 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
-            0 => {
+        const APPLICATION_ID: u32 = 0x5445_424b; // TEBK
+        let app = tx.pragma_query_value(None, "application_id", |row| row.get::<_, u32>(0))?;
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        match (app, version) {
+            (0, 0) => {
+                let tables: i64 =
+                    tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+                anyhow::ensure!(
+                    tables == 0,
+                    "Expected an empty tebunko conversation database"
+                );
+                tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.execute_batch(
                     "CREATE TABLE threads (
                         id TEXT PRIMARY KEY,
@@ -73,8 +83,11 @@ impl Store {
                     PRAGMA user_version = 1;",
                 )?;
             }
-            1 => {}
-            version => bail!("Unsupported conversation database version {version}"),
+            (APPLICATION_ID, 1) => {}
+            (APPLICATION_ID, version) => {
+                bail!("Unsupported conversation database version {version}")
+            }
+            _ => bail!("Expected a tebunko conversation database"),
         }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
@@ -182,7 +195,11 @@ impl Store {
                 }
             };
             if due <= now && active(tx, &id)?.is_none() {
-                let request = format!("scheduled:{due}");
+                let request: String = tx.query_row(
+                    "SELECT 'scheduled:' || lower(hex(randomblob(16)))",
+                    [],
+                    |row| row.get(0),
+                )?;
                 if !matches!(admit(tx, &id, &request, text)?, Admission::New(_)) {
                     bail!("Could not admit scheduled occurrence {name}");
                 }
@@ -267,7 +284,7 @@ impl Store {
                 },
             )?;
             tx.execute(
-                "UPDATE turns SET pending = NULL, work = NULL WHERE thread_id = ?1 AND cursor = ?2",
+                "UPDATE turns SET pending = NULL WHERE thread_id = ?1 AND cursor = ?2",
                 params![id, turn],
             )?;
             Ok(Action::Accepted(cursor as u64))
@@ -489,6 +506,22 @@ mod tests {
             matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
         );
         assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
+        Ok(())
+    }
+
+    #[test]
+    fn existing_unrecognized_database_is_left_alone() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let old = Connection::open(&path)?;
+        old.execute_batch(
+            "CREATE TABLE legacy (message TEXT); INSERT INTO legacy VALUES ('original');",
+        )?;
+        assert!(Store::open(&path).is_err());
+        let message: String = old.query_row("SELECT message FROM legacy", [], |row| row.get(0))?;
+        assert_eq!(message, "original");
+        let version: u32 = old.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 0);
         Ok(())
     }
 
