@@ -5,6 +5,8 @@
 //! offers weaker isolation.
 
 mod backend;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod client;
 mod command_session;
 mod git;
 mod jobs;

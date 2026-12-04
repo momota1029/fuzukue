@@ -25,8 +25,6 @@ mod handoff;
 mod change_history;
 mod unified_diff;
 mod conn;
-#[cfg(any(windows, feature = "headless-shot"))]
-mod toryo_jobs;
 mod prompt_outbox;
 mod prompt_outbox_view;
 mod composer_markdown;
@@ -159,8 +157,6 @@ struct Workbench {
     notifications: notifications::Notifications,
     approvals: approval_dock::ApprovalDock,
     settings_open: bool,
-    #[cfg(any(windows, feature = "headless-shot"))]
-    toryo_jobs: Option<Entity<toryo_jobs::ToryoJobs>>,
     trash_items: Option<Vec<fuzukue_proto::TrashItem>>,
     trash_error: Option<String>,
     extensions: extensions::Extensions,
@@ -453,8 +449,6 @@ enum PaletteItem {
     Thread(String),
     Settings,
     Screenshot,
-    #[cfg(any(windows, feature = "headless-shot"))]
-    ToryoJobs,
 }
 
 fn wire_deck(path: &str) -> &str {
@@ -772,8 +766,6 @@ impl Workbench {
             notifications,
             approvals: Default::default(),
             settings_open: false,
-            #[cfg(any(windows, feature = "headless-shot"))]
-            toryo_jobs: None,
             trash_items: None,
             trash_error: None,
             extensions: Default::default(),
@@ -1402,11 +1394,6 @@ impl Workbench {
                 out.insert(0, item);
             }
         }
-        #[cfg(any(windows, feature = "headless-shot"))]
-        if !q.is_empty() && (hit(tr!("toryo-jobs-title")) || hit("toryo")) {
-            out.insert(0, (tr!("toryo-jobs-title").into(), PaletteItem::ToryoJobs));
-            out.truncate(14);
-        }
         let capture = tr!("screenshot-capture");
         if hit(capture) || hit("screenshot") {
             out.insert(0, (capture.into(), PaletteItem::Screenshot));
@@ -1512,8 +1499,6 @@ impl Workbench {
             PaletteItem::Deck(d) => self.open_paper_deck(d, cx),
             PaletteItem::Thread(id) => self.select_thread(id, cx),
             PaletteItem::Settings | PaletteItem::Screenshot => unreachable!(),
-            #[cfg(any(windows, feature = "headless-shot"))]
-            PaletteItem::ToryoJobs => self.open_toryo_jobs(window, cx),
         }
         cx.notify();
     }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use toryo_core::local::{Request, Response};
-use toryo_core::{
+use crate::local::{Request, Response};
+use crate::{
     Command, Error, ExecutionPolicy, JobId, JobResult, Mode, Placement, RequestId, RunSettings,
     WorkspaceExecution, WorkspaceId,
 };
@@ -15,7 +15,7 @@ const RESULT_TIMEOUT: Duration = Duration::from_secs(75);
 const LOG_PREVIEW_BYTES: u64 = 8192;
 
 #[derive(Clone)]
-pub(super) enum Endpoint {
+pub enum Endpoint {
     Windows(PathBuf),
     Wsl {
         distro: String,
@@ -25,13 +25,13 @@ pub(super) enum Endpoint {
 }
 
 #[derive(Clone)]
-pub(super) struct Workspace {
+pub struct Workspace {
     pub endpoint: Endpoint,
     pub id: WorkspaceId,
     pub execution: WorkspaceExecution,
 }
 
-pub(super) struct Completed {
+pub struct Completed {
     pub result: JobResult,
     pub logs: Vec<Result<Vec<u8>>>,
 }
@@ -125,7 +125,7 @@ impl Endpoint {
             Self::Windows(path) => {
                 #[cfg(windows)]
                 {
-                    let pipe = toryo_core::local::connect_pipe(path)
+                    let pipe = crate::local::connect_pipe(path)
                         .await
                         .with_context(|| format!("Cannot connect to {}", path.display()))?;
                     let (reader, writer) = tokio::io::split(pipe);
@@ -139,9 +139,8 @@ impl Endpoint {
                 bridge,
                 socket,
             } => {
-                let command = crate::server::command("wsl.exe");
-                let mut child = tokio::process::Command::from(command)
-                    .args(fuzukue_view::server::Launch::wsl_prefix(distro))
+                let mut child = tokio::process::Command::new("wsl.exe")
+                    .args(["-d", distro])
                     .args(["--exec", bridge, "--bridge", socket])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
@@ -241,7 +240,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn describe_policy(policy: &ExecutionPolicy) -> String {
+pub fn describe_policy(policy: &ExecutionPolicy) -> String {
     let mut lines = vec![format!(
         "{} · {} · {:?}",
         policy.host, policy.runner, policy.mode

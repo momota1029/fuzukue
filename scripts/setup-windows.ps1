@@ -68,17 +68,14 @@ if ($Project -and (-not $Project.StartsWith('/') -or $Project -match '[\x00-\x1F
 
 $target = Join-Path $env:LOCALAPPDATA 'fuzukue\target'
 $client = Join-Path $target 'release\fuzukue.exe'
-$toryo = Join-Path $target 'release\toryo-server.exe'
-$serverManifest = Join-Path $source 'Cargo.toml'
 $portableSettings = Join-Path $target 'release\settings.toml'
 $oldPortableSettings = Join-Path $env:LOCALAPPDATA 'labo-gui\target\release\settings.toml'
 $settingsLabel = if (Test-Path -LiteralPath $portableSettings -PathType Leaf) { $portableSettings } elseif (Test-Path -LiteralPath $oldPortableSettings -PathType Leaf) { "$oldPortableSettings → $portableSettings" } else { '%APPDATA%\fuzukue\settings.toml' }
-$packages = 'build-essential pkg-config git curl ca-certificates procps bubblewrap latexmk texlive-lang-japanese texlive-latex-extra poppler-utils'
+$packages = 'build-essential pkg-config git curl ca-certificates procps latexmk texlive-lang-japanese texlive-latex-extra poppler-utils'
 $distroLabel = if ($Distro) { $Distro } else { '既定のディストリビューション' }
 $projectLabel = if ($Project) { $Project } else { '設定済みのパス、または ~/fuzukue/examples/lab' }
 Write-Host "WSL ($distroLabel) の ~/fuzukue を更新してサーバーをビルド: $RepoUrl"
-Write-Host "Windows クライアントと Toryo のビルド先: $target"
-Write-Host 'WSL では secretaire と toryo-server をビルド'
+Write-Host "Windows クライアントのビルド先: $target"
 Write-Host "設定: $settingsLabel (mode = wsl、project = $projectLabel)"
 Write-Host "Ubuntu / Debian で不足があれば、WSL ターミナルで実行:"
 Write-Host "  sudo apt update"
@@ -145,13 +142,11 @@ if (-not (Invoke-Wsl -Arguments ($prefix + @('/usr/bin/test', '-x', $linuxCargo)
 
 # 各 OS でネイティブのファイルシステムにビルド成果物を置く。
 Invoke-Wsl -Arguments ($distroArguments + @('--cd', $repo, '--exec', '/usr/bin/env', $linuxCargo, 'build', '--release',
-    '--manifest-path', "$repo/Cargo.toml", '--target-dir', "$repo/target", '-p', 'secretaire', '-p', 'toryo-core'))
+    '--manifest-path', "$repo/Cargo.toml", '--target-dir', "$repo/target", '-p', 'secretaire'))
 Push-Location -LiteralPath $source
 try {
     & $windowsCargo.Source build --release --manifest-path $manifest --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw "Windows クライアントのビルドに失敗しました ($LASTEXITCODE)。" }
-    & $windowsCargo.Source build --locked --release --manifest-path $serverManifest --target-dir $target -p toryo-core --bin toryo-server
-    if ($LASTEXITCODE -ne 0) { throw "Windows Toryo のビルドに失敗しました ($LASTEXITCODE)。" }
 } finally {
     Pop-Location
 }
@@ -175,5 +170,3 @@ if ($Shortcut) {
     $link.Save()
 }
 Write-Host "起動するには: $client"
-Write-Host "Windows Toryo: $toryo"
-Write-Host "WSL Toryo: $repo/target/release/toryo-server"
