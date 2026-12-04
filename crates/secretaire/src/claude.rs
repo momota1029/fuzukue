@@ -344,6 +344,7 @@ struct PendingApproval {
     human_only: bool,
     can_remember_shell: bool,
     sweepable: bool,
+    recovering: Option<Arc<crate::cancellation::Cancellation>>,
     _alive: Arc<()>,
 }
 
@@ -1323,6 +1324,7 @@ impl ClaudeSession {
     }
 
     async fn interrupt_claude(&self) -> Result<()> {
+        self.cancel_tool_approvals(|pending| pending.recovering.is_some());
         self.write(json!({ "type": "control_request", "request_id": format!("int-{}", now()), "request": { "subtype": "interrupt" } }))
             .await
     }
@@ -1798,7 +1800,7 @@ impl ClaudeSession {
         let (approval, checked_input) = {
             let mut approvals = self.approvals.lock().unwrap();
             let Some(pending) = approvals.get(request_id) else { return Ok(false) };
-            if automatic && pending.human_only {
+            if pending.recovering.is_some() || automatic && pending.human_only {
                 return Ok(false);
             }
             let prepare_input = || if let Some((app, prefix)) = remember {
@@ -1857,6 +1859,10 @@ impl ClaudeSession {
                 return true;
             }
             items.extend(pending.tool_use_id.iter().cloned());
+            if let Some(recovering) = &pending.recovering {
+                recovering.cancel();
+                return false;
+            }
             if !pending.sweepable || self.hub.claim_legacy_approval(request_id) {
                 self.publish_approval_cancelled(request_id.clone());
             }
@@ -1892,6 +1898,85 @@ impl ClaudeSession {
             }
         }
         Ok(())
+    }
+
+    fn publish_tool_approval(
+        self: &Arc<Self>, id: &str, event: ServerEvent, pending: &PendingApproval,
+        registration: crate::hub::approval_store::Registration, generation: u64,
+    ) -> Result<crate::hub::approval_store::FullAuthorization> {
+        let session = Arc::downgrade(self);
+        let resume_id = id.to_owned();
+        let runtime = tokio::runtime::Handle::current();
+        self.hub.publish_sweepable_approval(event, Arc::downgrade(&pending._alive), registration, move |granted| {
+            runtime.spawn(async move {
+                if let Some(session) = session.upgrade() {
+                    let _turns = session.state.lock().await;
+                    let pending = session.approvals.lock().unwrap().remove(&resume_id);
+                    if let Some(pending) = pending.filter(|_| session.process_generation.load(Ordering::Acquire) == generation) {
+                        if let Err(error) = session.reply_tool_permission(&pending.request_id, pending.input, granted).await {
+                            tracing::warn!(%error, "Could not deliver automatic Claude approval");
+                        }
+                    }
+                }
+            });
+        })
+    }
+
+    fn retry_tool_approval(
+        self: &Arc<Self>, id: String, event: ServerEvent,
+        registration: crate::hub::approval_store::Registration, generation: u64,
+        cancel: Arc<crate::cancellation::Cancellation>,
+    ) {
+        use crate::hub::approval_store::FullAuthorization::*;
+        let session = Arc::downgrade(self);
+        let hub = self.hub.clone();
+        tokio::spawn(async move {
+            let attempt = hub.after_approval_recovery(|| async {
+                hub.check_approval_recovery()?;
+                let Some(session) = session.upgrade() else { return Ok(()) };
+                let _turns = session.state.lock().await;
+                if session.process_generation.load(Ordering::Acquire) != generation {
+                    return Ok(());
+                }
+                let reply = {
+                    let mut approvals = session.approvals.lock().unwrap();
+                    let Some(pending) = approvals.get_mut(&id) else { return Ok(()) };
+                    match session.publish_tool_approval(&id, event.clone(), pending, registration.clone(), generation)? {
+                        Human => {
+                            pending.recovering = None;
+                            None
+                        }
+                        Granted => approvals.remove(&id),
+                        AlreadyConsumed => {
+                            approvals.remove(&id);
+                            None
+                        }
+                    }
+                };
+                if let Some(pending) = reply {
+                    session.reply_tool_permission(&pending.request_id, pending.input, true).await?;
+                }
+                Ok(())
+            });
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                result = attempt => {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Could not complete Claude approval after recovery");
+                        let Some(session) = session.upgrade() else { return };
+                        let _turns = session.state.lock().await;
+                        let pending = session.approvals.lock().unwrap().remove(&id);
+                        if let Some(pending) = pending.filter(|_| session.process_generation.load(Ordering::Acquire) == generation) {
+                            let reply = claude_approval_error(&pending.request_id, &error);
+                            if let Err(error) = session.write(reply).await {
+                                tracing::warn!(%error, "Could not deliver Claude approval error");
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     async fn watch_usage(self: &Arc<Self>, v: &Value, generation: u64) -> Result<()> {
@@ -2040,46 +2125,38 @@ impl ClaudeSession {
                     shell_directory,
                     shell_prefix,
                 };
-                let alive = Arc::new(());
-                if eligible {
-                    use crate::hub::approval_store::FullAuthorization::*;
-                    let tool_id = request.get("tool_use_id").and_then(Value::as_str).unwrap_or(&id);
-                    let mut registration = crate::full_approval::desk_registration(&self.id, "claude", &audit_tool, tool_id, &input);
-                    registration.tool_item = request["tool_use_id"].as_str().map(str::to_owned);
-                    let session = Arc::downgrade(self);
-                    let resume_id = id.clone();
-                    let runtime = tokio::runtime::Handle::current();
-                    match self.hub.publish_sweepable_approval(event, Arc::downgrade(&alive), registration, move |granted| {
-                        runtime.spawn(async move {
-                            if let Some(session) = session.upgrade() {
-                                let _turns = session.state.lock().await;
-                                let pending = session.approvals.lock().unwrap().remove(&resume_id);
-                                if let Some(pending) = pending.filter(|_| session.process_generation.load(Ordering::Acquire) == generation) {
-                                    if let Err(error) = session.reply_tool_permission(&pending.request_id, pending.input, granted).await {
-                                        tracing::warn!(%error, "Could not deliver automatic Claude approval");
-                                    }
-                                }
-                            }
-                        });
-                    }) {
-                        Ok(Human) => {}
-                        Ok(Granted) => return self.reply_tool_permission(&req_id, input, true).await,
-                        Ok(AlreadyConsumed) => return Ok(()),
-                        Err(error) => {
-                            tracing::warn!(%error, "Could not audit Claude approval");
-                            return self.reply_tool_permission(&req_id, input, false).await;
-                        }
-                    }
-                } else {
-                    self.hub.publish_local_approval(event, &alive);
-                }
-                self.approvals.lock().unwrap().insert(id, PendingApproval {
+                let mut pending = PendingApproval {
                     request_id: req_id, tool_use_id: request["tool_use_id"].as_str().map(str::to_owned), tool: tool.into(), input,
                     human_only: external || tool == "Bash" || guarded.is_some() || human_only(request, tool)
                         || !crate::full_approval::guard::automatic_tool(tool)
                         || tool.strip_prefix("mcp__fuzukue__").is_some_and(|name| !crate::mcp::desk_tool_auto_eligible(name)),
-                    can_remember_shell, sweepable: eligible, _alive: alive,
-                });
+                    can_remember_shell, sweepable: eligible, recovering: None, _alive: Arc::new(()),
+                };
+                if eligible {
+                    use crate::hub::approval_store::{ApprovalRecovering, FullAuthorization::*};
+                    let tool_id = pending.tool_use_id.as_deref().unwrap_or(&id);
+                    let mut registration = crate::full_approval::desk_registration(&self.id, "claude", &audit_tool, tool_id, &pending.input);
+                    registration.tool_item = pending.tool_use_id.clone();
+                    match self.publish_tool_approval(&id, event.clone(), &pending, registration.clone(), generation) {
+                        Ok(Human) => {}
+                        Ok(Granted) => return self.reply_tool_permission(&pending.request_id, pending.input, true).await,
+                        Ok(AlreadyConsumed) => return Ok(()),
+                        Err(error) if error.is::<ApprovalRecovering>() => {
+                            let cancel = Arc::new(crate::cancellation::Cancellation::default());
+                            pending.recovering = Some(cancel.clone());
+                            self.approvals.lock().unwrap().insert(id.clone(), pending);
+                            self.retry_tool_approval(id, event, registration, generation, cancel);
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not audit Claude approval");
+                            return self.write(claude_approval_error(&pending.request_id, &error)).await;
+                        }
+                    }
+                } else {
+                    self.hub.publish_local_approval(event, &pending._alive);
+                }
+                self.approvals.lock().unwrap().insert(id, pending);
             }
             Some("control_cancel_request") => {
                 let _turns = self.state.lock().await;
@@ -2114,9 +2191,7 @@ impl ClaudeSession {
                                     if let Some(id) = block["id"].as_str() {
                                         let mut request = crate::full_approval::desk_registration(&self.id, "claude", name, id, &block["input"]);
                                         request.tool_item = Some(id.to_owned());
-                                        if let Err(error) = self.hub.authorize_full_approval(request) {
-                                            tracing::warn!(%error, "Could not audit native Claude edit");
-                                        }
+                                        self.hub.observe_native_approval(request);
                                     }
                                 }
                                 turn.acted_or_asked |= name == "AskUserQuestion" || name
@@ -2400,6 +2475,7 @@ pub(crate) async fn run_worker(
             let mut last_answer = String::new();
             let mut stream = StreamState::default();
             let mut approvals = FuturesUnordered::new();
+            let mut recovering_approvals = FuturesUnordered::new();
             let mut pending_approvals: HashMap<String, AbortHandle> = HashMap::new();
             let mut refusals = crate::full_approval::guard::Refusals::default();
             // A result's report while another prompt still awaits its own
@@ -2407,7 +2483,7 @@ pub(crate) async fn run_worker(
             let mut ended: Option<(String, tokio::time::Instant)> = None;
             loop {
                 let settle_at = ended.as_ref().map_or_else(tokio::time::Instant::now, |(_, at)| *at);
-                let line = tokio::select! {
+                let (frame, deadline) = tokio::select! {
                     biased;
                     Some(message) = steering.recv() => {
                         // The new prompt can start another turn.
@@ -2416,7 +2492,23 @@ pub(crate) async fn run_worker(
                         pending += 1;
                         continue;
                     }
-                    line = lines.next_line() => line?.context("The Claude worker exited before returning its report")?,
+                    line = lines.next_line() => {
+                        let line = line?.context("The Claude worker exited before returning its report")?;
+                        let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+                        (frame, None)
+                    }
+                    Some(resolved) = recovering_approvals.next() => {
+                        let Ok((backend_id, frame, deadline, result)): std::result::Result<
+                            (String, Value, tokio::time::Instant, Result<()>), _
+                        > = resolved else { continue };
+                        pending_approvals.remove(&backend_id);
+                        if let Err(error) = result {
+                            let reply = claude_approval_error(&backend_id, &error);
+                            stdin.write_all(format!("{reply}\n").as_bytes()).await?;
+                            continue;
+                        }
+                        (frame, Some(deadline))
+                    }
                     Some(resolved) = approvals.next() => {
                         let resolved: std::result::Result<(String, Result<Option<Value>>), _> = resolved;
                         if let Ok((backend_id, response)) = resolved {
@@ -2438,11 +2530,12 @@ pub(crate) async fn run_worker(
                         return Ok(report);
                     }
                 };
-                let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
-                observe_access(&app.usage, &frame);
-                stream.stats.observe_invocation(metadata, &frame);
-                on_model(metadata);
-                stream.map_event_for(session, &frame, &app.hub, Some(job));
+                if deadline.is_none() {
+                    observe_access(&app.usage, &frame);
+                    stream.stats.observe_invocation(metadata, &frame);
+                    on_model(metadata);
+                    stream.map_event_for(session, &frame, &app.hub, Some(job));
+                }
                 let kind = frame["type"].as_str();
                 let new_message = kind == Some("stream_event") && frame["event"]["type"] == "message_start";
                 // Other system frames, such as task notifications, can arrive
@@ -2455,7 +2548,9 @@ pub(crate) async fn run_worker(
                 };
                 // Late frames from a subagent leave the held report in place.
                 let main_thread = frame["parent_tool_use_id"].is_null() && frame["request"]["agent_id"].is_null();
-                if main_thread && (new_message || system_activity || matches!(kind, Some("assistant" | "user" | "control_request"))) {
+                if deadline.is_none() && main_thread
+                    && (new_message || system_activity || matches!(kind, Some("assistant" | "user" | "control_request")))
+                {
                     ended = None;
                 }
                 match kind {
@@ -2501,7 +2596,7 @@ pub(crate) async fn run_worker(
                         let outside_scope = guard["hookSpecificOutput"]["permissionDecision"] == "deny";
                         let guarded = app.hub.guarded_for_mode(tool, &input, allow_all);
                         if request["subtype"] == "can_use_tool" {
-                            if !tool.starts_with("mcp__fuzukue__") {
+                            if deadline.is_none() && !tool.starts_with("mcp__fuzukue__") {
                                 if let Some(refusal) = app.hub.record_tool_call(session, Some(job), tool, request["tool_use_id"].as_str()) {
                                     write_worker_approval_response(stdin, backend_id,
                                         json!({"behavior": "deny", "message": refusal.message()})).await?;
@@ -2534,9 +2629,21 @@ pub(crate) async fn run_worker(
                                 }
                                 Ok(AlreadyConsumed) => continue,
                                 Ok(Human) => {}
+                                Err(error) if error.is::<crate::hub::approval_store::ApprovalRecovering>() => {
+                                    let (abort, registration) = AbortHandle::new_pair();
+                                    let deadline = deadline.unwrap_or_else(Hub::approval_recovery_deadline);
+                                    let backend_id = backend_id.to_owned();
+                                    pending_approvals.insert(backend_id.clone(), abort);
+                                    recovering_approvals.push(Abortable::new(async move {
+                                        let result = app.hub.wait_for_approval_recovery(deadline).await;
+                                        (backend_id, frame, deadline, result)
+                                    }, registration));
+                                    continue;
+                                }
                                 Err(error) => {
-                                    tracing::warn!(%error, %job, "Claude worker approval not granted");
-                                    write_worker_approval(stdin, backend_id, None).await?;
+                                    tracing::warn!(%error, %job, "Could not audit Claude worker approval");
+                                    let reply = claude_approval_error(backend_id, &error);
+                                    stdin.write_all(format!("{reply}\n").as_bytes()).await?;
                                     continue;
                                 }
                             }
@@ -2615,6 +2722,7 @@ pub(crate) async fn run_worker(
                         pending -= 1;
                         if pending == 0 {
                             approvals.clear();
+                            recovering_approvals.clear();
                             pending_approvals.clear();
                             if let Some(message) = steering.next_or_finish() {
                                 send_prompt(stdin, &message).await?;
@@ -2641,6 +2749,12 @@ pub(crate) async fn run_worker(
         process.stop().await;
     }
     result
+}
+
+fn claude_approval_error(request_id: &str, error: &anyhow::Error) -> Value {
+    json!({ "type": "control_response", "response": {
+        "subtype": "error", "request_id": request_id, "error": error.to_string(),
+    }})
 }
 
 async fn write_worker_approval(stdin: &mut ChildStdin, backend_id: &str, allowed_input: Option<Value>) -> Result<()> {
@@ -3152,6 +3266,80 @@ mod tests {
         let events = hub.subscribe(0).0;
         assert!(matches!(&events[0].event, ServerEvent::ToolCall { item, .. } if item == "tool1"));
         assert!(matches!(&events[1].event, ServerEvent::ToolResult { item, ok: false, .. } if item == "tool1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_approval_waits_for_cold_recovery_and_records_native_edit() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+        use fuzukue_proto::{FullApprovalChange, FullApprovalDuration};
+
+        let fixture = tempfile::tempdir()?;
+        let project = fixture.path().join("project");
+        let state = fixture.path().join("state");
+        fs::create_dir(&project)?;
+        let seed = Workspace::new(project.clone(), String::new(), state.clone(), Arc::new(Hub::new()));
+        let id = seed.hub.edit_threads(|threads| threads.create(None))?;
+        seed.hub.set_full_approval(
+            FullApprovalChange::Full { duration: FullApprovalDuration::OneHour },
+            &crate::remote::SettingsPrincipal::fixture(),
+        )?;
+        drop(seed);
+
+        let fake = fixture.path().join("claude-fixture");
+        fs::write(&fake, r#"#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+json.loads(sys.stdin.readline())
+print(json.dumps({"type": "assistant", "message": {"id": "message", "content": [
+    {"type": "tool_use", "name": "Edit", "id": "native-edit", "input": {"file_path": "example.txt"}}
+]}}), flush=True)
+for request_id in ["cancelled", "keep"]:
+    print(json.dumps({"type": "control_request", "request_id": request_id, "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": request_id,
+        "input": {"command": "cargo build"}
+    }}), flush=True)
+    if request_id == "cancelled":
+        print(json.dumps({"type": "control_cancel_request", "request_id": request_id}), flush=True)
+reply = json.loads(sys.stdin.readline())["response"]
+Path("reply.json").write_text(json.dumps(reply))
+print(json.dumps({"type": "result", "result": "completed"}), flush=True)
+"#)?;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+        let hub = Arc::new(Hub::new());
+        hub.init_background_approval_queue("fixture".into(), &state);
+        let app = Arc::new(Workspace::new(project.clone(), String::new(), state, hub.clone()));
+        let desk = ClaudeSession::spawn_command(Command::new(fake), id, project.clone(), &app, Box::new(|_| {}))?;
+        desk.process.lock().await.settings.permission_mode = PermissionMode::AcceptEdits;
+        desk.prompt("approval recovery fixture").await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if desk.approvals.lock().unwrap().values().any(|pending| pending.request_id == "keep" && pending.recovering.is_some()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await?;
+        assert!(!project.join("reply.json").exists());
+        assert!(hub.live_approval_threads().is_empty());
+
+        hub.restore_full_approval()?;
+        let response = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(bytes) = fs::read(project.join("reply.json")) {
+                    if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                        break value;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await?;
+        assert_eq!(response["request_id"], "keep");
+        assert_eq!(response["response"]["behavior"], "allow");
+        let audit = hub.full_approval_settings(None)?.audit;
+        assert_eq!(audit.len(), 2);
+        assert!(audit.iter().any(|entry| entry.action.tool == "Edit"));
+        Ok(())
     }
 
     #[tokio::test]

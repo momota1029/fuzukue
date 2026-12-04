@@ -4835,14 +4835,14 @@ mod archive_tests {
 
         let hub = crate::hub::Hub::with_timeline(&state);
         hub.load_threads(project.path(), &state);
-        let ServerEvent::ThreadTail { events, generation, .. } = hub.thread_tail_mode(session.clone(), 1, true) else {
+        let ServerEvent::ThreadTail { events, generation, .. } = hub.thread_tail_mode(session.clone(), 1, true).unwrap() else {
             anyhow::bail!("expected a compact tail");
         };
-        let ServerEvent::ThreadHistoryFrom { events: newer, .. } = hub.thread_history_from(session.clone(), 2, 0, generation) else {
+        let ServerEvent::ThreadHistoryFrom { events: newer, .. } = hub.thread_history_from(session.clone(), 2, 0, generation).unwrap() else {
             anyhow::bail!("expected a forward history page");
         };
         let ServerEvent::ThreadHistoryPage { events: older, .. } =
-            hub.thread_history_page_mode(session.clone(), 3, 4, Some(generation), true, true)
+            hub.thread_history_page_mode(session.clone(), 3, 4, Some(generation), true, true).unwrap()
         else {
             anyhow::bail!("expected an older history page");
         };
@@ -4870,7 +4870,7 @@ mod archive_tests {
         drop(hub);
         let hub = crate::hub::Hub::with_timeline(&state);
         hub.load_threads(project.path(), &state);
-        let ServerEvent::ThreadTail { events, .. } = hub.thread_tail_mode(session, 4, true) else {
+        let ServerEvent::ThreadTail { events, .. } = hub.thread_tail_mode(session, 4, true).unwrap() else {
             anyhow::bail!("expected a regenerated compact tail");
         };
         assert_eq!(items(&events), expected);

@@ -128,7 +128,7 @@ fn a_cold_hub_returns_retry_without_reopening_an_approval() -> Result<()> {
         let decision = result.recv_timeout(std::time::Duration::from_secs(2));
         drop(gate);
         let error = decision?.unwrap_err();
-        assert!(error.to_string().contains("Approval history is loading"));
+        assert!(error.is::<ApprovalRecovering>());
         Ok(())
     })?;
     assert_eq!(fs::read(dir.path().join(FILE))?, before);
@@ -136,6 +136,137 @@ fn a_cold_hub_returns_retry_without_reopening_an_approval() -> Result<()> {
     hub.restore_full_approval()?;
     assert_eq!(hub.authorize_full_approval(request)?, FullAuthorization::AlreadyConsumed);
     assert!(hub.pending_approvals()?.0.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_decisions_wait_through_failed_load_and_write_retries() -> Result<()> {
+    use std::{sync::Arc, time::Duration};
+
+    let dir = TestDir::new();
+    let first = Hub::new();
+    first.init_approval_queue("workspace".into(), dir.path());
+    let one = first.register_approval(request())?;
+    let mut second = request();
+    second.action.args = json!({"different": true});
+    let two = first.register_approval(second)?;
+    drop(first);
+
+    let path = dir.path().join(FILE);
+    let backup = dir.path().join("backup");
+    let obstruct = || -> Result<()> {
+        fs::rename(&path, &backup)?;
+        fs::create_dir(&path)?;
+        Ok(())
+    };
+    let repair = || -> Result<()> {
+        fs::remove_dir(&path)?;
+        fs::rename(&backup, &path)?;
+        Ok(())
+    };
+    obstruct()?;
+    let hub = Arc::new(Hub::new());
+    hub.init_background_approval_queue("workspace".into(), dir.path());
+    assert!(hub.restore_full_approval().is_err());
+    hub.watch_approval_expiry();
+
+    for (index, id) in [one, two].iter().enumerate() {
+        if index > 0 {
+            obstruct()?;
+            let error = hub.decide_approval(id, ApprovalDecision::Deny, "desktop", None).unwrap_err();
+            assert!(error.to_string().contains("could not save"));
+        }
+        let response = crate::approval_decision_response(&hub, index as u64, id, ApprovalDecision::Deny, "desktop", None);
+        tokio::pin!(response);
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut response).await.is_err());
+        repair()?;
+        let fuzukue_proto::ServerEvent::ApprovalDecisionResult { request, result } =
+            tokio::time::timeout(Duration::from_secs(4), response).await?
+        else { panic!("expected a decision response") };
+        assert_eq!(request, index as u64);
+        assert_eq!(result.unwrap().state, ApprovalState::Denied);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn transcript_approval_receipts_wait_for_cold_tool_bindings_and_native_audit() -> Result<()> {
+    use fuzukue_proto::{Actor, ApprovalReceipt, ServerEvent};
+
+    let dir = TestDir::new();
+    let state = TestDir::new();
+    let hub = Hub::with_timeline(state.path());
+    hub.init_approval_queue("workspace".into(), state.path());
+    hub.load_threads(dir.path(), state.path());
+    let session = hub.edit_threads(|threads| threads.create(None))?;
+    hub.approval_queue.get().unwrap().set_full_mode(ENABLE_FULL, "desktop", vec![], vec![])?;
+    let prompt = ServerEvent::UserPrompt {
+        session: session.clone(), item: "prompt".into(), text: "Fixture".into(),
+        paths: vec![], to_worker: false,
+    };
+    let input = json!({"limit": 7});
+    hub.publish(prompt.clone());
+    let registration = crate::full_approval::desk_registration(
+        &session, "claude", "mcp/git_log", "rpc", &input,
+    );
+    assert_eq!(hub.authorize_full_approval(registration.clone())?, FullAuthorization::Granted);
+    drop(hub);
+
+    let cold = std::sync::Arc::new(Hub::with_timeline(state.path()));
+    cold.init_background_approval_queue("workspace".into(), state.path());
+    cold.load_threads(dir.path(), state.path());
+    // Restore the live anchor the tool event would observe during publication.
+    cold.publish(prompt);
+    cold.publish(ServerEvent::ToolCall {
+        session: session.clone(), item: "tools".into(), actor: Actor::Claude,
+        name: "mcp__fuzukue__git_log".into(), input,
+    });
+    crate::full_approval::observe_worker_tool(&cold, &session, "delegate:fixture", "codex", "exec", "native");
+    let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let thread = session.clone();
+    crate::reply_with_approval_history(cold.clone(), reply,
+        move |hub| hub.thread_tail_mode(thread.clone(), 1, false),
+        |error| ServerEvent::Error { message: error });
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(30), replies.recv()).await.is_err());
+    cold.restore_full_approval()?;
+
+    let response = tokio::time::timeout(std::time::Duration::from_secs(3), replies.recv()).await?;
+    let Some(ServerEvent::ThreadTail { events, .. }) = response else {
+        anyhow::bail!("expected transcript tail, got {response:?}");
+    };
+    let receipt = events.iter().find_map(|event| match event {
+        ServerEvent::LocalNotice { localized: Some(message), .. } => ApprovalReceipt::from_message(message),
+        _ => None,
+    }).expect("transcript must contain an approval receipt");
+    assert_eq!(receipt.tool_item.as_deref(), Some("tools"));
+    assert_eq!(cold.authorize_full_approval(registration)?, FullAuthorization::AlreadyConsumed);
+    let audit = cold.full_approval_settings(None)?.audit;
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|entry| entry.job == "delegate:fixture"));
+
+    let input = json!({"limit": 8});
+    assert_eq!(cold.authorize_full_approval(crate::full_approval::desk_registration(
+        &session, "claude", "mcp/git_log", "later-rpc", &input,
+    ))?, FullAuthorization::Granted);
+    let path = state.path().join(FILE);
+    let backup = state.path().join("backup");
+    fs::rename(&path, &backup)?;
+    fs::create_dir(&path)?;
+    cold.publish(ServerEvent::ToolCall {
+        session: session.clone(), item: "later-tool".into(), actor: Actor::Claude,
+        name: "mcp__fuzukue__git_log".into(), input,
+    });
+    assert!(cold.check_approval_recovery().unwrap_err().is::<ApprovalRecovering>());
+    fs::remove_dir(&path)?;
+    fs::rename(&backup, &path)?;
+    cold.restore_full_approval()?;
+    let ServerEvent::ThreadTail { events, .. } = cold.thread_tail_mode(session, 2, false)? else {
+        anyhow::bail!("expected transcript tail after retry");
+    };
+    assert!(events.iter().any(|event| matches!(event,
+        ServerEvent::LocalNotice { localized: Some(message), .. }
+            if ApprovalReceipt::from_message(message).is_some_and(|receipt| receipt.tool_item.as_deref() == Some("later-tool"))
+    )));
     Ok(())
 }
 
@@ -352,20 +483,20 @@ fn approval_receipts_follow_their_tool_and_job_across_restart() -> Result<()> {
 
     let tail = call("tail", Actor::Claude, "Read", json!({}));
     let page = || vec![log.clone(), later.clone(), worker.clone()];
-    let shown = receipts(&hub.history_with_approval_receipts(session, page()));
+    let shown = receipts(&hub.history_with_approval_receipts(session, page())?);
     assert_eq!(shown.len(), 4);
     assert_eq!(shown[0].tool_item.as_deref(), Some("log"));
     assert_eq!(shown[1].tool_item.as_deref(), Some("later"));
     assert_eq!(shown[2].state, ApprovalState::Denied);
     assert_eq!(shown[2].anchor_item.as_deref(), Some("later"));
     assert_eq!(shown[3].job(), Some(job));
-    assert!(receipts(&hub.history_with_approval_receipts(session, vec![tail.clone()])).is_empty());
+    assert!(receipts(&hub.history_with_approval_receipts(session, vec![tail.clone()])?).is_empty());
     assert!(hub.pending_approvals()?.0.is_empty());
     drop(hub);
 
     let restarted = self::hub(temp.path());
-    assert_eq!(receipts(&restarted.history_with_approval_receipts(session, page())), shown);
-    assert!(receipts(&restarted.history_with_approval_receipts(session, vec![tail])).is_empty());
+    assert_eq!(receipts(&restarted.history_with_approval_receipts(session, page())?), shown);
+    assert!(receipts(&restarted.history_with_approval_receipts(session, vec![tail])?).is_empty());
     let (pending, mut updates) = restarted.pending_approvals()?;
     assert!(pending.is_empty());
     assert!(matches!(updates.try_recv(), Err(broadcast::error::TryRecvError::Empty)));

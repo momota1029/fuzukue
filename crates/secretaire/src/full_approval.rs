@@ -255,9 +255,7 @@ pub(crate) fn observe_worker_tool(hub: &Hub, session: &str, job: &str, backend: 
         json!({"backend": backend, "native": true}),
     );
     request.tool_item = Some(worker_tool_item(job, backend, id));
-    if let Err(error) = hub.authorize_full_approval(request) {
-        tracing::warn!(%error, %job, %tool, "Could not record native full approval");
-    }
+    hub.observe_native_approval(request);
 }
 
 pub(crate) fn worker_tool_item(job: &str, backend: &str, id: &str) -> String {
