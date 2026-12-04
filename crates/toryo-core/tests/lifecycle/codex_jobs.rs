@@ -30,6 +30,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         adapter: AgentAdapter::Codex,
         model: "ordinary".into(),
         instruction: "ask".into(),
+        developer_instructions: None,
         effort: None,
         mcp_tools: None,
         fast: false,
@@ -241,6 +242,7 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
     input.instruction = "scoped".into();
+    input.developer_instructions = Some("Scoped job rules".into());
     input.mcp_tools = Some(vec!["fs_read".into()]);
     let connection = AgentMcpConnection {
         url: "http://127.0.0.1:1234/mcp?job=fixture".into(),

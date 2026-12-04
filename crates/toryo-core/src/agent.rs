@@ -27,6 +27,9 @@ pub struct AgentRequest {
     pub adapter: AgentAdapter,
     pub model: String,
     pub instruction: String,
+    /// Trusted host instructions for this job, applied as Codex developer instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The allowed tools for the job-scoped MCP server. Connection details are transient.

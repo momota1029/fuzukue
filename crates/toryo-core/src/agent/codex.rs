@@ -333,7 +333,9 @@ async fn execute_turn(
                 "enabled_tools": tools
             }});
         }
-        if let Some(instructions) = developer_instructions {
+        let instructions = [developer_instructions, request.developer_instructions.as_deref()]
+            .into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !instructions.is_empty() {
             params["developerInstructions"] = json!(instructions);
         }
         let opened = if let Some(id) = thread.as_ref() {

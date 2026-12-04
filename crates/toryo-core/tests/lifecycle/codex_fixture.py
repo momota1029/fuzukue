@@ -62,7 +62,10 @@ for line in sys.stdin:
                 }}
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
-            assert params["developerInstructions"] == "Toryo fixture host instruction"
+            expected_instructions = "Toryo fixture host instruction"
+            if scoped:
+                expected_instructions += "\n\nScoped job rules"
+            assert params["developerInstructions"] == expected_instructions
             fast_models = {"fixture-fast", "fast-bad-echo"}
             expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
