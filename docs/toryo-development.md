@@ -10,6 +10,12 @@ Linux / WSL で、登録済みの Git リポジトリにあるローカルブラ
 {"op":"develop","request":"impl-1","input":{"workspace":"WORKSPACE","snapshot":"SNAPSHOT","adapter":"codex","model":"gpt-6.2-sol","instruction":"パーサーが空行を受け付けるように修正し、テストを実行する。","permissions":{"mode":"Writable"}},"test":{"argv":["cargo","test","--offline"],"timeout":120000}}
 ```
 
+`develop` は省略可能な `skills` フィールドも受け取ります。形式は [Toryo CLI](toryo-cli.md) の `submit_with_skills` と同じ `{"skills":[...]}` で、本文と SHA-256 を固定します。同じ request ID でスキルまたはテストを変更すると競合になります。`develop` の MCP は組み込みテスト専用なので、外部の `connection` や `input.mcp_tools` は指定できません。スキルを使う場合は上の JSON に次のフィールドを追加します。`content_sha256` は `content` の UTF-8 バイト列の SHA-256 です。
+
+```json
+"skills": {"skills": [{"extension_id":"EXTENSION", "distribution_version":"VERSION", "distribution_digest":"DISTRIBUTION_DIGEST", "element_id":"SKILL", "content":"SKILL_TEXT", "content_sha256":"CONTENT_SHA256"}]}
+```
+
 提出者がジョブごとにテストの引数列とミリ秒単位のタイムアウトを指定します。Codex は引数なしの MCP ツール `run_tests` でそのコマンドを起動できます。サーバーは共有ビルドの順番が来たら実装中のファイルを複製し、コピーのルートで実行します。明示的な `SharedBuild` コマンドと統合テストも同じ実行枠を使います。専用の MCP 接続に owner key は渡しません。
 
 Linux ランナーはリポジトリごとに `CARGO_TARGET_DIR`、`CARGO_HOME`、`XDG_CACHE_HOME` を管理ディレクトリの `build-cache` 配下に保持します。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
@@ -43,7 +49,7 @@ Linux ランナーはリポジトリごとに `CARGO_TARGET_DIR`、`CARGO_HOME`�
 
 ## 使い捨てリポジトリで試す
 
-認証済み Codex、Bubblewrap、Git の `merge-tree --write-tree`、Rust が利用できる環境で実行します。以下のスクリプトは実際のモデルを呼び出します。実行後も出力されたディレクトリに使い捨てリポジトリとログが残ります。
+認証済み Codex、Bubblewrap、Git の `merge-tree --write-tree`、Rust が利用できる環境で実行します。スクリプトはスキル付き `develop` と組み込み MCP を検証します。末尾に `--single` を付けると 1 件の提出とキューへの反映だけを試します。以下のスクリプトは実際のモデルを呼び出します。実行後も出力されたディレクトリに使い捨てリポジトリとログが残ります。
 
 ```bash
 toryo_scratch=$(mktemp -d /var/tmp/toryo-dev.XXXXXXXX)

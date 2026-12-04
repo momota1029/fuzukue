@@ -1,6 +1,7 @@
 """Exercise the development queue with a disposable repository and real Codex."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import hashlib
 import os
 from pathlib import Path
 import signal
@@ -27,7 +28,7 @@ def finished(call, job):
     raise TimeoutError(job)
 
 
-def run(root, bins, model):
+def run(root, bins, model, single=False):
     repo = root / "repo"
     repo.mkdir()
     def git(*args):
@@ -62,8 +63,13 @@ cargo test --offline --quiet
         test = {"argv": ["sh", "check.sh"], "timeout": 60000}
 
         def implement(color):
-            task = f"Change only colors from green to green {color} using apply_patch. Call run_tests after editing and finish when it passes."
-            job = call("agent", "develop", request=color, test=test, input={
+            content = f"Change only colors from green to green {color} using apply_patch. Call run_tests after editing and finish when it passes."
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            skills = {"skills": [{"extension_id": "toryo-smoke", "distribution_version": "1",
+                                  "distribution_digest": digest, "element_id": "development",
+                                  "content": content, "content_sha256": digest}]}
+            task = "Follow the selected development skill."
+            job = call("agent", "develop", request=color, test=test, skills=skills, input={
                 "workspace": ws, "snapshot": snap, "adapter": "codex", "model": model,
                 "instruction": task, "permissions": {"mode": "Writable"}, "codex_approval": "elicitation_only",
             })["accepted"]["id"]
@@ -73,12 +79,15 @@ cargo test --offline --quiet
             print(color, job, result["commit"], flush=True)
             return job
 
-        with ThreadPoolExecutor(2) as pool:
-            jobs = list(pool.map(implement, ("red", "blue")))
+        if single:
+            jobs = [implement("red")]
+        else:
+            with ThreadPoolExecutor(2) as pool:
+                jobs = list(pool.map(implement, ("red", "blue")))
         reports = sorted((json.loads(p.read_text()) for p in (root / "management/jobs").glob("*/tests/*/result.json")),
                          key=lambda r: r["started"])
         assert all(r["passed"] for r in reports)
-        assert {"green red", "green blue"} <= {r["stdout"].splitlines()[1] for r in reports}
+        assert ({"green red"} if single else {"green red", "green blue"}) <= {r["stdout"].splitlines()[1] for r in reports}
         assert [r["stdout"].splitlines()[0] for r in reports] == ["cold"] + ["warm"] * (len(reports) - 1)
         assert all(a["finished"] <= b["started"] for a, b in zip(reports, reports[1:]))
         for r in reports:
@@ -99,6 +108,9 @@ cargo test --offline --quiet
         assert first["status"] == "promoted" and len(first["attempts"]) == 1
         tested = first["attempts"][-1]["git"]["commit"]
         assert first["attempts"][-1]["test"]["passed"] and git("rev-parse", "integration") == tested
+        if single:
+            print("promoted", jobs[0], tested, flush=True)
+            return
         second = advance()
         assert second["status"] == "conflict" and second["attempts"][-1]["base"] == tested
         repair = call("agent", "repair", item=second["id"])[0]["repair_job"]
@@ -117,8 +129,8 @@ cargo test --offline --quiet
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: toryo-development-smoke.py <scratch-parent> <bin-directory> <model>")
+    if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--single"):
+        raise SystemExit("usage: toryo-development-smoke.py <scratch-parent> <bin-directory> <model> [--single]")
     protect_credentials()
     signal.signal(signal.SIGTERM, stop_on_term)
     directory = Path(tempfile.mkdtemp(prefix="development-", dir=sys.argv[1])).resolve()
@@ -126,4 +138,4 @@ if __name__ == "__main__":
     if "TORYO_RUST_TOOLCHAIN" not in os.environ:
         os.environ["TORYO_RUST_TOOLCHAIN"] = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
     print("Disposable repository and logs:", directory, flush=True)
-    run(directory, Path(sys.argv[2]).resolve(), sys.argv[3])
+    run(directory, Path(sys.argv[2]).resolve(), sys.argv[3], len(sys.argv) == 5)

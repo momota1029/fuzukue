@@ -517,7 +517,7 @@ impl ToryoCore {
     ) -> Result<Receipt<Job>, Error> {
         if let Some(test) = &test {
             test.validate()?;
-            if input.mcp_tools.is_some() || !skills.skills().is_empty() || connection.is_some() {
+            if input.mcp_tools.is_some() || connection.is_some() {
                 return Err(Error::InvalidInput);
             }
         }
@@ -532,7 +532,11 @@ impl ToryoCore {
         let operation = if let Some((id, commit)) = repair {
             Operation::Repair(id.to_owned(), commit.clone())
         } else if let Some(test) = &test {
-            Operation::Develop(input.clone(), test.clone())
+            if skills.skills().is_empty() {
+                Operation::Develop(input.clone(), test.clone())
+            } else {
+                Operation::DevelopWithSkills(input.clone(), test.clone(), skills.clone())
+            }
         } else if skills.skills().is_empty() {
             Operation::SubmitAgent(input.clone())
         } else {

@@ -579,6 +579,52 @@ async fn codex_scoped_job_pins_skill_and_replays_only_the_same_selection() {
 }
 
 #[tokio::test]
+async fn develop_with_skills_pins_selection_and_test_for_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let content = "Follow the development skill.";
+    let skill = PinnedSkill {
+        extension_id: "fixture".into(),
+        distribution_version: "1".into(),
+        distribution_digest: "fixture-distribution".into(),
+        element_id: "development".into(),
+        content: content.into(),
+        content_sha256: PinnedSkill::hash_content(content),
+    };
+    let test = TestSpec { argv: vec!["true".into()], timeout: 10000 };
+    let legacy = serde_json::json!({"op": "develop", "request": "legacy", "input": &input, "test": &test});
+    assert!(matches!(serde_json::from_value::<AgentCall>(legacy).unwrap(), AgentCall::Develop { skills, .. } if skills.skills().is_empty()));
+    let mut invalid = serde_json::to_value(&skill).unwrap();
+    invalid["content"] = serde_json::json!("tampered");
+    let bad = serde_json::json!({"op": "develop", "request": "bad", "input": &input, "test": &test, "skills": {"skills": [invalid]}});
+    assert!(serde_json::from_value::<AgentCall>(bad).is_err());
+    let submit = |skill: PinnedSkill, test: TestSpec| AgentCall::Develop {
+        request: "develop-skill".into(),
+        input: input.clone(),
+        test,
+        skills: SkillSnapshot::new(vec![skill]).unwrap(),
+    };
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let endpoint = toryo_core::client::Endpoint::Unix(server.socket_path().to_owned());
+    let key = server.enable_agent_access().unwrap().to_owned();
+    let server = tokio::spawn(server.serve());
+    let accepted = endpoint.agent_call(&key, submit(skill.clone(), test.clone())).await.unwrap();
+    assert_eq!(endpoint.agent_call(&key, submit(skill.clone(), test.clone())).await.unwrap(), accepted);
+    let mut changed_skill = skill.clone();
+    changed_skill.content = "Different skill".into();
+    changed_skill.content_sha256 = PinnedSkill::hash_content(&changed_skill.content);
+    let err = endpoint.agent_call(&key, submit(changed_skill, test.clone())).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<Error>(), Some(&Error::RequestConflict));
+    let mut changed_test = test;
+    changed_test.timeout += 1;
+    let err = endpoint.agent_call(&key, submit(skill, changed_test)).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<Error>(), Some(&Error::RequestConflict));
+    assert!(fs::read_to_string(temp.path().join("management/state.json")).unwrap().contains(content));
+    server.abort();
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn scoped_submission_reconciles_without_credentials_and_fences_cancelled_requests() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
