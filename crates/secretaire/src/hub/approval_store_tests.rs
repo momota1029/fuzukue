@@ -6,6 +6,98 @@ use serde_json::json;
 use super::*;
 use crate::{Hub, test_support::TestDir};
 
+// Exercise the exact on-disk shape deserialized by a rollback binary.
+#[derive(Serialize, Deserialize)]
+struct LegacyStore {
+    records: Vec<Record>,
+    #[serde(default)]
+    full_mode: Option<ModeState>,
+    #[serde(default)]
+    folder_sweep: Vec<FolderGrant>,
+}
+
+fn legacy_read(queue: &Queue) -> Result<LegacyStore> {
+    Ok(serde_json::from_reader(fs::File::open(queue.dir.join(FILE))?)?)
+}
+
+#[test]
+fn legacy_history_survives_range_updates_and_rollback() -> Result<()> {
+    let dir = TestDir::new();
+    let queue = Queue::new("workspace".into(), dir.path());
+    let at = now();
+    let mut pending = queue.new_record("pending".into(), request(), at);
+    pending.summary.reason = "文字列 containing \"escaped braces } ]\"".into();
+    let mut granted = queue.new_record("granted".into(), request(), at);
+    granted.grant_automatic(at, FULL_MODE_PRINCIPAL, "mode");
+    granted.consume(at);
+    // Older queue files may have the automatic marker only in the audit history.
+    granted.summary.automatic = false;
+    let mut denied = queue.new_record("denied".into(), request(), at);
+    denied.summary.state = ApprovalState::Denied;
+    denied.audit(at, "desktop", Some("保留".into()), AuditEvent::Denied);
+    let legacy = LegacyStore {
+        records: vec![pending, granted, denied],
+        full_mode: None,
+        folder_sweep: Vec::new(),
+    };
+    crate::durable::json(&dir.path().join(FILE), &legacy)?;
+    assert!(queue.lookup("granted")?.unwrap().0.automatic);
+    assert_eq!(queue.lookup("denied")?.unwrap().0.state, ApprovalState::Denied);
+    queue.decide("pending", ApprovalDecision::Deny, "desktop", Some("longer decision".repeat(16)))?;
+    assert!(queue.lookup("granted")?.unwrap().0.automatic);
+    assert_eq!(queue.lookup("denied")?.unwrap().0.state, ApprovalState::Denied);
+    assert_eq!(queue.full_settings(None)?.audit[0].approval_id, "granted");
+    assert_eq!(queue.pending()?.0.len(), 0);
+
+    let mut rollback = legacy_read(&queue)?;
+    assert_eq!(rollback.records.len(), 3);
+    assert_eq!(rollback.records[0].summary.state, ApprovalState::Denied);
+    assert_eq!(rollback.records[1].summary.consumed_at, Some(at));
+    assert_eq!(rollback.records[1].history.len(), 3);
+    assert_eq!(rollback.records[2].history[1].reason.as_deref(), Some("保留"));
+    assert!(rollback.records.iter().all(|record| !record.unstarted()));
+    drop(queue);
+    let queue = Queue::new("workspace".into(), dir.path());
+    let request = request();
+    assert!(!queue.consume_once("granted", &request.owner, &request.action)?);
+    assert_eq!(queue.authorize_full(request.clone())?, FullAuthorization::AlreadyConsumed);
+    // Simulate a subsequent write by the rollback binary. Upgrade rebuilds its index.
+    let rollback_record = queue.new_record("from-rollback".into(), request, at);
+    rollback.records.push(rollback_record);
+    crate::durable::json(&dir.path().join(FILE), &rollback)?;
+    let reopened = Queue::new("workspace".into(), dir.path());
+    assert_eq!(reopened.pending()?.0[0].approval_id, "from-rollback");
+    assert_eq!(reopened.full_settings(None)?.audit[0].approval_id, "granted");
+    Ok(())
+}
+
+
+#[test]
+fn approval_write_failure_keeps_the_last_durable_decision() -> Result<()> {
+    let dir = TestDir::new();
+    let state = dir.path().join("state");
+    let backup = dir.path().join("state-before-failure");
+    let queue = Queue::new("workspace".into(), &state);
+    let request = request();
+    let id = queue.register(request.clone())?;
+    queue.decide(&id, GRANT_ONCE, "desktop", None)?;
+    let (_, mut updates) = queue.pending()?;
+
+    fs::rename(&state, &backup)?;
+    fs::write(&state, "a file prevents creation of the temporary queue")?;
+    let failed = queue.consume_once(&id, &request.owner, &request.action);
+    fs::remove_file(&state)?;
+    fs::rename(&backup, &state)?;
+
+    assert!(failed.is_err());
+    assert!(updates.try_recv().is_err());
+    assert_eq!(legacy_read(&queue)?.records[0].summary.consumed_at, None);
+    assert!(queue.consume_once(&id, &request.owner, &request.action)?);
+    assert!(updates.try_recv()?.consumed_at.is_some());
+    assert!(!queue.consume_once(&id, &request.owner, &request.action)?);
+    Ok(())
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn approval_memory_kib() -> (u64, u64) {
     // This test process owns the synthetic allocations being measured.
@@ -298,7 +390,7 @@ fn full_sweep_and_human_decision_record_one_winner() -> Result<()> {
             assert!(queue.consume_once(&id, &owner, &action)?);
             assert!(!queue.consume_once(&id, &owner, &action)?);
         }
-        let saved = queue.load()?;
+        let saved = legacy_read(&queue)?;
         assert_eq!(saved.records[0].history.iter().filter(|entry| {
             matches!(entry.event, AuditEvent::Granted { .. } | AuditEvent::Denied)
         }).count(), 1);
@@ -357,7 +449,7 @@ fn consumed_full_approval_is_idempotent_across_toggles_and_restart() -> Result<(
     assert!(queue.full_settings(None)?.active.is_some());
     assert_eq!(queue.register(request())?, id);
     assert_eq!(queue.authorize_full(request())?, FullAuthorization::AlreadyConsumed);
-    let store = queue.load()?;
+    let store = legacy_read(&queue)?;
     assert_eq!(store.records.len(), 1);
     let events = &store.records[0].history;
     assert_eq!(events.iter().filter(|entry| matches!(entry.event, AuditEvent::Granted { .. })).count(), 1);
@@ -408,11 +500,11 @@ fn earlier_leases_with_duplicate_full_grants_cannot_run_twice() -> Result<()> {
     let first = queue.register(request())?;
     let replay = "legacy-duplicate";
     queue.with_store(now, |store, at| {
-        let mut next = store.clone();
+        let mut next = Changes::default();
         let mut duplicate = queue.new_record(replay.into(), request(), at);
         duplicate.grant_full(at, store.active_mode(at).unwrap());
         duplicate.consume(at);
-        next.records.push(duplicate);
+        next.added.push(duplicate);
         queue.commit(store, next, [])
     })?;
     drop(queue);
@@ -472,7 +564,7 @@ fn concurrent_registration_deduplicates_and_notifies_once() -> Result<()> {
     let mut changed = request();
     changed.owner.job = "job-2".into();
     assert_ne!(hub.register_approval(changed)?, ids[0]);
-    let saved: Store = serde_json::from_slice(&fs::read(dir.path().join(FILE))?)?;
+    let saved: LegacyStore = serde_json::from_slice(&fs::read(dir.path().join(FILE))?)?;
     assert_eq!(saved.records[0].history.len(), ids.len());
     assert!(matches!(
         saved.records[0].history[0].event,
@@ -620,7 +712,7 @@ fn restart_preserves_pending_decisions_and_consumption() -> Result<()> {
             .is_err()
     );
 
-    let saved: Store = serde_json::from_slice(&fs::read(dir.path().join(FILE))?)?;
+    let saved: LegacyStore = serde_json::from_slice(&fs::read(dir.path().join(FILE))?)?;
     let history = &saved.records[0].history;
     assert_eq!(history.len(), 3);
     assert!(matches!(
