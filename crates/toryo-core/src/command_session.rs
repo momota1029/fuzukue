@@ -60,6 +60,11 @@ impl CommandSession {
             .await
     }
 
+    /// Read a workspace owned by the current actor.
+    pub async fn get_workspace(&self, workspace: WorkspaceId) -> Result<Workspace, Error> {
+        self.call(move |core, actor| core.get_workspace(actor, &workspace)).await
+    }
+
     /// Open a registered workspace for execution.
     pub async fn open_workspace(
         &self,

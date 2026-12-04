@@ -51,6 +51,9 @@ pub enum Request {
         root: PathBuf,
         settings: RunSettings,
     },
+    GetWorkspace {
+        workspace: WorkspaceId,
+    },
     OpenWorkspace {
         request: RequestId,
         workspace: WorkspaceId,
@@ -103,6 +106,7 @@ pub enum Request {
 pub enum Response {
     Authenticated,
     Workspace(Receipt<Workspace>),
+    WorkspaceInfo(Workspace),
     WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
@@ -271,6 +275,10 @@ async fn serve_request(
             .register_workspace(request, root, settings)
             .await
             .map(Response::Workspace),
+        Request::GetWorkspace { workspace } => session
+            .get_workspace(workspace)
+            .await
+            .map(Response::WorkspaceInfo),
         Request::OpenWorkspace { request, workspace } => session
             .open_workspace(request, workspace)
             .await
