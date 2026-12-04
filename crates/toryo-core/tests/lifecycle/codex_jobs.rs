@@ -1,0 +1,668 @@
+use super::{open, owner, register, repo, Controlled, WAIT};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+use tokio::time::timeout;
+use toryo_core::local::{AgentCall, LocalServer, Request, Response};
+use toryo_core::*;
+
+fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore, AgentRequest) {
+    let workspace = root.join("workspace");
+    repo(&workspace);
+    let (sender, _receiver) = mpsc::channel();
+    let core = ToryoCore::with_codex_adapter(
+        root.join("management"),
+        Arc::new(CopyBackend),
+        Arc::new(Controlled(sender)),
+        retention,
+        adapter,
+    )
+    .unwrap();
+    let workspace = register(&core, &workspace, "register", 1);
+    open(&core, &workspace, "open");
+    let snapshot = core.observe_workspace(&owner(), &workspace).unwrap().id;
+    let input = AgentRequest {
+        workspace,
+        snapshot,
+        adapter: AgentAdapter::Codex,
+        model: "fast".into(),
+        instruction: "ask".into(),
+        fast: true,
+        permissions: grant(Mode::Writable),
+    };
+    (core, input)
+}
+
+fn fixture(root: &Path) -> CodexAdapter {
+    let executable = root.join("codex-fixture");
+    fs::write(&executable, include_str!("codex_fixture.py")).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    CodexAdapter::new(executable)
+}
+
+fn grant(mode: Mode) -> AgentPermissions {
+    AgentPermissions {
+        mode,
+        allow_network: false,
+    }
+}
+
+async fn event(events: &mut AgentSubscription) -> AgentProgress {
+    timeout(WAIT, events.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("next agent event")
+}
+
+async fn question(events: &mut AgentSubscription) -> (EventCursor, AgentQuestion) {
+    loop {
+        let progress = event(events).await;
+        if let AgentEvent::Question { question } = progress.event {
+            return (progress.cursor, question);
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let session = CommandSession::new(core.clone(), owner());
+    let request = "submit".into();
+    let accepted = session.submit_agent(request, input.clone()).await.unwrap();
+    let job = accepted.accepted.id.clone();
+    let mut events = session.agent_events(job.clone(), None);
+    assert_eq!(
+        event(&mut events).await.event,
+        AgentEvent::State {
+            state: JobState::Queued,
+            slot: None
+        },
+    );
+    let (cursor, question) = question(&mut events).await;
+    drop(events);
+    let replay = session
+        .submit_agent("submit".into(), input.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted, replay);
+    assert_eq!(
+        session
+            .submit_agent(
+                "submit".into(),
+                AgentRequest {
+                    instruction: "different".into(),
+                    ..input
+                }
+            )
+            .await,
+        Err(Error::RequestConflict)
+    );
+    assert_eq!(
+        CommandSession::new(core.clone(), "another-actor".into())
+            .agent_status(job.clone())
+            .await,
+        Err(Error::Forbidden)
+    );
+
+    let followup = session
+        .send_agent_input(
+            "followup".into(),
+            job.clone(),
+            AgentInput::Instruction {
+                text: "check resumed permissions".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let permissions = session
+        .set_agent_permissions("reduce".into(), job.clone(), grant(Mode::ReadOnly))
+        .await
+        .unwrap()
+        .accepted;
+    let waiting = session.agent_status(job.clone()).await.unwrap();
+    assert_eq!(waiting.running_command, Some(question.command));
+    assert_eq!(
+        waiting.running_permissions.unwrap().permissions,
+        grant(Mode::Writable)
+    );
+    assert_eq!(waiting.questions, vec![question.clone()]);
+    assert_eq!(
+        waiting.inputs[&followup.accepted.input],
+        InputDelivery::Accepted
+    );
+    let payload = AgentInput::Answer {
+        question: question.id,
+        answers: BTreeMap::from([("choice".into(), vec!["yes".into()])]),
+    };
+    let answer = session
+        .send_agent_input("answer".into(), job.clone(), payload.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        session
+            .send_agent_input("answer".into(), job.clone(), payload.clone())
+            .await
+            .unwrap(),
+        answer
+    );
+    assert_eq!(
+        session
+            .send_agent_input("another-answer".into(), job.clone(), payload)
+            .await,
+        Err(Error::AgentQuestionClosed)
+    );
+
+    let outcome = timeout(WAIT, session.agent_result(job.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.job.end, JobEnd::Exit(0));
+    assert_eq!(outcome.commands.len(), 2);
+    assert_eq!(
+        outcome.commands[0].permissions.permissions,
+        grant(Mode::Writable)
+    );
+    assert_eq!(outcome.commands[1].permissions, permissions);
+    for command in outcome.commands {
+        assert_eq!(
+            command.effective,
+            EffectiveAgentSettings {
+                model: Some("fixture-fast".into()),
+                fast: Some(true)
+            }
+        );
+    }
+    let SavedOutput::Snapshot {
+        version,
+        complete: true,
+    } = &outcome.job.output
+    else {
+        panic!("missing saved work");
+    };
+    assert_eq!(
+        core.read_saved_file(&owner(), &version.id, Path::new("artifact.txt"))
+            .unwrap(),
+        b"first-command"
+    );
+    super::assert_log_references(&outcome.job);
+    assert!(!temp.path().join("workspace/artifact.txt").exists());
+
+    let mut events = session.agent_events(job.clone(), Some(cursor));
+    let mut resumed = Vec::new();
+    while let Some(progress) = events.next().await.unwrap() {
+        assert_eq!(progress.cursor.0, cursor.0 + resumed.len() as u64 + 1);
+        resumed.push(progress.event);
+    }
+    assert_eq!(
+        resumed[0],
+        AgentEvent::Input {
+            input: followup.accepted.input,
+            delivery: InputDelivery::Accepted
+        }
+    );
+    assert!(resumed.contains(&AgentEvent::Input {
+        input: answer.accepted.input,
+        delivery: InputDelivery::Delivered
+    }));
+    assert!(matches!(
+        resumed.last(),
+        Some(AgentEvent::State {
+            state: JobState::Succeeded,
+            ..
+        })
+    ));
+    assert_eq!(
+        session
+            .send_agent_input(
+                "late".into(),
+                job,
+                AgentInput::Instruction {
+                    text: "late".into()
+                }
+            )
+            .await,
+        Err(Error::AgentInputClosed)
+    );
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_job_reports_native_failures_and_refuses_unsupported_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let session = CommandSession::new(core.clone(), owner());
+    input.model = "ordinary".into();
+    assert!(matches!(
+        session.submit_agent("unsupported".into(), input.clone()).await,
+        Err(Error::AgentSettings(reason)) if reason.contains("does not advertise Fast")
+    ));
+    assert_eq!(
+        core.get_request(&owner(), &"unsupported".into()),
+        Err(Error::NotFound)
+    );
+
+    input.fast = false;
+    input.model = "bad-echo".into();
+    let job = session
+        .submit_agent("mismatch".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let result = timeout(WAIT, session.agent_result(job.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::StartFailed);
+    assert_eq!(
+        result.commands[0].effective,
+        EffectiveAgentSettings::default()
+    );
+    assert!(result.commands[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("did not confirm"));
+    assert!(matches!(
+        session.agent_status(job).await.unwrap().inputs[&AgentInputId(1)],
+        InputDelivery::Undelivered { .. }
+    ));
+
+    input.model = "ordinary".into();
+    input.instruction = "fail".into();
+    let job = session
+        .submit_agent("failure".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let result = timeout(WAIT, session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(1));
+    assert_eq!(
+        result.commands[0].reason.as_deref(),
+        Some("native turn failed")
+    );
+    assert_eq!(result.commands[0].effective.fast, Some(false));
+
+    input.instruction = "reroute".into();
+    let job = session
+        .submit_agent("reroute".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let result = timeout(WAIT, session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(1));
+    assert_eq!(
+        result.commands[0].effective.model.as_deref(),
+        Some("fallback")
+    );
+    assert_eq!(result.commands[0].effective.fast, None);
+
+    input.instruction = "disconnect".into();
+    let job = session
+        .submit_agent("disconnect".into(), input)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let result = timeout(WAIT, session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(1));
+    assert_eq!(
+        result.commands[0].reason.as_deref(),
+        Some("Codex app-server closed stdout")
+    );
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_job_native_approval_and_cancel_use_their_own_routes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "approval".into();
+    input.permissions.mode = Mode::ReadOnly;
+    let job = session
+        .submit_agent("approval-job".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    let (_, question) = question(&mut events).await;
+    // Broadening the grant cannot upgrade the already running read-only turn.
+    session
+        .set_agent_permissions("broaden".into(), job.clone(), grant(Mode::Writable))
+        .await
+        .unwrap();
+    assert_eq!(
+        session
+            .send_agent_input(
+                "approve".into(),
+                job.clone(),
+                AgentInput::Approval {
+                    question: question.id,
+                    approve: true
+                }
+            )
+            .await,
+        Err(Error::Forbidden)
+    );
+    session
+        .send_agent_input(
+            "deny".into(),
+            job.clone(),
+            AgentInput::Approval {
+                question: question.id,
+                approve: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(WAIT, session.agent_result(job))
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .end,
+        JobEnd::Exit(0)
+    );
+
+    input.instruction = "wait for interrupt".into();
+    let job = session
+        .submit_agent("cancel-job".into(), input)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    while !matches!(event(&mut events).await.event, AgentEvent::Native { ref method, .. } if method == "item/agentMessage/delta")
+    {
+    }
+    let pending = session
+        .send_agent_input(
+            "queued".into(),
+            job.clone(),
+            AgentInput::Instruction {
+                text: "late".into(),
+            },
+        )
+        .await
+        .unwrap();
+    session.cancel("cancel".into(), job.clone()).await.unwrap();
+    let result = timeout(WAIT, session.agent_result(job.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Cancelled);
+    assert_eq!(result.commands.len(), 1);
+    assert!(matches!(
+        session.agent_status(job).await.unwrap().inputs[&pending.accepted.input],
+        InputDelivery::Undelivered { .. }
+    ));
+    core.shutdown().unwrap();
+}
+
+async fn connect(
+    socket: &Path,
+    request: Request,
+) -> tokio::io::Lines<tokio::io::BufReader<tokio::net::UnixStream>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut stream = BufReader::new(tokio::net::UnixStream::connect(socket).await.unwrap());
+    let mut greeting = String::new();
+    stream.read_line(&mut greeting).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Response>(&greeting).unwrap(),
+        Response::Authenticated
+    );
+    let mut message = serde_json::to_vec(&request).unwrap();
+    message.push(b'\n');
+    stream.write_all(&message).await.unwrap();
+    stream.lines()
+}
+
+async fn response(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::net::UnixStream>>,
+) -> Response {
+    serde_json::from_str(
+        &timeout(WAIT, lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let retention = Retention {
+        results: Duration::from_secs(2),
+        ..Retention::default()
+    };
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), retention);
+    input.instruction = "wait for interrupt".into();
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let socket = server.socket_path().to_owned();
+    let owner_key = server.enable_agent_access().unwrap().to_owned();
+    let server = tokio::spawn(server.serve());
+    let call = |call| Request::Agent {
+        owner_key: owner_key.clone(),
+        call,
+    };
+    let version = Request::OwnerCommand {
+        owner_key: owner_key.clone(),
+        command: Box::new(Request::ObserveWorkspace {
+            workspace: input.workspace.clone(),
+        }),
+    };
+    assert!(matches!(
+        response(&mut connect(&socket, version).await).await,
+        Response::Version(_)
+    ));
+    let submit = call(AgentCall::Submit {
+        request: "submit".into(),
+        input,
+    });
+    drop(connect(&socket, submit.clone()).await);
+    let Response::Accepted(receipt) = response(&mut connect(&socket, submit.clone()).await).await
+    else {
+        panic!("missing receipt");
+    };
+    assert_eq!(
+        response(&mut connect(&socket, submit).await).await,
+        Response::Accepted(receipt.clone())
+    );
+    let job = receipt.accepted.id;
+    let mut events = connect(
+        &socket,
+        call(AgentCall::Events {
+            job: job.clone(),
+            after: None,
+        }),
+    )
+    .await;
+    let Response::AgentProgress(progress) = response(&mut events).await else {
+        panic!("missing event");
+    };
+    drop(events);
+    let mut events = connect(
+        &socket,
+        call(AgentCall::Events {
+            job: job.clone(),
+            after: Some(progress.cursor),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(response(&mut events).await, Response::AgentProgress(p) if p.cursor.0 == progress.cursor.0 + 1)
+    );
+
+    assert_eq!(
+        response(
+            &mut connect(
+                &socket,
+                Request::Agent {
+                    owner_key: "bad".into(),
+                    call: AgentCall::SetPermissions {
+                        request: "denied".into(),
+                        job: job.clone(),
+                        permissions: grant(Mode::ReadOnly)
+                    },
+                }
+            )
+            .await
+        )
+        .await,
+        Response::Error(Error::Forbidden)
+    );
+    assert_eq!(
+        response(&mut connect(&socket, Request::Status { job: job.clone() }).await).await,
+        Response::Error(Error::Forbidden)
+    );
+    let cancel = call(AgentCall::Cancel {
+        request: "cancel".into(),
+        job: job.clone(),
+    });
+    assert!(matches!(
+        response(&mut connect(&socket, cancel).await).await,
+        Response::Accepted(_)
+    ));
+    let result = call(AgentCall::Result { job: job.clone() });
+    assert!(
+        matches!(response(&mut connect(&socket, result.clone()).await).await,
+        Response::AgentResult(result) if result.job.end == JobEnd::Cancelled)
+    );
+    while response(&mut events).await != Response::End {}
+    assert_eq!(
+        response(
+            &mut connect(
+                &socket,
+                call(AgentCall::Events {
+                    job: job.clone(),
+                    after: Some(EventCursor(0))
+                })
+            )
+            .await
+        )
+        .await,
+        Response::Error(Error::InvalidCursor)
+    );
+
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    assert_eq!(
+        response(&mut connect(&socket, result).await).await,
+        Response::Error(Error::ResultExpired)
+    );
+    assert_eq!(
+        response(
+            &mut connect(
+                &socket,
+                call(AgentCall::Events {
+                    job: job.clone(),
+                    after: Some(progress.cursor)
+                })
+            )
+            .await
+        )
+        .await,
+        Response::Error(Error::CursorExpired)
+    );
+    let Response::AgentStatus(status) =
+        response(&mut connect(&socket, call(AgentCall::Status { job: job.clone() })).await).await
+    else {
+        panic!("missing status");
+    };
+    assert_eq!(
+        response(
+            &mut connect(
+                &socket,
+                call(AgentCall::Events {
+                    job,
+                    after: Some(status.cursor)
+                })
+            )
+            .await
+        )
+        .await,
+        Response::End
+    );
+    server.abort();
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated Codex CLI and makes two model requests"]
+async fn codex_job_live_app_server_start_and_resume() {
+    let temp = tempfile::tempdir().unwrap();
+    let executable = std::env::var_os("TORYO_CODEX_SMOKE_BIN").map(PathBuf::from);
+    let adapter = executable.map_or_else(CodexAdapter::default, CodexAdapter::new);
+    let (core, mut input) = setup(temp.path(), adapter, Retention::default());
+    input.model = std::env::var("TORYO_CODEX_SMOKE_MODEL").expect("choose a live test model");
+    input.fast = std::env::var_os("TORYO_CODEX_SMOKE_FAST").is_some();
+    input.instruction = "Reply with only FIRST. Do not use any tools.".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session
+        .submit_agent("live".into(), input.clone())
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    while !matches!(
+        event(&mut events).await.event,
+        AgentEvent::CommandStarted { .. }
+    ) {}
+    session
+        .send_agent_input(
+            "second".into(),
+            job.clone(),
+            AgentInput::Instruction {
+                text: "Reply with only SECOND. Do not use any tools.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    session
+        .set_agent_permissions("read-only".into(), job.clone(), grant(Mode::ReadOnly))
+        .await
+        .unwrap();
+    let result = timeout(Duration::from_secs(120), session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert_eq!(result.commands.len(), 2);
+    assert_eq!(
+        result.commands[0].permissions.permissions,
+        grant(Mode::Writable)
+    );
+    assert_eq!(
+        result.commands[1].permissions.permissions,
+        grant(Mode::ReadOnly)
+    );
+    for command in result.commands {
+        assert_eq!(
+            command.effective.model.as_deref(),
+            Some(input.model.as_str())
+        );
+        assert_eq!(command.effective.fast, Some(input.fast));
+    }
+    core.shutdown().unwrap();
+}

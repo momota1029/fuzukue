@@ -30,6 +30,7 @@ pub struct LocalServer {
     session: CommandSession,
     path: PathBuf,
     security: LocalAllocation,
+    owner_key: Option<std::sync::Arc<super::agent::OwnerKey>>,
     _name: tempfile::TempDir,
 }
 
@@ -64,12 +65,20 @@ impl LocalServer {
             session: CommandSession::new(core, actor),
             path,
             security,
+            owner_key: None,
             _name: name,
         })
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn enable_agent_access(&mut self) -> io::Result<&str> {
+        if self.owner_key.is_none() {
+            self.owner_key = Some(std::sync::Arc::new(super::agent::OwnerKey::generate()?));
+        }
+        Ok(self.owner_key.as_deref().expect("owner key enabled").expose())
     }
 
     pub async fn serve(mut self) -> io::Result<()> {
@@ -82,9 +91,10 @@ impl LocalServer {
                     let next = listen(&self.path, &self.security, false)?;
                     let mut pipe = std::mem::replace(&mut self.listener, next);
                     let session = self.session.clone();
+                    let owner_key = self.owner_key.clone();
                     connections.spawn(async move {
                         let (reader, writer) = tokio::io::split(&mut pipe);
-                        let result = serve_connection(reader, writer, true, session).await;
+                        let result = serve_connection(reader, writer, true, session, owner_key).await;
                         if result.is_ok() {
                             // Closing a Windows server handle can discard unread bytes.
                             // Keep it open until the one-request client consumes its reply.

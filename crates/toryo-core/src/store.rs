@@ -131,6 +131,9 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn record_job_progress(&mut self) {
         for entry in self.jobs.values_mut() {
+            if let Some(agent) = &mut entry.agent {
+                agent.record_state(&entry.job);
+            }
             let step = (entry.job.state, entry.job.slot.clone());
             if entry.progress.last() != Some(&step) {
                 entry.progress.push(step);
@@ -276,6 +279,8 @@ pub(crate) struct JobEntry {
     pub(crate) skills: SkillSnapshot,
     #[serde(default)]
     pub(crate) mcp: McpSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<crate::agent::AgentEntry>,
     pub(crate) directory: String,
     #[serde(default)]
     pub(crate) input_policy: u32,
@@ -307,6 +312,9 @@ pub(crate) enum Operation {
     Submit(WorkspaceId, SnapshotId, Command),
     SubmitWithSkills(WorkspaceId, SnapshotId, Command, SkillSnapshot),
     SubmitWithConfiguration(WorkspaceId, SnapshotId, Command, SkillSnapshot, McpSnapshot),
+    SubmitAgent(AgentRequest),
+    AgentInput(JobId, AgentInput),
+    AgentPermissions(JobId, AgentPermissions),
     Cancel(JobId),
 }
 

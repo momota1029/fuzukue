@@ -111,3 +111,13 @@ Linux と macOS では `cargo run -p toryo-core --bin toryo-server -- <管理デ
 | Codex / Claude | 対応するモデル・速度設定の実効値を確認し、未対応の組み合わせがエラーになる。初回指示、追加指示、質問への回答は、各ハーネスで到達時点または未対応の理由を確認できる。ネイティブの拒否を toryo の許可で解除できない。 |
 | 受理・購読・結果 | サーバーへの接続で、応答消失後の再送が一件の受理に収まり、再接続時は同じ仕事の状態とメッセージを保存カーソルの直後から受け取れる。カーソルの失効から現況へ戻れ、中止と完了が競合しても終結果は一つ。 |
 | 許可変更と内部 MCP | tebunko が許可を縮小しても実行中の命令と受理済みの MCP 呼び出しは続く。待機中の次の命令と新規の MCP 呼び出しには新しい許可が効く。別の仕事へのアクセス、エージェントによる許可変更、読み取り専用資格による書き込み、失効した資格の使用を拒否する。 |
+
+### Codex アダプターの利用
+
+内蔵時は、利用者を認証したホストが `CommandSession` の `submit_agent`、`send_agent_input`、`set_agent_permissions`、`agent_status`、`agent_events`、`agent_result`、`cancel` を呼び出す。`ToryoCore::with_codex_adapter` に渡す `CodexAdapter` で実行ファイルと管理側の developer instructions を指定できる。
+
+Linux と macOS の単独サーバーは `toryo-server <管理ディレクトリ> <ActorId> --agent-owner` でエージェント仕事を有効にする。標準出力の1行目がソケットパス、2行目がサーバーの稼働中に使う利用者側のキーになる。キーは tebunko にだけ渡す。認証の挨拶を受信し、たとえば `{"op":"agent","owner_key":"…","call":{"op":"events","job":"agent-…","after":2}}` を送る。登録や観測など第1段階の操作は `{"op":"owner_command","owner_key":"…","command":{…}}` で包む。起動時のキーは再起動ごとに変わる。
+
+Codex CLI 0.173.0 の app-server を対象とする。モデル候補は `model/list` から取得し、Fast は `priority`、通常速度は `default` を指定する。命令ごとに app-server を開き、`thread/start` または `thread/resume` の応答で作業場所、モデル、速度、サンドボックスと承認方針を照合した後、`turn/start` の利用者入力を送る。命令の結果に記録するモデルと速度は Codex が応答で報告した設定である。照合時点で未対応の設定が判明した命令は理由付きで失敗する。
+
+構造化された通常の質問と、コマンド実行・ファイル変更のネイティブ承認要求を扱う。秘密入力などを受け取る経路がない要求には理由を返す。内部 MCP 中継には仕事専用の認可が必要なため、現段階では Codex の MCP 一覧が空であることを命令開始前に確かめる。

@@ -4,6 +4,7 @@
 //! Windows and macOS require explicit workspace approval when the selected runner
 //! offers weaker isolation.
 
+mod agent;
 mod backend;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod client;
@@ -35,6 +36,7 @@ mod workspaces;
 #[cfg(test)]
 mod observation_tests;
 
+pub use agent::*;
 pub use backend::{BackendError, CopyBackend, IsolationCapabilities, WorkspaceBackend};
 pub use command_session::{CommandSession, EventCursor, JobProgress, ProgressSubscription};
 #[cfg(target_os = "linux")]
@@ -90,6 +92,7 @@ struct Inner {
     dispatch_wake: mpsc::SyncSender<Arc<Inner>>,
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
+    codex: CodexAdapter,
     retention: Retention,
 }
 
@@ -127,6 +130,23 @@ impl ToryoCore {
         runner: Arc<dyn Runner>,
         retention: Retention,
     ) -> Result<Self, Error> {
+        Self::with_codex_adapter(
+            management,
+            backend,
+            runner,
+            retention,
+            CodexAdapter::default(),
+        )
+    }
+
+    /// Supply the native Codex harness executable from trusted host configuration.
+    pub fn with_codex_adapter(
+        management: impl AsRef<Path>,
+        backend: Arc<dyn WorkspaceBackend>,
+        runner: Arc<dyn Runner>,
+        retention: Retention,
+        codex: CodexAdapter,
+    ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         state.record_job_progress();
         if jobs::recover(
@@ -153,6 +173,7 @@ impl ToryoCore {
             dispatch_wake,
             backend,
             runner,
+            codex,
             retention,
         });
         Inner::start_dispatcher(wakeups)?;

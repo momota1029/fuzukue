@@ -8,6 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use toryo_core::*;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "lifecycle/codex_jobs.rs"]
+mod codex_jobs;
 mod common;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "lifecycle/local_calls.rs"]

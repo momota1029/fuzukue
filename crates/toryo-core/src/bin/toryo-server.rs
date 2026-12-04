@@ -25,19 +25,28 @@ async fn serve(
     use toryo_core::{local::LocalServer, ActorId, ToryoCore};
     let management = args.next().map(PathBuf::from);
     let actor = args.next().and_then(|arg| arg.into_string().ok());
+    let owner_flag = args.next();
     let (Some(management), Some(actor), None) = (management, actor, args.next()) else {
-        return Err("usage: toryo-server <management-directory> <actor-id>".into());
+        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner]".into());
     };
+    if owner_flag
+        .as_deref()
+        .is_some_and(|flag| flag != "--agent-owner")
+    {
+        return Err("expected --agent-owner".into());
+    }
     if actor.is_empty() {
         return Err("actor ID must be nonempty".into());
     }
     let core = ToryoCore::open(&management).map_err(|error| {
-        io::Error::other(format!(
-            "cannot open management directory {}: {error}",
-            management.display()
-        ))
+        io::Error::other(format!("cannot open management directory {}: {error}", management.display()))
     })?;
-    let server = LocalServer::bind(core.clone(), ActorId(actor))?;
+    let mut server = LocalServer::bind(core.clone(), ActorId(actor))?;
+    let owner_key = if owner_flag.is_some() {
+        Some(server.enable_agent_access()?.to_owned())
+    } else {
+        None
+    };
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(windows)]
@@ -47,6 +56,9 @@ async fn serve(
     {
         let mut output = io::stdout().lock();
         writeln!(output, "{}", server.socket_path().display())?;
+        if let Some(key) = owner_key {
+            writeln!(output, "{key}")?;
+        }
         output.flush()?;
     }
     let result = tokio::select! {

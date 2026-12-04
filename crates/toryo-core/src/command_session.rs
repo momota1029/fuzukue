@@ -183,7 +183,11 @@ impl CommandSession {
             .await
     }
 
-    async fn call<T: Send + 'static>(
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.core.inner.async_changed.subscribe()
+    }
+
+    pub(crate) async fn call<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&ToryoCore, &ActorId) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {

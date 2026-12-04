@@ -149,39 +149,15 @@ impl ToryoCore {
             }
         }
 
-        let observed = runtime
-            .state
-            .versions
-            .get(snapshot)
-            .filter(|observed| observed.version.ws == *workspace)
-            .ok_or(Error::StaleVersion)?;
-        if observed.version.expires_at.0 <= now().0 {
-            return Err(Error::VersionExpired);
-        }
-        let staging = self.inner.store.new_job()?;
-        let input = staging.path().join("input");
-        fs::create_dir(&input)?;
-        if capture(entry, &input)? != observed.fingerprint {
-            return Err(Error::StaleVersion);
-        }
-        if !input.join(&command.cwd).is_dir() {
-            return Err(Error::OutsideWorkspace);
-        }
-        sync_tree(&input)?;
-        sync_directory(staging.path())?;
-        sync_directory(&self.inner.store.root.join("jobs"))?;
-        let directory = staging
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::Unavailable)?
-            .to_owned();
+        let (staging, directory, version) =
+            self.inner
+                .pin_input(&runtime.state, entry, snapshot, &command.cwd)?;
         let mut state = runtime.state.clone();
         let job = Job {
             id: JobId(state.allocate("job")),
             ws: workspace.clone(),
             actor: actor.clone(),
-            input: observed.version.clone(),
+            input: version,
             placement: command.placement.clone(),
             slot: None,
             state: JobState::Queued,
@@ -193,6 +169,7 @@ impl ToryoCore {
                 command,
                 skills,
                 mcp,
+                agent: None,
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -453,6 +430,42 @@ impl Inner {
         let _ = self.dispatch_wake.try_send(Arc::clone(self));
     }
 
+    pub(crate) fn pin_input(
+        &self,
+        state: &State,
+        entry: &WorkspaceEntry,
+        snapshot: &SnapshotId,
+        cwd: &Path,
+    ) -> Result<(tempfile::TempDir, String, Version), Error> {
+        let observed = state
+            .versions
+            .get(snapshot)
+            .filter(|observed| observed.version.ws == entry.workspace.id)
+            .ok_or(Error::StaleVersion)?;
+        if observed.version.expires_at.0 <= now().0 {
+            return Err(Error::VersionExpired);
+        }
+        let staging = self.store.new_job()?;
+        let input = staging.path().join("input");
+        fs::create_dir(&input)?;
+        if capture(entry, &input)? != observed.fingerprint {
+            return Err(Error::StaleVersion);
+        }
+        if !input.join(cwd).is_dir() {
+            return Err(Error::OutsideWorkspace);
+        }
+        sync_tree(&input)?;
+        sync_directory(staging.path())?;
+        sync_directory(&self.store.root.join("jobs"))?;
+        let directory = staging
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unavailable)?
+            .to_owned();
+        Ok((staging, directory, observed.version.clone()))
+    }
+
     fn next(&self, state: &State) -> Option<Next> {
         let mut shared_claimed = state.jobs.values().any(|entry| {
             entry.job.placement == Placement::SharedBuild
@@ -476,9 +489,13 @@ impl Inner {
             if workspace.workspace.state != WorkspaceState::Open {
                 continue;
             }
-            let execution = self.workspace_execution(workspace, entry.command.mode);
-            if !execution.allows()
-                || entry.policy.as_ref() != Some(&execution.policy)
+            let mode = entry
+                .agent
+                .as_ref()
+                .map_or(entry.command.mode, agent::AgentEntry::mode);
+            let execution = self.workspace_execution(workspace, mode);
+            if (entry.agent.is_none()
+                && (!execution.allows() || entry.policy.as_ref() != Some(&execution.policy)))
                 || !self.store.job(entry).join("input").is_dir()
             {
                 return Some(Next::Changed(job.id.clone()));
@@ -541,8 +558,12 @@ impl Inner {
                     let entry = state.jobs.get_mut(&id).expect("queued job");
                     entry.job.state = JobState::Running;
                     entry.job.slot = Some(slot);
-                    entry.runner = Some(self.runner.name().to_owned());
-                    entry.policy = Some(policy);
+                    if entry.agent.is_some() {
+                        entry.runner = Some("codex-app-server".into());
+                    } else {
+                        entry.runner = Some(self.runner.name().to_owned());
+                        entry.policy = Some(policy);
+                    }
                     let work = entry.clone();
                     assigned_slot(&mut state, &work.job).state = SlotState::Leased;
                     if !self.commit_or_fault(runtime, state) {
@@ -579,18 +600,29 @@ impl Inner {
         let input = directory.join("input");
         let work = directory.join("work");
         let output = directory.join("output");
+        let mode = if entry.agent.is_some() {
+            Mode::Writable
+        } else {
+            entry.command.mode
+        };
+        let mut native_writable = false;
+        let stdout = directory.join(log_name(ArtifactKind::Stdout));
+        let stderr = directory.join(log_name(ArtifactKind::Stderr));
         let outcome = if stop.reason().is_some() {
             RunOutcome::Stopped { started: false }
-        } else if self
-            .backend
-            .materialize(&input, &work, entry.command.mode)
-            .is_err()
-        {
+        } else if self.backend.materialize(&input, &work, mode).is_err() {
             RunOutcome::StartFailed
+        } else if entry.agent.is_some() {
+            let run = agent::AgentRun {
+                inner: &self,
+                entry: &entry,
+                stop: &stop,
+            };
+            let (outcome, writable) = self.codex.run(&run, &work, &stdout, &stderr);
+            native_writable = writable;
+            outcome
         } else if let Some(policy) = &entry.policy {
             let cwd = work.join(&entry.command.cwd);
-            let stdout = directory.join(log_name(ArtifactKind::Stdout));
-            let stderr = directory.join(log_name(ArtifactKind::Stderr));
             self.runner.run(RunContext {
                 job: &entry.job.id,
                 input: &entry.job.input,
@@ -622,7 +654,12 @@ impl Inner {
             RunOutcome::Exit(_) | RunOutcome::TimedOut => true,
         };
         let unknown = matches!(outcome, RunOutcome::Unknown { .. });
-        let writable = started && entry.command.mode == Mode::Writable;
+        let writable = started
+            && if entry.agent.is_some() {
+                native_writable
+            } else {
+                entry.command.mode == Mode::Writable
+            };
         let mut output_saved = false;
         let mut quarantine = unknown;
         if !unknown {
@@ -646,6 +683,10 @@ impl Inner {
         };
         let logs_failed = collect_logs && artifacts.len() != LOG_KINDS.len();
         let Ok(mut runtime) = self.lock() else { return };
+        let native_end = runtime.state.jobs[&entry.job.id]
+            .agent
+            .as_ref()
+            .and_then(agent::AgentEntry::end);
         let end = match (outcome, stop.reason()) {
             (RunOutcome::Unknown { .. }, _) => JobEnd::Unknown,
             (RunOutcome::SandboxUnavailable { os_error }, _) if !quarantine => {
@@ -654,7 +695,7 @@ impl Inner {
             (_, Some(StopReason::Cancel)) => JobEnd::Cancelled,
             (_, Some(StopReason::Close)) => JobEnd::Interrupted,
             (_, _) if quarantine || logs_failed => JobEnd::SaveFailed,
-            (RunOutcome::Exit(code), _) => JobEnd::Exit(code),
+            (RunOutcome::Exit(code), _) => native_end.unwrap_or(JobEnd::Exit(code)),
             (RunOutcome::TimedOut, _) => JobEnd::TimedOut,
             (
                 RunOutcome::StartFailed
@@ -816,6 +857,9 @@ fn terminal(
     artifacts: Vec<ArtifactRef>,
     expires_at: Time,
 ) {
+    if let Some(agent) = &mut entry.agent {
+        agent.finish(end);
+    }
     entry.job.state = match end {
         JobEnd::Exit(0) => JobState::Succeeded,
         JobEnd::Cancelled => JobState::Cancelled,

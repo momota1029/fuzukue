@@ -378,6 +378,8 @@ pub enum Accepted {
     Cancel(Job),
     ApproveWeakIsolation(Workspace),
     SetWorkspaceNetworkAccess(Workspace),
+    AgentInput(crate::AgentInputReceipt),
+    AgentPermissions(crate::AgentPermissionRevision),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -450,6 +452,12 @@ pub enum Error {
     InvalidCursor,
     #[error("progress cursor expired")]
     CursorExpired,
+    #[error("agent settings unavailable: {0}")]
+    AgentSettings(String),
+    #[error("agent job is no longer accepting input")]
+    AgentInputClosed,
+    #[error("agent question does not accept answers")]
+    AgentQuestionClosed,
 }
 
 impl From<std::io::Error> for Error {

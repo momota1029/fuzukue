@@ -1,0 +1,818 @@
+//! Durable agent jobs. Native harness integration lives in the Codex adapter.
+
+mod codex;
+mod session;
+
+pub use codex::CodexAdapter;
+
+pub use session::AgentSubscription;
+
+use crate::store::{JobEntry, Operation, State};
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAdapter {
+    Codex,
+    Claude,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequest {
+    pub workspace: WorkspaceId,
+    pub snapshot: SnapshotId,
+    pub adapter: AgentAdapter,
+    pub model: String,
+    pub instruction: String,
+    #[serde(default)]
+    pub fast: bool,
+    pub permissions: AgentPermissions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentPermissions {
+    pub mode: Mode,
+    #[serde(default)]
+    pub allow_network: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentPermissionRevision {
+    pub revision: u64,
+    pub permissions: AgentPermissions,
+}
+
+/// IDs are scoped to the job, including the IDs of inputs accepted for a question.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct AgentInputId(pub u64);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentInput {
+    Instruction {
+        text: String,
+    },
+    Answer {
+        question: AgentInputId,
+        answers: BTreeMap<String, Vec<String>>,
+    },
+    Approval {
+        question: AgentInputId,
+        approve: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentInputReceipt {
+    pub job: JobId,
+    pub input: AgentInputId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentQuestion {
+    pub id: AgentInputId,
+    pub command: AgentInputId,
+    pub method: String,
+    pub details: serde_json::Value,
+}
+
+impl AgentQuestion {
+    fn validate(&self, input: &AgentInput) -> Result<(), Error> {
+        match (self.method.as_str(), input) {
+            ("item/tool/requestUserInput", AgentInput::Answer { answers, .. }) => {
+                let questions = self.details["questions"]
+                    .as_array()
+                    .ok_or(Error::InvalidInput)?;
+                if answers.len() != questions.len()
+                    || !questions.iter().all(|question| {
+                        question["id"]
+                            .as_str()
+                            .and_then(|id| answers.get(id))
+                            .is_some_and(|values| !values.is_empty())
+                    })
+                {
+                    return Err(Error::InvalidInput);
+                }
+            }
+            (
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval",
+                AgentInput::Approval { .. },
+            ) => {}
+            _ => return Err(Error::InvalidInput),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum InputDelivery {
+    Accepted,
+    Delivered,
+    Undelivered { reason: String },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EffectiveAgentSettings {
+    /// A missing value means Codex did not confirm it.
+    pub model: Option<String>,
+    pub fast: Option<bool>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentCommandResult {
+    pub command: AgentInputId,
+    pub permissions: AgentPermissionRevision,
+    pub effective: EffectiveAgentSettings,
+    pub end: JobEnd,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    State {
+        state: JobState,
+        slot: Option<SlotRef>,
+    },
+    Input {
+        input: AgentInputId,
+        delivery: InputDelivery,
+    },
+    PermissionChanged {
+        permissions: AgentPermissionRevision,
+    },
+    CommandStarted {
+        command: AgentInputId,
+        permissions: AgentPermissionRevision,
+    },
+    Question {
+        question: AgentQuestion,
+    },
+    QuestionClosed {
+        question: AgentInputId,
+        reason: Option<String>,
+    },
+    Native {
+        command: AgentInputId,
+        method: String,
+        details: serde_json::Value,
+    },
+    CommandCompleted {
+        result: AgentCommandResult,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentProgress {
+    pub cursor: EventCursor,
+    pub event: AgentEvent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatus {
+    pub job: Job,
+    pub cursor: EventCursor,
+    pub permissions: AgentPermissionRevision,
+    pub running_command: Option<AgentInputId>,
+    pub running_permissions: Option<AgentPermissionRevision>,
+    pub questions: Vec<AgentQuestion>,
+    pub inputs: BTreeMap<AgentInputId, InputDelivery>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentResult {
+    pub job: JobResult,
+    pub requested: AgentRequest,
+    pub commands: Vec<AgentCommandResult>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct AgentEntry {
+    request: AgentRequest,
+    model: String,
+    permissions: AgentPermissionRevision,
+    sequence: u64,
+    inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
+    questions: BTreeMap<AgentInputId, AgentQuestion>,
+    events: Vec<AgentEvent>,
+    last_state: Option<(JobState, Option<SlotRef>)>,
+    active: Option<(AgentInputId, AgentPermissionRevision)>,
+    commands: Vec<AgentCommandResult>,
+    finishing: bool,
+}
+
+impl AgentEntry {
+    pub(crate) fn new(request: AgentRequest, model: String) -> Self {
+        let mut entry = Self {
+            permissions: AgentPermissionRevision {
+                revision: 1,
+                permissions: request.permissions,
+            },
+            request,
+            model,
+            sequence: 0,
+            inputs: BTreeMap::new(),
+            questions: BTreeMap::new(),
+            events: vec![AgentEvent::State {
+                state: JobState::Queued,
+                slot: None,
+            }],
+            last_state: Some((JobState::Queued, None)),
+            active: None,
+            commands: Vec::new(),
+            finishing: false,
+        };
+        entry.accept(AgentInput::Instruction {
+            text: entry.request.instruction.clone(),
+        });
+        entry
+    }
+
+    fn allocate(&mut self) -> AgentInputId {
+        self.sequence += 1;
+        AgentInputId(self.sequence)
+    }
+
+    fn accept(&mut self, input: AgentInput) -> AgentInputId {
+        let id = self.allocate();
+        self.inputs.insert(id, (input, InputDelivery::Accepted));
+        self.events.push(AgentEvent::Input {
+            input: id,
+            delivery: InputDelivery::Accepted,
+        });
+        id
+    }
+
+    fn delivery(&mut self, input: AgentInputId, delivery: InputDelivery) {
+        self.inputs.get_mut(&input).expect("accepted input").1 = delivery.clone();
+        self.events.push(AgentEvent::Input { input, delivery });
+    }
+
+    pub(crate) fn record_state(&mut self, job: &Job) {
+        let step = (job.state, job.slot.clone());
+        if self.last_state.as_ref() != Some(&step) {
+            self.last_state = Some(step.clone());
+            self.events.push(AgentEvent::State {
+                state: step.0,
+                slot: step.1,
+            });
+        }
+    }
+
+    pub(crate) fn finish(&mut self, end: JobEnd) {
+        let reason = format!("job ended with {end:?}");
+        if let Some((command, permissions)) = self.active.take() {
+            self.complete(AgentCommandResult {
+                command,
+                permissions,
+                effective: EffectiveAgentSettings::default(),
+                end,
+                reason: Some(reason.clone()),
+            });
+        }
+        let pending: Vec<_> = self
+            .inputs
+            .iter()
+            .filter_map(|(id, (_, delivery))| (*delivery == InputDelivery::Accepted).then_some(*id))
+            .collect();
+        for id in pending {
+            self.delivery(
+                id,
+                InputDelivery::Undelivered {
+                    reason: reason.clone(),
+                },
+            );
+        }
+        self.close_questions(&reason);
+        self.finishing = true;
+    }
+
+    fn close_questions(&mut self, reason: &str) {
+        for (id, _) in std::mem::take(&mut self.questions) {
+            self.events.push(AgentEvent::QuestionClosed {
+                question: id,
+                reason: Some(reason.into()),
+            });
+            if let Some(input) = self.answer_for(id) {
+                self.delivery(
+                    input,
+                    InputDelivery::Undelivered {
+                        reason: reason.into(),
+                    },
+                );
+            }
+        }
+    }
+
+    fn complete(&mut self, result: AgentCommandResult) {
+        self.active = None;
+        self.events.push(AgentEvent::CommandCompleted {
+            result: result.clone(),
+        });
+        self.commands.push(result);
+    }
+
+    fn answer_for(&self, question: AgentInputId) -> Option<AgentInputId> {
+        self.inputs
+            .iter()
+            .find_map(|(id, (input, status))| match input {
+                AgentInput::Answer {
+                    question: target, ..
+                }
+                | AgentInput::Approval {
+                    question: target, ..
+                } if *target == question && *status == InputDelivery::Accepted => Some(*id),
+                _ => None,
+            })
+    }
+
+    fn next_instruction(&self) -> Option<(AgentInputId, String)> {
+        self.inputs
+            .iter()
+            .find_map(|(id, (input, status))| match input {
+                AgentInput::Instruction { text } if *status == InputDelivery::Accepted => {
+                    Some((*id, text.clone()))
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn mode(&self) -> Mode {
+        self.permissions.permissions.mode
+    }
+
+    pub(crate) fn end(&self) -> Option<JobEnd> {
+        self.commands.last().map(|command| command.end)
+    }
+
+    fn cursor(&self) -> EventCursor {
+        EventCursor(self.events.len() as u64)
+    }
+}
+
+fn agent(entry: &JobEntry) -> Result<&AgentEntry, Error> {
+    entry.agent.as_ref().ok_or(Error::NotFound)
+}
+
+fn allowed(workspace: &Workspace, permissions: AgentPermissions) -> Result<(), Error> {
+    if permissions.allow_network && permissions.mode == Mode::ReadOnly {
+        return Err(Error::AgentSettings(
+            "Codex read-only mode does not support this network grant".into(),
+        ));
+    }
+    if permissions.allow_network && !workspace.settings.allow_network {
+        return Err(Error::AgentSettings(
+            "the workspace has not enabled network access".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl ToryoCore {
+    /// Accept a Codex job on a pinned workspace version. The actor comes from the
+    /// embedding host's authenticated user session.
+    pub fn submit_agent(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+    ) -> Result<Receipt<Job>, Error> {
+        input.model = input.model.trim().to_owned();
+        let operation = Operation::SubmitAgent(input.clone());
+        {
+            let runtime = self.inner.lock()?;
+            runtime.state.workspace(actor, &input.workspace)?;
+            if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+                return Ok(receipt.job());
+            }
+        }
+        if input.model.is_empty() || input.instruction.trim().is_empty() {
+            return Err(Error::InvalidInput);
+        }
+        if input.adapter != AgentAdapter::Codex {
+            return Err(Error::AgentSettings(
+                "the Claude adapter is unavailable".into(),
+            ));
+        }
+        // Catalog lookup runs outside the core lock. A concurrent submission can
+        // commit during lookup, so the receipt and workspace are checked again.
+        let model = self.inner.codex.validate(&self.inner.store.root, &input)?;
+        let mut runtime = self.inner.lock()?;
+        let workspace = runtime.state.workspace(actor, &input.workspace)?;
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(receipt.job());
+        }
+        if runtime.shutting_down {
+            return Err(Error::Unavailable);
+        }
+        match workspace.workspace.state {
+            WorkspaceState::Open => {}
+            WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
+            _ => return Err(Error::WorkspaceClosed),
+        }
+        allowed(&workspace.workspace, input.permissions)?;
+        if !self.inner.backend.separate_working_tree() {
+            return Err(Error::AgentSettings(
+                "Codex jobs require a separate working tree".into(),
+            ));
+        }
+        if !self
+            .inner
+            .workspace_execution(workspace, input.permissions.mode)
+            .allows()
+        {
+            return Err(self.inner.sandbox_unavailable());
+        }
+        let (staging, directory, version) =
+            self.inner
+                .pin_input(&runtime.state, workspace, &input.snapshot, Path::new("."))?;
+        let mut state = runtime.state.clone();
+        let job = Job {
+            id: JobId(state.allocate("agent")),
+            ws: input.workspace.clone(),
+            actor: actor.clone(),
+            input: version,
+            placement: Placement::Auto,
+            slot: None,
+            state: JobState::Queued,
+        };
+        state.jobs.insert(
+            job.id.clone(),
+            JobEntry {
+                job: job.clone(),
+                // Stored command fields support old command journals and common slot
+                // recovery. Native execution is dispatched from the agent record.
+                command: Command {
+                    argv: Vec::new(),
+                    cwd: ".".into(),
+                    mode: input.permissions.mode,
+                    placement: Placement::Auto,
+                    timeout: 0,
+                },
+                skills: Default::default(),
+                mcp: Default::default(),
+                agent: Some(AgentEntry::new(input, model)),
+                directory,
+                input_policy: git::INPUT_POLICY,
+                runner: None,
+                policy: None,
+                result: None,
+                progress: Vec::new(),
+            },
+        );
+        let receipt = accept(
+            &self.inner,
+            &mut runtime,
+            state,
+            actor,
+            request,
+            operation,
+            Accepted::Submit(job),
+        )?;
+        let _ = staging.keep();
+        self.inner.schedule_dispatch();
+        Ok(receipt.job())
+    }
+
+    /// Accept a follow-up instruction, question answer, or native approval response.
+    pub fn send_agent_input(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        job: &JobId,
+        input: AgentInput,
+    ) -> Result<Receipt<AgentInputReceipt>, Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        let current = agent(entry)?;
+        let operation = Operation::AgentInput(job.clone(), input.clone());
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(input_receipt(receipt));
+        }
+        if runtime.shutting_down || entry.job.state == JobState::Cancelling || current.finishing {
+            return Err(Error::AgentInputClosed);
+        }
+        match &input {
+            AgentInput::Instruction { text } if text.trim().is_empty() => {
+                return Err(Error::InvalidInput)
+            }
+            AgentInput::Answer { question, .. } | AgentInput::Approval { question, .. } => {
+                let target = current
+                    .questions
+                    .get(question)
+                    .ok_or(Error::AgentQuestionClosed)?;
+                if current.answer_for(*question).is_some() {
+                    return Err(Error::AgentQuestionClosed);
+                }
+                target.validate(&input)?;
+                if matches!(input, AgentInput::Approval { approve: true, .. })
+                    && current
+                        .active
+                        .is_some_and(|(_, grant)| grant.permissions.mode == Mode::ReadOnly)
+                {
+                    return Err(Error::Forbidden);
+                }
+            }
+            _ => {}
+        }
+        let mut state = runtime.state.clone();
+        let id = agent_mut(&mut state, job).accept(input);
+        let accepted = Accepted::AgentInput(AgentInputReceipt {
+            job: job.clone(),
+            input: id,
+        });
+        accept(
+            &self.inner,
+            &mut runtime,
+            state,
+            actor,
+            request,
+            operation,
+            accepted,
+        )
+        .map(input_receipt)
+    }
+
+    /// Change permissions from the host's authenticated user side. The running
+    /// command continues with its captured revision.
+    pub fn set_agent_permissions(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        job: &JobId,
+        permissions: AgentPermissions,
+    ) -> Result<Receipt<AgentPermissionRevision>, Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        let current = agent(entry)?;
+        let workspace = runtime.state.workspace(actor, &entry.job.ws)?;
+        let operation = Operation::AgentPermissions(job.clone(), permissions);
+        if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
+            return Ok(permission_receipt(receipt));
+        }
+        if runtime.shutting_down || entry.job.state == JobState::Cancelling || current.finishing {
+            return Err(Error::AgentInputClosed);
+        }
+        allowed(&workspace.workspace, permissions)?;
+        if !self
+            .inner
+            .workspace_execution(workspace, permissions.mode)
+            .allows()
+        {
+            return Err(self.inner.sandbox_unavailable());
+        }
+        let updated = AgentPermissionRevision {
+            revision: current.permissions.revision + 1,
+            permissions,
+        };
+        let mut state = runtime.state.clone();
+        let saved = agent_mut(&mut state, job);
+        saved.permissions = updated;
+        saved.events.push(AgentEvent::PermissionChanged {
+            permissions: updated,
+        });
+        accept(
+            &self.inner,
+            &mut runtime,
+            state,
+            actor,
+            request,
+            operation,
+            Accepted::AgentPermissions(updated),
+        )
+        .map(permission_receipt)
+    }
+
+    pub fn agent_status(&self, actor: &ActorId, job: &JobId) -> Result<AgentStatus, Error> {
+        let runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        let saved = agent(entry)?;
+        Ok(AgentStatus {
+            job: entry.job.clone(),
+            cursor: saved.cursor(),
+            permissions: saved.permissions,
+            running_command: saved.active.map(|(command, _)| command),
+            running_permissions: saved.active.map(|(_, permissions)| permissions),
+            questions: saved.questions.values().cloned().collect(),
+            inputs: saved
+                .inputs
+                .iter()
+                .map(|(id, (_, delivery))| (*id, delivery.clone()))
+                .collect(),
+        })
+    }
+
+    pub fn agent_result(&self, actor: &ActorId, job: &JobId) -> Result<AgentResult, Error> {
+        let runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        let saved = agent(entry)?;
+        let result = entry.result.as_ref().ok_or(Error::Pending)?;
+        if result.expires_at.0 <= now().0 {
+            return Err(Error::ResultExpired);
+        }
+        Ok(AgentResult {
+            job: result.clone(),
+            requested: saved.request.clone(),
+            commands: saved.commands.clone(),
+        })
+    }
+}
+
+fn accept(
+    inner: &Inner,
+    runtime: &mut Runtime,
+    mut state: State,
+    actor: &ActorId,
+    request: &RequestId,
+    operation: Operation,
+    accepted: Accepted,
+) -> Result<Receipt<Accepted>, Error> {
+    let receipt = state.accept(
+        actor,
+        request,
+        operation,
+        accepted,
+        RequestState::Completed,
+        expires(inner.retention.requests),
+    );
+    inner.commit(runtime, state)?;
+    Ok(receipt)
+}
+
+fn input_receipt(receipt: Receipt<Accepted>) -> Receipt<AgentInputReceipt> {
+    receipt.map(|value| match value {
+        Accepted::AgentInput(input) => input,
+        _ => unreachable!("agent input receipt"),
+    })
+}
+
+fn permission_receipt(receipt: Receipt<Accepted>) -> Receipt<AgentPermissionRevision> {
+    receipt.map(|value| match value {
+        Accepted::AgentPermissions(permissions) => permissions,
+        _ => unreachable!("agent permission receipt"),
+    })
+}
+
+fn agent_mut<'a>(state: &'a mut State, job: &JobId) -> &'a mut AgentEntry {
+    state
+        .jobs
+        .get_mut(job)
+        .and_then(|entry| entry.agent.as_mut())
+        .expect("running agent job")
+}
+
+pub(crate) struct AgentRun<'a> {
+    pub(crate) inner: &'a Inner,
+    pub(crate) entry: &'a JobEntry,
+    pub(crate) stop: &'a StopToken,
+}
+
+pub(crate) struct AgentCommand {
+    pub(crate) id: AgentInputId,
+    pub(crate) text: String,
+    pub(crate) grant: AgentPermissionRevision,
+    pub(crate) denied: Option<String>,
+}
+
+impl AgentRun<'_> {
+    fn settings(&self) -> (&AgentRequest, &str) {
+        let entry = self.entry.agent.as_ref().expect("agent job");
+        (&entry.request, &entry.model)
+    }
+
+    pub(crate) fn next(
+        &self,
+        previous: Option<AgentCommandResult>,
+    ) -> Result<Option<AgentCommand>, Error> {
+        let mut runtime = self.inner.lock()?;
+        let job = &self.entry.job.id;
+        let mut state = runtime.state.clone();
+        let workspace = state.workspaces[&self.entry.job.ws].clone();
+        let saved = agent_mut(&mut state, job);
+        let mut continue_job = self.stop.reason().is_none();
+        if let Some(result) = previous {
+            let reason = result.reason.as_deref().unwrap_or("command ended");
+            if saved.inputs[&result.command].1 == InputDelivery::Accepted {
+                saved.delivery(
+                    result.command,
+                    InputDelivery::Undelivered {
+                        reason: reason.into(),
+                    },
+                );
+            }
+            saved.close_questions(reason);
+            continue_job &= result.end == JobEnd::Exit(0);
+            saved.complete(result);
+        }
+        let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
+            let grant = saved.permissions;
+            let denied = allowed(&workspace.workspace, grant.permissions)
+                .and_then(|()| {
+                    if self
+                        .inner
+                        .workspace_execution(&workspace, grant.permissions.mode)
+                        .allows()
+                    {
+                        Ok(())
+                    } else {
+                        Err(self.inner.sandbox_unavailable())
+                    }
+                })
+                .err()
+                .map(|error| error.to_string());
+            saved.active = Some((id, grant));
+            saved.events.push(AgentEvent::CommandStarted {
+                command: id,
+                permissions: grant,
+            });
+            Some(AgentCommand {
+                id,
+                text,
+                grant,
+                denied,
+            })
+        } else {
+            saved.finishing = true;
+            None
+        };
+        self.inner.commit(&mut runtime, state)?;
+        Ok(command)
+    }
+
+    pub(crate) fn native(&self, event: AgentEvent) -> Result<(), Error> {
+        self.update(|saved| saved.events.push(event))
+    }
+
+    pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {
+        self.update(|saved| saved.delivery(input, InputDelivery::Delivered))
+    }
+
+    pub(crate) fn question(
+        &self,
+        command: AgentInputId,
+        method: String,
+        details: serde_json::Value,
+    ) -> Result<AgentInputId, Error> {
+        self.update(|saved| {
+            let id = saved.allocate();
+            let question = AgentQuestion {
+                id,
+                command,
+                method,
+                details,
+            };
+            saved.questions.insert(id, question.clone());
+            saved.events.push(AgentEvent::Question { question });
+            id
+        })
+    }
+
+    pub(crate) fn answer(
+        &self,
+        question: AgentInputId,
+    ) -> Result<Option<(AgentInputId, AgentInput)>, Error> {
+        let runtime = self.inner.lock()?;
+        let saved = agent(&runtime.state.jobs[&self.entry.job.id])?;
+        Ok(saved
+            .answer_for(question)
+            .map(|id| (id, saved.inputs[&id].0.clone())))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        question: AgentInputId,
+        delivered: Option<AgentInputId>,
+    ) -> Result<(), Error> {
+        self.update(|saved| {
+            let reason = delivered
+                .is_none()
+                .then(|| "Codex closed the request before accepting an answer".to_owned());
+            if let Some(id) = delivered {
+                saved.delivery(id, InputDelivery::Delivered);
+            } else if let Some(id) = saved.answer_for(question) {
+                saved.delivery(
+                    id,
+                    InputDelivery::Undelivered {
+                        reason: reason.clone().expect("no delivery"),
+                    },
+                );
+            }
+            saved.questions.remove(&question);
+            saved
+                .events
+                .push(AgentEvent::QuestionClosed { question, reason });
+        })
+    }
+
+    fn update<T>(&self, op: impl FnOnce(&mut AgentEntry) -> T) -> Result<T, Error> {
+        let mut runtime = self.inner.lock()?;
+        let mut state = runtime.state.clone();
+        let result = op(agent_mut(&mut state, &self.entry.job.id));
+        self.inner.commit(&mut runtime, state)?;
+        Ok(result)
+    }
+}

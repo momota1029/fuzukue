@@ -4,12 +4,13 @@
 mod pipe;
 #[cfg(windows)]
 pub use pipe::{connect_pipe, LocalServer};
+mod agent;
+pub use agent::AgentCall;
 
-#[cfg(unix)]
-use crate::{ActorId, ToryoCore};
 use crate::{
-    ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId,
-    JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
+    ActorId, AgentInputReceipt, AgentPermissionRevision, AgentProgress, AgentResult, AgentStatus,
+    ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId, JobProgress,
+    JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 #[cfg(unix)]
 use tempfile::TempDir;
@@ -33,6 +35,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Agent {
+        owner_key: String,
+        call: AgentCall,
+    },
+    OwnerCommand {
+        owner_key: String,
+        command: Box<Request>,
+    },
     RegisterWorkspace {
         request: RequestId,
         #[serde(with = "crate::paths")]
@@ -97,6 +107,11 @@ pub enum Response {
     Progress(JobProgress),
     Result(JobResult),
     Log(Vec<u8>),
+    AgentInput(Receipt<AgentInputReceipt>),
+    AgentPermissions(Receipt<AgentPermissionRevision>),
+    AgentProgress(AgentProgress),
+    AgentStatus(AgentStatus),
+    AgentResult(AgentResult),
     End,
     Error(Error),
 }
@@ -110,6 +125,7 @@ pub struct LocalServer {
     listener: UnixListener,
     session: CommandSession,
     uid: libc::uid_t,
+    owner_key: Option<Arc<agent::OwnerKey>>,
     path: PathBuf,
     _directory: TempDir,
 }
@@ -129,6 +145,7 @@ impl LocalServer {
             listener,
             session: CommandSession::new(core, actor),
             uid,
+            owner_key: None,
             path,
             _directory: directory,
         })
@@ -136,6 +153,19 @@ impl LocalServer {
 
     pub fn socket_path(&self) -> &Path {
         &self.path
+    }
+
+    /// Enable the agent API and require the server-lifetime owner key for all
+    /// requests. Share the key only with the user-side client.
+    pub fn enable_agent_access(&mut self) -> io::Result<&str> {
+        if self.owner_key.is_none() {
+            self.owner_key = Some(Arc::new(agent::OwnerKey::generate()?));
+        }
+        Ok(self
+            .owner_key
+            .as_deref()
+            .expect("owner key enabled")
+            .expose())
     }
 
     pub async fn serve(self) -> io::Result<()> {
@@ -146,8 +176,9 @@ impl LocalServer {
                     let (stream, _) = accepted?;
                     let session = self.session.clone();
                     let authorized = stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid);
+                    let owner_key = self.owner_key.clone();
                     let (reader, writer) = stream.into_split();
-                    connections.spawn(serve_connection(reader, writer, authorized, session));
+                    connections.spawn(serve_connection(reader, writer, authorized, session, owner_key));
                 }
                 // Connection failures are independent of jobs and of other peers.
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -161,6 +192,7 @@ async fn serve_connection(
     mut writer: impl AsyncWrite + Unpin,
     authorized: bool,
     session: CommandSession,
+    owner_key: Option<Arc<agent::OwnerKey>>,
 ) -> io::Result<()> {
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
@@ -191,7 +223,7 @@ async fn serve_connection(
     // A connection permits one request and keeps its write half open for the reply.
     tokio::select! {
         biased;
-        response = serve_request(&mut writer, &session, request) => response,
+        response = serve_request(&mut writer, &session, request, owner_key.as_deref()) => response,
         disconnected = reader.fill_buf() => disconnected.map(|_| ()),
     }
 }
@@ -200,8 +232,35 @@ async fn serve_request(
     writer: &mut (impl AsyncWrite + Unpin),
     session: &CommandSession,
     request: Request,
+    owner: Option<&agent::OwnerKey>,
 ) -> io::Result<()> {
+    let request = match request {
+        Request::Agent { owner_key, call } => {
+            let reply = if owner.is_some_and(|owner| owner.matches(&owner_key)) {
+                agent::serve(writer, session, call).await?
+            } else {
+                Err(Error::Forbidden)
+            };
+            return send(writer, reply.unwrap_or_else(Response::Error)).await;
+        }
+        Request::OwnerCommand { owner_key, command }
+            if owner.is_some_and(|owner| owner.matches(&owner_key)) =>
+        {
+            *command
+        }
+        request if owner.is_none() => request,
+        _ => return send(writer, Response::Error(Error::Forbidden)).await,
+    };
     let reply = match request {
+        Request::Agent { .. } | Request::OwnerCommand { .. } => Err(Error::InvalidInput),
+        Request::Status { ref job }
+        | Request::Result { ref job }
+        | Request::Events { ref job, .. }
+        | Request::Cancel { ref job, .. }
+            if job.0.starts_with("agent-") =>
+        {
+            Err(Error::Forbidden)
+        }
         Request::RegisterWorkspace {
             request,
             root,
