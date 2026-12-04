@@ -270,7 +270,7 @@ fn signal_group(child: &Child) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn exit_code(status: ExitStatus) -> i32 {
+pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()

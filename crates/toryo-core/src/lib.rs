@@ -14,6 +14,8 @@ mod macos;
 mod paths;
 mod policy;
 mod runner;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod startup_probe;
 mod store;
 mod types;
 #[cfg(windows)]

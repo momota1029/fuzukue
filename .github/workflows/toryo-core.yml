@@ -32,6 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Record evidence identity
+        id: identity
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force evidence | Out-Null
@@ -51,6 +52,7 @@ jobs:
           rustc -Vv | Out-File evidence/toolchain.txt
           git --version | Add-Content evidence/toolchain.txt
       - name: Install Rust
+        id: rust
         run: rustup toolchain install --profile minimal
       - name: Install Bubblewrap and Python on Linux
         if: runner.os == 'Linux'
@@ -61,12 +63,13 @@ jobs:
           cargo build --locked -p toryo-core 2>&1 | Tee-Object -FilePath evidence/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run core tests
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         shell: pwsh
         run: |
-          cargo test --locked -p toryo-core -- --nocapture 2>&1 | Tee-Object -FilePath evidence/tests.log
+          cargo test --locked -p toryo-core --no-fail-fast -- --nocapture 2>&1 | Tee-Object -FilePath evidence/tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows public execution controls
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'Windows' }}
         env:
           TORYO_TEST_OUTBOUND_ADDRESS: '1.1.1.1:443'
         shell: pwsh
@@ -75,9 +78,33 @@ jobs:
           $status = $LASTEXITCODE
           $output | Tee-Object -FilePath evidence/windows-public.log
           if ($status -ne 0 -or $output -notmatch '1 passed; 0 failed') { exit 1 }
+      - name: Observe macOS startup with fixed payload and varied policy and handshake
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            sw_vers
+            uname -m
+            xcrun --show-sdk-version
+            clang --version
+          } | tee evidence/macos-host.log
+          cargo test --locked -p toryo-core --lib macos::macos_startup_probe_diagnostics -- --exact --ignored --nocapture 2>&1 | tee evidence/macos-startup-diagnostics.log
+      - name: Fingerprint the macOS platform fixture executable
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          executable="$(cargo test --locked -p toryo-core --test platform --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "platform" and .executable != null) | .executable')"
+          [[ -f "$executable" ]]
+          { basename "$executable"; shasum -a 256 < "$executable"; } | tee evidence/macos-platform-sha256.txt
       # Toryo Seatbelt gate: the matching test must be present in the candidate.
       - name: Verify macOS native Seatbelt launcher
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
         shell: bash
         run: |
           set +e
@@ -87,7 +114,7 @@ jobs:
           printf '%s\n' "$output" | tee evidence/macos-launcher.log
           [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
       - name: Verify macOS network permissions through the public API
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' && runner.os == 'macOS' }}
         env:
           TORYO_TEST_OUTBOUND_ADDRESS: '1.1.1.1:443'
         shell: bash
@@ -112,7 +139,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record evidence identity and install dependencies
+      - name: Record evidence identity
+        id: identity
         shell: bash
         run: |
           set -euo pipefail
@@ -123,15 +151,55 @@ jobs:
             printf 'attempt=%s\njob=%s\nrunner=%s %s image=%s version=%s\n' "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
             printf 'pr_head=%s\npr_base=%s\n' '${{ github.event.pull_request.head.sha }}' '${{ github.event.pull_request.base.sha }}'
             date -u +'%Y-%m-%dT%H:%M:%SZ'
-            uname -a
+            uname -srvm
           } | tee evidence/identity.txt
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          rustup toolchain install --profile minimal
+      - name: Install Rust
+        id: rust
+        run: rustup toolchain install --profile minimal
+      - name: Install Bubblewrap and Python
+        run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap python3
-          { rustc -Vv; bwrap --version; python3 --version; } | tee evidence/toolchain.txt
+      - name: Observe Linux namespace and Bubblewrap startup prerequisites
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          {
+            rustc -Vv
+            /usr/bin/bwrap --version
+            python3 --version
+            dpkg-query -W bubblewrap apparmor
+            printf 'launcher mode='
+            stat -Lc '%a' /usr/bin/bwrap
+            sysctl user.max_user_namespaces kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns
+            for name in /sys/module/apparmor/parameters/enabled /etc/apparmor.d/bwrap-userns-restrict; do
+              if [[ -e "$name" ]]; then printf '%s present\n' "$name"; fi
+            done
+
+            namespace_probe() {
+              local label="$1" status=0
+              shift
+              env -i PATH=/usr/bin:/bin timeout 8s /usr/bin/unshare "$@" -- /bin/true || status=$?
+              printf '%s status=%s\n' "$label" "$status"
+            }
+            namespace_probe 'unprivileged user namespace' --user
+            namespace_probe 'mapped user namespace' --user --map-root-user
+            namespace_probe 'mapped user and network namespaces' --user --map-root-user --net
+          } 2>&1 | tee evidence/linux-host-diagnostics.log
+      - name: Observe Linux startup and job-local loopback before acceptance
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p toryo-core --lib linux::linux_startup_probe_diagnostics -- --exact --ignored --nocapture 2>&1 | tee evidence/linux-startup-diagnostics.log
       # Toryo Bubblewrap fixture: require the real launcher in CI.
       - name: Verify isolation, process-tree cancellation, cleanup and saved outputs
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         env:
           TORYO_REQUIRE_BUBBLEWRAP: '1'
         shell: bash
@@ -143,17 +211,25 @@ jobs:
           printf '%s\n' "$output" | tee evidence/bubblewrap.log
           [[ $status -eq 0 && "$output" == *"1 passed; 0 failed"* ]]
       - name: Verify syscall restrictions, workspace networking and fail-closed launch
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         env:
           TORYO_REQUIRE_BUBBLEWRAP: '1'
         shell: bash
         run: |
           set -euo pipefail
-          TORYO_TEST_NETWORK_ADDRESS="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
-          [[ -n "$TORYO_TEST_NETWORK_ADDRESS" && "$TORYO_TEST_NETWORK_ADDRESS" != 127.* ]]
-          export TORYO_TEST_NETWORK_ADDRESS
+          route_status=0
+          TORYO_TEST_NETWORK_ADDRESS="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')" || route_status=$?
+          if [[ $route_status -ne 0 || -z "$TORYO_TEST_NETWORK_ADDRESS" || "$TORYO_TEST_NETWORK_ADDRESS" == 127.* ]]; then
+            echo 'Missing non-loopback IPv4 address for the required workspace network control.' | tee evidence/linux-route.log
+            unset TORYO_TEST_NETWORK_ADDRESS
+          else
+            export TORYO_TEST_NETWORK_ADDRESS
+          fi
           cargo test --locked -p toryo-core --test linux_syscalls -- --nocapture 2>&1 | tee evidence/linux-syscalls.log
           grep -Fq '5 passed; 0 failed' evidence/linux-syscalls.log
+          [[ -n "${TORYO_TEST_NETWORK_ADDRESS:-}" ]]
       - name: Verify SandboxUnavailable precedes child execution
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.rust.outcome == 'success' }}
         shell: bash
         run: |
           set +e

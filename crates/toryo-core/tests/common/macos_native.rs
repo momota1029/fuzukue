@@ -146,7 +146,10 @@ fn assert_network(label: &str, allow_network: bool, allow_local_connections: boo
     let dir = job_dir(&management, &job);
     let stdout = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
     let stderr = fs::read_to_string(dir.join("stderr")).unwrap_or_default();
-    println!("macOS network profile {label}\n{stdout}{stderr}");
+    println!(
+        "macOS network profile {label}: {:?}\n{stdout}{stderr}",
+        completed.end
+    );
     assert!(
         stdout.lines().any(|line| line == FIXTURE_ENTERED),
         "{label}: loopback fixture did not start"

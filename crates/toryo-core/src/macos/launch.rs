@@ -1,3 +1,4 @@
+use crate::startup_probe::StartupTrace;
 use crate::{RunOutcome, StopToken};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
@@ -14,24 +15,56 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 // The trusted shell runs only after sandbox-exec has installed the profile. Wait
 // for the parent to accept readiness, then close the socket before the job exec.
-const START: &str = "printf R >&0 && IFS= read -r ready && [ \"$ready\" = go ] || exit 125; \
-     exec </dev/null || exit 125; exec -- \"$@\"";
+const READY: &str = "printf R >&0 && IFS= read -r ready && [ \"$ready\" = go ] || exit 125; ";
+const EXEC: &str = "exec </dev/null || exit 125; exec -- \"$@\"";
+
+pub(super) struct Launch<'a> {
+    pub(super) argv: &'a [String],
+    pub(super) cwd: &'a Path,
+    pub(super) scratch: &'a Path,
+    pub(super) output: [&'a File; 2],
+    pub(super) stop: &'a StopToken,
+    pub(super) timeout: Duration,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Start {
+    Handshake,
+    #[cfg(test)]
+    Direct,
+    #[cfg(test)]
+    Shell,
+}
 
 pub(super) fn run(
     mut args: Vec<OsString>,
-    argv: &[String],
-    cwd: &Path,
-    scratch: &Path,
-    stdout: &File,
-    stderr: &File,
-    stop: &StopToken,
-    timeout: Duration,
+    start: Start,
+    launch: Launch<'_>,
+    trace: &mut StartupTrace,
 ) -> io::Result<RunOutcome> {
+    let Launch {
+        argv,
+        cwd,
+        scratch,
+        output: [stdout, stderr],
+        stop,
+        timeout,
+    } = launch;
     if stop.reason().is_some() {
         return Ok(RunOutcome::Stopped { started: false });
     }
-    args.splice(0..0, [SANDBOX_EXEC.into()]);
-    args.extend(["/bin/sh", "-c", START, "toryo-seatbelt"].map(OsString::from));
+    trace.stage = Some("launcher setup");
+    args.insert(0, SANDBOX_EXEC.into());
+    let script = match start {
+        Start::Handshake => Some(format!("{READY}{EXEC}")),
+        #[cfg(test)]
+        Start::Direct => None,
+        #[cfg(test)]
+        Start::Shell => Some(EXEC.into()),
+    };
+    if let Some(script) = &script {
+        args.extend(["/bin/sh", "-c", script, "toryo-seatbelt"].map(OsString::from));
+    }
     args.extend(argv.iter().map(OsString::from));
     let mut env = vec![OsString::from("PATH=/usr/bin:/bin:/usr/sbin:/sbin")];
     for key in ["HOME=", "TMPDIR=", "TMP=", "TEMP="] {
@@ -42,6 +75,7 @@ pub(super) fn run(
 
     let (mut gate, child_gate) = UnixStream::pair()?;
     gate.set_nonblocking(true)?;
+    trace.stage = Some("launcher spawn");
     let pid = match spawn(
         &args,
         &env,
@@ -49,11 +83,20 @@ pub(super) fn run(
         [&child_gate as &dyn AsRawFd, stdout, stderr],
     ) {
         Ok(pid) => pid,
-        Err(error) => return Ok(unavailable(error.raw_os_error())),
+        Err(error) => {
+            trace.errno = error.raw_os_error();
+            return Ok(unavailable(trace.errno));
+        }
     };
     drop(child_gate);
-    let outcome = wait_for_start(pid, &mut gate, stop, timeout);
-    Ok(outcome)
+    Ok(match start {
+        Start::Handshake => wait_for_start(pid, &mut gate, stop, timeout, trace),
+        #[cfg(test)]
+        Start::Direct | Start::Shell => {
+            trace.stage = Some("payload without handshake");
+            wait_for_job(pid, stop, timeout, trace)
+        }
+    })
 }
 
 fn wait_for_start(
@@ -61,36 +104,69 @@ fn wait_for_start(
     gate: &mut UnixStream,
     stop: &StopToken,
     timeout: Duration,
+    trace: &mut StartupTrace,
 ) -> RunOutcome {
+    trace.stage = Some("wait for shell readiness");
     let began = Instant::now();
     loop {
         if stop.reason().is_some() {
-            return finish(pid, false, RunOutcome::Stopped { started: false });
+            return finish(pid, false, RunOutcome::Stopped { started: false }, trace);
         }
         let mut ready = [0];
         match gate.read(&mut ready) {
             Ok(1) if ready[0] == b'R' => {
                 if stop.reason().is_some() {
-                    return finish(pid, false, RunOutcome::Stopped { started: false });
+                    return finish(pid, false, RunOutcome::Stopped { started: false }, trace);
                 }
-                if gate.write_all(b"go\n").is_err() {
-                    return finish(pid, false, unavailable(None));
+                if let Err(error) = gate.write_all(b"go\n") {
+                    // Keep the public failure code unchanged for a failed release.
+                    trace.errno = error.raw_os_error();
+                    return fail_start(pid, trace, "release shell", None);
                 }
-                return wait_for_job(pid, stop, timeout);
+                trace.stage = Some("payload after shell readiness");
+                return wait_for_job(pid, stop, timeout, trace);
             }
-            Ok(_) => return finish(pid, false, unavailable(None)),
+            Ok(0) => return fail_start(pid, trace, "shell closed readiness socket", None),
+            Ok(_) => return fail_start(pid, trace, "unexpected shell readiness byte", None),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return finish(pid, false, unavailable(error.raw_os_error())),
+            Err(error) => {
+                let errno = error.raw_os_error();
+                trace.errno = errno;
+                return fail_start(pid, trace, "read shell readiness", errno);
+            }
         }
         if began.elapsed() >= HANDSHAKE_TIMEOUT {
-            return finish(pid, false, unavailable(None));
+            return fail_start(pid, trace, "shell readiness timeout", None);
         }
         std::thread::sleep(POLL_INTERVAL);
     }
 }
 
-fn wait_for_job(pid: libc::pid_t, stop: &StopToken, timeout: Duration) -> RunOutcome {
+fn fail_start(
+    pid: libc::pid_t,
+    trace: &mut StartupTrace,
+    stage: &'static str,
+    os_error: Option<i32>,
+) -> RunOutcome {
+    trace.stage = Some(stage);
+    finish(pid, false, unavailable(os_error), trace)
+}
+
+fn exit_code(status: libc::c_int) -> i32 {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else {
+        -libc::WTERMSIG(status)
+    }
+}
+
+fn wait_for_job(
+    pid: libc::pid_t,
+    stop: &StopToken,
+    timeout: Duration,
+    trace: &mut StartupTrace,
+) -> RunOutcome {
     let began = Instant::now();
     loop {
         // Keep the leader waitable until we signal its group; a reaped PID could
@@ -109,32 +185,37 @@ fn wait_for_job(pid: libc::pid_t, stop: &StopToken, timeout: Duration) -> RunOut
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
+            trace.errno = error.raw_os_error();
             return RunOutcome::Unknown { started: true };
         }
         if unsafe { info.si_pid() } == pid {
             return match stop_group(pid) {
-                Ok(status) if libc::WIFEXITED(status) => {
-                    RunOutcome::Exit(libc::WEXITSTATUS(status))
-                }
-                Ok(status) => RunOutcome::Exit(-libc::WTERMSIG(status)),
+                Ok(status) => RunOutcome::Exit(exit_code(status)),
                 Err(_) => RunOutcome::Unknown { started: true },
             };
         }
         if stop.reason().is_some() {
-            return finish(pid, true, RunOutcome::Stopped { started: true });
+            return finish(pid, true, RunOutcome::Stopped { started: true }, trace);
         }
         if began.elapsed() >= timeout {
-            return finish(pid, true, RunOutcome::TimedOut);
+            return finish(pid, true, RunOutcome::TimedOut, trace);
         }
         std::thread::sleep(POLL_INTERVAL);
     }
 }
 
-fn finish(pid: libc::pid_t, started: bool, outcome: RunOutcome) -> RunOutcome {
-    if stop_group(pid).is_ok() {
-        outcome
-    } else {
-        RunOutcome::Unknown { started }
+fn finish(
+    pid: libc::pid_t,
+    started: bool,
+    outcome: RunOutcome,
+    trace: &mut StartupTrace,
+) -> RunOutcome {
+    match stop_group(pid) {
+        Ok(status) => {
+            trace.status = Some(exit_code(status));
+            outcome
+        }
+        Err(_) => RunOutcome::Unknown { started },
     }
 }
 

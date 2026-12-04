@@ -1,3 +1,4 @@
+use crate::startup_probe::{self, StartupTrace};
 use crate::{
     ControlReport, ControlStatus, IsolationCapabilities, Mode, RunContext, RunOutcome, Runner,
     StopToken,
@@ -14,6 +15,15 @@ mod launch;
 const BASE: &str = include_str!("macos/seatbelt_base_policy.sbpl");
 const PREFERENCES: &str = include_str!("macos/seatbelt_preferences_policy.sbpl");
 const NETWORK: &str = include_str!("macos/seatbelt_network_policy.sbpl");
+const FULL_READ: &str = "(allow file-read*)";
+
+// Preserve Codex's XPC and mutating-fcntl restrictions. Block hard links so
+// an existing host file cannot acquire a writable name in a job root.
+const DENIALS: [&str; 3] = [
+    "(deny mach-lookup (xpc-service-name-prefix \"\"))",
+    "(deny system-fcntl (fcntl-command 80 110))",
+    "(deny file-link)",
+];
 
 #[derive(Clone, Copy)]
 enum IpAccess {
@@ -35,7 +45,7 @@ impl IpAccess {
 // Based on Codex's full-read profile. The work and scratch paths are passed as
 // parameters, so filesystem names cannot change the profile's source.
 fn profile(work: Option<&Path>, scratch: Option<&Path>, ip_access: IpAccess) -> Vec<OsString> {
-    let mut rules = format!("{BASE}\n(allow file-read*)\n{PREFERENCES}");
+    let mut rules = format!("{BASE}\n{FULL_READ}\n{PREFERENCES}");
     let mut parameters = Vec::new();
     for (key, path) in [("TORYO_WORK", work), ("TORYO_SCRATCH", scratch)] {
         let Some(path) = path else { continue };
@@ -69,14 +79,15 @@ fn profile(work: Option<&Path>, scratch: Option<&Path>, ip_access: IpAccess) -> 
             ));
         }
     }
-    // Preserve Codex's XPC and mutating-fcntl restrictions. Block hard links
-    // so an existing host file cannot acquire a writable name in a job root.
-    rules.push_str(
-        "\n(deny mach-lookup (xpc-service-name-prefix \"\"))\
-         \n(deny system-fcntl (fcntl-command 80 110))\
-         \n(deny file-link)\n",
-    );
+    for rule in DENIALS {
+        rules.push('\n');
+        rules.push_str(rule);
+    }
+    rules.push('\n');
+    profile_args(rules, parameters)
+}
 
+fn profile_args(rules: String, parameters: Vec<OsString>) -> Vec<OsString> {
     let mut args = vec![OsString::from("-p"), rules.into()];
     args.extend(parameters);
     args.push("--".into());
@@ -87,13 +98,17 @@ fn profile(work: Option<&Path>, scratch: Option<&Path>, ip_access: IpAccess) -> 
 /// Unconfirmed jobs remain quarantined after supervisor loss.
 #[derive(Debug)]
 pub struct MacosSeatbeltRunner {
-    available: bool,
+    unavailable: Option<String>,
 }
 
 impl Default for MacosSeatbeltRunner {
     fn default() -> Self {
         Self {
-            available: probe().is_ok_and(|outcome| outcome == RunOutcome::Exit(0)),
+            unavailable: probe(profile(None, None, IpAccess::Off), launch::Start::Handshake)
+                .err()
+                .map(|report| {
+                    format!("The system Seatbelt launcher did not pass its startup probe. {report}")
+                }),
         }
     }
 }
@@ -104,10 +119,11 @@ impl Runner for MacosSeatbeltRunner {
     }
 
     fn isolation(&self) -> IsolationCapabilities {
+        let available = self.unavailable.is_none();
         IsolationCapabilities {
-            read_only_enforcement: self.available,
-            network_isolation: self.available,
-            process_group_termination: self.available,
+            read_only_enforcement: available,
+            network_isolation: available,
+            process_group_termination: available,
             ..IsolationCapabilities::default()
         }
     }
@@ -129,12 +145,11 @@ impl Runner for MacosSeatbeltRunner {
     }
 
     fn unavailable(&self) -> Option<String> {
-        (!self.available)
-            .then(|| "The system Seatbelt launcher did not pass its startup probe.".into())
+        self.unavailable.clone()
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        if !self.available {
+        if self.unavailable.is_some() {
             return RunOutcome::SandboxUnavailable { os_error: None };
         }
         if context.stop.reason().is_some() {
@@ -183,7 +198,7 @@ impl MacosSeatbeltRunner {
         .into_iter()
         .map(|(control, status, reason)| ControlReport {
             control: control.into(),
-            status: if !self.available && status == ControlStatus::Applied {
+            status: if self.unavailable.is_some() && status == ControlStatus::Applied {
                 ControlStatus::Missing
             } else {
                 status
@@ -194,18 +209,86 @@ impl MacosSeatbeltRunner {
     }
 }
 
-fn probe() -> io::Result<RunOutcome> {
-    let null = File::options().write(true).open("/dev/null")?;
-    launch::run(
-        profile(None, None, IpAccess::Off),
-        &["/usr/bin/true".into()],
-        Path::new("/"),
-        Path::new("/var/empty"),
-        &null,
-        &null,
-        &StopToken::default(),
-        Duration::from_secs(5),
-    )
+fn probe(args: Vec<OsString>, start: launch::Start) -> Result<(), String> {
+    startup_probe::run(|trace, stderr| {
+        let null = File::options().write(true).open("/dev/null")?;
+        launch::run(
+            args,
+            start,
+            launch::Launch {
+                argv: &["/usr/bin/true".into()],
+                cwd: Path::new("/"),
+                scratch: Path::new("/var/empty"),
+                output: [&null, &stderr],
+                stop: &StopToken::default(),
+                timeout: Duration::from_secs(5),
+            },
+            trace,
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "diagnostic observation for native CI"]
+fn macos_startup_probe_diagnostics() {
+    // Compare each adjacent profile with one added group. Also omit each
+    // individual group from production to catch interactions between rules.
+    use sha2::{Digest, Sha256};
+
+    let groups = [
+        ("preferences", PREFERENCES),
+        ("deny-xpc", DENIALS[0]),
+        ("deny-fcntl", DENIALS[1]),
+        ("deny-hardlink", DENIALS[2]),
+    ];
+    let base = format!("{BASE}\n{FULL_READ}");
+    let rules = |included: &[(&str, &str)]| {
+        let mut profile = base.clone();
+        for (_, group) in included {
+            profile.push('\n');
+            profile.push_str(group);
+        }
+        profile.push('\n');
+        profile
+    };
+
+    let observe = |label: &str, rules: String| {
+        let digest = Sha256::digest(rules.as_bytes());
+        let args = profile_args(rules, Vec::new());
+        for start in [
+            launch::Start::Direct,
+            launch::Start::Shell,
+            launch::Start::Handshake,
+        ] {
+            let report = match probe(args.clone(), start) {
+                Ok(()) => "status=0".into(),
+                Err(report) => report,
+            };
+            println!("profile={label} sha256={digest:x} invocation={start:?}: {report}");
+        }
+    };
+
+    observe(
+        "allow-default-control",
+        "(version 1)\n(allow default)\n".into(),
+    );
+    observe("pinned-base", BASE.into());
+    observe("pinned-base-plus-file-read", rules(&[]));
+    for (index, (name, _)) in groups.iter().enumerate() {
+        observe(&format!("add-{name}"), rules(&groups[..=index]));
+    }
+    for (name, _) in groups {
+        let included: Vec<_> = groups
+            .into_iter()
+            .filter(|(group, _)| *group != name)
+            .collect();
+        observe(&format!("production-without-{name}"), rules(&included));
+    }
+    assert_eq!(
+        profile_args(rules(&groups), Vec::new()),
+        profile(None, None, IpAccess::Off)
+    );
 }
 
 fn run(context: &RunContext<'_>) -> io::Result<RunOutcome> {
@@ -244,13 +327,16 @@ fn run_in_sandbox(context: &RunContext<'_>) -> io::Result<RunOutcome> {
     let (stderr_read, stderr_write) = log_handles(log_dir)?;
     let outcome = launch::run(
         rules,
-        &context.command.argv,
-        &cwd,
-        &scratch,
-        &stdout_write,
-        &stderr_write,
-        context.stop,
-        Duration::from_millis(context.command.timeout),
+        launch::Start::Handshake,
+        launch::Launch {
+            argv: &context.command.argv,
+            cwd: &cwd,
+            scratch: &scratch,
+            output: [&stdout_write, &stderr_write],
+            stop: context.stop,
+            timeout: Duration::from_millis(context.command.timeout),
+        },
+        &mut StartupTrace::default(),
     )?;
     drop((stdout_write, stderr_write));
     if started(&outcome) {

@@ -217,17 +217,6 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
     let other = temp.path().join("other");
     repo(&other);
     let service = ToryoCore::open(&management).unwrap();
-    if !service
-        .isolation_capabilities()
-        .supports_isolated_execution()
-    {
-        assert!(
-            std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(),
-            "Bubblewrap is required but Toryo's sandbox probe failed"
-        );
-        eprintln!("skipping real sandbox test because Bubblewrap is unavailable");
-        return;
-    }
     let owner = ActorId::from("owner");
     fs::write(root.join(".gitignore"), "allowed\nignored\n.env\n").unwrap();
     for name in ["allowed", "ignored", ".env", "private-key.txt"] {
@@ -259,6 +248,25 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
         .unwrap()
         .accepted
         .id;
+    if !service
+        .isolation_capabilities()
+        .supports_isolated_execution()
+    {
+        let execution = service
+            .workspace_execution(&owner, &ws, Mode::ReadOnly)
+            .unwrap();
+        let reason = execution
+            .policy
+            .unavailable
+            .as_deref()
+            .unwrap_or("no reason provided");
+        assert!(
+            std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(),
+            "Bubblewrap is required: {reason}"
+        );
+        eprintln!("skipping real sandbox test: {reason}");
+        return;
+    }
     service.open_workspace(&owner, &"open".into(), &ws).unwrap();
     let outside = root.join("outside");
     symlink(other.join("source.txt"), &outside).unwrap();
@@ -1043,6 +1051,7 @@ fn macos_seatbelt_confines_writes_and_requires_network_opt_in() {
         let execution = core.workspace_execution(&owner, &ws, mode).unwrap();
         assert!(execution.approval_required);
         assert_eq!(execution.policy.runner, "macos-seatbelt");
+        assert_eq!(execution.policy.unavailable, None);
         assert_eq!(execution.policy.allow_network, allow_network);
         assert_eq!(
             execution.policy.capabilities.network_isolation,
@@ -1050,7 +1059,6 @@ fn macos_seatbelt_confines_writes_and_requires_network_opt_in() {
         );
         assert!(!execution.policy.capabilities.credential_isolation);
         assert!(!execution.policy.capabilities.process_tree_isolation);
-        assert_eq!(execution.policy.unavailable, None);
         core.approve_weak_isolation(
             &owner,
             &format!("approve-{label}").as_str().into(),

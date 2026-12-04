@@ -1,6 +1,7 @@
 mod seccomp;
 
-use crate::runner::{stop_child, wait};
+use crate::runner::{exit_code, stop_child, wait};
+use crate::startup_probe::{self, StartupTrace};
 use crate::{
     ControlReport, ControlStatus, IsolationCapabilities, Mode, RunContext, RunOutcome, Runner,
     StopToken,
@@ -37,16 +38,29 @@ const RUNTIME: &[&str] = &[
 /// A launch fails if the filter cannot be installed.
 #[derive(Debug)]
 pub struct LinuxSandboxRunner {
-    program: Option<PathBuf>,
+    program: Result<PathBuf, String>,
 }
 
 impl Default for LinuxSandboxRunner {
     fn default() -> Self {
-        let program = ["/usr/bin/bwrap", "/bin/bwrap"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|path| probe(path));
-        Self { program }
+        let mut failures = Vec::new();
+        for program in ["/usr/bin/bwrap", "/bin/bwrap"] {
+            let path = Path::new(program);
+            match probe(path) {
+                Ok(()) => {
+                    return Self {
+                        program: Ok(path.into()),
+                    }
+                }
+                Err(failure) => failures.push(format!("{program}: {failure}")),
+            }
+        }
+        Self {
+            program: Err(format!(
+                "Bubblewrap did not pass its startup probe. {}",
+                failures.join("; "),
+            )),
+        }
     }
 }
 
@@ -56,7 +70,7 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn isolation(&self) -> IsolationCapabilities {
-        let available = self.program.is_some();
+        let available = self.program.is_ok();
         IsolationCapabilities {
             filesystem_isolation: available,
             read_only_enforcement: available,
@@ -69,12 +83,12 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn controls_with_network(&self, mode: Mode) -> Option<Vec<ControlReport>> {
-        self.program.as_ref()?;
+        self.program.as_ref().ok()?;
         Some(self.controls(mode))
     }
 
     fn controls(&self, _mode: Mode) -> Vec<ControlReport> {
-        if self.program.is_none() {
+        if self.program.is_err() {
             return Vec::new();
         }
         vec![ControlReport {
@@ -85,11 +99,15 @@ impl Runner for LinuxSandboxRunner {
         }]
     }
 
+    fn unavailable(&self) -> Option<String> {
+        self.program.as_ref().err().cloned()
+    }
+
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
-        let Some(program) = &self.program else {
+        let Ok(program) = &self.program else {
             return RunOutcome::StartFailed;
         };
         let Ok(cwd) = context.cwd.strip_prefix(context.working_tree) else {
@@ -119,22 +137,78 @@ impl Runner for LinuxSandboxRunner {
             context.command.argv.iter().map(String::as_str),
             context.stop,
             Duration::from_millis(context.command.timeout),
+            &mut StartupTrace::default(),
         )
     }
 }
 
-fn probe(program: &Path) -> bool {
-    let mut command = sandbox(program, false);
-    command
-        .args(["--chdir", "/"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    run_sandbox(
-        command,
-        ["/bin/true"],
-        &StopToken::default(),
-        HANDSHAKE_TIMEOUT,
-    ) == RunOutcome::Exit(0)
+fn probe(program: &Path) -> Result<(), String> {
+    startup_probe::run(|trace, stderr| {
+        let mut command = sandbox(program, false);
+        command
+            .args(["--chdir", "/"])
+            .stdout(Stdio::null())
+            .stderr(stderr);
+        Ok(run_sandbox(
+            command,
+            ["/bin/true"],
+            &StopToken::default(),
+            HANDSHAKE_TIMEOUT,
+            trace,
+        ))
+    })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "diagnostic observation for native CI"]
+fn linux_startup_probe_diagnostics() {
+    let runner = LinuxSandboxRunner::default();
+    match runner.program {
+        Err(report) => println!("{report}"),
+        Ok(program) => println!("Bubblewrap startup probe: {program:?} status=0"),
+    }
+
+    // Use the production Bubblewrap args with the same trusted payload. These
+    // controls omit Toryo's pre-exec filter and namespace handshakes.
+    let program = Path::new("/usr/bin/bwrap");
+    for (label, share, argv) in [
+        ("shared network", true, &["/bin/true"][..]),
+        ("private network", false, &["/bin/true"][..]),
+        (
+            "private network IPv4 loopback",
+            false,
+            &[
+                "/usr/bin/python3",
+                "-I",
+                "-S",
+                "-c",
+                "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); \
+                 socket.create_connection(s.getsockname(), 2).close(); s.accept()[0].close()",
+            ][..],
+        ),
+    ] {
+        let report = startup_probe::run(|trace, stderr| {
+            trace.stage = Some("standalone Bubblewrap");
+            let mut child = sandbox(program, share)
+                .args(["--chdir", "/", "--"])
+                .args(argv)
+                .stdout(Stdio::null())
+                .stderr(stderr)
+                .spawn()?;
+            Ok(wait(
+                &mut child,
+                &StopToken::default(),
+                HANDSHAKE_TIMEOUT,
+                |_| Ok(()),
+                stop_child,
+            ))
+        });
+        println!(
+            "{label}: {}",
+            report.err().unwrap_or_else(|| "status=0".into())
+        );
+    }
 }
 
 fn sandbox(program: &Path, allow_network: bool) -> Command {
@@ -204,23 +278,44 @@ fn run_sandbox<'a>(
     argv: impl IntoIterator<Item = &'a str>,
     stop: &StopToken,
     timeout: Duration,
+    trace: &mut StartupTrace,
 ) -> RunOutcome {
-    let Ok((mut child, info, mut gate)) = spawn_blocked(&mut command, argv) else {
-        return RunOutcome::StartFailed;
+    trace.stage = Some("setup or launcher spawn");
+    let (mut child, info, mut gate) = match spawn_blocked(&mut command, argv) {
+        Ok(child) => child,
+        Err(error) => {
+            trace.errno = error.raw_os_error();
+            return RunOutcome::StartFailed;
+        }
     };
-    let Ok(namespace) = namespace_handle(info, &child) else {
-        // Before the gate opens, the setup process is still in the launcher's group.
-        return if stop_child(&mut child).is_ok() {
-            RunOutcome::StartFailed
-        } else {
-            RunOutcome::Unknown { started: false }
-        };
+
+    let namespace = match namespace_handle(info, &child, trace) {
+        Ok(namespace) => namespace,
+        Err(error) => {
+            trace.errno = error.raw_os_error();
+            // Before the gate opens, the setup process is still in the launcher's group.
+            return if stop_child(&mut child).is_ok() {
+                trace.status = child.try_wait().ok().flatten().map(exit_code);
+                RunOutcome::StartFailed
+            } else {
+                RunOutcome::Unknown { started: false }
+            };
+        }
     };
+
+    trace.stage = Some("release launch gate");
     let stopping = stop.reason().is_some();
-    if stopping || gate.write_all(&[1]).is_err() {
+    let release = if stopping {
+        Ok(())
+    } else {
+        gate.write_all(&[1])
+    };
+    if stopping || release.is_err() {
+        trace.errno = release.err().and_then(|error| error.raw_os_error());
         if stop_namespace(&mut child, &namespace).is_err() {
             return RunOutcome::Unknown { started: false };
         }
+        trace.status = child.try_wait().ok().flatten().map(exit_code);
         return if stopping {
             RunOutcome::Stopped { started: false }
         } else {
@@ -229,13 +324,16 @@ fn run_sandbox<'a>(
     }
     drop(gate);
 
-    wait(
+    trace.stage = Some("payload");
+    let outcome = wait(
         &mut child,
         stop,
         timeout,
         |_| wait_for_exit(&namespace, 0),
         |child| stop_namespace(child, &namespace),
-    )
+    );
+    trace.status = child.try_wait().ok().flatten().map(exit_code);
+    outcome
 }
 
 fn spawn_blocked<'a>(
@@ -280,19 +378,27 @@ fn spawn_blocked<'a>(
     Ok((child, info_reader, gate_writer))
 }
 
-fn namespace_handle(info: UnixStream, child: &Child) -> io::Result<OwnedFd> {
+fn namespace_handle(
+    info: UnixStream,
+    child: &Child,
+    trace: &mut StartupTrace,
+) -> io::Result<OwnedFd> {
+    trace.stage = Some("read Bubblewrap process info");
     let mut bytes = Vec::new();
     info.take(4096).read_to_end(&mut bytes)?;
+    trace.stage = Some("decode Bubblewrap process info");
     let info: SandboxInfo = serde_json::from_slice(&bytes)?;
     if info.pid <= 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     // Holding the launch gate keeps PID 1 in setup while we obtain a stable kernel handle.
+    trace.stage = Some("open namespace pidfd");
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, info.pid, 0u32) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let namespace = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    trace.stage = Some("verify namespace parent");
     let status = fs::read_to_string(format!("/proc/{}/status", info.pid))?;
     let parent = status
         .lines()
