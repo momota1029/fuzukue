@@ -53,7 +53,15 @@ for line in sys.stdin:
     elif method == "turn/start":
         turn = json.loads(params["input"][0]["text"])
         response(request, turn={"id": "turn", "status": "inProgress"})
-        if developer.startswith("You are tebunko's project command role."):
+        if "handoff" not in turn and "available_skills" not in turn and "command" not in turn:
+            assert "front desk" in developer
+            assert "COMMON-FIXTURE" in developer and "FRONT-FIXTURE" in developer
+            assert "COMMAND-FIXTURE" not in developer
+            if turn["original_request"] == "hello":
+                answer = json.dumps({"action": "reply", "text": "Hello"})
+            else:
+                answer = json.dumps({"action": "work", "text": "I’ll check."})
+        elif developer.startswith("You are tebunko's project command role."):
             assert "COMMON-FIXTURE" in developer and "COMMAND-FIXTURE" in developer
             assert "FRONT-FIXTURE" not in developer
             if turn["project_result"]:

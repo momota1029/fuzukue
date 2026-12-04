@@ -18,7 +18,7 @@ use tokio::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
         TcpListener, TcpStream,
     },
-    sync::watch,
+    sync::{watch, Mutex, Notify},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
@@ -29,7 +29,9 @@ pub struct Server {
     pub home: PathBuf,
     pub settings: Settings,
     pub store: Store,
+    pub desk_snapshot: Mutex<Option<String>>,
     changed: watch::Sender<()>,
+    wake_jobs: Notify,
 }
 
 pub fn run() -> Result<()> {
@@ -41,7 +43,9 @@ pub fn run() -> Result<()> {
         home,
         settings,
         store,
+        desk_snapshot: Mutex::default(),
         changed,
+        wake_jobs: Notify::new(),
     });
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -70,6 +74,7 @@ impl Server {
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing tebunko job")??;
                     running.remove(&thread);
+                    self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
                     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -80,6 +85,9 @@ impl Server {
                             Err(error) => eprintln!("tebunko schedule {}: {error:#}", schedule.name),
                         }
                     }
+                    self.wake_jobs.notify_one();
+                }
+                _ = self.wake_jobs.notified() => {
                     for turn in self.store.active_turns()? {
                         if turn.pending && !turn.cancel {
                             continue;
@@ -259,6 +267,7 @@ impl Server {
         };
         if matches!(response, Response::Accepted { .. }) {
             self.changed.send_replace(());
+            self.wake_jobs.notify_one();
         }
         Ok(response)
     }
