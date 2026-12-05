@@ -9,14 +9,14 @@
 </style>
 </head>
 <body>
-<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。各ビューの開き方、送信先表示や配置の細部は未確認の提案。</p></header>
+<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。上部バーとチャット設定の機能は決定事項。表示文言の一部、送信先表示や配置の細部は未確認の提案。</p></header>
 <main class="wrap">
 <h2>1. 軽い編集ビューと資料</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
-<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　notes.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを<span style="border-left:2px solid #346a9b">述べる</span>。</p><p>数式の例：<code style="background:#e9eef4">$aaa$</code></p><div style="border:1px solid #aaa;padding:8px;text-align:center">図：研究の構成（ダブルクリックでソースを編集）</div></article></section>
+<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tree">＋ 新しいチャット</div><div class="tree">＋ 新しいメモ</div><div class="tab"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　notes.md</div><div class="tree">　　reference.pdf</div></aside>
+<section class="editor"><div class="bar"><span>introduction.md · 保存済み</span><span>ソースを表示　 資料を一緒に出す　 チャットの設定</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを<span style="border-left:2px solid #346a9b">述べる</span>。</p><p>数式の例：<code style="background:#e9eef4">$aaa$</code></p><div style="border:1px solid #aaa;padding:8px;text-align:center">図：研究の構成（ダブルクリックでソースを編集）</div></article></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div><p>2. Perspective</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
 </div></div></div><p class="note">左は本文にカーソルを置いて書き込む軽い編集、右は資料。数式や環境にカーソルが入るとソースを手で修正できる。図などはダブルクリックでソースに切り替え、Enter で確定する。会話タブを閉じても文書から親会話へ指示する。</p>
 <p class="note">未確認の提案：単一行のソースは Enter で確定し、複数行では Enter で改行、Ctrl+Enter または外側のクリックで確定する。日本語 IME の変換確定だけの Enter は編集を確定しない。数式はカーソルが離れると描画表示に戻る。</p>
@@ -26,7 +26,7 @@
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span>ソース表示</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
+<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span>簡易編集に戻る　 資料を一緒に出す　 チャットの設定</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
 
 この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。
 
@@ -36,13 +36,13 @@
 
 ![研究の構成](figure.png)</pre></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
-</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。各ビューを開く導線は未決定。</p>
+</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。上部バーをビュー切り替えの主な導線とする。「簡易編集に戻る」の表示は未確認の提案。</p>
 <h2>3. 軽い編集ビューで指示欄にフォーカスした状態</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article></section>
+<section class="editor"><div class="bar"><span>introduction.md · 保存済み</span><span>ソースを表示　 資料を一緒に出す　 チャットの設定</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article></section>
 <section class="reference"><div class="bar"><span>序論の下書き</span><span>reference.pdf に戻る</span></div><div class="console"><p><b>利用者</b><br>序論の下書きを作って。</p><p><b>会話</b><br>introduction.md を作成した。</p><p><b>利用者</b><br>先行研究との関係を明確にして。</p><p><b>会話</b><br>該当箇所を確認する。</p></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small>第2段落を短くして<span class="arrow">↑</span></div></section>
 </div></div></div><p class="note">小文字のコンソール風表示は通常の会話と同じスレッド。資料への戻り方は提案。</p>
 <h2>4. 通常の会話</h2>
@@ -50,6 +50,14 @@
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace chat-workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div></aside>
-<section class="chat"><div class="bar"><span>序論の下書き</span><span>会話</span></div><div class="chat-body"><div class="bubble">序論の下書きを作って。</div><p>introduction.md を作成した。先行研究の位置づけから書き始めている。</p></div><div class="input chat-input"><span class="placeholder">＋　メッセージを入力</span><span class="arrow">↑</span></div></section>
+<section class="chat"><div class="bar"><span>序論の下書き</span><span>チャットの設定</span></div><div class="chat-body"><div class="bubble">序論の下書きを作って。</div><p>introduction.md を作成した。先行研究の位置づけから書き始めている。</p></div><div class="input chat-input"><span class="placeholder">＋　メッセージを入力</span><span class="arrow">↑</span></div></section>
 </div></div></div><p class="note">通常の会話ではチャットを主画面にする。文書と会話は同じ階層の別タブ。</p>
+<h2>5. チャットの設定</h2>
+<div class="scroll"><div class="window"><div class="bar"><span>チャットの設定 · 序論の下書き</span><span>閉じる</span></div><div style="padding:24px"><p>接続中の文書：introduction.md、notes.md（2件）</p><p>この会話の設定を変えると、共有する2件の文書に反映されます。</p><p>プリセット：研究ノート ▾　　プリセットを割り当てる</p><p>応対役：担当 A ▾　　相談役：担当 B ▾</p><p>設計役：担当 C ▾　　実装役：担当 D ▾</p><p>新しい会話を始める　　別の会話に再接続する</p><p>新しい会話はワークスペースの既定プリセットから始まります。</p></div></div></div>
+<p class="note">文書側とチャット側から同じ会話の設定を開く。文書だけ異なる割り当てにするには新しい会話を開始する。ワークスペースには別途設定を設ける。配置や担当名は例。</p>
+<p class="note">未確認の提案：最初は軽い編集で開き、以後は文書ごとに最後のビューを記憶する。.rs などのコードファイルはソース表示のみとする。ワークスペース設定に既定プリセットのほか、プリセット一覧、既定の権限モード、スキル・MCP の定義と権限を含める。</p>
+<h2>6. 新しいメモ</h2>
+<div class="scroll"><div class="window"><div class="bar"><span>新しいメモ</span><span>ソースを表示　 資料を一緒に出す　 チャットの設定</span></div><article class="paper"><h3>次の打ち合わせで確認すること</h3><p>資料の構成を整理する。</p></article></div></div>
+<p class="note">「新しいチャット」と「新しいメモ」を用意する。メモは DB に保存し、後から取り出せる。画面構成は例。</p>
+<p class="note">未確認の提案：メモは独立タブの軽い編集で開き、ファイル名を尋ねず自動保存し、先頭行をタイトルにする。空のメモは閉じると破棄し、会話は最初の指示時に作成する。後からワークスペースのファイルに保存できる。メモは現在のワークスペースに作成し、全ワークスペースを一覧・検索可能とし、初期状態では現在のワークスペースに絞る。</p>
 </main></body></html>
