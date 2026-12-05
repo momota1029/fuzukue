@@ -463,6 +463,14 @@ async fn follow(
                     _ => bail!("Codex desk turn failed"),
                 };
             }
+            Some("item/completed") if params["turnId"] == turn
+                && params["item"]["type"] == "mcpToolCall"
+                && params["item"]["server"] == super::memory::NAME =>
+            {
+                if let Some(approval) = approval {
+                    super::memory::tool_line(approval.server, approval.turn, field(&params["item"], "tool")?)?;
+                }
+            }
             Some("item/agentMessage/delta") if params["turnId"] == turn => {
                 if draft_id.as_ref() != params.get("itemId") {
                     draft.clear();

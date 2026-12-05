@@ -90,7 +90,10 @@ start_worker() {
             '{op:"open_workspace",workspace:$workspace,request:$request}' | call_toryo owner >/dev/null
     fi
 
-    local cargo_cache="$management/build-cache/$workspace/cargo" destination
+    local repo_hash cargo_cache destination
+    # Toryo keys shared builds by the bytes of the canonical repository path.
+    repo_hash=$(realpath --zero -- "$repo" | tr -d '\000' | sha256sum)
+    cargo_cache="$management/build-cache/repo-${repo_hash%% *}/cargo"
     # Seed the public crates.io cache and the Git source pinned in Cargo.lock.
     for kind in cache index; do
         mkdir -p "$cargo_cache/registry/$kind"

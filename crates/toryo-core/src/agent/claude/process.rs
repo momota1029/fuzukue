@@ -80,7 +80,24 @@ impl ClaudeProcess {
         self.send_content(&Value::String(text.to_owned())).await
     }
 
-    pub(crate) async fn send_content(&mut self, content: &Value) -> Result<(), String> {
+    /// Encodes a supported image for Claude Code's streaming input.
+    /// Files above the native image limit are available to the caller by path.
+    pub async fn image_content(path: &Path, media_type: &str, size: u64) -> Result<Option<Value>, String> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        if !matches!(media_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+            || size > 5 * 1024 * 1024
+        {
+            return Ok(None);
+        }
+        let bytes = tokio::fs::read(path).await.map_err(|error| error.to_string())?;
+        Ok(Some(json!({
+            "type": "image",
+            "source": {"type":"base64","media_type":media_type,"data":STANDARD.encode(bytes)},
+        })))
+    }
+
+    /// Sends a string or native Claude Code content blocks in a user message.
+    pub async fn send_content(&mut self, content: &Value) -> Result<(), String> {
         self.write_frame(&json!({
             "type":"user", "message":{"role":"user","content":content}, "parent_tool_use_id":null
         })).await
@@ -131,7 +148,7 @@ impl ClaudeProcess {
     }
 
     /// Close the input and let the CLI flush its session before reaping its process tree.
-    pub(crate) async fn finish(mut self) -> Result<(), String> {
+    pub async fn finish(mut self) -> Result<(), String> {
         drop(self.stdin.take());
         let _ = timeout(Duration::from_secs(3), async {
             while let Ok(Some(_)) = self.next().await {}

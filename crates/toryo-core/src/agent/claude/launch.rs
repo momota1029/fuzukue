@@ -51,6 +51,10 @@ pub struct ClaudeLaunch {
     pub effort: Option<String>,
     pub no_session_persistence: bool,
     pub mcp: Option<AgentMcpConnection>,
+    /// Name of the host's MCP server. Defaults to "toryo".
+    pub mcp_name: Option<&'static str>,
+    /// Disable built-in tools for a desk that only uses the host MCP server.
+    pub mcp_only: bool,
     /// Fully qualified MCP tools approved by the host for this launch.
     pub allowed_mcp_tools: Vec<String>,
     /// Additional trusted instructions for the current job.
@@ -118,14 +122,20 @@ impl ClaudeLaunch {
         if self.system_prompt_file.is_some() || self.resume.is_some() {
             command.args(["--system-prompt-snapshot", "off"]);
         }
-        let config = if let Some(mcp) = &self.mcp {
+        command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+        if self.mcp_only {
+            command.args(["--tools", ""]);
+        }
+        let mut config = serde_json::json!({"mcpServers":{}});
+        if let Some(mcp) = &self.mcp {
             command.env("TORYO_CLAUDE_MCP_URL", &mcp.url);
             command.env("TORYO_CLAUDE_MCP_AUTH", format!("Bearer {}", mcp.bearer));
-            r#"{"mcpServers":{"toryo":{"type":"http","alwaysLoad":true,"url":"${TORYO_CLAUDE_MCP_URL}","headers":{"Authorization":"${TORYO_CLAUDE_MCP_AUTH}"}}}}"#
-        } else {
-            r#"{"mcpServers":{}}"#
-        };
-        command.args(["--mcp-config", config]);
+            config["mcpServers"][self.mcp_name.unwrap_or("toryo")] = serde_json::json!({
+                "type":"http","alwaysLoad":true,"url":"${TORYO_CLAUDE_MCP_URL}",
+                "headers":{"Authorization":"${TORYO_CLAUDE_MCP_AUTH}"}
+            });
+        }
+        command.arg("--mcp-config").arg(config.to_string());
         Ok(())
     }
 }
@@ -162,5 +172,7 @@ mod tests {
         assert!(!format!("{launch:?}").contains("synthetic-value"));
         assert!(command.get_envs().any(|(key, value)|
             key == "TORYO_CLAUDE_MCP_AUTH" && value.is_some()));
+        assert!(command.get_envs().any(|(key, value)|
+            key == "CLAUDE_CODE_DISABLE_AUTO_MEMORY" && value == Some(std::ffi::OsStr::new("1"))));
     }
 }

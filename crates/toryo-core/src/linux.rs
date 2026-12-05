@@ -147,6 +147,15 @@ impl LinuxSandboxRunner {
                     .arg("/opt/rust")
                     .args(["--setenv", "PATH", "/opt/rust/bin:/usr/bin:/bin"]);
             }
+            if let Some(toolchain) = std::env::var_os("TORYO_LEAN_TOOLCHAIN") {
+                command.arg("--ro-bind").arg(toolchain).arg("/opt/lean");
+                let path = if std::env::var_os("TORYO_RUST_TOOLCHAIN").is_some() {
+                    "/opt/lean/bin:/opt/rust/bin:/usr/bin:/bin"
+                } else {
+                    "/opt/lean/bin:/usr/bin:/bin"
+                };
+                command.args(["--setenv", "PATH", path]);
+            }
             command.arg("--bind").arg(cache).arg("/build").args([
                 "--setenv",
                 "CARGO_TARGET_DIR",
@@ -306,6 +315,7 @@ pub(crate) fn overlaps_runtime(path: &Path) -> bool {
         .chain(BUILD_RUNTIME)
         .map(PathBuf::from)
         .chain(std::env::var_os("TORYO_RUST_TOOLCHAIN").map(PathBuf::from))
+        .chain(std::env::var_os("TORYO_LEAN_TOOLCHAIN").map(PathBuf::from))
         .any(|directory| {
             directory
                 .canonicalize()

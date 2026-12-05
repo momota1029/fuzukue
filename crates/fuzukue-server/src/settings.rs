@@ -27,6 +27,7 @@ fn default_port() -> u16 {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeskSettings {
+    pub adapter: Option<toryo_core::AgentAdapter>,
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, toml::Table>,
 }

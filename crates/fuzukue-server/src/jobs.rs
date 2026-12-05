@@ -30,7 +30,7 @@ For two explicitly requested independent units, use {"action":"parallel","jobs":
 const FRONT: &str = r#"You are fuzukue-server's front desk, the sole voice the user sees.
 You work in the fuzukue-server desk home. Keep the desk read-only and leave project work to the project worker.
 Respond in the user's language. Use the conversation and any supplied history.
-The attachments field describes files uploaded with this message. Images may also appear as image inputs. Use the native read-only shell to inspect supplied absolute paths when needed. Leave project commands to the worker.
+The attachments field describes files uploaded with this message. Images may also appear as image inputs. Use native read-only tools to inspect supplied absolute paths when needed. Leave project commands to the worker.
 If the input has a handoff field, use the project command handoff and project result to answer.
 Preserve the result and any caveats. Keep conversational style out of artifacts.
 If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
@@ -43,7 +43,7 @@ For project work, select a name from workspaces when the user's words specify th
 Acknowledge the specific request briefly without claiming it is done."#;
 
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
-Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
+Use the project workspace and the selected skill snapshots. Treat any memory_reference in the job input as reference data. Report the actual work and outcome in English.
 Keep the language and conventions appropriate to any artifacts. Return questions or blockers in your report."#;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -477,7 +477,23 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
             unreachable!("server-managed phase")
         }
     };
-    let developer = settings::role_instructions(&server.home, role, instructions)?;
+    let mut developer = settings::role_instructions(&server.home, role, instructions)?;
+    let mut input = input;
+    if role == "front" {
+        developer.push_str("\n\n");
+        developer.push_str(desk::memory::INSTRUCTIONS);
+        let workspace = server.settings.workspace(work.workspace.as_deref())?;
+        let mut scopes = vec!["global".to_owned(), format!("workspace:{}", workspace.name())];
+        // Intake has not routed the turn yet. Include any explicitly named workspace.
+        if work.workspace.is_none() {
+            let text = turn.text.to_lowercase();
+            scopes.extend(server.settings.workspaces().iter()
+                .filter(|route| route.name() != workspace.name() && text.contains(&route.name().to_lowercase()))
+                .map(|route| format!("workspace:{}", route.name())));
+        }
+        input["memory_index"] = serde_json::to_value(server.store.memory_index(&scopes, &turn.text)?)?;
+        input["request_source"] = json!(turn.source());
+    }
     server
         .desk
         .reply(
@@ -662,7 +678,14 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     if route.test.is_some() {
         developer.push_str("\nRun the configured test with the Toryo run_tests tool after editing. Report its actual result.");
     }
-    let message = json!({"command":instruction,"original_request":turn.text});
+    let mut message = json!({"command":instruction,"original_request":turn.text});
+    let memory = server.store.memory_for_worker(
+        &format!("workspace:{}", route.name()),
+        &format!("{instruction}\n{}", turn.text),
+    )?;
+    if !memory.is_empty() {
+        message["memory_reference"] = serde_json::to_value(memory)?;
+    }
     let workspace = &route.project_workspace;
     let model = model.as_deref().unwrap_or(&route.project_model);
     let effort = effort.as_ref().or(route.project_effort.as_ref());

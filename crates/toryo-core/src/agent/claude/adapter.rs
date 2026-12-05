@@ -297,7 +297,6 @@ impl ClaudeAdapter {
             if skills.is_empty() && files.is_empty() {
                 process.send(&command.text).await.map_err(start_failure)?;
             } else {
-                use base64::{engine::general_purpose::STANDARD, Engine as _};
                 use serde_json::json;
                 let mut content: Vec<_> = skills
                     .iter()
@@ -311,15 +310,10 @@ impl ClaudeAdapter {
                     .collect();
                 content.push(json!({"type":"text","text":command.text}));
                 for (file, path) in files {
-                    // Claude accepts base64 image blocks up to 5 MiB. Every file
-                    // is also available at its job-local path.
-                    if file.is_image() && file.size <= 5 * 1024 * 1024 {
-                        let bytes = tokio::fs::read(path).await
-                            .map_err(|error| start_failure(error.to_string()))?;
-                        content.push(json!({
-                            "type": "image",
-                            "source": {"type":"base64","media_type":file.media_type,"data":STANDARD.encode(bytes)},
-                        }));
+                    if let Some(image) = ClaudeProcess::image_content(&path, &file.media_type, file.size)
+                        .await.map_err(start_failure)?
+                    {
+                        content.push(image);
                     }
                 }
                 process

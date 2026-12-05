@@ -1,9 +1,14 @@
 use crate::store::JobEntry;
 use crate::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
+
+fn cache_key(root: &Path) -> String {
+    format!("repo-{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()))
+}
 
 /// Owner-selected command, run from the repository root. Timeout is in milliseconds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -90,7 +95,14 @@ impl Inner {
     }
 
     fn run_with_cache(&self, workspace: &WorkspaceId, context: RunContext<'_>) -> RunOutcome {
-        let cache = self.store.root.join("build-cache").join(&workspace.0);
+        let root = match self.lock() {
+            Ok(runtime) => match runtime.state.workspaces.get(workspace) {
+                Some(entry) => entry.workspace.root.clone(),
+                None => return RunOutcome::StartFailed,
+            },
+            Err(_) => return RunOutcome::StartFailed,
+        };
+        let cache = self.store.root.join("build-cache").join(cache_key(&root));
         if fs::create_dir_all(&cache).is_err() {
             return RunOutcome::StartFailed;
         }

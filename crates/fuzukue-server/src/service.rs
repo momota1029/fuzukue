@@ -1,6 +1,6 @@
 use crate::{
     attachments,
-    desk::Desk,
+    desk::{memory, Desk},
     jobs,
     settings::{self, Settings},
     store::{Action, Admission, ExternalEventAdmission, Store, Turn},
@@ -47,6 +47,7 @@ pub struct Server {
     pub settings: Settings,
     pub store: Store,
     pub desk: Desk,
+    pub(crate) memory_mcp: toryo_core::AgentMcpConnection,
     changed: watch::Sender<()>,
     wake_jobs: Notify,
 }
@@ -56,19 +57,24 @@ pub fn run() -> Result<()> {
     let settings = Settings::load(&home)?;
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     let (changed, _) = watch::channel(());
-    let server = Arc::new(Server {
-        home,
-        settings,
-        store,
-        desk: Desk::default(),
-        changed,
-        wake_jobs: Notify::new(),
-    });
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
         .block_on(async {
-            let result = Arc::clone(&server).serve().await;
+            let (listener, memory_mcp) = memory::bind().await?;
+            let server = Arc::new(Server {
+                home,
+                settings,
+                store,
+                desk: Desk::default(),
+                memory_mcp,
+                changed,
+                wake_jobs: Notify::new(),
+            });
+            let result = tokio::select! {
+                result = Arc::clone(&server).serve() => result,
+                result = memory::serve(listener, Arc::clone(&server)) => result,
+            };
             server.desk.shutdown().await;
             result
         })

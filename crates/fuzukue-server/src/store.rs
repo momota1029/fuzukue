@@ -8,6 +8,8 @@ use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind,
 
 mod attachments;
 
+pub(crate) mod memory;
+
 pub struct Store(Mutex<Connection>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +50,23 @@ pub struct Turn {
     pub cursor: i64,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    pub request_id: String,
     pub work: Option<Value>,
     pub pending: bool,
     pub cancel: bool,
 }
 
 impl Turn {
+    pub fn source(&self) -> &'static str {
+        if self.request_id.starts_with("external:") {
+            "external_event"
+        } else if self.request_id.starts_with("scheduled:") {
+            "scheduled"
+        } else {
+            "user"
+        }
+    }
+
     pub fn had_desk_approval(&self) -> bool {
         self.work.as_ref().is_some_and(|work| work["desk_approval"] == true)
     }
@@ -181,6 +194,7 @@ impl Store {
                  PRAGMA user_version = 7;",
             )?;
         }
+        memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -419,17 +433,18 @@ impl Store {
         self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT turns.thread_id, turns.cursor, text, work, pending IS NOT NULL,
-                        cancel_cursor IS NOT NULL, COALESCE(json_extract(body, '$.attachments'), '[]')
+                        cancel_cursor IS NOT NULL, request_id,
+                        COALESCE(json_extract(body, '$.attachments'), '[]')
                  FROM turns JOIN events USING (thread_id, cursor) WHERE finished = 0",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?,
-                    row.get(4)?, row.get(5)?, row.get::<_, String>(6)?))
+                    row.get(4)?, row.get(5)?, row.get(6)?, row.get::<_, String>(7)?))
             })?;
             rows.map(|row| {
-                let (thread_id, cursor, text, work, pending, cancel, attachments) = row?;
+                let (thread_id, cursor, text, work, pending, cancel, request_id, attachments) = row?;
                 Ok(Turn {
-                    thread_id, cursor, text, pending, cancel,
+                    thread_id, cursor, text, pending, cancel, request_id,
                     work: work.map(|work| serde_json::from_str(&work)).transpose()?,
                     attachments: serde_json::from_str(&attachments)?,
                 })
@@ -848,6 +863,62 @@ mod tests {
         assert!(db
             .set_conversation("missing", &conversation("codex-4"))
             .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn existing_databases_gain_attachments_and_keep_memory() -> Result<()> {
+        for had_memory in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("conversations.sqlite3");
+            let db = Store::open(&path)?;
+            let old_thread = db.create("Previous conversation")?.id;
+            db.admit(&old_thread, "existing", "Retain this turn")?;
+            let draft = serde_json::json!({
+                "scope":"global", "title":"Heading", "body":"Juniper Ledger",
+            });
+            if had_memory {
+                db.memory_save(serde_json::from_value(draft.clone())?)?;
+            }
+            drop(db);
+            let old = Connection::open(&path)?;
+            old.execute_batch("DROP TABLE attachments; PRAGMA user_version = 6;")?;
+            if !had_memory {
+                old.execute_batch("DROP TABLE memory_items;")?;
+            }
+            drop(old);
+
+            let db = Store::open(&path)?;
+            let turns = db.active_turns()?;
+            assert_eq!(turns[0].thread_id, old_thread);
+            assert_eq!(turns[0].request_id, "existing");
+            assert!(turns[0].attachments.is_empty());
+
+            let item = if had_memory {
+                db.memory_read(1)?
+            } else {
+                db.memory_save(serde_json::from_value(draft)?)?
+            };
+            assert_eq!(serde_json::to_value(item)?["body"], "Juniper Ledger");
+
+            let thread_id = db.create("New conversation")?.id;
+            let file = Attachment {
+                id: db.new_attachment_id()?,
+                thread_id: thread_id.clone(),
+                name: "notes.txt".into(),
+                media_type: "text/plain".into(),
+                size: 4,
+                uploaded_at: 1,
+            };
+            db.insert_attachment(&file)?;
+            assert_eq!(db.admit_message(&thread_id, "with-file", "", &[file.id.clone()])?,
+                Admission::New(1));
+            drop(db);
+
+            let db = Store::open(&path)?;
+            assert_eq!(db.inbox(&thread_id)?, [file]);
+            assert_eq!(serde_json::to_value(db.memory_read(1)?)?["body"], "Juniper Ledger");
+        }
         Ok(())
     }
 
