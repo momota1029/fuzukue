@@ -377,6 +377,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 (relative, text.as_str()),
                 ("appearance/font_picker.rs", "游ゴシック UI" | "メイリオ" | "游明朝" | "BIZ UD明朝" | "BIZ UDゴシック")
                 | ("paper.rs", "主張" | "証明") // Source document headings.
+                | ("client/shot/tabs.rs", "# Generated draft\n\n猫のメモ\n") // Multibyte edit fixture.
                 | ("thread_info.rs", "情報欄からの見直し依頼") // Planner input.
                 | ("math/glyphs.rs", "KaTeX フォントを登録できない: {error:#}") // Diagnostic log.
             );

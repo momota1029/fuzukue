@@ -214,7 +214,7 @@ impl Runner {
             "Reopening lost the closed pane state"
         );
 
-        self.click(cx, "tab-0")?;
+        self.select_sidebar_tab(cx, 0).await?;
         ensure!(
             self.editor_element(cx, "document-source-editor")?,
             "First document lost source mode"
