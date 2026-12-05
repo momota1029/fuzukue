@@ -3,10 +3,10 @@ use crate::{
     desk::{memory, Desk},
     jobs,
     settings::{self, Settings},
-    store::{Action, Admission, ExternalEventAdmission, Store, Turn},
+    store::{documents::DocumentOutcome, Action, Admission, ExternalEventAdmission, Store, Turn},
 };
 use anyhow::{ensure, Context, Result};
-use fuzukue_server_protocol::{EventBody, Request, Response};
+use fuzukue_server_protocol::{DocumentLocator, EventBody, Request, Response};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -24,6 +24,9 @@ use tokio::{
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
+
+#[cfg(test)]
+mod document_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
@@ -328,9 +331,7 @@ impl Server {
                 text,
                 attachment_ids,
             } => {
-                if client_request_id.is_empty()
-                    || ["worker:", "external:", "scheduled:"].iter().any(|prefix| client_request_id.starts_with(prefix))
-                {
+                if !valid_request_id(&client_request_id) {
                     return Ok(error("invalid_request", "A client-generated request ID is required"));
                 }
                 if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
@@ -350,6 +351,56 @@ impl Server {
                     Admission::Missing => missing(),
                     Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
                 }
+            }
+            Request::RegisterDocument { locator, display_name, origin_thread_id } => {
+                if !valid_locator(&locator) || display_name.trim().is_empty() || display_name.contains('\0') {
+                    return Ok(error("invalid_request", "A canonical file locator and display name are required"));
+                }
+                document_response(
+                    self.store.register_document(&locator, &display_name, origin_thread_id.as_deref())?,
+                    |document| Response::Document { document },
+                )
+            }
+            Request::GetDocument { document_id } => {
+                self.store.document(&document_id)?.map_or_else(
+                    missing_document,
+                    |document| Response::Document { document },
+                )
+            }
+            Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
+                if !valid_request_id(&client_request_id) || text.trim().is_empty() {
+                    return Ok(error("invalid_request", "A client request ID and instruction are required"));
+                }
+                document_response(
+                    self.store.post_document_instruction(&document_id, &client_request_id, &route, &text)?,
+                    |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
+                )
+            }
+            Request::ReconnectDocument { document_id, client_request_id, expected_parent, thread_id } => {
+                if !valid_request_id(&client_request_id) {
+                    return Ok(error("invalid_request", "A client-generated request ID is required"));
+                }
+                document_response(
+                    self.store.change_document_parent(
+                        &document_id, &client_request_id, &expected_parent, Some(&thread_id),
+                    )?,
+                    |thread_id| Response::DocumentParentChanged { document_id, thread_id },
+                )
+            }
+            Request::NewDocumentConversation { document_id, client_request_id, expected_parent } => {
+                if !valid_request_id(&client_request_id) {
+                    return Ok(error("invalid_request", "A client-generated request ID is required"));
+                }
+                document_response(
+                    self.store.change_document_parent(
+                        &document_id, &client_request_id, &expected_parent, None,
+                    )?,
+                    |thread_id| Response::DocumentParentChanged { document_id, thread_id },
+                )
+            }
+            Request::SetThreadArchived { thread_id, archived } => {
+                let action = self.store.set_thread_archived(&thread_id, archived)?;
+                action_response(thread_id, action)
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
                 if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty() {
@@ -473,6 +524,34 @@ async fn send(output: &mut OwnedWriteHalf, response: Response) -> Result<()> {
     frame.push(b'\n');
     output.write_all(&frame).await?;
     Ok(())
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty() && !["worker:", "external:", "scheduled:"].iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn valid_locator(locator: &DocumentLocator) -> bool {
+    !locator.toryo_id.trim().is_empty()
+        && !locator.toryo_id.contains('\0')
+        && !locator.root_id.trim().is_empty()
+        && !locator.root_id.contains('\0')
+        && !locator.relative_path.contains(['\\', '\0'])
+        && locator.relative_path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) -> Response) -> Response {
+    match outcome {
+        DocumentOutcome::Accepted(value) => accepted(value),
+        DocumentOutcome::MissingDocument => missing_document(),
+        DocumentOutcome::MissingThread => missing(),
+        DocumentOutcome::ParentChanged => error("parent_changed", "Reload the document's conversation"),
+        DocumentOutcome::RequestConflict => error("conflict", "The request ID was already used for a different document action"),
+        DocumentOutcome::Busy => error("busy", "The thread already has an active turn"),
+    }
+}
+
+fn missing_document() -> Response {
+    error("not_found", "Unknown document")
 }
 
 pub(crate) fn error(code: &str, text: &str) -> Response {

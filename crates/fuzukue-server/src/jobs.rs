@@ -86,6 +86,13 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
         "external_event" => json!({"event_text":turn.text}),
         _ => json!({"original_request":turn.text}),
     };
+    if let Some(document) = server.store.turn_document(turn)? {
+        input["document"] = json!({
+            "id": document.id,
+            "display_name": document.display_name,
+            "locator": document.locator,
+        });
+    }
     let workspaces = server
         .settings
         .workspaces()

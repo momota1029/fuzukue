@@ -7,6 +7,7 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+pub(crate) mod documents;
 mod jobs;
 pub(crate) use jobs::WorkerJob;
 
@@ -130,7 +131,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=11) => {}
+            (APPLICATION_ID, 2..=12) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -210,6 +211,9 @@ impl Store {
             tx.execute_batch("ALTER TABLE thread_todos ADD COLUMN spec TEXT NOT NULL DEFAULT '';
                               ALTER TABLE thread_todos ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
                               PRAGMA user_version = 11;")?;
+        }
+        if version < 12 {
+            documents::migrate(&tx)?;
         }
         memory::init(&tx)?;
         tx.commit()?;
@@ -723,23 +727,26 @@ fn admit_message(
     for attachment in &attachments {
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
     }
-    Ok(Admission::New(create_turn(tx, id, request, text, attachments)?))
+    let cursor = create_turn(tx, id, request, request, text, attachments)?;
+    Ok(Admission::New(cursor as u64))
 }
 
 fn create_turn(
-    tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachments: Vec<Attachment>,
-) -> Result<u64> {
+    tx: &Transaction<'_>, id: &str, request: &str, client_request: &str, text: &str,
+    attachments: Vec<Attachment>,
+) -> Result<i64> {
+    tx.execute("DELETE FROM thread_archives WHERE thread_id = ?1", [id])?;
     let cursor = append(
         tx,
         id,
         &EventBody::UserMessage {
-            client_request_id: request.to_owned(),
+            client_request_id: client_request.to_owned(),
             text: text.to_owned(),
             attachments,
         },
     )?;
     record_turn(tx, id, cursor, request, text)?;
-    Ok(cursor as u64)
+    Ok(cursor)
 }
 
 fn record_turn(tx: &Transaction<'_>, id: &str, cursor: i64, request: &str, text: &str) -> Result<()> {
@@ -912,6 +919,7 @@ mod tests {
     }
 
     fn remove_worker_schema(conn: &Connection) -> Result<()> {
+        documents::remove_schema(conn)?;
         conn.execute_batch(
             "DROP TABLE thread_todos;
              DROP TABLE worker_prompts;
