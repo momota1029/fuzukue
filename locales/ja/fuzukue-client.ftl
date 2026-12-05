@@ -10,3 +10,4 @@ fuzukue-client-attachment-count = 1 通につき最大 8 ファイルまで添�
 fuzukue-client-todo = 未着手
 fuzukue-client-doing = 作業中
 fuzukue-client-job = 実行中の仕事
+fuzukue-client-created-documents = 作成された文書

@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_server_protocol::{Attachment, DocumentCreation, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -27,6 +27,8 @@ pub(crate) struct Transcript {
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, Pending>,
+    pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
+    creation_ids: HashSet<String>,
 }
 
 impl Transcript {
@@ -168,6 +170,12 @@ impl Transcript {
                         _ => outcome,
                     };
                     self.push(Role::Status, text);
+                }
+            }
+            EventBody::DocumentCreated { creation } => {
+                if self.creation_ids.insert(creation.event_id.clone()) && creation.documents.len() > 1 {
+                    self.document_candidates.insert(self.lines.len(), creation);
+                    self.push(Role::Status, String::new());
                 }
             }
             EventBody::Progress { text } => self.progress = Some(text),

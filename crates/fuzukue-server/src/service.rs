@@ -37,6 +37,18 @@ mod tab_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
+struct EventReplay {
+    after: u64,
+    document_events: bool,
+}
+
+fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
+    if !document_events && matches!(event.body, EventBody::DocumentCreated { .. }) {
+        // Old subscribers require contiguous cursors and cannot decode new event types.
+        event.body = EventBody::Progress { text: String::new() };
+    }
+}
+
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
     {
@@ -245,7 +257,7 @@ impl Server {
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(after), None)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
@@ -253,9 +265,15 @@ impl Server {
                         .stream(&mut input, &mut output, thread_id, None, Some(tab))
                         .await;
                 }
-                Ok(Request::SubscribeEditorTab { tab, thread_id, after }) => {
+                Ok(request @ (Request::SubscribeEditorTab { .. } | Request::SubscribeEditorTabWithDocumentEvents { .. })) => {
+                    let document_events = matches!(request, Request::SubscribeEditorTabWithDocumentEvents { .. });
+                    let (tab, thread_id, after) = match request {
+                        Request::SubscribeEditorTab { tab, thread_id, after }
+                        | Request::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => (tab, thread_id, after),
+                        _ => unreachable!(),
+                    };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(after), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -372,6 +390,15 @@ impl Server {
             } => {
                 return self.change_tab(&client_request_id, TabChange::Open(target));
             }
+            Request::OpenCreatedDocument { source, thread_id, cursor } => {
+                match self.store.open_created_document(&source, &thread_id, cursor)? {
+                    Some((tab, focus)) => {
+                        self.announce_changes();
+                        Response::CreatedDocumentTab { tab: Some(tab), focus }
+                    }
+                    None => Response::CreatedDocumentTab { tab: None, focus: false },
+                }
+            }
             Request::CloseEditorTab {
                 tab,
                 client_request_id,
@@ -387,7 +414,15 @@ impl Server {
             Request::CreateThread { title } => Response::Thread {
                 thread: self.store.create(&title)?,
             },
-            Request::GetThread { thread_id } => self
+            Request::GetThread { thread_id } => {
+                self.store.get(&thread_id)?.map_or_else(missing, |mut thread| {
+                    for event in &mut thread.events {
+                        compatible_event(event, false);
+                    }
+                    Response::Thread { thread }
+                })
+            }
+            Request::GetThreadWithDocumentEvents { thread_id } => self
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
@@ -516,6 +551,7 @@ impl Server {
             | Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+            | Request::SubscribeEditorTabWithDocumentEvents { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -585,7 +621,7 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: String,
-        after: Option<u64>,
+        replay: Option<EventReplay>,
         tab: Option<EditorTab>,
     ) -> Result<()> {
         let mut changed = self.changed.subscribe();
@@ -605,11 +641,11 @@ impl Server {
                 let Some(last) = self.store.last_cursor(&id)? else {
                     return send(writer, missing()).await;
                 };
-                match after {
-                    Some(after) if after > last => {
+                match replay {
+                    Some(replay) if replay.after > last => {
                         send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
                     }
-                    Some(after) => self.subscribe(reader, writer, &id, after, &mut changed).await,
+                    Some(replay) => self.subscribe(reader, writer, &id, replay, &mut changed).await,
                     None => self.watch_open_work(reader, writer, &id, &mut changed).await,
                 }
             } => result,
@@ -657,11 +693,12 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: &str,
-        mut after: u64,
+        replay: EventReplay,
         changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
         // The receiver was installed before the first query, so a racing commit either
         // appears in the rows or wakes the next query.
+        let mut after = replay.after;
         loop {
             changed.borrow_and_update();
             let events = self.store.events_after(id, after)?;
@@ -671,8 +708,9 @@ impl Server {
                     _ = reader.fill_buf() => return Ok(()),
                 }
             }
-            for event in events {
+            for mut event in events {
                 after = event.cursor;
+                compatible_event(&mut event, replay.document_events);
                 send(
                     writer,
                     Response::Event {

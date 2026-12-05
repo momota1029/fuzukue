@@ -99,7 +99,7 @@ pub struct ToryoCore {
 struct Inner {
     store: Store,
     build_lock: Mutex<()>,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(unix, windows))]
     document_write_lock: Mutex<()>,
     runtime: Mutex<Runtime>,
     changed: Condvar,
@@ -248,7 +248,7 @@ impl ToryoCore {
         let inner = Arc::new(Inner {
             store,
             build_lock: Mutex::new(()),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(unix, windows))]
             document_write_lock: Mutex::new(()),
             runtime: Mutex::new(Runtime {
                 state,

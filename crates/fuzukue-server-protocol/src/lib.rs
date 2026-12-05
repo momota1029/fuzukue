@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 mod document_edit;
+mod document_creation;
+pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
 mod document_merge;
 pub use document_edit::*;
 pub use document_merge::preview_document_edit;
@@ -133,6 +135,12 @@ pub enum Request {
         target: EditorTabTarget,
         client_request_id: String,
     },
+    /// Apply a durable creation event to a live conversation view.
+    OpenCreatedDocument {
+        source: EditorTab,
+        thread_id: String,
+        cursor: u64,
+    },
     /// A document client sends this after a successful save or resolved discard.
     CloseEditorTab {
         tab: EditorTab,
@@ -148,6 +156,12 @@ pub enum Request {
         thread_id: String,
         after: u64,
     },
+    /// Like SubscribeEditorTab, including typed document creation events.
+    SubscribeEditorTabWithDocumentEvents {
+        tab: EditorTab,
+        thread_id: String,
+        after: u64,
+    },
     /// Watch one tab opening's thread work until the view ends.
     WatchEditorTabOpenWork {
         tab: EditorTab,
@@ -158,6 +172,10 @@ pub enum Request {
         title: String,
     },
     GetThread {
+        thread_id: String,
+    },
+    /// Get full history including typed document creation events.
+    GetThreadWithDocumentEvents {
         thread_id: String,
     },
     SetPermissionMode {
@@ -393,6 +411,10 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
     },
+    DocumentCreated {
+        #[serde(flatten)]
+        creation: DocumentCreation,
+    },
     TurnFinished {
         outcome: String,
     },
@@ -405,6 +427,8 @@ pub enum Response {
     EditorTabs { tabs: Vec<EditorTab> },
     /// The original transition result on retry. A null tab means restore found no closed tab.
     EditorTabChanged { tab: Option<EditorTab> },
+    /// Replay returns only a currently open tab and suppresses repeated focus.
+    CreatedDocumentTab { tab: Option<EditorTab>, focus: bool },
     OpenWork { thread_id: String, work: serde_json::Value },
     Attachments { attachments: Vec<Attachment> },
     AttachmentUploadReady,

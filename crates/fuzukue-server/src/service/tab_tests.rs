@@ -277,6 +277,7 @@ async fn editor_tab_close_keeps_work_and_delivers_report_across_reopen() -> Resu
         "completed",
         "The work is saved.",
         Some(("fixture-host", "fixture-result")),
+        None,
     )?;
     assert!(server.store.admit_external_events()?);
     let report_turn = server
@@ -433,5 +434,185 @@ async fn closing_editor_tab_releases_a_backpressured_subscription() -> Result<()
     let mut remaining = Vec::new();
     timeout(Duration::from_secs(3), view.read_to_end(&mut remaining)).await??;
     assert!(remaining.len() <= 4096);
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_creation_replays_once_and_tab_open_receipt_survives_explicit_close() -> Result<()> {
+    use crate::store::DocumentPublication;
+    use fuzukue_server_protocol::{DocumentGeneration, PublishedDocuments};
+
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Generated documents")?.id;
+    server.store.admit(&thread, "generate", "Write the main document and its supporting files")?;
+    let existing = document(&server, &thread).await?;
+    let chat_target = json!({"type":"conversation","thread_id":thread});
+    let chat_tab = open(&server, &chat_target, "open-chat").await?;
+    let existing_target = json!({"type":"document","document_id":existing});
+    let existing_tab = open(&server, &existing_target, "already-open").await?;
+    let (id, _) = server.store.delegate(&thread, "fixture", &json!({}), 4)?;
+    let job = server.store.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+    let intent = DocumentGeneration {
+        paths: ["existing.md", "support.md", "failed.md"].map(str::to_owned).to_vec(),
+        main_path: Some("existing.md".into()),
+        main_explicit: true,
+    };
+    let receipt = PublishedDocuments {
+        root_id: "fixture-root".into(),
+        paths: ["existing.md", "support.md"].map(str::to_owned).to_vec(),
+    };
+    let cursor = server.store.last_cursor(&thread)?.unwrap();
+    for _ in 0..2 {
+        server.store.finish_worker(
+            &job, "completed", "Generated documents", None,
+            Some(DocumentPublication { host: "fixture-pc", intent: &intent, receipt: &receipt }),
+        )?;
+    }
+    let history = rpc(&server, json!({"op":"get_thread_with_document_events","thread_id":thread})).await?;
+    let creations: Vec<_> = history["thread"]["events"].as_array().unwrap().iter()
+        .filter(|event| event["type"] == "document_created").collect();
+    assert_eq!(creations.len(), 1);
+    let creation = creations[0];
+    assert_eq!(creation["conversation_id"], thread);
+    assert_eq!(creation["operation_id"], id);
+    assert_eq!(creation["main_document_id"], existing);
+    assert_eq!(creation["main_explicit"], true);
+    assert_eq!(creation["documents"].as_array().unwrap().len(), 2);
+    assert_eq!(creation["documents"][1]["parent"]["thread_id"], thread);
+
+    // Reopening the same ID from the creation leaves an existing tab and its generation intact.
+    let open_created = json!({
+        "op":"open_created_document","source":chat_tab,"thread_id":thread,"cursor":creation["cursor"],
+    });
+    assert_eq!(
+        rpc(&server, open_created.clone()).await?,
+        json!({"type":"created_document_tab","tab":existing_tab,"focus":true}),
+    );
+    assert_eq!(
+        rpc(&server, open_created.clone()).await?,
+        json!({"type":"created_document_tab","tab":existing_tab,"focus":false}),
+    );
+    close(&server, &existing_tab, "close-generated").await?;
+    drop(server);
+
+    let server = Arc::new(fixture(home.path())?);
+    let mut stream = connection(&server, json!({
+        "op":"subscribe_editor_tab_with_document_events","tab":chat_tab,"thread_id":thread,"after":cursor
+    })).await?;
+    assert_eq!(frame(&mut stream).await?.unwrap()["event"], *creation);
+    let mut legacy = connection(&server, json!({"op":"subscribe","thread_id":thread,"after":cursor})).await?;
+    let legacy_event = &frame(&mut legacy).await?.unwrap()["event"];
+    assert_eq!(legacy_event["cursor"], creation["cursor"]);
+    assert_eq!(legacy_event["type"], "progress");
+    assert_eq!(rpc(&server, open_created).await?, json!({
+        "type":"created_document_tab","tab":null,"focus":false,
+    }));
+    let open_tabs = rpc(&server, json!({"op":"list_editor_tabs"})).await?;
+    assert_eq!(open_tabs["tabs"], json!([chat_tab]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_creation_with_multiple_candidates_can_have_no_main_document() -> Result<()> {
+    use crate::store::DocumentPublication;
+    use fuzukue_server_protocol::{DocumentGeneration, PublishedDocuments};
+
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Two candidates")?.id;
+    server.store.admit(&thread, "generate", "Write some candidates")?;
+    let (id, _) = server.store.delegate(&thread, "fixture", &json!({}), 4)?;
+    let job = server.store.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+    let paths = ["a.md", "b.md"].map(str::to_owned).to_vec();
+    let publication = DocumentPublication {
+        host: "fixture-pc",
+        intent: &DocumentGeneration { paths: paths.clone(), main_path: None, main_explicit: false },
+        receipt: &PublishedDocuments { root_id: "fixture-root".into(), paths },
+    };
+    server.store.finish_worker(&job, "completed", "", None, Some(publication))?;
+    let history = rpc(&server, json!({"op":"get_thread_with_document_events","thread_id":thread})).await?;
+    let creation = history["thread"]["events"].as_array().unwrap().iter()
+        .find(|event| event["type"] == "document_created").unwrap();
+    assert!(creation["main_document_id"].is_null());
+    assert_eq!(creation["documents"].as_array().unwrap().len(), 2);
+    let mut invalid = creation.clone();
+    invalid["main_document_id"] = json!("other-document");
+    assert!(serde_json::from_value::<fuzukue_server_protocol::Event>(invalid).is_err());
+    let target = json!({"type":"conversation","thread_id":thread});
+    let source = open(&server, &target, "open-ambiguous-chat").await?;
+    assert_eq!(rpc(&server, json!({
+        "op":"open_created_document","source":source,"thread_id":thread,"cursor":creation["cursor"],
+    })).await?, json!({"type":"created_document_tab","tab":null,"focus":false}));
+    assert_eq!(rpc(&server, json!({"op":"list_editor_tabs"})).await?["tabs"], json!([source]));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn document_creation_worker_resumes_publication_after_the_bridge_disconnects() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = tempfile::tempdir()?;
+    let bridge = home.path().join("fixture-bridge");
+    let owner_key = home.path().join("owner-key");
+    let interrupted = home.path().join("interrupted");
+    fs::write(&owner_key, "fixture-key")?;
+    fs::write(&bridge, r#"#!/bin/sh
+printf '%s\n' '{"type":"authenticated"}'
+IFS= read -r request
+case "$request" in
+    *'"op":"events"'*) printf '%s\n' '{"type":"end"}' ;;
+    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"job":{"end":{"Exit":0}}}}' ;;
+    *'"op":"publish_documents"'*'"job":"agent-fixture"'*|*'"job":"agent-fixture"'*'"op":"publish_documents"'*)
+        if [ ! -e "$2" ]; then
+            touch "$2"
+            exit 0
+        fi
+        printf '%s\n' '{"type":"published_documents","value":{"root_id":"fixture-root","paths":["generated.md"]}}'
+        ;;
+    *) exit 1 ;;
+esac
+"#)?;
+    fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+    let config = format!(
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\nbridge = {:?}\nsocket = {:?}\nowner_key_file = {:?}\nproject_workspace = 'fixture-root'\nproject_model = 'fixture'\nwritable = true\n",
+        bridge, interrupted, owner_key,
+    );
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&config)?;
+    let thread = server.store.create("Generate a document")?.id;
+    server.store.admit(&thread, "generate", "Write a draft")?;
+    server.store.delegate(&thread, "fixture", &json!({
+        "instruction":"Write a draft",
+        "generation":{"paths":["generated.md"],"main_explicit":true},
+    }), 4)?;
+    let job = server.store.active_workers()?.pop().context("Missing queued worker")?;
+    server.store.checkpoint_worker(&job, Some(&json!({
+        "host":"fixture-pc","request":job.id,"input":{"workspace":"fixture-root"},
+        "job":"agent-fixture","after":null,"output":"Draft prepared",
+    }).to_string()), &[])?;
+    let job = server.store.active_workers()?.pop().context("Missing remote worker")?;
+    assert!(jobs::run_worker(&server, &job).await.is_err());
+    assert!(interrupted.exists());
+    let state = server.store.active_workers()?.pop().context("Missing interrupted worker")?;
+    let checkpoint: Value = serde_json::from_str(state.remote.as_deref().unwrap())?;
+    assert_eq!(checkpoint["publication_report"], "Draft prepared");
+    drop(server);
+
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&config)?;
+    jobs::run_worker(&server, &state).await?;
+    let history = server.store.get(&thread)?.context("Missing conversation history")?;
+    let [creation] = history.events.iter().filter_map(|event| match &event.body {
+        EventBody::DocumentCreated { creation } => Some(creation),
+        _ => None,
+    }).collect::<Vec<_>>()[..] else {
+        anyhow::bail!("Expected one durable document creation");
+    };
+    assert_eq!(creation.documents[0].locator.toryo_id, "fixture-pc");
+    assert_eq!(creation.documents[0].locator.root_id, "fixture-root");
+    assert_eq!(creation.main_document_id.as_ref(), Some(&creation.documents[0].id));
+    assert!(creation.main_explicit);
     Ok(())
 }

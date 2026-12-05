@@ -166,11 +166,12 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                 job: JobResult {
                     job: JobId("agent-fixture".into()),
                     end: if fake.cancelled.load(Ordering::Acquire) && !fake.complete_on_cancel.load(Ordering::Acquire) { JobEnd::Cancelled } else { JobEnd::Exit(0) },
-                    output: SavedOutput::None, artifacts: Vec::new(), execution: None,
+                    output: SavedOutput::None, artifacts: Vec::new(), changed: None, execution: None,
                     expires_at: Time(u64::MAX),
                 },
                 requested: fake.input.lock().unwrap().clone().context("missing fake input")?,
                 commands: Vec::new(),
+                configured_test: None,
             }),
             _ => anyhow::bail!("unexpected agent request"),
         },

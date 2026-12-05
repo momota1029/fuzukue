@@ -10,7 +10,7 @@ mod attachments;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
-pub(crate) use jobs::WorkerJob;
+pub(crate) use jobs::{DocumentPublication, WorkerJob};
 
 pub(crate) mod memory;
 pub(crate) mod todos;

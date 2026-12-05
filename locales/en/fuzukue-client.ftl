@@ -10,3 +10,4 @@ fuzukue-client-attachment-count = A message can include up to eight files.
 fuzukue-client-todo = To do
 fuzukue-client-doing = In progress
 fuzukue-client-job = Job
+fuzukue-client-created-documents = Created documents
