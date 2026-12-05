@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use fuzukue_i18n::Locale;
 use gpui_kit::{
     base::Selectable as _,
     component::{
@@ -49,6 +50,7 @@ fn format(path: &Path) -> Format {
 
 pub(super) struct Workspace {
     format: Format,
+    locale: Locale,
     settings_path: PathBuf,
     settings: Preferences,
     settings_error: Option<String>,
@@ -66,7 +68,7 @@ enum Reference {
 }
 
 impl Workspace {
-    fn open(path: &Path) -> Self {
+    fn open(path: &Path, locale: Locale) -> Self {
         let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
         let settings_path = fuzukue_proto::compat::state_home()
             .join("fuzukue/client/document-views")
@@ -79,6 +81,7 @@ impl Workspace {
         let settings_error = settings.as_ref().err().map(|error| format!("{error:#}"));
         Self {
             format: format(path),
+            locale,
             settings_path,
             settings: settings.unwrap_or_default(),
             settings_error,
@@ -102,9 +105,13 @@ impl Workspace {
             temp.persist(&self.settings_path)?;
             Ok(())
         })();
-        self.settings_error = result
-            .err()
-            .map(|error| format!("文書の表示設定を保存できません: {error}"));
+        self.settings_error = result.err().map(|error| {
+            format!(
+                "{}: {error}",
+                self.locale
+                    .text("fuzukue-client-document-preferences-error")
+            )
+        });
     }
 
     pub(super) fn source_input(&self) -> Option<&Entity<EditorState>> {
@@ -121,8 +128,13 @@ impl Workspace {
 }
 
 impl Viewer {
-    pub(crate) fn start_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = Workspace::open(&self.path);
+    pub(crate) fn start_workspace(
+        &mut self,
+        window: &mut Window,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = Workspace::open(&self.path, locale);
         let show_source = workspace.format == Format::Source || workspace.settings.source;
         self.workspace = Some(workspace);
         if show_source {
@@ -207,10 +219,14 @@ impl Viewer {
             .as_ref()
             .is_some_and(|workspace| workspace.draft_base.is_some())
         {
+            let locale = self.workspace.as_ref().unwrap().locale;
             let saved = self.save(|document| Ok(document.source.clone()));
-            self.notice = saved
-                .err()
-                .map(|error| format!("保存できません: {error:#}"));
+            self.notice = saved.err().map(|error| {
+                format!(
+                    "{}: {error:#}",
+                    locale.text("fuzukue-client-document-save-error")
+                )
+            });
         }
         cx.notify();
     }
@@ -227,7 +243,14 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(crate) fn release_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn release_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_reference(window, cx);
+        self.close_origin(window, cx);
+        self.workspace = None;
+        self.edit = None;
+    }
+
+    fn release_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self
             .workspace
             .as_mut()
@@ -242,12 +265,13 @@ impl Viewer {
     }
 
     fn pick_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.workspace.as_ref().unwrap().locale;
         let prompt = |cx: &mut Context<Self>| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("資料を選ぶ".into()),
+                prompt: Some(locale.text("fuzukue-client-pick-reference").into()),
             })
         };
         #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -272,7 +296,10 @@ impl Viewer {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    this.notice = Some(format!("資料を選べません: {error}"));
+                    this.notice = Some(format!(
+                        "{}: {error}",
+                        locale.text("fuzukue-client-pick-reference-error")
+                    ));
                     cx.notify();
                 }
             });
@@ -281,12 +308,17 @@ impl Viewer {
     }
 
     fn select_reference(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.workspace.as_ref().unwrap().locale;
         let result = path
             .canonicalize()
-            .context("資料を開けません")
+            .context(locale.text("fuzukue-client-open-reference-error"))
             .and_then(|path| {
-                ensure!(path != self.path, "編集中の文書は資料に指定できません");
-                let reference = Self::make_reference(&path, cx)?;
+                ensure!(
+                    path != self.path,
+                    "{}",
+                    locale.text("fuzukue-client-reference-self")
+                );
+                let reference = Self::make_reference(&path, locale, cx)?;
                 Ok((path, reference))
             });
         match result {
@@ -310,11 +342,16 @@ impl Viewer {
             .reference
             .as_deref()
             .filter(|_| workspace.settings.reference_open)
-            .map(|path| Self::make_reference(Path::new(path), cx));
+            .map(|path| Self::make_reference(Path::new(path), workspace.locale, cx));
     }
 
-    fn make_reference(path: &Path, cx: &mut Context<Self>) -> Result<Reference> {
-        ensure!(path.is_file(), "資料が見つかりません: {}", path.display());
+    fn make_reference(path: &Path, locale: Locale, cx: &mut Context<Self>) -> Result<Reference> {
+        ensure!(
+            path.is_file(),
+            "{}: {}",
+            locale.text("fuzukue-client-reference-missing"),
+            path.display()
+        );
         if gpui_pdf::is_pdf(&path.to_string_lossy()) {
             let theme = cx.theme();
             let style = gpui_pdf::PdfStyle {
@@ -339,7 +376,8 @@ impl Viewer {
         } else {
             ensure!(
                 format(path) != Format::Source,
-                "PDF、Markdown、TeX の資料を選んでください"
+                "{}",
+                locale.text("fuzukue-client-reference-formats")
             );
             let mut document = Self::open_canonical(path.to_owned(), px(0.))?;
             document.read_only = true;
@@ -352,9 +390,9 @@ impl Viewer {
         let source = workspace.source.is_some();
         let theme = cx.theme();
         let source_label = if source {
-            "軽い編集に戻る"
+            workspace.locale.text("fuzukue-client-light-editing")
         } else {
-            "ソースを表示"
+            workspace.locale.text("fuzukue-client-show-source")
         };
         h_flex()
             .id("document-toolbar")
@@ -379,7 +417,7 @@ impl Viewer {
                     .when(self.edit.is_none() && self.source_is_dirty(cx), |row| {
                         row.child(
                             Button::new("save-document-source")
-                                .label("保存")
+                                .label(workspace.locale.text("fuzukue-client-document-save"))
                                 .primary()
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| this.save_source(cx))),
@@ -401,7 +439,7 @@ impl Viewer {
                     })
                     .child(
                         Button::new("toggle-document-reference")
-                            .label("資料を一緒に出す")
+                            .label(workspace.locale.text("fuzukue-client-show-reference"))
                             .ghost()
                             .small()
                             .selected(workspace.settings.reference_open)
@@ -432,7 +470,8 @@ impl Viewer {
     }
 
     pub(super) fn source_editor(&self) -> Option<gpui_kit::Stateful<Div>> {
-        let input = self.workspace.as_ref()?.source_input()?;
+        let workspace = self.workspace.as_ref()?;
+        let input = workspace.source_input()?;
         Some(
             div()
                 .id("document-source-editor")
@@ -442,7 +481,7 @@ impl Viewer {
                 .p_4()
                 .child(
                     Editor::new(input)
-                        .aria_label("文書のソース")
+                        .aria_label(workspace.locale.text("fuzukue-client-document-source"))
                         .h(relative(1.))
                         .bordered(false)
                         .rounded_none()
@@ -468,7 +507,7 @@ impl Viewer {
             .reference
             .as_deref()
             .map(|path| crate::tabs::file_name(Path::new(path)))
-            .unwrap_or_else(|| "資料".into());
+            .unwrap_or_else(|| workspace.locale.text("fuzukue-client-reference").into());
         let content = match &workspace.reference {
             Some(Ok(Reference::Pdf(view))) => view.clone().into_any_element(),
             Some(Ok(Reference::Document(view))) => view.clone().into_any_element(),
@@ -481,7 +520,7 @@ impl Viewer {
                 .p_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("表示する資料を選んでください。")
+                .child(workspace.locale.text("fuzukue-client-reference-empty"))
                 .into_any_element(),
         };
         Some(
@@ -509,7 +548,7 @@ impl Viewer {
                         .child(div().min_w_0().truncate().font_semibold().child(name))
                         .child(
                             Button::new("pick-document-reference")
-                                .label("資料を選ぶ…")
+                                .label(workspace.locale.text("fuzukue-client-pick-reference"))
                                 .ghost()
                                 .small()
                                 .flex_none()

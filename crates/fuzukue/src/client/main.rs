@@ -14,6 +14,7 @@ mod i18n;
 #[allow(dead_code)]
 mod test_app;
 mod attachments;
+mod document_paths;
 mod rich_document;
 mod tabs;
 mod transcript;
@@ -23,7 +24,7 @@ use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, t
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
+use fuzukue_server_protocol::{EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
     base::{input::Enter, Disableable as _, Selectable as _},
     component::{
@@ -42,7 +43,8 @@ use gpui_kit::{
 
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
-    tabs::{CloseRequest, ClosedTabs, Tab, SIDEBAR_WIDTH},
+    document_paths::DocumentPaths,
+    tabs::{CloseRequest, Tab, SIDEBAR_WIDTH},
     transcript::{Role, Transcript},
 };
 
@@ -69,8 +71,10 @@ struct Client {
     selected: Option<String>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
-    closed_tabs: ClosedTabs,
-    open_first_thread: bool,
+    selected_opening: Option<EditorTab>,
+    tab_busy: bool,
+    closing_tab: Option<EditorTab>,
+    document_paths: Result<DocumentPaths, String>,
     tab_focus: FocusHandle,
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
@@ -99,7 +103,10 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::install_tab_handlers(window, cx);
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Thread title"));
+        let locale = sys_locale::get_locales()
+            .find_map(|tag| Locale::supported(&tag))
+            .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-thread-title")));
         cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.create_thread(window, cx),
             InputEvent::Change => cx.notify(),
@@ -107,9 +114,6 @@ impl Client {
         })
         .detach();
 
-        let locale = sys_locale::get_locales()
-            .find_map(|tag| Locale::supported(&tag))
-            .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
         let mut client = Self {
             address,
             locale,
@@ -118,8 +122,10 @@ impl Client {
             selected: None,
             tabs: Vec::new(),
             active_tab: None,
-            closed_tabs: ClosedTabs::default(),
-            open_first_thread: document.is_none(),
+            selected_opening: None,
+            tab_busy: false,
+            closing_tab: None,
+            document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
             tab_focus: cx.focus_handle(),
             close_request: None,
             document_error: None,
@@ -138,15 +144,12 @@ impl Client {
             attachment_images: HashMap::new(),
             opened_attachments: Vec::new(),
         };
-        if let Some(path) = document {
-            client.open_document(path, 0, window, cx);
-        }
-        client.load_threads(None, window, cx);
+        client.load_tabs(document, window, cx);
         client
     }
 
     fn create_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if composing(&self.title, window, cx) {
+        if self.tab_busy || self.close_request.is_some() || composing(&self.title, window, cx) {
             return;
         }
         let title = self.title.read(cx).value().trim().to_owned();
@@ -158,6 +161,10 @@ impl Client {
     fn load_threads(&mut self, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.fetching {
             return;
+        }
+        let creating = title.is_some();
+        if creating {
+            self.tab_busy = true;
         }
         self.fetching = true;
         self.list_error = None;
@@ -183,6 +190,9 @@ impl Client {
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.fetching = false;
+                if creating {
+                    this.tab_busy = false;
+                }
                 if let Some(thread) = &created {
                     if title.as_deref() == Some(this.title.read(cx).value().trim()) {
                         this.title
@@ -198,14 +208,8 @@ impl Client {
                     Ok(threads) => this.threads = threads,
                     Err(err) => this.list_error = Some(err.to_string()),
                 }
-                let target = created.map(|thread| thread.id).or_else(|| {
-                    this.threads
-                        .first()
-                        .filter(|_| this.open_first_thread)
-                        .map(|thread| thread.id.clone())
-                });
-                if let Some(id) = target {
-                    this.open_conversation(id, window, cx);
+                if let Some(thread) = created {
+                    this.open_conversation(thread.id, window, cx);
                 }
                 cx.notify();
             });
@@ -218,11 +222,12 @@ impl Client {
         self.work_watch = None;
         self.open_work = serde_json::Value::Null;
         self.selected = None;
+        self.selected_opening = None;
         self.transcript = None;
         self.stream_error = None;
     }
 
-    fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -240,6 +245,10 @@ impl Client {
             }
         });
         draft.input.read(cx).focus_handle(cx).focus(window, cx);
+        if self.selected_opening.as_ref() == Some(&opening) {
+            return;
+        }
+        self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
         self.transcript = None;
         self.stream_error = None;
@@ -247,10 +256,11 @@ impl Client {
         let address = self.address;
         self.open_work = serde_json::Value::Null;
         let work_id = id.clone();
+        let work_tab = opening.clone();
         self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
                 let result: Result<()> = async {
-                    let mut stream = wire::Connection::open(address, &Request::WatchOpenWork { thread_id: work_id.clone() }).await?;
+                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork { tab: work_tab.clone(), thread_id: work_id.clone() }).await?;
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
@@ -299,7 +309,8 @@ impl Client {
                         })?;
                         cursor = Some(received_at);
                     }
-                    let request = Request::Subscribe {
+                    let request = Request::SubscribeEditorTab {
+                        tab: opening.clone(),
                         thread_id: id.clone(),
                         after: cursor.unwrap_or(0),
                     };
@@ -334,6 +345,10 @@ impl Client {
                                     cx.notify();
                                 })?;
                                 cursor = Some(applied_cursor);
+                            }
+                            Response::Error { code, message } if code == "tab_closed" => {
+                                view.update_in(cx, |this, window, cx| this.refresh_tabs(window, cx))?;
+                                bail!("{message}");
                             }
                             Response::Error { code, message } if code == "invalid_cursor" => {
                                 cursor = None;
@@ -660,7 +675,8 @@ impl Client {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let can_create = !self.fetching && !self.title.read(cx).value().trim().is_empty();
+        let tabs_available = !self.tab_busy && !self.fetching && self.close_request.is_none();
+        let can_create = tabs_available && !self.title.read(cx).value().trim().is_empty();
         let border = theme.border;
         let muted = theme.muted_foreground;
         let sidebar = theme.sidebar;
@@ -681,11 +697,11 @@ impl Client {
                     .child(
                         div()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Threads"),
+                            .child(self.locale.text("fuzukue-client-threads")),
                     )
                     .child(
                         Button::new("refresh-threads")
-                            .label("Refresh")
+                            .label(self.locale.text("fuzukue-client-refresh"))
                             .ghost()
                             .xsmall()
                             .disabled(self.fetching)
@@ -714,6 +730,7 @@ impl Client {
                                     .child(thread.title.clone()),
                             )
                             .selected(self.selected.as_ref() == Some(&id))
+                            .disabled(!tabs_available)
                             .ghost()
                             .w_full()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -738,12 +755,12 @@ impl Client {
                     .child(
                         Input::new(&self.title)
                             .small()
-                            .disabled(self.fetching)
-                            .aria_label("Thread title"),
+                            .disabled(self.fetching || !tabs_available)
+                            .aria_label(self.locale.text("fuzukue-client-thread-title")),
                     )
                     .child(
                         Button::new("new-thread")
-                            .label("New thread")
+                            .label(self.locale.text("fuzukue-client-new-thread"))
                             .small()
                             .disabled(!can_create)
                             .on_click(
@@ -1090,8 +1107,9 @@ impl Client {
 impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
-        let content = match self.active_tab.and_then(|index| self.tabs[index].viewer.clone()) {
-            Some(viewer) => viewer.into_any_element(),
+        let content = match self.active_document() {
+            Some(Ok(viewer)) => viewer.into_any_element(),
+            Some(Err(message)) => div().p_4().child(message).into_any_element(),
             None => self.conversation(cx).into_any_element(),
         };
         h_flex()

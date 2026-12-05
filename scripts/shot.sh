@@ -374,6 +374,14 @@ fi
         if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
         if [[ $tabs_fixture == true ]]; then
             copy_fixture "$root/examples/rich-document" "$run/document"
+            mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"
+            python3 - "$run/document" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[2], "w") as roots:
+    json.dump([{"toryo_id": "fixture-toryo", "root_id": "documents", "path": sys.argv[1]}], roots)
+PY
             capture+=(--document "$run/document/drug-a.md")
         fi
     else

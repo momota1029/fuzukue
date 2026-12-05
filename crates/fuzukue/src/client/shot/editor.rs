@@ -151,7 +151,15 @@ impl Runner {
         self.click(cx, "toggle-document-reference")?;
         self.capture(cx, "stage2-switched-document.png")?;
         self.click(cx, "close-tab-1")?;
+        self.wait(cx, "second document closed", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
         self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "second document restored", |view| {
+            !view.tab_busy && view.active_tab == Some(1)
+        })
+        .await?;
         ensure!(
             !self.editor_element(cx, "document-reference-pane")?,
             "Reopening lost the closed pane state"
@@ -165,7 +173,15 @@ impl Runner {
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "stage2-switched-back.png")?;
         self.click(cx, "close-tab-0")?;
+        self.wait(cx, "first document closed", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
         self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "first document restored", |view| {
+            !view.tab_busy && view.tabs.len() == 2 && view.active_tab == Some(0)
+        })
+        .await?;
         self.wait_for_pdf(cx).await?;
         ensure!(
             self.editor_element(cx, "document-source-editor")?,
@@ -189,8 +205,16 @@ impl Runner {
 
         self.click(cx, "close-tab-0")?;
         self.click(cx, "discard-and-close")?;
+        self.wait(cx, "document closed after discard", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
         fs::remove_file(pdf)?;
         self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "document restored with missing reference", |view| {
+            !view.tab_busy && view.tabs.len() == 2
+        })
+        .await?;
         ensure!(
             self.update(cx, |view, _, cx| {
                 view.tabs[0]

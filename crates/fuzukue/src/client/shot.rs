@@ -91,12 +91,14 @@ impl Runner {
         const REVIEW: &str = "The sidebar and composer are ready for review.";
         const MESSAGE: &str = "日本語の入力を確認";
         self.wait(cx, "initial thread list", |view| {
-            !view.fetching && view.list_error.is_none()
+            !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
         self.click(cx, "refresh-threads")?;
+        self.wait(cx, "protocol thread in sidebar", |view| view.threads.iter().any(|thread| thread.id == protocol)).await?;
+        self.click(cx, &format!("thread-{protocol}"))?;
         self.wait(cx, "protocol thread history", |view| {
             rows_match(
                 view,
@@ -464,13 +466,15 @@ impl Runner {
         use gpui_kit::{point, px, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat};
         use std::io::Cursor;
 
-        self.wait(cx, "initial thread list", |view| !view.fetching).await?;
+        self.wait(cx, "initial thread list", |view| !view.tab_busy && !view.fetching).await?;
         let response = wire::command(address, &Request::CreateThread {
             title: "Attachment preview".into(),
         }).await?;
         let Response::Thread { thread } = response else { return Err(unexpected(response)) };
         let thread = thread.id;
         self.click(cx, "refresh-threads")?;
+        self.wait(cx, "attachment thread in sidebar", |view| view.threads.iter().any(|entry| entry.id == thread)).await?;
+        self.click(cx, &format!("thread-{thread}"))?;
         self.wait(cx, "attachment thread", |view| {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;
