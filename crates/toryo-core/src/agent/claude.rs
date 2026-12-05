@@ -11,7 +11,13 @@ pub enum ClaudeStreamEvent {
     Text { text: String },
     ToolStarted { id: String, name: String },
     ToolCompleted { id: String, is_error: bool },
-    Usage { input_tokens: Option<u64>, output_tokens: Option<u64> },
+    Usage {
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        cache_read_input_tokens: Option<u64>,
+        cache_creation_input_tokens: Option<u64>,
+        total_cost_usd: Option<f64>,
+    },
     Completed { success: bool },
 }
 
@@ -106,6 +112,9 @@ impl ClaudeStreamDecoder {
                     events.push(ClaudeStreamEvent::Usage {
                         input_tokens: usage["input_tokens"].as_u64(),
                         output_tokens: usage["output_tokens"].as_u64(),
+                        cache_read_input_tokens: usage["cache_read_input_tokens"].as_u64(),
+                        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+                        total_cost_usd: frame["total_cost_usd"].as_f64(),
                     });
                 }
                 events.push(ClaudeStreamEvent::Completed {
@@ -135,9 +144,14 @@ mod tests {
         assert!(decoder.decode(&json!({"type":"assistant","message":{"content":[
             {"type":"text","text":"hello"}]}})).is_empty());
         let events = decoder.decode(&json!({"type":"result","subtype":"success","is_error":false,
-            "result":"hello","usage":{"input_tokens":2,"output_tokens":3}}));
+            "result":"hello","total_cost_usd":0.5,
+            "usage":{"input_tokens":2,"output_tokens":3,"cache_read_input_tokens":4,
+                     "cache_creation_input_tokens":5}}));
         assert_eq!(events, vec![
-            ClaudeStreamEvent::Usage {input_tokens:Some(2),output_tokens:Some(3)},
+            ClaudeStreamEvent::Usage {
+                input_tokens:Some(2), output_tokens:Some(3),
+                cache_read_input_tokens:Some(4), cache_creation_input_tokens:Some(5), total_cost_usd:Some(0.5),
+            },
             ClaudeStreamEvent::Completed {success:true},
         ]);
     }
