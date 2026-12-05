@@ -12,7 +12,7 @@
 
 ## 条件付き保存と復旧
 
-`WriteDocument` は確認済みの本文、期待 revision、操作 ID を受け取り、文書の Toryo へ所有者認証付きで送る。Toryo は登録済み Git ルート内の既存ファイルを解決し、同じ Toryo 内の保存を直列化する。対象と同じファイルシステムに置換用ファイルを書き出し、本文を再読込して最終照合する。revision が違えばファイルを変更せず `revision_changed` と現在の revision を返す。クライアントは再読込し、必要ならプレビューを作り直せる。
+手動保存もチャット編集の採用も同じ `WriteDocument` を使う。登録済みの `document_id`、確認済みの本文、期待 revision、操作 ID を受け取り、`ReadDocument` と同じ locator から文書の Toryo を選び、所有者認証付きで送る。手動保存は読み取った文書の revision を、チャット編集の採用は確認したプレビューの `current_revision` を使う。Toryo は登録済み Git ルート内の既存ファイルを解決し、同じ Toryo 内の保存を直列化する。対象と同じファイルシステムに置換用ファイルを書き出し、本文を再読込して最終照合する。revision が違えばファイルを変更せず `revision_changed` と現在の revision を返す。クライアントは再読込し、必要ならプレビューを作り直せる。
 
 Linux は `renameat2(RENAME_EXCHANGE)` で置換用ファイルと現在のファイルを交換する。Windows は `ReplaceFileW` のバックアップ先に置換されたファイルを残す。置換直後にそのファイルの本文を最終照合で使った期待 revision と比べる。一致すれば通常は削除する。異なるか確認できなければ、本文を変換せず `.fuzukue-recovery-*/original/<元のファイル名>` を元のファイルと同じディレクトリの下に残す。Linux の交換に非対応のファイルシステムでは保存をエラーにし、バックアップなしの置換には進まない。
 

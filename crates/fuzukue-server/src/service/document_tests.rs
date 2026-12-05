@@ -396,6 +396,54 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn write_recovery_details_cross_server_protocol() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = tempfile::tempdir()?;
+    let bridge = home.path().join("bridge");
+    let key_file = home.path().join("key");
+    fs::write(&key_file, "fixture-key")?;
+    // A controlled bridge verifies the routed request and returns each recovery outcome.
+    fs::write(&bridge, r##"#!/bin/sh
+printf '%s\n' '{"type":"authenticated"}'
+IFS= read -r request
+case "$request" in
+  *'"expected_revision":"base"'*'"op":"write_document"'*'"relative_path":"fixture.md"'*'"workspace":"fixture-root"'*'"op":"owner_command"'*) ;;
+  *) exit 1 ;;
+esac
+case "$request" in
+  *'"text":"manual"'*) printf '%s\n' '{"type":"document_write","value":{"status":"saved","revision":"written","concurrent_save":{"recovery_path":".fuzukue-recovery-test/manual","message":"manual recovery"}}}' ;;
+  *'"text":"accepted"'*) printf '%s\n' '{"type":"document_write","value":{"status":"recovery_needed","notice":{"recovery_path":".fuzukue-recovery-test/accepted","message":"accepted recovery"}}}' ;;
+  *'"text":"stale"'*) printf '%s\n' '{"type":"document_write","value":{"status":"revision_changed","current_revision":"current"}}' ;;
+  *) exit 1 ;;
+esac
+"##)?;
+    fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&format!(
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\ndistro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = 'fixture'\nowner_key_file = {:?}\nproject_workspace = 'fixture-root'\nproject_model = 'fixture'\n",
+        bridge, key_file,
+    ))?;
+    let document = register(&server, "fixture.md", None)?["document"]["id"].as_str().unwrap().to_owned();
+    for (text, outcome) in [
+        ("manual", json!({"status":"saved","revision":"written","concurrent_save":{"recovery_path":".fuzukue-recovery-test/manual","message":"manual recovery"}})),
+        ("accepted", json!({"status":"recovery_needed","notice":{"recovery_path":".fuzukue-recovery-test/accepted","message":"accepted recovery"}})),
+        ("stale", json!({"status":"revision_changed","current_revision":"current"})),
+    ] {
+        let request = json!({"op":"write_document","document_id":document,"operation_id":text,"expected_revision":"base","text":text});
+        let response = server.document_request(serde_json::from_value(request)?).await;
+        let encoded = serde_json::to_vec(&response)?;
+        let client_response: Response = serde_json::from_slice(&encoded)?;
+        let value = serde_json::to_value(client_response)?;
+        assert_eq!(value["document_id"], document);
+        assert_eq!(value["operation_id"], text);
+        assert_eq!(value["outcome"], outcome);
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 #[ignore = "on Linux, requires FUZUKUE_EDIT_TEST_BRIDGE pointing to the built toryo-server binary"]
@@ -452,7 +500,16 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
         anyhow::bail!("The server could not read the Toryo fixture");
     };
 
-    fs::write(&path, "opening\nhuman save\nclosing\n")?;
+    // Manual saves and accepted edits share the same conditional write operation.
+    let manual_text = "opening\nhuman save\nclosing\n";
+    let manual = server.document_request(Request::WriteDocument {
+        document_id: id.clone(), operation_id: "manual-save".into(),
+        expected_revision: base.revision.clone(), text: manual_text.into(),
+    }).await;
+    assert!(matches!(manual, Response::DocumentWrite {
+        outcome: DocumentWriteOutcome::Saved { revision, concurrent_save: None }, ..
+    } if revision == DocumentSnapshot::new(manual_text.into()).revision));
+    assert_eq!(fs::read_to_string(&path)?, manual_text);
     let proposed = server.document_request(Request::PreviewDocumentEdit {
         document_id: id.clone(),
         proposal: DocumentEditProposal {
