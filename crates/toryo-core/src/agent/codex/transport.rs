@@ -85,11 +85,12 @@ impl Server {
     ) -> Result<Self, String> {
         let mut args = launch_args(provider);
         if resident {
+            // The desk uses a read-only sandbox and needs native file reads for attachments.
             args.extend([
                 "-c",
-                "features.shell_tool=false",
+                "features.shell_tool=true",
                 "-c",
-                "features.unified_exec=false",
+                "features.unified_exec=true",
                 "-c",
                 "features.code_mode=false",
                 "-c",

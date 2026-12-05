@@ -433,6 +433,7 @@ impl Runner {
         self.wait(cx, "pasted clipboard image", |view| {
             view.drafts[&thread].attachments.pending.first().is_some_and(|file| file.stored.is_some())
         }).await?;
+        smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-composer.png")?;
         self.click(cx, "send")?;
         self.wait(cx, "image-only message", |view| {
@@ -440,15 +441,29 @@ impl Runner {
                 transcript.lines.iter().any(|line| line.text.is_empty() && line.attachments.len() == 1)
                 && transcript.lines.iter().any(|line| line.text == "Attachments received."))
         }).await?;
+        self.update(cx, |view, window, cx| {
+            view.attachment_images.clear();
+            view.select(thread.clone(), window, cx);
+        })?;
+        self.wait(cx, "image materialized from server history on reconnect", |view| {
+            view.transcript.as_ref().is_some_and(|transcript| {
+                transcript.lines.iter().flat_map(|line| &line.attachments).any(|file| {
+                    view.attachment_images.get(&file.id).is_some_and(Option::is_some)
+                })
+            })
+        }).await?;
+        smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-transcript.png")?;
 
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("synthetic-notes.txt");
         std::fs::write(&file, b"Synthetic attachment fixture\n")?;
-        self.update(cx, |_, window, cx| {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
             let position = point(px(500.), px(300.));
             let paths = ExternalPaths([file].into_iter().collect());
             window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
             window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
         })?;
         self.wait(cx, "dropped file upload", |view| {
