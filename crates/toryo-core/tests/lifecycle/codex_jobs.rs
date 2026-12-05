@@ -1283,3 +1283,39 @@ async fn codex_job_live_app_server_start_and_resume() {
     assert_eq!(replies, ["FIRST", "SECOND"]);
     core.shutdown().unwrap();
 }
+
+#[test]
+fn explicit_model_is_persisted_and_part_of_replay_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let selection = AgentModel::legacy("ordinary");
+    let request = RequestId("explicit-model".into());
+    let submit = |selection| {
+        core.submit_agent_model(
+            &owner(), &request, input.clone(), selection,
+            SkillSnapshot::default(), None,
+        )
+    };
+    let accepted = submit(selection.clone()).unwrap();
+    assert_eq!(accepted, submit(selection.clone()).unwrap());
+    assert_eq!(
+        submit(AgentModel::legacy("different")),
+        Err(Error::RequestConflict)
+    );
+    let job = accepted.accepted.id;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        let state: serde_json::Value = serde_json::from_reader(
+            fs::File::open(temp.path().join("management/state.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(
+            state["jobs"][&job.0]["agent"]["selection"],
+            serde_json::to_value(selection).unwrap()
+        );
+        session.cancel("cancel-explicit".into(), job).await.unwrap();
+    });
+    core.shutdown().unwrap();
+}

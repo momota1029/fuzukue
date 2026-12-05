@@ -28,6 +28,14 @@ pub enum AgentCall {
         request: RequestId,
         input: AgentRequest,
     },
+    SubmitModel {
+        request: RequestId,
+        input: AgentRequest,
+        selection: crate::AgentModel,
+        #[serde(default)]
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    },
     Develop {
         request: RequestId,
         input: AgentRequest,
@@ -116,12 +124,16 @@ pub(super) async fn serve(
             .map(|item| Response::Queue(item.into_iter().collect())),
         AgentCall::CheckSettings { model, effort, fast } => session
             .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
+        AgentCall::SubmitModel { request, input, selection, skills, connection } => session
+            .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
+            .await
+            .map(Response::Accepted),
         AgentCall::Submit { request, input } => session
             .submit_agent(request, input)
             .await
             .map(Response::Accepted),
         AgentCall::Develop { request, input, test, skills } => session.call(move |core, actor| {
-            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None)
+            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None, None)
         }).await.map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)

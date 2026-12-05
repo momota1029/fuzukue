@@ -254,6 +254,8 @@ pub(crate) struct AgentEntry {
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
     pub(crate) request: AgentRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selection: Option<AgentModel>,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_thread_id: Option<String>,
@@ -276,6 +278,7 @@ impl AgentEntry {
                 permissions: request.permissions,
             },
             request,
+            selection: None,
             model,
             codex_thread_id: None,
             shared_test: None,
@@ -507,7 +510,34 @@ impl ToryoCore {
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
-        self.submit_configured_agent(actor, request, input, skills, connection, None, None)
+        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None)
+    }
+
+    /// Submit a job with an explicit runtime, provider and model.
+    pub fn submit_agent_model(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+        mut selection: AgentModel,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        selection.validate()?;
+        selection.model = selection.model.trim().to_owned();
+        if agent_capabilities(selection.runtime, selection.provider).availability
+            != CapabilityStatus::Available
+        {
+            return Err(Error::AgentSettings("runtime/provider is not implemented".into()));
+        }
+        input.adapter = match selection.runtime {
+            AgentRuntime::Codex => AgentAdapter::Codex,
+            AgentRuntime::ClaudeCode => AgentAdapter::Claude,
+        };
+        input.model = selection.model.clone();
+        self.submit_configured_agent(
+            actor, request, input, skills, connection, None, None, Some(selection),
+        )
     }
 
     pub(crate) fn submit_configured_agent(
@@ -519,6 +549,7 @@ impl ToryoCore {
         connection: Option<AgentMcpConnection>,
         test: Option<TestSpec>,
         repair: Option<(&str, &CommitId)>,
+        selection: Option<AgentModel>,
     ) -> Result<Receipt<Job>, Error> {
         if let Some(test) = &test {
             test.validate()?;
@@ -534,7 +565,9 @@ impl ToryoCore {
             return Err(Error::InvalidInput);
         }
         input.model = input.model.trim().to_owned();
-        let operation = if let Some((id, commit)) = repair {
+        let operation = if let Some(selection) = &selection {
+            Operation::SubmitAgentModel(input.clone(), selection.clone(), skills.clone())
+        } else if let Some((id, commit)) = repair {
             Operation::Repair(id.to_owned(), commit.clone())
         } else if let Some(test) = &test {
             if skills.skills().is_empty() {
@@ -653,7 +686,7 @@ impl ToryoCore {
                 },
                 skills,
                 mcp: Default::default(),
-                agent: Some(AgentEntry { shared_test: test, ..AgentEntry::new(input, model) }),
+                agent: Some(AgentEntry { shared_test: test, selection, ..AgentEntry::new(input, model) }),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
