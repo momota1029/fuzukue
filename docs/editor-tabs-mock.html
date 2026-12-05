@@ -5,71 +5,79 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>エディタと縦タブ — 画面案</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#e9e9e8;color:#25282a;font:14px/1.6 system-ui,"Noto Sans JP",sans-serif}header.intro{max-width:1300px;margin:auto;padding:25px 20px 12px}h1{font-size:21px;margin:0 0 6px}h2{font-size:16px;margin:28px 0 8px}p{margin:5px 0;color:#5a5d5f}.wrap{max-width:1300px;margin:auto;padding:0 20px 35px}.window{border:1px solid #a9aaaa;background:#fafafa;box-shadow:0 3px 12px #0001;min-width:800px}.scroll{overflow-x:auto}.top{height:36px;background:#f0f0ef;border-bottom:1px solid #bcbcbc;display:flex;align-items:center;justify-content:space-between;padding:0 16px;color:#565b5c}.workspace{display:grid;grid-template-columns:250px minmax(300px,1fr) minmax(300px,.85fr);height:570px}.sidebar{background:#f0f0ef;border-right:1px solid #bbb;padding:18px 9px}.group{font-size:12px;color:#666;padding:0 8px;margin-bottom:10px}.tab{padding:9px 10px;border-radius:6px;display:flex;gap:9px;align-items:center}.tab.selected{background:#fff}.tab .name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.close{color:#777}.dim{color:#737777}.section-label{padding:20px 8px 5px;font-size:12px;color:#6b6e6e}.tree{padding:5px 10px 5px 22px;color:#53595a}.editor,.reference{min-width:0;display:flex;flex-direction:column}.editor{border-right:1px solid #bbb;background:#fafafa}.bar{height:40px;flex:none;padding:8px 14px;border-bottom:1px solid #d0d0d0;display:flex;justify-content:space-between;align-items:center;background:#f8f8f8}.bar span:last-child{color:#777;font-size:12px}.paper{padding:30px 9%;max-width:700px;color:#303234;overflow:hidden}.paper h3{font-family:serif;font-size:20px;font-weight:600}.paper p{color:#343638;line-height:1.9}.reference{background:#f6f6f5}.pdf-wrap{flex:1;overflow:hidden;padding:22px;background:#e9e9e8}.pdf{height:100%;max-width:410px;margin:auto;background:white;box-shadow:0 1px 5px #0002;padding:27px 36px;font-family:serif}.pdf h3{font-size:17px}.pdf p{font-size:12px;line-height:1.8;color:#555}.lines{height:72px;background:repeating-linear-gradient(to bottom,#c7c7c7 0 1px,transparent 1px 14px);opacity:.65}.input{margin:10px 12px 12px;padding:8px 12px;border:1px solid #b1b1b1;border-radius:14px;background:#fff}.input small{display:block;color:#777;font-size:11px}.placeholder{color:#777}.arrow{float:right;color:#777}.console{padding:14px 16px;flex:1;background:#fafafa;font:12px/1.8 ui-monospace,monospace}.console p{color:#444;margin:0 0 12px}.console b{color:#777}.chat-workspace{grid-template-columns:250px 1fr}.chat{display:flex;flex-direction:column;min-width:0}.chat-body{flex:1;padding:30px 8%;max-width:850px}.bubble{background:#f0f0ef;border-radius:12px;padding:12px 16px;margin:18px 0 18px 16%;}.chat-input{margin:10px 8% 22px;border-radius:22px}.note{font-size:12px;color:#666;margin:7px 0 0}@media(max-width:700px){header.intro,.wrap{padding-left:12px;padding-right:12px}}
- .editor.console-open{position:relative}.console-overlay{position:absolute;z-index:1;left:12px;right:12px;bottom:12px;height:50%;display:flex;flex-direction:column;border:1px solid #a9aaaa;border-radius:10px;background:#fafafa;box-shadow:0 3px 14px #0003;overflow:hidden}.console-overlay .console{overflow:auto;padding:10px 14px}.console-overlay .console p{margin:0 0 7px}.console-overlay .input{flex:none;margin:0 8px 8px}
+*{box-sizing:border-box}
+body{margin:0;background:#e9e9e8;color:#25282a;font:14px/1.6 system-ui,"Noto Sans JP",sans-serif}
+header.intro{max-width:1200px;margin:auto;padding:25px 20px 12px}
+h1{font-size:21px;margin:0 0 6px}h2{font-size:16px;margin:28px 0 8px}
+p{margin:5px 0;color:#5a5d5f}.wrap{max-width:1200px;margin:auto;padding:0 20px 35px}
+.window{border:1px solid #a9aaaa;background:#fafafa;box-shadow:0 3px 12px #0001;min-width:800px}
+.scroll{overflow-x:auto}.top{height:36px;background:#f0f0ef;border-bottom:1px solid #bcbcbc;display:flex;align-items:center;justify-content:space-between;padding:0 16px;color:#565b5c}
+.workspace{display:grid;grid-template-columns:230px minmax(300px,1fr) minmax(280px,.8fr);height:520px}
+.sidebar{background:#f0f0ef;border-right:1px solid #bbb;padding:12px 9px;overflow:auto}
+.sidebar-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 10px}
+.group{font-size:12px;color:#666;padding:0 8px}
+.icon-button{width:34px;height:34px;border:1px solid transparent;border-radius:6px;background:transparent;color:#454a4b;display:grid;place-items:center;cursor:pointer}
+.icon-button:hover{background:#fff;border-color:#ccc}.icon-button svg,.type-icon svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.actions{display:grid;gap:2px;padding-bottom:12px;border-bottom:1px solid #d5d5d3}
+.action{padding:7px 8px;color:#454a4b}.action strong{font-weight:500}
+.tab-list{display:grid;gap:2px;padding-top:10px}.tab{padding:8px;border-radius:6px;display:flex;gap:9px;align-items:center;min-width:0}
+.tab.selected{background:#fff;box-shadow:0 1px 2px #0001}.tab .name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.type-icon{width:20px;height:20px;display:grid;place-items:center;flex:none;color:#555c5e}
+.close{color:#777}.editor,.reference{min-width:0;display:flex;flex-direction:column}
+.editor{border-right:1px solid #bbb;background:#fafafa}.bar{height:40px;flex:none;padding:8px 14px;border-bottom:1px solid #d0d0d0;display:flex;justify-content:space-between;align-items:center;background:#f8f8f8}
+.bar span:last-child{color:#777;font-size:12px}.paper{padding:30px 9%;max-width:700px;color:#303234;overflow:hidden}
+.paper h3{font-family:serif;font-size:20px;font-weight:600}.paper p{color:#343638;line-height:1.9}
+.reference{background:#f6f6f5}.pdf-wrap{flex:1;overflow:hidden;padding:22px;background:#e9e9e8}
+.pdf{height:100%;max-width:410px;margin:auto;background:white;box-shadow:0 1px 5px #0002;padding:27px 36px;font-family:serif}
+.pdf h3{font-size:17px}.pdf p{font-size:12px;line-height:1.8;color:#555}
+.lines{height:72px;background:repeating-linear-gradient(to bottom,#c7c7c7 0 1px,transparent 1px 14px);opacity:.65}
+.input{margin:10px 12px 12px;padding:8px 12px;border:1px solid #b1b1b1;border-radius:14px;background:#fff}
+.input small{display:block;color:#777;font-size:11px}.placeholder{color:#777}.arrow{float:right;color:#777}
+.note{font-size:12px;color:#666;margin:7px 0 0}.chat-workspace{grid-template-columns:230px 1fr}
+.chat{display:flex;flex-direction:column;min-width:0}.chat-body{flex:1;padding:30px 8%;max-width:850px}
+.bubble{background:#f0f0ef;border-radius:12px;padding:12px 16px;margin:18px 0 18px 16%}
+.chat-input{margin:10px 8% 22px;border-radius:22px}.closed-list{padding:22px 26px}
+.closed-list h3{margin:0 0 12px;font-size:15px}.closed-item{padding:10px 8px;border-bottom:1px solid #e0e0df;display:flex;gap:10px;align-items:center}
+.closed-item small{display:block;color:#777}.searchbox{border:1px solid #aaa;border-radius:7px;padding:8px 10px;color:#777;margin:0 0 16px}
+.console-open{position:relative}.console-overlay{position:absolute;z-index:1;left:12px;right:12px;bottom:12px;height:50%;display:flex;flex-direction:column;border:1px solid #a9aaaa;border-radius:10px;background:#fafafa;box-shadow:0 3px 14px #0003;overflow:hidden}
+.console{padding:12px 16px;flex:1;background:#fafafa;font:12px/1.8 ui-monospace,monospace;overflow:auto}
+.console p{color:#444;margin:0 0 8px}.console b{color:#777}
+@media(max-width:700px){header.intro,.wrap{padding-left:12px;padding-right:12px}}
 </style>
 </head>
 <body>
-<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>合意済み設計の静的モック。画面構成の例であり、操作はできない。閉じたタブは Ctrl+Shift+T で復元でき、会話・文書・メモは一つの検索欄から検索できる。</p></header>
+<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>合意済み設計の静的モック。画面構成の例であり、操作はできない。左側には開いているタブを一列で表示する。</p></header>
 <main class="wrap">
 <h2>1. 軽い編集ビューと資料</h2>
 <div class="scroll"><div class="window">
-<div class="top"><span>☰</span><span>⌕　⚙</span></div>
+<div class="top"><span>☰　研究ノート</span><span>⚙</span></div>
 <div class="workspace">
-<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tree">＋ 新しいチャット</div><div class="tree">＋ 新しいメモ</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　notes.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md · 保存済み</span><span><span title="ソースを表示">⟨/⟩</span>　 資料を一緒に出す　 チャットの設定</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを<span style="border-left:2px solid #346a9b">述べる</span>。</p><p>数式の例：<code style="background:#e9eef4">$aaa$</code></p><div style="border:1px solid #aaa;padding:8px;text-align:center">図：研究の構成（ダブルクリックでソースを編集）</div></article><div class="input" style="margin-top:auto"><small>送信先：序論の下書き（アーカイブ中） · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span><small>新しい返信があります</small></div></section>
-<section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div><p>2. Perspective</p><div class="lines"></div></div></div></section>
-</div></div></div><p class="note">左は本文にカーソルを置いて書き込む軽い編集、右は資料。数式や環境にカーソルが入るとソースを手で修正できる。図などはダブルクリックでソースに切り替える。アーカイブ中の親会話への送信で会話は復帰して続き、新たに始める場合は「チャットの設定」の「新しい会話にする」を使う。</p>
-<p class="note">単一行のソースブロックは Enter で確定し、複数行では Enter で改行、Ctrl+Enter または外側のクリックで確定する。日本語 IME の変換確定だけの Enter は編集を確定しない。数式はカーソルが離れると描画表示に戻る。</p>
-<p class="note">チャットは別の書き手として共有文書に変更をマージする。依頼後に利用者が触れていない箇所には直接適用し、重ならない編集は両方を残す。同じ箇所の利用者の文章は保持し、チャットの変更案を差分として示して採否を委ねる。</p>
-<h2>2. ソース表示と資料</h2>
+<aside class="sidebar">
+<div class="sidebar-head"><span class="group">開いている項目</span><button class="icon-button" type="button" title="検索・閉じた項目" aria-label="検索・閉じた項目"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div>
+<div class="actions"><div class="action">＋ <strong>新しいチャット</strong></div><div class="action">＋ <strong>新しいメモ</strong></div></div>
+<div class="tab-list">
+<div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8M8 11h6"></path></svg></span><span class="name">序論の下書き</span><span class="close">×</span></div>
+<div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 3.5h12v17H6z"></path><path d="M9 8h6M9 11h6M9 14h5"></path></svg></span><span class="name">研究メモ</span><span class="close">×</span></div>
+<div class="tab selected"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 2.8h8l4 4v14.4H6z"></path><path d="M14 2.8v4h4"></path><path d="M9 12h6M9 15h6"></path></svg></span><span class="name">introduction.md</span><span class="close">×</span></div>
+</div>
+</aside>
+<section class="editor"><div class="bar"><span>introduction.md · 保存済み</span><span>⟨/⟩　資料　チャット設定</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p><p>数式の例：<code style="background:#e9eef4">$aaa$</code></p><div style="border:1px solid #aaa;padding:8px;text-align:center">図：研究の構成</div></article><div class="input" style="margin-top:auto"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
+<section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　資料</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div></section>
+</div></div></div>
+<p class="note">チャットは吹き出し、メモは紙、ファイルは折り返しのあるファイル形状で区別する。新規操作と開いているタブだけを一列に置き、ファイルツリーはこの欄に混在させない。</p>
+<p class="note">一週間操作されないタブは一覧から自動で閉じる。未保存の変更があるタブと作業中の会話は対象外。会話はアーカイブされるが、ファイルとメモの内容は削除されず、閉じた項目から再び開ける。</p>
+<h2>2. 検索アイコンから閉じた項目を開く</h2>
 <div class="scroll"><div class="window">
-<div class="top"><span>☰</span><span>⌕　⚙</span></div>
-<div class="workspace">
-<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span><span title="ソース表示の切り替え" style="color:#346a9b">⟨/⟩</span>　 資料を一緒に出す　 チャットの設定</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
-
-この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。
-
-まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。
-
-数式の例：$aaa$
-
-![研究の構成](figure.png)</pre><div class="input" style="margin-top:auto"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
-<section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div></section>
-</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。上部バーをビュー切り替えの主な導線とする。固定位置の一つのトグルアイコンで往復し、ソース表示中は強調する。ホバー時に名前を表示する。</p>
-<h2>3. 軽い編集ビューで指示欄にフォーカスした状態</h2>
-<div class="scroll"><div class="window">
-<div class="top"><span>☰</span><span>⌕　⚙</span></div>
-<div class="workspace">
-<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor console-open"><div class="bar"><span>introduction.md · 保存済み</span><span><span title="ソースを表示">⟨/⟩</span>　 資料を一緒に出す　 チャットの設定</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article><div class="console-overlay"><div class="console"><p><b>利用者</b><br>序論の下書きを作って。</p><p><b>会話</b><br>introduction.md を作成した。</p><p><b>利用者</b><br>先行研究との関係を明確にして。</p><p><b>会話</b><br>該当箇所を確認する。</p></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small>第2段落を短くして<span class="arrow">↑</span></div></div></section>
-<section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div></section>
-</div></div></div><p class="note">指示欄から通常の会話が文書の下半分に重なって開き、右側の資料は表示されたままになる。外側のクリックまたは Esc で折りたたむ。折りたたみ中に返信が届くと指示欄に小さな通知を表示する。</p>
-<h2>4. 通常の会話</h2>
-<div class="scroll"><div class="window">
-<div class="top"><span>☰</span><span>⌕　⚙</span></div>
+<div class="top"><span>☰　検索</span><span>⚙</span></div>
 <div class="workspace chat-workspace">
-<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div></aside>
-<section class="chat"><div class="bar"><span>序論の下書き</span><span>チャットの設定</span></div><div class="chat-body"><div class="bubble">序論の下書きを作って。</div><p>introduction.md を作成した。先行研究の位置づけから書き始めている。</p></div><div class="input chat-input"><span class="placeholder">＋　メッセージを入力</span><span class="arrow">↑</span></div></section>
-</div></div></div><p class="note">通常の会話ではチャットを主画面にする。文書と会話は同じ階層の別タブ。開いている文書を再び開くと既存タブに移動する。単独で付随生成された文書は背景タブに追加する。複数の文書を一度に生成した場合は主文書だけにタブを作り、依頼された文書なら移動し、それ以外は背景に置く。主文書を判断できなければタブを開かず、会話内に一覧表示し、質問は不要とする。例えば main.tex、intro.tex、references.bib のうち主文書が main.tex なら、そのタブだけを作り、他はファイル一覧か会話から開く。</p>
-<h2>5. チャットの設定</h2>
-<div class="scroll"><div class="window"><div class="bar"><span>チャットの設定 · 序論の下書き</span><span>閉じる</span></div><div style="padding:24px"><p>接続中の文書：introduction.md、notes.md（2件）</p><p>この会話の設定を変えると、共有する2件の文書に反映されます。</p><p>プリセット：研究用 ▾　　プリセットを割り当てる（fuzukue 全体）</p><p>権限モード：プリセットの既定 ▾（このチャットで変更可能）</p><p>開いているワークスペース：研究ノート、参考資料</p><p>応対役：担当 A ▾　　相談役：担当 B ▾（このチャットで変更済み・プリセットに戻す）</p><p>設計役：担当 C ▾　　実装役：担当 D ▾</p><p>新しい会話にする　　別の会話に再接続する</p><p>新しい会話は fuzukue 全体の既定プリセットから始まります。</p></div></div></div>
-<p class="note">文書側とチャット側から同じ会話の設定を開く。文書だけ異なる割り当てにするには新しい会話を開始する。プリセットは fuzukue-server に置き、役割の割り当てと既定の権限モードを含む。チャットは複数のワークスペースを開け、設定はワークスペースに依存しない。ワークスペースは複数の toryo にまたがるフォルダと、適用する MCP サーバー・スキルの集合を表す。各 toryo に固有の設定を設けるが、PC ごとの権限上限は設けず、Codex / Claude Code と OS の制限に委ねる。配置や担当名は例。</p>
-<p class="note">決定事項：人が編集する PC 設定は各 PC の ~/.toryo/settings.toml に置き、管理データは起動時に指定する従来の管理ディレクトリに残す。PC 全体の設定とフォルダ別のビルド・テストコマンドをまとめる。全体、開いている全ワークスペース、PC 固有の MCP・スキルを確認なしで合わせ、作業フォルダのワークスペースを優先する。異なる同名スキルは提供元で区別し、同一のものは一つにまとめる。</p>
-<p class="note">ファイルツリーから文書を開くだけでは会話を作らず、最初の指示で作成する。文書ごとの記憶には要件と後の指示の要点を保持し、開いて読める。記憶は親会話が変わっても文書に引き継ぐ。</p>
-<p class="note">参照中のプリセットが編集されると、チャットで変更していない項目には新しい内容が反映され、変更済みの項目はチャット側の選択が維持される。設定には変更済みの項目を明示し、プリセットの値に戻せるようにする。</p>
-<p class="note">決定事項：TeX・Markdown は最初に軽い編集で開き、ソース表示に切り替えた文書は次もソース表示で開く。コード・設定ファイルはソース表示のみで、切り替えボタンを表示しない。</p>
-<h2>6. 新しいメモ</h2>
-<div class="scroll"><div class="window"><div class="bar"><span>新しいメモ</span><span>ソースを表示　 ファイルとして保存　 チャットに昇格</span></div><article class="paper"><h3>青い紙、あとで？</h3><p>……途中の断片</p></article><div class="input"><span class="placeholder">メモについて話す</span><span class="arrow">↑</span></div></div></div>
-<p class="note">メモは断片も入れられる受信箱であり、指示でも AI のメモリでもない。利用者が言及して参照するときだけ読み、会話の文脈に自動で読み込まず、単独でメモリや TODO に変換しない。下部の入力欄から話すとメモを参照する通常の会話が始まり、メモは残る。画面構成と操作の配置は例。</p>
-<p class="note">メモは fuzukue-server に紐づけて DB に保存し、後から取り出せる。ワークスペースには紐づけない。ファイルとして保存するときは、保存先の toryo（PC・実行環境）とファイル名を選ぶ。保存は移動であり、タブはファイル文書に変わり、明示的に始めた会話があれば引き継ぐ。メモ一覧から外れ、保存先を検索できる履歴だけが残る。</p>
-<p class="note">チャットに昇格すると、メモは新しい会話に移動し、タブはチャットに変わる。検索可能な移動履歴を残し、本文を入力欄に未送信の下書きとして置く。送信されるまで指示として扱わない。</p>
-<p class="note">メモは独立タブの軽い編集で開き、ファイル名を尋ねず入力に応じて自動保存し、先頭行をタイトルにする。空のまま閉じたメモは残さない。</p>
-<h2>7. 文書の送信先</h2>
-<div class="scroll"><div class="window"><div class="bar"><span>notes.md · チャットの設定</span><span>閉じる</span></div><div style="padding:24px"><p>対象：notes.md</p><p>再接続の確認：序論の下書き → 研究の相談</p><p>キャンセル　　再接続する</p></div></div></div>
-<div class="scroll"><div class="window"><div class="bar"><span>新しい文書.md</span></div><div class="input"><small>対象：新しい文書.md · 送信すると新しい会話が作成されます</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></div></div>
-<div class="scroll"><div class="window"><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small>第2段落を短くして<span class="arrow">↑</span><small>送信先に接続できません。入力した文章は保持されています。</small></div></div></div>
-<p class="note">文書の親会話は一つ。会話内での作成時または親のない文書への最初の指示時に設定する。別の会話からの指示はその会話で進め、親は変わらない。再接続前には対象と変更前後の会話を確認する。接続できない場合は文章を保持し、別の会話へ勝手に送らない。</p>
-<p class="note">同名で内容の異なる MCP 定義は、作業フォルダを含むワークスペースの定義を使う。どちらも該当しない場合は提供元を付けて両方表示し、内容が同じ定義は一つにまとめる。</p>
-</main></body></html>
+<aside class="sidebar"><div class="sidebar-head"><span class="group">開いている項目</span><button class="icon-button" type="button" title="検索・閉じた項目" aria-label="検索・閉じた項目"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div><div class="actions"><div class="action">＋ <strong>新しいチャット</strong></div><div class="action">＋ <strong>新しいメモ</strong></div></div><div class="tab-list"><div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8"></path></svg></span><span class="name">序論の下書き</span></div></div></aside>
+<section class="closed-list"><h3>検索または最近閉じた項目</h3><div class="searchbox">会話・文書・メモを検索</div>
+<div class="closed-item"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8"></path></svg></span><div>序論の下書き<small>会話 · アーカイブ済み</small></div></div>
+<div class="closed-item"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 3.5h12v17H6z"></path><path d="M9 8h6M9 11h6M9 14h5"></path></svg></span><div>研究メモ<small>メモ · 保存済み</small></div></div>
+<div class="closed-item"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 2.8h8l4 4v14.4H6z"></path><path d="M14 2.8v4h4"></path><path d="M9 12h6"></path></svg></span><div>introduction.md<small>ファイル · ~/paper/introduction.md</small></div></div>
+</section>
+</div></div></div>
+<p class="note">サイドバーの検索ボタンは虫眼鏡アイコンだけで表示する。押すと会話・文書・メモの検索と最近閉じた項目の一覧に進み、項目を選ぶと再び開く。</p>
+</main>
+</body>
+</html>
