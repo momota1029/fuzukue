@@ -199,7 +199,7 @@ impl Runner {
         self.capture(cx, "stage2-rich-reference.png")?;
         self.click(cx, "toggle-document-reference")?;
         self.capture(cx, "stage2-switched-document.png")?;
-        self.click(cx, "close-tab-1")?;
+        self.close_sidebar_tab(cx, 1).await?;
         self.wait(cx, "second document closed", |view| {
             !view.tab_busy && view.tabs.len() == 1
         })
@@ -221,7 +221,7 @@ impl Runner {
         );
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "stage2-switched-back.png")?;
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "first document closed", |view| {
             !view.tab_busy && view.tabs.len() == 1
         })
@@ -258,7 +258,7 @@ impl Runner {
             "Source save lost a conflicting draft"
         );
 
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.click(cx, "discard-and-close")?;
         self.wait(cx, "document closed after discard", |view| {
             !view.tab_busy && view.tabs.len() == 1
