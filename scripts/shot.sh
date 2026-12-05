@@ -323,7 +323,19 @@ elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
 elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
+    fixture_documents=
+    if [[ $tabs_fixture == true ]]; then
+        copy_fixture "$root/examples/rich-document" "$run/document"
+        fixture_documents=$run/document
+    elif [[ $editor_fixture == true ]]; then
+        mkdir -p "$run/document"
+        fixture_documents=$run/document
+    fi
+    if [[ -n $fixture_documents ]]; then
+        git -C "$fixture_documents" init --quiet --template=
+    fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+        FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
     server_group=$server
@@ -372,8 +384,7 @@ fi
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
         if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
-        if [[ $tabs_fixture == true ]]; then
-            copy_fixture "$root/examples/rich-document" "$run/document"
+        if [[ $tabs_fixture == true || $editor_fixture == true ]]; then
             mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"
             python3 - "$run/document" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
 import json
@@ -382,7 +393,11 @@ import sys
 with open(sys.argv[2], "w") as roots:
     json.dump([{"toryo_id": "fixture-toryo", "root_id": "documents", "path": sys.argv[1]}], roots)
 PY
-            capture+=(--document "$run/document/drug-a.md")
+            if [[ $tabs_fixture == true ]]; then
+                capture+=(--document "$run/document/drug-a.md")
+            else
+                capture+=(--document "$run/document/introduction.md")
+            fi
         fi
     else
         capture+=(--headless-shot "$scenario" "$out" "$url" "$mode")

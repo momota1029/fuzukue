@@ -479,7 +479,11 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
-    let tabs = Arc::new(FixtureEditorTabs::open(&path).map_err(io::Error::other)?);
+    let mut tabs = FixtureEditorTabs::open(&path).map_err(io::Error::other)?;
+    if let Some(root) = std::env::var_os("FUZUKUE_SERVER_FIXTURE_DOCUMENTS").filter(|root| !root.is_empty()) {
+        tabs = tabs.with_files(&path.with_extension("toryo"), Path::new(&root)).map_err(io::Error::other)?;
+    }
+    let tabs = Arc::new(tabs);
     for thread in &state.threads {
         tabs.sync_thread(thread).map_err(io::Error::other)?;
     }

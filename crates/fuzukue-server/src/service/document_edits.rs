@@ -1,36 +1,42 @@
-use super::{error, missing_document, valid_request_id, Server};
-use crate::{bridge::RemoteError, settings::Toryo};
+use super::{error, legacy_document_owner, missing_document, valid_locator, valid_request_id, Server};
+use crate::{bridge::RemoteError, settings::Toryo, store::{documents::DocumentOutcome, Store}};
 use fuzukue_server_protocol::{
-    preview_document_edit, valid_document_text, DocumentLocator, DocumentSnapshot,
-    DocumentWriteOutcome, Request, Response,
+    preview_document_edit, valid_document_text, DocumentLocator, DocumentRoot, DocumentSnapshot,
+    DocumentWriteOutcome, FileEntry, Request, Response,
 };
 use serde_json::json;
 
 impl Server {
     pub(super) async fn document_request(&self, request: Request) -> Response {
         match request {
+            Request::ListDocumentRoots => Response::DocumentRoots {
+                roots: self.settings.workspaces().iter().map(|route| DocumentRoot {
+                    toryo_id: route.host.clone(),
+                    root_id: route.project_workspace.clone(),
+                    name: route.name().into(),
+                }).collect(),
+            },
             Request::ListFiles { toryo_id, relative_path } => {
                 let Some(route) = self.settings.host(&toryo_id) else {
                     return error("toryo_unavailable", "The selected Toryo is unavailable");
                 };
-                let value = match route.agent(json!({
-                    "op": "list_files", "workspace": route.project_workspace, "relative_path": relative_path,
-                }), "file_entries").await {
-                    Ok(value) => value,
-                    Err(_) => return error("toryo_unavailable", "Toryo could not list this folder"),
-                };
-                let Ok(mut entries) = serde_json::from_value::<Vec<fuzukue_server_protocol::FileEntry>>(value) else {
-                    return error("toryo_unavailable", "Toryo returned an invalid folder listing");
-                };
-                for entry in &mut entries {
-                    if entry.is_directory { continue; }
-                    let locator = DocumentLocator { toryo_id: toryo_id.clone(), root_id: route.project_workspace.clone(), relative_path: entry.relative_path.clone() };
-                    match self.store.register_document(&locator, &entry.name, None) {
-                        Ok(crate::store::documents::DocumentOutcome::Accepted(document)) => entry.document_id = Some(document.id),
-                        _ => return error("storage", "Could not register a document"),
-                    }
+                match list_folder(route, &relative_path).await {
+                    Ok(entries) => registered_entries(&self.store, toryo_id, &route.project_workspace, relative_path, entries),
+                    Err(response) => response,
                 }
-                Response::FileEntries { toryo_id, relative_path, entries }
+            }
+            Request::MigrateDocument { document_id, previous_locator, locator } => {
+                if !valid_migration(&previous_locator, &locator) {
+                    return error("invalid_request", "A legacy selection and canonical Toryo locator are required");
+                }
+                let Some(route) = self.settings.host(&locator.toryo_id)
+                    .filter(|route| route.project_workspace == locator.root_id) else {
+                    return error("toryo_unavailable", "The document's Toryo workspace is unavailable");
+                };
+                match list_folder(route, parent_folder(&locator.relative_path)).await {
+                    Ok(entries) => migrate_listed_document(&self.store, &document_id, &previous_locator, &locator, &entries),
+                    Err(response) => response,
+                }
             }
             Request::ReadFileChunk { document_id, offset } => {
                 match self.read_file_chunk(&document_id, offset).await {
@@ -196,6 +202,72 @@ impl Server {
             )?;
         serde_json::from_value(outcome).map_err(|_| save_unconfirmed())
     }
+}
+
+async fn list_folder(route: &Toryo, relative_path: &str) -> Result<Vec<FileEntry>, Response> {
+    let value = route.agent(json!({
+        "op": "list_files", "workspace": route.project_workspace, "relative_path": relative_path,
+    }), "file_entries").await.map_err(|_| {
+        error("toryo_unavailable", "Toryo could not list this folder")
+    })?;
+    serde_json::from_value(value).map_err(|_| {
+        error("toryo_unavailable", "Toryo returned an invalid folder listing")
+    })
+}
+
+pub(super) fn parent_folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+pub(super) fn valid_migration(previous: &DocumentLocator, locator: &DocumentLocator) -> bool {
+    legacy_document_owner(&previous.toryo_id)
+        && valid_locator(previous)
+        && valid_locator(locator)
+        && locator.relative_path.rsplit('/').next() == Some(previous.relative_path.as_str())
+}
+
+pub(super) fn migrate_listed_document(
+    store: &Store,
+    id: &str,
+    previous: &DocumentLocator,
+    locator: &DocumentLocator,
+    entries: &[FileEntry],
+) -> Response {
+    if !entries.iter().any(|entry| !entry.is_directory && entry.relative_path == locator.relative_path) {
+        return error("not_found", "The selected file is missing from its Toryo workspace");
+    }
+    match store.migrate_document(id, previous, locator) {
+        Ok(DocumentOutcome::Accepted(document)) => Response::Document { document },
+        Ok(DocumentOutcome::MissingDocument) => missing_document(),
+        Ok(DocumentOutcome::RequestConflict) => error(
+            "document_identity_conflict",
+            "The legacy selection changed or a different document already owns this Toryo path",
+        ),
+        _ => error("storage", "Could not migrate the document"),
+    }
+}
+
+pub(super) fn registered_entries(
+    store: &Store,
+    toryo_id: String,
+    root_id: &str,
+    relative_path: String,
+    mut entries: Vec<FileEntry>,
+) -> Response {
+    for entry in &mut entries {
+        if !entry.is_directory {
+            let locator = DocumentLocator {
+                toryo_id: toryo_id.clone(),
+                root_id: root_id.into(),
+                relative_path: entry.relative_path.clone(),
+            };
+            match store.register_document(&locator, &entry.name, None) {
+                Ok(DocumentOutcome::Accepted(document)) => entry.document_id = Some(document.id),
+                _ => return error("storage", "Could not register a document"),
+            }
+        }
+    }
+    Response::FileEntries { toryo_id, relative_path, entries }
 }
 
 fn save_unconfirmed() -> Response {

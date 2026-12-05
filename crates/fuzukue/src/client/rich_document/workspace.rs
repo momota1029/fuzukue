@@ -19,6 +19,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+type FileSelection = futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>>;
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
@@ -59,7 +62,7 @@ pub(super) struct Workspace {
     pub(super) draft_base: Option<String>,
     reference: Option<Result<Reference>>,
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    shot_reference_selection: Option<crate::tabs::FileSelection>,
+    shot_reference_selection: Option<FileSelection>,
 }
 
 enum Reference {
@@ -571,7 +574,7 @@ impl Viewer {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
-    pub(crate) fn shot_pick_reference(&mut self, selection: crate::tabs::FileSelection) {
+    pub(crate) fn shot_pick_reference(&mut self, selection: FileSelection) {
         self.workspace.as_mut().unwrap().shot_reference_selection = Some(selection);
     }
 

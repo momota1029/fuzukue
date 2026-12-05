@@ -106,6 +106,53 @@ impl Store {
         self.read(|conn| get_document(conn, id))
     }
 
+    pub(crate) fn legacy_tab_documents(&self, toryo_id: &str) -> Result<Vec<Document>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT document.id FROM documents document
+                 JOIN editor_tabs tab ON tab.document_id = document.id
+                 WHERE document.toryo_id = ?1 ORDER BY tab.position",
+            )?;
+            let ids = stmt.query_map([toryo_id], |row| row.get::<_, String>(0))?;
+            ids.map(|id| get_document(conn, &id?)?.context("Read legacy tab document"))
+                .collect()
+        })
+    }
+
+    pub(crate) fn migrate_document(
+        &self,
+        id: &str,
+        previous: &DocumentLocator,
+        locator: &DocumentLocator,
+    ) -> Result<DocumentOutcome<Document>> {
+        self.write(|tx| {
+            let Some(document) = get_document(tx, id)? else {
+                return Ok(DocumentOutcome::MissingDocument);
+            };
+            if document.locator == *locator {
+                return Ok(DocumentOutcome::Accepted(document));
+            }
+            if document.locator != *previous {
+                return Ok(DocumentOutcome::RequestConflict);
+            }
+            // Move the locator in place so tab positions, generations, receipts,
+            // and document conversations keep their existing foreign keys.
+            let changed = tx.execute(
+                "UPDATE documents SET toryo_id = ?2, root_id = ?3, relative_path = ?4
+                 WHERE id = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM documents
+                    WHERE toryo_id = ?2 AND root_id = ?3 AND relative_path = ?4
+                 )",
+                params![id, locator.toryo_id, locator.root_id, locator.relative_path],
+            )?;
+            if changed == 0 {
+                return Ok(DocumentOutcome::RequestConflict);
+            }
+            let document = get_document(tx, id)?.context("Read migrated document")?;
+            Ok(DocumentOutcome::Accepted(document))
+        })
+    }
+
     pub(crate) fn turn_document(&self, turn: &Turn) -> Result<Option<Document>> {
         self.read(|conn| {
             let id = conn

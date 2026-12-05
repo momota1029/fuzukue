@@ -40,6 +40,80 @@ fn get(server: &Server, id: &Value) -> Result<Value> {
     rpc(server, json!({"op": "get_document", "document_id": id}))
 }
 
+#[test]
+fn migrated_tab_keeps_its_identity_and_parent_after_server_restart() -> Result<()> {
+    use fuzukue_server_protocol::{EditorTabTarget, FileEntry};
+
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let parent = rpc(&server, json!({"op": "create_thread", "title": "Notes"}))?;
+    let previous = DocumentLocator {
+        toryo_id: "local-client-00000000000000000000000000000001".into(),
+        root_id: "old-root".into(),
+        relative_path: "note.md".into(),
+    };
+    let locator = DocumentLocator {
+        toryo_id: "fixture-pc".into(),
+        root_id: "fixture-root".into(),
+        relative_path: "notes/note.md".into(),
+    };
+    let registered = rpc(&server, json!({
+        "op": "register_document", "locator": previous, "display_name": "note.md",
+        "origin_thread_id": parent["thread"]["id"],
+    }))?;
+    let document: fuzukue_server_protocol::Document = serde_json::from_value(registered["document"].clone())?;
+    let target = EditorTabTarget::Document { document_id: document.id.clone() };
+    let Response::EditorTabChanged { tab: Some(tab) } = change_tab(
+        &server.store, "legacy-open", TabChange::Open(target.clone()),
+    )? else { anyhow::bail!("Could not open the legacy tab"); };
+    change_tab(&server.store, "legacy-close", TabChange::Close(tab.clone()))?;
+    assert_eq!(server.store.legacy_tab_documents(&previous.toryo_id)?, vec![document.clone()]);
+
+    let entries = [FileEntry {
+        name: "note.md".into(),
+        relative_path: locator.relative_path.clone(),
+        is_directory: false,
+        document_id: None,
+    }];
+    for _ in 0..2 {
+        assert!(matches!(
+            super::document_edits::migrate_listed_document(
+                &server.store, &document.id, &previous, &locator, &entries,
+            ),
+            Response::Document { document: migrated }
+                if migrated.id == document.id && migrated.locator == locator && migrated.parent == document.parent
+        ));
+    }
+    assert!(server.store.legacy_tab_documents(&previous.toryo_id)?.is_empty());
+    drop(server);
+
+    let server = fixture(home.path())?;
+    let Response::FileEntries { entries, .. } = super::document_edits::registered_entries(
+        &server.store, locator.toryo_id.clone(), &locator.root_id, "notes".into(), entries.into(),
+    ) else { anyhow::bail!("Could not list the migrated file"); };
+    assert_eq!(entries[0].document_id.as_ref(), Some(&document.id));
+    let Response::EditorTabChanged { tab: Some(restored) } = change_tab(
+        &server.store, "legacy-restore", TabChange::Restore,
+    )? else { anyhow::bail!("Could not restore the migrated tab"); };
+    assert_eq!(restored.target, target);
+    assert_eq!(restored.generation, tab.generation + 1);
+    assert_eq!(server.store.open_editor_tabs()?, vec![restored]);
+
+    // A distinct legacy row with a conflicting destination keeps its own identity and metadata.
+    let mut duplicate = previous.clone();
+    duplicate.root_id = "another-old-root".into();
+    let DocumentOutcome::Accepted(other) = server.store.register_document(&duplicate, "note.md", None)?
+        else { anyhow::bail!("Could not register the second legacy document"); };
+    assert!(matches!(
+        super::document_edits::migrate_listed_document(
+            &server.store, &other.id, &duplicate, &locator, &entries,
+        ),
+        Response::Error { code, .. } if code == "document_identity_conflict"
+    ));
+    assert_eq!(server.store.document(&other.id)?, Some(other));
+    Ok(())
+}
+
 fn unassigned() -> Value {
     json!({"type": "unassigned"})
 }
@@ -610,9 +684,31 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
         key_file, workspace.id.0, key_file, second_workspace.id.0
     ))?;
     let serving = tokio::spawn(toryo.serve());
+    let Response::DocumentRoots { roots } = server.document_request(Request::ListDocumentRoots).await
+        else { anyhow::bail!("Toryo discovery failed"); };
+    assert_eq!(roots.iter().map(|root| (&*root.toryo_id, &*root.root_id)).collect::<Vec<_>>(),
+        [("fixture-pc", workspace.id.0.as_str()), ("second-pc", second_workspace.id.0.as_str())]);
+    let previous = DocumentLocator {
+        toryo_id: "local-client-00000000000000000000000000000001".into(),
+        root_id: "legacy-root".into(),
+        relative_path: "note.txt".into(),
+    };
+    let DocumentOutcome::Accepted(legacy) = server.store.register_document(&previous, "note.txt", None)?
+        else { anyhow::bail!("Could not seed the legacy document"); };
+    let locator = DocumentLocator {
+        toryo_id: "fixture-pc".into(),
+        root_id: workspace.id.0.clone(),
+        relative_path: "note.txt".into(),
+    };
+    let response = server.document_request(Request::MigrateDocument {
+        document_id: legacy.id.clone(), previous_locator: previous, locator,
+    }).await;
+    assert!(matches!(response, Response::Document { document } if document.id == legacy.id));
     let list = || Request::ListFiles { toryo_id: "fixture-pc".into(), relative_path: String::new() };
     let Response::FileEntries { entries, .. } = server.document_request(list()).await else { anyhow::bail!("listing failed") };
     let note = entries.iter().find(|e| e.name == "note.txt").unwrap().document_id.clone().unwrap();
+    assert_eq!(note, legacy.id);
+    assert!(!entries.iter().any(|e| e.name == ".git"));
     let image = entries.iter().find(|e| e.name == "image.png").unwrap().document_id.clone().unwrap();
     let pdf = entries.iter().find(|e| e.name == "sample.pdf").unwrap().document_id.clone().unwrap();
     assert!(entries.iter().any(|e| e.name == "folder" && e.is_directory && e.document_id.is_none()));

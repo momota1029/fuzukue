@@ -311,7 +311,7 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
-                Ok(request @ (Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
@@ -486,11 +486,13 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
-            | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. } | Request::GetDocument { .. } => {
+            | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. }
+            | Request::GetDocument { .. } | Request::ListLegacyTabDocuments { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
-            | Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
+            | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
@@ -683,6 +685,10 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
                 |document| Response::Document { document },
             )
         }
+        Request::ListLegacyTabDocuments { toryo_id } if legacy_document_owner(toryo_id) => {
+            Response::LegacyTabDocuments { documents: store.legacy_tab_documents(toryo_id)? }
+        }
+        Request::ListLegacyTabDocuments { .. } => error("invalid_request", "Invalid legacy document owner"),
         _ => return Ok(None),
     };
     Ok(Some(response))
@@ -710,15 +716,38 @@ fn change_tab(store: &Store, request_id: &str, change: TabChange) -> Result<Resp
 // The positional headless fixture supplies deterministic conversation events.
 // Use the regular editor handlers and SQLite storage for its tab lifecycle.
 #[doc(hidden)]
-pub struct FixtureEditorTabs(Store);
+pub struct FixtureEditorTabs {
+    store: Store,
+    files: Option<FixtureDocumentRoot>,
+}
+
+struct FixtureDocumentRoot {
+    core: toryo_core::ToryoCore,
+    actor: toryo_core::ActorId,
+    workspace: toryo_core::WorkspaceId,
+}
 
 impl FixtureEditorTabs {
     pub fn open(path: &std::path::Path) -> Result<Self> {
-        Ok(Self(Store::open(&path.with_extension("tabs.sqlite3"))?))
+        Ok(Self { store: Store::open(&path.with_extension("tabs.sqlite3"))?, files: None })
+    }
+
+    pub fn with_files(mut self, management: &std::path::Path, root: &std::path::Path) -> Result<Self> {
+        use toryo_core::{ActorId, CopyBackend, ProcessRunner, RequestId, RunSettings, ToryoCore};
+
+        let core = ToryoCore::with_components(
+            management, Arc::new(CopyBackend), Arc::new(ProcessRunner), Default::default(),
+        )?;
+        let actor = ActorId("fixture".into());
+        let workspace = core.register_workspace(
+            &actor, &RequestId("fixture-files".into()), root, RunSettings::default(),
+        )?.accepted.id;
+        self.files = Some(FixtureDocumentRoot { core, actor, workspace });
+        Ok(self)
     }
 
     pub fn sync_thread(&self, thread: &fuzukue_server_protocol::Thread) -> Result<()> {
-        self.0.write(|tx| {
+        self.store.write(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO threads (id, title) VALUES (?1, ?2)",
                 [&thread.id, &thread.title],
@@ -728,11 +757,47 @@ impl FixtureEditorTabs {
     }
 
     pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
-        editor_request(&self.0, request)
+        use document_edits::{migrate_listed_document, parent_folder, registered_entries, valid_migration};
+        const TORYO: &str = "fixture-toryo";
+        const ROOT: &str = "documents";
+
+        let list = |path| {
+            self.files.as_ref().and_then(|files| {
+                files.core.list_files(&files.actor, &files.workspace, path).ok()
+            })
+        };
+        let unavailable = || error("toryo_unavailable", "Fixture Toryo folder is unavailable");
+        let response = match request {
+            Request::ListDocumentRoots => Response::DocumentRoots {
+                roots: self.files.iter().map(|_| fuzukue_server_protocol::DocumentRoot {
+                    toryo_id: TORYO.into(),
+                    root_id: ROOT.into(),
+                    name: "Research workspace".into(),
+                }).collect(),
+            },
+            Request::ListFiles { toryo_id, relative_path } if toryo_id == TORYO => {
+                match list(relative_path.as_str()) {
+                    Some(entries) => registered_entries(&self.store, toryo_id.clone(), ROOT, relative_path.clone(), entries),
+                    None => unavailable(),
+                }
+            }
+            Request::ListFiles { .. } => unavailable(),
+            Request::MigrateDocument { document_id, previous_locator, locator }
+                if locator.toryo_id == TORYO && locator.root_id == ROOT && valid_migration(previous_locator, locator) =>
+            {
+                match list(parent_folder(&locator.relative_path)) {
+                    Some(entries) => migrate_listed_document(&self.store, document_id, previous_locator, locator, &entries),
+                    None => unavailable(),
+                }
+            }
+            Request::MigrateDocument { .. } => unavailable(),
+            _ => return editor_request(&self.store, request),
+        };
+        Ok(Some(response))
     }
 
     pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {
-        self.0.editor_tab_has_thread(tab, thread_id)
+        self.store.editor_tab_has_thread(tab, thread_id)
     }
 }
 
@@ -747,6 +812,12 @@ fn valid_locator(locator: &DocumentLocator) -> bool {
         && !locator.root_id.contains('\0')
         && !locator.relative_path.contains(['\\', '\0'])
         && locator.relative_path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn legacy_document_owner(owner: &str) -> bool {
+    owner.strip_prefix("local-client-").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) -> Response) -> Response {

@@ -1,22 +1,27 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs,
     io::ErrorKind,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
 use anyhow::{ensure, Context as _, Result};
-use fuzukue_server_protocol::DocumentLocator;
+use fuzukue_server_protocol::{DocumentLocator, DocumentRoot, Request, Response};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-#[derive(Deserialize)]
+use super::{document_browser::document_roots, unexpected, wire};
+
+#[derive(Clone, Deserialize)]
 struct Root {
     toryo_id: String,
     root_id: String,
     path: PathBuf,
 }
 
+#[derive(Clone)]
 pub(super) struct DocumentPaths {
     state: PathBuf,
     roots: Vec<Root>,
@@ -49,40 +54,32 @@ impl DocumentPaths {
         })
     }
 
-    pub(super) fn register_path(&self, path: &Path) -> Result<DocumentLocator> {
-        if let Some((root, relative)) = self.roots.iter().find_map(|root| {
-            path.strip_prefix(&root.path)
-                .ok()
-                .map(|relative| (root, relative))
-        }) {
-            return Ok(DocumentLocator {
-                toryo_id: root.toryo_id.clone(),
-                root_id: root.root_id.clone(),
-                relative_path: relative_name(relative)?,
+    pub(super) fn locate(
+        &self,
+        path: &Path,
+        available: &[DocumentRoot],
+    ) -> Result<DocumentLocator> {
+        let mut matches = self.roots.iter().filter_map(|root| {
+            let relative = path.strip_prefix(&root.path).ok()?;
+            let available = available.iter().any(|entry| {
+                entry.toryo_id == root.toryo_id && entry.root_id == root.root_id
             });
-        }
-
-        // A picker selection authorizes this file on this installation. Persist the
-        // grant before registration so a committed tab can be opened after restart.
-        let locator = DocumentLocator {
-            toryo_id: self.local_owner()?,
-            root_id: format!(
-                "{:x}",
-                Sha256::digest(
-                    path.parent()
-                        .context("Missing document directory")?
-                        .as_os_str()
-                        .as_encoded_bytes()
-                )
-            ),
-            relative_path: relative_name(Path::new(
-                path.file_name().context("Missing file name")?,
-            ))?,
-        };
-        let mut file = tempfile::NamedTempFile::new_in(&self.state)?;
-        serde_json::to_writer(file.as_file_mut(), path.as_os_str())?;
-        file.persist(self.grant_path(&locator))?;
-        Ok(locator)
+            (available && !relative.as_os_str().is_empty()).then_some((root, relative))
+        });
+        let (root, relative) = matches.next().with_context(|| {
+            format!("{} is outside the configured Toryo folders", path.display())
+        })?;
+        ensure!(
+            !matches.any(|(other, _)| other.path == root.path
+                && (other.toryo_id != root.toryo_id || other.root_id != root.root_id)),
+            "{} matches multiple configured Toryo workspaces",
+            path.display()
+        );
+        Ok(DocumentLocator {
+            toryo_id: root.toryo_id.clone(),
+            root_id: root.root_id.clone(),
+            relative_path: relative_name(relative)?,
+        })
     }
 
     pub(super) fn resolve(&self, locator: &DocumentLocator) -> Result<PathBuf> {
@@ -104,43 +101,48 @@ impl DocumentPaths {
             return Ok(path);
         }
 
-        let owner = fs::read_to_string(self.state.join("owner"))
-            .context("This document has no configured local Toryo root")?;
-        ensure!(
-            owner == locator.toryo_id,
-            "This document belongs to another Toryo"
-        );
+        if locator.toryo_id.starts_with("local-client-") {
+            anyhow::bail!(
+                "This saved selection needs a configured Toryo folder before it can be migrated"
+            );
+        }
+        anyhow::bail!(
+            "No local folder is configured for Toryo {} / {}",
+            locator.toryo_id,
+            locator.root_id
+        )
+    }
+
+    pub(super) fn legacy_owner(&self) -> Result<Option<String>> {
+        match fs::read_to_string(self.state.join("owner")) {
+            Ok(owner) => Ok(Some(owner)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err).context("Reading legacy document owner"),
+        }
+    }
+
+    pub(super) fn legacy_path(&self, locator: &DocumentLocator) -> Result<PathBuf> {
+        // Grants from the old client are consumed only as migration input.
         let bytes = fs::read(self.grant_path(locator))
-            .context("This document has no local file selection")?;
+            .context("The legacy document selection is missing")?;
         let granted = PathBuf::from(serde_json::from_slice::<OsString>(&bytes)?);
         let path = granted
             .canonicalize()
             .with_context(|| format!("Opening {}", granted.display()))?;
+        let directory = path.parent().context("Missing document directory")?;
+        let name = Path::new(path.file_name().context("Missing file name")?);
         ensure!(
-            path == granted,
-            "The selected document now points to a different path"
+            path == granted
+                && path.is_file()
+                && locator.root_id
+                    == format!(
+                        "{:x}",
+                        Sha256::digest(directory.as_os_str().as_encoded_bytes())
+                    )
+                && locator.relative_path == relative_name(name)?,
+            "The legacy document selection no longer matches the saved file"
         );
         Ok(path)
-    }
-
-    fn local_owner(&self) -> Result<String> {
-        use std::io::Write as _;
-
-        let path = self.state.join("owner");
-        match fs::read_to_string(&path) {
-            Ok(owner) => return Ok(owner),
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-        fs::create_dir_all(&self.state)?;
-        let mut file = tempfile::NamedTempFile::new_in(&self.state)?;
-        write!(file, "local-client-{:032x}", rand::random::<u128>())?;
-        match file.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err.error.into()),
-        }
-        Ok(fs::read_to_string(path)?)
     }
 
     fn grant_path(&self, locator: &DocumentLocator) -> PathBuf {
@@ -149,6 +151,47 @@ impl DocumentPaths {
         hash.update([0]);
         hash.update(locator.relative_path.as_bytes());
         self.state.join(format!("{:x}.json", hash.finalize()))
+    }
+
+    pub(super) async fn migrate_tabs(
+        &self,
+        address: SocketAddr,
+    ) -> Result<HashMap<String, String>> {
+        let mut errors = HashMap::new();
+        let Some(toryo_id) = self.legacy_owner()? else {
+            return Ok(errors);
+        };
+        let documents =
+            match wire::command(address, &Request::ListLegacyTabDocuments { toryo_id }).await? {
+                Response::LegacyTabDocuments { documents } => documents,
+                response => return Err(unexpected(response)),
+            };
+        if documents.is_empty() {
+            return Ok(errors);
+        }
+        let roots = document_roots(address).await?;
+        for document in documents {
+            let migrated = async {
+                let path = self.legacy_path(&document.locator)?;
+                let locator = self.locate(&path, &roots)?;
+                let request = Request::MigrateDocument {
+                    document_id: document.id.clone(),
+                    previous_locator: document.locator,
+                    locator,
+                };
+                match wire::command(address, &request).await? {
+                    Response::Document { document: migrated } if migrated.id == document.id => {
+                        Ok(())
+                    }
+                    response => Err(unexpected(response)),
+                }
+            }
+            .await;
+            if let Err(error) = migrated {
+                errors.insert(document.id, format!("{error:#}"));
+            }
+        }
+        Ok(errors)
     }
 }
 

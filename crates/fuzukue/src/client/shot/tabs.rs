@@ -2,12 +2,14 @@ use std::{
     fs,
     net::SocketAddr,
     os::unix::fs::symlink,
-    path::{Path, PathBuf},
+    path::Path,
+    time::{Duration, Instant},
 };
 
 use anyhow::{ensure, Context as _, Result};
-use fuzukue_server_protocol::{EditorTab, Request, Response};
+use fuzukue_server_protocol::{DocumentLocator, EditorTab, EditorTabTarget, Request, Response};
 use gpui_kit::{AsyncApp, ClipboardItem};
+use sha2::{Digest as _, Sha256};
 use smol::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpListener,
@@ -22,19 +24,21 @@ impl Runner {
         &self,
         address: SocketAddr,
         startup_document: &Path,
+        legacy: EditorTab,
         cx: &mut AsyncApp,
     ) -> Result<()> {
         let original = fs::read_to_string(startup_document)?;
-        let fixtures = tempfile::tempdir()?;
-        let alias = fixtures.path().join("alias.md");
+        let root = startup_document.parent().context("Missing fixture root")?;
+        let alias = root.join("alias.md");
         symlink(startup_document, &alias)?;
-        let notes = fixtures.path().join("local-notes.md");
-        fs::write(&notes, "# Local notes\n\nOpened from the file picker.\n")?;
+        fs::create_dir(root.join("notes"))?;
+        fs::write(root.join("notes/project-notes.md"), "# Project notes\n\nOpened from a Toryo folder.\n")?;
 
         self.wait(cx, "startup document tab", |view| {
-            !view.fetching && view.active_tab == Some(0) && view.tabs.len() == 1
+            !view.fetching && !view.tab_busy && view.active_tab == Some(0) && view.tabs.len() == 1
         })
         .await?;
+        ensure!(self.update(cx, |view, _, _| view.document_error.is_none())?, "Opening the startup argument failed");
         let document_viewer = self
             .update(cx, |view, _, _| {
                 view.tabs[0]
@@ -44,8 +48,8 @@ impl Runner {
             })?
             .context("Startup argument did not open an editor tab")?;
         let opening = open_tabs(address).await?.remove(0);
-        let fuzukue_server_protocol::EditorTabTarget::Document { document_id } = opening.target
-        else {
+        ensure!(opening == legacy, "Migrating changed the document ID or tab generation");
+        let EditorTabTarget::Document { document_id } = opening.target else {
             anyhow::bail!("Startup argument did not register a server document");
         };
         let response = wire::command(address, &Request::GetDocument { document_id }).await?;
@@ -135,8 +139,11 @@ impl Runner {
         );
         self.click(cx, "keep-editing")?;
 
-        self.pick_file(cx, Some(alias))?;
-        self.wait(cx, "canonical alias focuses the existing tab", |view| {
+        self.browse_toryo(cx).await?;
+        self.wait_document_button(cx, "document-entry:drug-a.md").await?;
+        ensure!(!self.editor_element(cx, "document-entry:alias.md")?, "A symbolic link appeared in the listing");
+        self.click(cx, "document-entry:drug-a.md")?;
+        self.wait(cx, "Toryo entry focuses the existing tab", |view| {
             view.active_tab == Some(0) && view.tabs.len() == 3
         })
         .await?;
@@ -152,7 +159,7 @@ impl Runner {
                         .read(cx)
                         .has_unsaved_changes(cx)
             })?,
-            "Opening an alias replaced the existing editor or its draft"
+            "Reopening from Toryo replaced the existing editor or its draft"
         );
 
         let before = open_tabs(address).await?;
@@ -309,27 +316,26 @@ impl Runner {
             "Restoring a discarded document resurrected its draft"
         );
 
-        self.pick_file(cx, Some(notes.clone()))?;
+        self.browse_toryo(cx).await?;
+        self.wait_document_button(cx, "document-entry:notes").await?;
+        self.click(cx, "document-entry:notes")?;
+        self.wait_document_button(cx, "document-entry:notes/project-notes.md").await?;
+        self.capture(cx, "toryo-document-picker.png")?;
+        self.click(cx, "document-entry:notes/project-notes.md")?;
         self.wait(cx, "new file picker document", |view| {
             view.tabs.len() == 4 && view.active_tab == Some(3) && view.tabs[3].viewer.is_some()
         })
         .await?;
         self.capture(cx, "stage1-file-picker-opened.png")?;
 
-        self.pick_file(cx, Some(fixtures.path().join("missing.md")))?;
-        self.wait(
-            cx,
-            "missing file reported without replacing the editor",
-            |view| {
-                view.document_error.is_some() && view.tabs.len() == 4 && view.active_tab == Some(3)
-            },
-        )
-        .await?;
-        self.click(cx, "dismiss-document-error")?;
-        self.pick_file(cx, None)?;
+        self.browse_toryo(cx).await?;
+        self.wait_document_button(cx, "document-entry:notes").await?;
+        self.click(cx, "document-folder-up")?;
+        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
+        self.key(cx, "escape")?;
         ensure!(
             self.update(cx, |view, _, _| {
-                view.shot_document_selection.is_none() && view.tabs.len() == 4
+                view.document_browser.is_none() && view.tabs.len() == 4
             })?,
             "Canceling the file picker changed the tab list"
         );
@@ -339,7 +345,7 @@ impl Runner {
             !view.tab_busy && view.tabs.len() == 3
         })
         .await?;
-        self.pick_file(cx, Some(notes))?;
+        self.pick_file(cx, "notes/project-notes.md").await?;
         self.wait(cx, "picker document explicitly reopened", |view| {
             !view.tab_busy && view.tabs.len() == 4
         })
@@ -425,19 +431,70 @@ impl Runner {
         Ok(())
     }
 
-    pub(super) fn pick_file(&self, cx: &mut AsyncApp, path: Option<PathBuf>) -> Result<()> {
-        // Xvfb does not run a desktop portal. Reply to GPUI's file selection
-        // channel and exercise the same callback as the native dialog.
-        let (reply, selection) = futures::channel::oneshot::channel();
-        self.update(cx, |view, _, _| {
-            view.shot_document_selection = Some(selection)
-        })?;
-        self.click(cx, "open-document")?;
-        ensure!(
-            reply.send(Ok(path.map(|path| vec![path]))).is_ok(),
-            "File picker dropped its response"
-        );
+    pub(super) async fn pick_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
+        self.browse_toryo(cx).await?;
+        let mut relative = String::new();
+        for component in path.split('/') {
+            if !relative.is_empty() {
+                relative.push('/');
+            }
+            relative.push_str(component);
+            let id = format!("document-entry:{relative}");
+            self.wait_document_button(cx, &id).await?;
+            self.click(cx, &id)?;
+        }
         Ok(())
+    }
+
+    async fn browse_toryo(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.click(cx, "open-document")?;
+        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
+        self.click(cx, "document-toryo:fixture-toryo")
+    }
+
+    async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        let start = Instant::now();
+        while !self.editor_element(cx, id)? {
+            ensure!(start.elapsed() < Duration::from_secs(12), "Waiting for {id}");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn seed_legacy_tab(address: SocketAddr, path: &Path) -> Result<EditorTab> {
+    let path = path.canonicalize()?;
+    let parent = path.parent().context("Missing fixture parent folder")?;
+    let file = path.file_name().and_then(|name| name.to_str()).context("Missing fixture file name")?;
+    let locator = DocumentLocator {
+        toryo_id: "local-client-00000000000000000000000000000001".into(),
+        root_id: format!("{:x}", Sha256::digest(parent.as_os_str().as_encoded_bytes())),
+        relative_path: file.into(),
+    };
+    let state = fuzukue_proto::compat::state_home().join("fuzukue/client/document-paths");
+    fs::create_dir_all(&state)?;
+    fs::write(state.join("owner"), &locator.toryo_id)?;
+    let mut hash = Sha256::new();
+    hash.update(locator.root_id.as_bytes());
+    hash.update([0]);
+    hash.update(file.as_bytes());
+    fs::write(state.join(format!("{:x}.json", hash.finalize())), serde_json::to_vec(path.as_os_str())?)?;
+    let request = Request::RegisterDocument {
+        locator,
+        display_name: file.into(),
+        origin_thread_id: None,
+    };
+    let document = match wire::command(address, &request).await? {
+        Response::Document { document } => document,
+        response => return Err(unexpected(response)),
+    };
+    let request = Request::OpenEditorTab {
+        target: EditorTabTarget::Document { document_id: document.id },
+        client_request_id: "seed-legacy-tab".into(),
+    };
+    match wire::command(address, &request).await? {
+        Response::EditorTabChanged { tab: Some(tab) } => Ok(tab),
+        response => Err(unexpected(response)),
     }
 }
 

@@ -13,6 +13,12 @@ fuzukue-client-job = 実行中の仕事
 
 fuzukue-client-tabs = タブ
 fuzukue-client-open-file = ファイルを開く…
+fuzukue-client-choose-toryo = Toryo のワークスペースを選択
+fuzukue-client-folder-back = 戻る
+fuzukue-client-folder-loading = 読み込み中…
+fuzukue-client-folder-empty = このフォルダーは空です。
+fuzukue-client-no-toryos = Toryo のワークスペースが設定されていません。
+fuzukue-client-folder-cancel = キャンセル
 fuzukue-client-threads = チャット
 fuzukue-client-refresh = 更新
 fuzukue-client-thread-title = チャットのタイトル

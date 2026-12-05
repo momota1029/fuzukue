@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -14,16 +15,17 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, Context, Entity, PathPromptOptions, Window,
+    px, relative, Context, Entity, Window,
 };
 
-use super::{rich_document::Viewer, unexpected, wire, Client};
+use super::{
+    document_browser::{document_roots, list_folder},
+    document_paths::DocumentPaths,
+    rich_document::Viewer,
+    unexpected, wire, Client,
+};
 
 pub(super) const SIDEBAR_WIDTH: f32 = 245.;
-
-#[cfg(all(target_os = "linux", feature = "headless-shot"))]
-pub(super) type FileSelection =
-    futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>>;
 
 pub(super) struct Tab {
     pub(super) opening: EditorTab,
@@ -40,7 +42,7 @@ pub(super) enum CloseRequest {
 enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
-    OpenDocument(Request),
+    OpenDocument(String),
     OpenConversation(String),
     Close(EditorTab),
     Restore,
@@ -86,42 +88,6 @@ impl Client {
         .detach();
     }
 
-    pub(super) fn pick_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = |cx: &mut Context<Self>| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Open local file".into()),
-            })
-        };
-        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-        let selection = self
-            .shot_document_selection
-            .take()
-            .unwrap_or_else(|| prompt(cx));
-        #[cfg(not(all(target_os = "linux", feature = "headless-shot")))]
-        let selection = prompt(cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let Ok(selection) = selection.await else {
-                return;
-            };
-            let _ = view.update_in(cx, |this, window, cx| match selection {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.open_document(path, window, cx);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    this.document_error = Some(format!("Opening local file: {error}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn load_tabs(
         &mut self,
         document: Option<PathBuf>,
@@ -137,32 +103,11 @@ impl Client {
 
     pub(super) fn open_document(
         &mut self,
-        path: PathBuf,
+        document_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let request = (|| {
-            let path = path
-                .canonicalize()
-                .with_context(|| format!("Opening {}", path.display()))?;
-            anyhow::ensure!(path.is_file(), "{} is not a file", path.display());
-            let paths = self
-                .document_paths
-                .as_ref()
-                .map_err(|err| anyhow::anyhow!("{err}"))?;
-            Ok::<_, anyhow::Error>(Request::RegisterDocument {
-                locator: paths.register_path(&path)?,
-                display_name: file_name(&path),
-                origin_thread_id: None,
-            })
-        })();
-        match request {
-            Ok(request) => self.change_tabs(TabAction::OpenDocument(request), window, cx),
-            Err(error) => {
-                self.document_error = Some(format!("{error:#}"));
-                cx.notify();
-            }
-        }
+        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
     }
 
     pub(super) fn open_conversation(
@@ -192,6 +137,7 @@ impl Client {
         cx.notify();
 
         let address = self.address;
+        let paths = self.document_paths.clone();
         let mut loaded = self
             .tabs
             .iter()
@@ -199,22 +145,26 @@ impl Client {
             .map(|tab| tab.opening.target.clone())
             .collect::<Vec<_>>();
         cx.spawn_in(window, async move |view, cx| {
+            let migrations = match (&action, &paths) {
+                (TabAction::Startup(_) | TabAction::Refresh | TabAction::Restore, Ok(paths)) => {
+                    paths.migrate_tabs(address).await
+                }
+                _ => Ok(HashMap::new()),
+            };
             let client_request_id = format!("{:032x}", rand::random::<u128>());
             let changed = async {
                 let request = match &action {
-                    TabAction::Startup(_) | TabAction::Refresh => return Ok(None),
-                    TabAction::OpenDocument(request) => {
-                        let document = match tab_command(address, request).await {
-                            Response::Document { document } => document,
-                            response => return Err(unexpected(response)),
-                        };
-                        Request::OpenEditorTab {
-                            target: EditorTabTarget::Document {
-                                document_id: document.id,
-                            },
-                            client_request_id,
-                        }
-                    }
+                    TabAction::Startup(None) | TabAction::Refresh => return Ok(None),
+                    TabAction::Startup(Some(path)) => Request::OpenEditorTab {
+                        target: EditorTabTarget::Document {
+                            document_id: startup_document(address, &paths, path).await?,
+                        },
+                        client_request_id,
+                    },
+                    TabAction::OpenDocument(document_id) => Request::OpenEditorTab {
+                        target: EditorTabTarget::Document { document_id: document_id.clone() },
+                        client_request_id,
+                    },
                     TabAction::OpenConversation(thread_id) => Request::OpenEditorTab {
                         target: EditorTabTarget::Conversation {
                             thread_id: thread_id.clone(),
@@ -289,16 +239,15 @@ impl Client {
             let _ = view.update_in(cx, |this, window, cx| {
                 this.tab_busy = false;
                 this.closing_tab = None;
-                this.document_error = error;
+                this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
                 match snapshot {
-                    Ok(snapshot) => this.apply_tab_snapshot(snapshot, focus, window, cx),
+                    Ok(snapshot) => this.apply_tab_snapshot(
+                        snapshot, migrations.unwrap_or_default(), focus, window, cx,
+                    ),
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
-                if let TabAction::Startup(document) = action {
+                if let TabAction::Startup(_) = action {
                     this.load_threads(None, window, cx);
-                    if let Some(path) = document {
-                        this.open_document(path, window, cx);
-                    }
                 }
                 cx.notify();
             });
@@ -309,6 +258,7 @@ impl Client {
     fn apply_tab_snapshot(
         &mut self,
         snapshot: Vec<(EditorTab, Option<Result<Document>>)>,
+        mut migration_errors: HashMap<String, String>,
         focus: Option<EditorTabTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -336,12 +286,16 @@ impl Client {
             if let Some(document) = document {
                 match document {
                     Ok(document) => {
-                        let viewer = self
-                            .document_paths
-                            .as_ref()
-                            .map_err(|err| anyhow::anyhow!("{err}"))
-                            .and_then(|paths| paths.resolve(&document.locator))
-                            .and_then(|path| Viewer::open_canonical(path, px(SIDEBAR_WIDTH)));
+                        let viewer = if let Some(error) = migration_errors.remove(&document.id)
+                            .filter(|_| document.locator.toryo_id.starts_with("local-client-")) {
+                            Err(anyhow::anyhow!("Could not migrate this saved selection: {error}"))
+                        } else {
+                            self.document_paths
+                                .as_ref()
+                                .map_err(|err| anyhow::anyhow!("{err}"))
+                                .and_then(|paths| paths.resolve(&document.locator))
+                                .and_then(|path| Viewer::open_canonical(path, px(SIDEBAR_WIDTH)))
+                        };
                         match viewer {
                             Ok(mut viewer) => {
                                 tab.viewer = Some(cx.new(|cx| {
@@ -671,6 +625,22 @@ impl Client {
                 .border_color(border),
         )
     }
+}
+
+async fn startup_document(
+    address: SocketAddr,
+    paths: &Result<DocumentPaths, String>,
+    path: &Path,
+) -> Result<String> {
+    let path = path.canonicalize().with_context(|| format!("Opening {}", path.display()))?;
+    let paths = paths.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
+    let locator = paths.locate(&path, &document_roots(address).await?)?;
+    let folder = locator.relative_path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    list_folder(address, &locator.toryo_id, folder).await?
+        .into_iter()
+        .find(|entry| entry.relative_path == locator.relative_path)
+        .and_then(|entry| entry.document_id)
+        .with_context(|| format!("{} is missing from its Toryo folder", path.display()))
 }
 
 pub(super) fn file_name(path: &Path) -> String {

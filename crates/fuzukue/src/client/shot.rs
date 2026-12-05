@@ -33,10 +33,13 @@ pub(super) fn run(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
-    let editor_fixture = editor.then(tempfile::tempdir).transpose()?;
-    let document = match &editor_fixture {
-        Some(fixture) => Some(editor::prepare_fixture(fixture.path())?),
-        None => document,
+    let legacy = match &document {
+        Some(path) if editor => {
+            editor::prepare_fixture(path.parent().context("Missing editor fixture folder")?)?;
+            None
+        }
+        Some(path) => Some(smol::block_on(tabs::seed_legacy_tab(address, path))?),
+        None => None,
     };
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
@@ -59,8 +62,10 @@ pub(super) fn run(
                 let result = if let Some(document) = document {
                     if editor {
                         runner.verify_editor_workspace(&document, cx).await
+                    } else if let Some(legacy) = legacy {
+                        runner.verify_tabs(address, &document, legacy, cx).await
                     } else {
-                        runner.verify_tabs(address, &document, cx).await
+                        Err(anyhow::anyhow!("Missing legacy tab"))
                     }
                 } else if attachments {
                     runner.verify_attachments(address, cx).await
