@@ -2,7 +2,7 @@
 
 #[cfg(any(unix, windows))]
 use super::{AgentCommand, AgentCommandResult, AgentEvent, AgentInput, AgentInputId};
-use super::{AgentRequest, AgentRun};
+use super::{AgentRequest, AgentRun, ModelProvider};
 #[cfg(any(unix, windows))]
 use crate::{EffectiveAgentSettings, JobEnd, Mode};
 use crate::{Error, RunOutcome};
@@ -41,7 +41,7 @@ impl CodexAdapter {
         self
     }
 
-    pub(crate) fn validate(&self, cwd: &Path, request: &AgentRequest) -> Result<String, Error> {
+    pub(crate) fn validate(&self, cwd: &Path, request: &AgentRequest, provider: ModelProvider) -> Result<String, Error> {
         #[cfg(any(unix, windows))]
         {
             if cwd.to_str().is_none() {
@@ -52,10 +52,14 @@ impl CodexAdapter {
             let runtime = runtime().map_err(Error::AgentSettings)?;
             runtime.block_on(async {
                 let mut rpc =
-                    transport::Server::start(self, cwd, None).map_err(Error::AgentSettings)?;
+                    transport::Server::start(self, cwd, None, provider).map_err(Error::AgentSettings)?;
                 let result = async {
                     rpc.initialize().await?;
-                    native_model(&mut rpc, &request.model, request.fast, request.effort.as_deref()).await
+                    if provider == ModelProvider::Openrouter {
+                        Ok(request.model.clone())
+                    } else {
+                        native_model(&mut rpc, &request.model, request.fast, request.effort.as_deref()).await
+                    }
                 }
                 .await;
                 rpc.shutdown().await.map_err(Error::AgentSettings)?;
@@ -64,7 +68,7 @@ impl CodexAdapter {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = (cwd, request, &self.executable);
+            let _ = (cwd, request, provider, &self.executable);
             Err(Error::AgentSettings(
                 "Codex app-server supervision is unavailable on this platform".into(),
             ))
@@ -195,7 +199,10 @@ impl CodexAdapter {
         }
         let recovery = run.conversation.filter(|_| thread.is_none());
         let mut resume = recovery.and_then(|source| {
-            source.thread_id.as_deref().map(|id| (&source.source, id))
+            (source.provider == Some(run.provider()))
+                .then_some(source.thread_id.as_deref())
+                .flatten()
+                .map(|id| (&source.source, id))
         });
         if let Some(source) = recovery.filter(|_| resume.is_none()) {
             record_conversation_recovery(
@@ -214,7 +221,7 @@ impl CodexAdapter {
                 .try_clone()
                 .map_err(|e| Failure::Startup(e.to_string()))?;
             let mut rpc =
-                transport::Server::start(self, cwd, Some(stderr)).map_err(Failure::Startup)?;
+                transport::Server::start(self, cwd, Some(stderr), run.provider()).map_err(Failure::Startup)?;
             let result = execute_turn(
                 &mut rpc,
                 run,
@@ -369,7 +376,11 @@ async fn execute_turn(
     let plan = async {
         rpc.initialize().await?;
         let (request, expected) = run.settings();
-        let model = native_model(rpc, expected, request.fast, request.effort.as_deref()).await?;
+        let model = if run.provider() == ModelProvider::Openrouter {
+            expected.to_owned()
+        } else {
+            native_model(rpc, expected, request.fast, request.effort.as_deref()).await?
+        };
         if model != expected {
             return Err(format!("Codex catalog remapped {expected} to {model}"));
         }
@@ -404,6 +415,9 @@ async fn execute_turn(
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
         });
+        if run.provider() == ModelProvider::Openrouter {
+            params["modelProvider"] = json!("openrouter");
+        }
         if let (Some(connection), Some(tools)) = (connection.as_ref(), tools) {
             let approved: serde_json::Map<String, Value> = approved_tools.iter()
                 .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
@@ -440,6 +454,9 @@ async fn execute_turn(
             params["allowProviderModelFallback"] = json!(false);
             rpc.call("thread/start", params, Some(run.stop)).await?
         };
+        if run.provider() == ModelProvider::Openrouter && opened["modelProvider"] != "openrouter" {
+            return Err("Codex did not confirm the OpenRouter provider".into());
+        }
         verify_thread(
             &opened,
             resume_id,

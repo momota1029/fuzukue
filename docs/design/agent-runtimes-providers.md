@@ -108,6 +108,8 @@ Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-
 
 ## 実モデル呼び出し・OpenRouter 鍵が必要な実験
 
+実装時の mock は Codex 起動時の provider override、環境変数名、provider の応答確認を検査するが、実際の認証・送信先・モデルの動作は証明しない。鍵が提供された後、専用の使い捨て repository と指定モデルで次を行う: (1) 環境変数からの認証で短い応答を取得し、OpenRouter 側で送信先・モデル・使用量を確認、(2) 同じジョブで tool 呼び出しと二つ目の turn を実行、(3) 保存した thread ID で同じ provider/model に resume、(4) 無効なモデルと認証失敗が OpenAI に fallback せずエラーになることを確認する。実モデル・課金・送信範囲は実行時に明示する。環境変数方式では Codex が OpenRouter の catalog を取得せず fallback metadata を使う場合があり、モデル固有の能力は未検証とする。
+
 - 同一 Codex app-server の二 thread に異なる provider/model を指定し、実際の送信先、使用鍵、catalog、usage、切断後 resume を検証。プロセス別 override と同一 process 方式を比較する。
 - OpenRouter の代表モデル・上流を固定して複数ターン、MCP、patch、並列 tool、失敗・再試行、stream と context 上限、課金・ルーティングを検証する。非 Anthropic モデルの Claude Code 利用は保証外として別枠にする。
 - Claude の CLI/SDK で途中入力、承認、SIGINT、強制終了、session 復旧、memory と skills、MCP 排他、process 数/RSS を測る。Linux と native Windows、必要なら WSL2 で再現する。ダミー秘密を使い shell/MCP/hook からの可視性とログ漏出を検査する。

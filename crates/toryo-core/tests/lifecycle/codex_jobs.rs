@@ -1319,3 +1319,38 @@ fn explicit_model_is_persisted_and_part_of_replay_identity() {
     });
     core.shutdown().unwrap();
 }
+
+#[test]
+fn openrouter_launch_uses_process_override_and_environment() {
+    if std::env::var_os("TORYO_ROUTER_MOCK_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("codex_jobs::openrouter_launch_uses_process_override_and_environment")
+            .env("TORYO_ROUTER_MOCK_CHILD", "1")
+            .env("OPENROUTER_API_KEY", "synthetic-test-value")
+            .env("OPENAI_API_KEY", "synthetic-test-value")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let selection = AgentModel {
+        runtime: AgentRuntime::Codex,
+        provider: ModelProvider::Openrouter,
+        model: "vendor/mock-model".into(),
+    };
+    let accepted = core.submit_agent_model(
+        &owner(), &RequestId("router".into()), input, selection,
+        SkillSnapshot::default(), None,
+    ).unwrap();
+    let job = accepted.accepted.id;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        session.cancel("cancel-router".into(), job).await.unwrap();
+    });
+    core.shutdown().unwrap();
+}

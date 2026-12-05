@@ -69,7 +69,7 @@ pub struct AgentCapabilities {
 /// Describe what this build implements; a model's own abilities still require discovery.
 pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> AgentCapabilities {
     let availability = match (runtime, provider) {
-        (AgentRuntime::Codex, ModelProvider::Openai) => CapabilityStatus::Available,
+        (AgentRuntime::Codex, ModelProvider::Openai | ModelProvider::Openrouter) => CapabilityStatus::Available,
         _ => CapabilityStatus::Unavailable,
     };
     AgentCapabilities {

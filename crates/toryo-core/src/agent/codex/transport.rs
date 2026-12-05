@@ -28,27 +28,49 @@ pub(super) struct Server {
     sequence: u64,
 }
 
+fn launch_args(provider: crate::ModelProvider) -> Vec<&'static str> {
+    let mut args = vec![
+        "app-server",
+        "--stdio",
+        "-c",
+        "mcp_servers={}",
+        "-c",
+        "features.apps=false",
+        "-c",
+        "features.plugins=false",
+        "-c",
+        "shell_environment_policy.inherit=\"none\"",
+    ];
+    if provider == crate::ModelProvider::Openrouter {
+        args.extend([
+            "-c",
+            "model_provider=\"openrouter\"",
+            "-c",
+            "model_providers.openrouter.name=\"OpenRouter\"",
+            "-c",
+            "model_providers.openrouter.base_url=\"https://openrouter.ai/api/v1\"",
+            "-c",
+            "model_providers.openrouter.wire_api=\"responses\"",
+            "-c",
+            "model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\"",
+            "-c",
+            "model_providers.openrouter.requires_openai_auth=false",
+        ]);
+    }
+    args
+}
+
 impl Server {
     pub(super) fn start(
         adapter: &CodexAdapter,
         cwd: &Path,
         stderr: Option<File>,
+        provider: crate::ModelProvider,
     ) -> Result<Self, String> {
-        let args = [
-            "app-server",
-            "--stdio",
-            "-c",
-            "mcp_servers={}",
-            "-c",
-            "features.apps=false",
-            "-c",
-            "features.plugins=false",
-            "-c",
-            "shell_environment_policy.inherit=\"none\"",
-        ];
+        let args = launch_args(provider);
         // The trusted native harness needs account, provider and TLS configuration.
         // Job owner credentials and service-specific environment are kept in Toryo.
-        let variables = [
+        let mut variables: Vec<_> = [
             "HOME",
             "CODEX_HOME",
             "PATH",
@@ -82,7 +104,14 @@ impl Server {
             "ProgramData",
         ]
         .into_iter()
-        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+        .collect();
+        if provider == crate::ModelProvider::Openrouter {
+            variables.retain(|(name, _)| *name != "OPENAI_API_KEY" && *name != "CODEX_API_KEY");
+            if let Some(key) = std::env::var_os("OPENROUTER_API_KEY") {
+                variables.push(("OPENROUTER_API_KEY", key));
+            }
+        }
         let launch_error = |error| format!("could not launch Codex app-server: {error}");
         #[cfg(unix)]
         let (child, stdin, stdout) = {
@@ -106,7 +135,7 @@ impl Server {
         let (job, stdin, stdout) = {
             let job = crate::windows::Job::create().map_err(launch_error)?;
             let (stdin, stdout) = job
-                .spawn_stdio(&adapter.executable, &args, cwd, &variables.collect::<Vec<_>>(), stderr)
+                .spawn_stdio(&adapter.executable, &args, cwd, &variables, stderr)
                 .map_err(launch_error)?;
             let stdin = ChildStdin::from_std(stdin).map_err(launch_error)?;
             let stdout = ChildStdout::from_std(stdout).map_err(launch_error)?;
@@ -267,5 +296,22 @@ impl Server {
             .map_err(|_| "Codex did not stop".to_owned())?
             .map_err(|error| format!("could not reap Codex: {error}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::launch_args;
+    use crate::ModelProvider;
+
+    #[test]
+    fn openrouter_overrides_are_per_process_and_reference_only_an_env_name() {
+        let normal = launch_args(ModelProvider::Openai);
+        let router = launch_args(ModelProvider::Openrouter);
+        assert_eq!(&router[..normal.len()], normal);
+        assert!(router.contains(&"model_provider=\"openrouter\""));
+        assert!(router.contains(&"model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\""));
+        assert!(router.contains(&"model_providers.openrouter.wire_api=\"responses\""));
+        assert!(!normal.iter().any(|arg| arg.contains("openrouter")));
     }
 }

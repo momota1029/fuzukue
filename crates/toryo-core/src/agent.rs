@@ -476,7 +476,7 @@ impl ToryoCore {
             plan: false, codex_approval: None, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
-        self.inner.codex.validate(&self.inner.store.root, &input)
+        self.inner.codex.validate(&self.inner.store.root, &input, ModelProvider::Openai)
     }
 
     /// Accept a Codex job on a pinned workspace version. The actor comes from the
@@ -602,7 +602,8 @@ impl ToryoCore {
         }
         // Catalog lookup runs outside the core lock. A concurrent submission can
         // commit during lookup, so the receipt and workspace are checked again.
-        let model = self.inner.codex.validate(&self.inner.store.root, &input)?;
+        let provider = selection.as_ref().map_or(ModelProvider::Openai, |choice| choice.provider);
+        let model = self.inner.codex.validate(&self.inner.store.root, &input, provider)?;
         let mut runtime = self.inner.lock()?;
         let workspace = runtime.state.workspace(actor, &input.workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
@@ -976,6 +977,11 @@ pub(crate) struct AgentCommand {
 }
 
 impl AgentRun<'_> {
+    fn provider(&self) -> ModelProvider {
+        self.entry.agent.as_ref().and_then(|agent| agent.selection.as_ref())
+            .map_or(ModelProvider::Openai, |selection| selection.provider)
+    }
+
     fn settings(&self) -> (&AgentRequest, &str) {
         let entry = self.entry.agent.as_ref().expect("agent job");
         (&entry.request, &entry.model)

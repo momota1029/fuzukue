@@ -167,6 +167,7 @@ fn readable(path: &Path) -> bool {
 pub(crate) struct Conversation {
     pub(crate) source: JobId,
     pub(crate) thread_id: Option<String>,
+    pub(crate) provider: Option<crate::ModelProvider>,
 }
 
 pub(crate) struct Investigation {
@@ -231,9 +232,14 @@ impl Investigation {
             .get(source)
             .and_then(|entry| entry.agent.as_ref())
             .and_then(|agent| agent.codex_thread_id.clone());
+        let provider = state.jobs.get(source).and_then(|entry| entry.agent.as_ref())
+            .map(|agent| agent.selection.as_ref().map_or(
+                crate::ModelProvider::Openai, |selection| selection.provider,
+            ));
         let conversation = Conversation {
             source: source.clone(),
             thread_id,
+            provider,
         };
         Some(Self {
             jobs,
