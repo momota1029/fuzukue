@@ -334,6 +334,8 @@ fi
         "$client")
     if [[ $mode == rich-document ]]; then
         copy_fixture "$root/examples/rich-document" "$run/document"
+        # Leave room to scroll the sticky grid entirely past the viewport.
+        for _ in {1..40}; do printf '\nAdditional fixture paragraph.\n' >> "$run/document/drug-a.md"; done
         capture+=(--headless-document "$run/document/drug-a.md" "$out")
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")

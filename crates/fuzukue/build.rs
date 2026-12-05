@@ -32,6 +32,17 @@ fn embed_windows_icon() {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     embed_windows_icon();
+    // Document viewer startup in debug builds exceeds Windows' 1 MiB default
+    // main-thread stack. GPUI must run on that thread, so set the PE
+    // stack reservation rather than moving the event loop to a worker thread.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let stack_arg = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            "/STACK:16777216"
+        } else {
+            "-Wl,--stack,16777216"
+        };
+        println!("cargo:rustc-link-arg-bin=fuzukue-client={stack_arg}");
+    }
     println!("cargo:rustc-check-cfg=cfg(manuscript_fonts)");
     println!("cargo:rerun-if-env-changed=FUZUKUE_MANUSCRIPT_FONT_DIR");
     if let Some(dir) = std::env::var_os("FUZUKUE_MANUSCRIPT_FONT_DIR") {

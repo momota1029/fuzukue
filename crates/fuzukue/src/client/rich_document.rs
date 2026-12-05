@@ -10,7 +10,6 @@ use anyhow::{anyhow, ensure, Context as _, Result};
 use fuzukue_rich_document::{Document, Element, Part};
 use gpui_kit::{
     base::{text::TextView, StyledExt as _},
-    canvas,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Textarea, TextareaState},
@@ -37,7 +36,6 @@ enum Pane {
 struct Geometry {
     blocks: HashMap<usize, (Pane, Bounds<Pixels>)>,
     diagrams: HashMap<usize, Bounds<Pixels>>,
-    sticky_grids: HashMap<usize, usize>,
 }
 
 type Measurements = Rc<RefCell<Geometry>>;
@@ -75,7 +73,6 @@ pub(super) struct Viewer {
     selected: Option<String>,
     pending_jump: Option<usize>,
     return_point: Option<ReturnPoint>,
-    sticky: HashMap<usize, Pixels>,
     focus: Vec<usize>,
     edit: Option<Edit>,
     drag: Option<Drag>,
@@ -110,7 +107,6 @@ impl Viewer {
             selected: None,
             pending_jump: None,
             return_point: None,
-            sticky: HashMap::new(),
             focus: Vec::new(),
             edit: None,
             drag: None,
@@ -175,7 +171,6 @@ impl Viewer {
         self.pending_jump = None;
         self.return_point = None;
         self.focus.clear();
-        self.sticky.clear();
     }
 
     fn save(&mut self, replace: impl FnOnce(&Document) -> Result<String, String>) -> Result<()> {
@@ -516,22 +511,24 @@ impl Viewer {
             "sticky" => {
                 let grid = attr(element, "within").and_then(|id| self.document.by_id(id));
                 let target = attr(element, "target").and_then(|id| self.document.by_id(id));
-                let mut offset = px(0.);
-                if let (Some(grid), Some(target)) = (grid, target) {
-                    if region.grid == Some(grid.range.start)
-                        && target.name == "mechanism"
-                        && element.content_range.contains(&target.range.start)
-                    {
-                        self.geometry
-                            .borrow_mut()
-                            .sticky_grids
-                            .insert(key, grid.range.start);
-                        offset = self.sticky.get(&key).copied().unwrap_or_default();
-                    }
+                let child = self.children(element, region, cx);
+                let grid = grid.filter(|grid| {
+                    region.grid == Some(grid.range.start)
+                        && target.is_some_and(|target| {
+                            target.name == "mechanism"
+                                && element.content_range.contains(&target.range.start)
+                        })
+                });
+                if let Some(grid) = grid {
+                    div().min_w_0().child(Sticky {
+                        inner: child.into_any_element(),
+                        grid: grid.range.start,
+                        geometry: self.geometry.clone(),
+                        scroll: self.scroll(region.pane).clone(),
+                    })
+                } else {
+                    child
                 }
-                div()
-                    .min_w_0()
-                    .child(self.children(element, region, cx).relative().top(offset))
             }
             "mechanism" => self.mechanism(element, region, cx),
             "cell" | "materials" => self.children(element, region, cx),
@@ -562,7 +559,6 @@ impl Viewer {
         }
 
         let mut focus = Vec::new();
-        let mut sticky = HashMap::new();
         for element in self.document.elements() {
             let key = element.range.start;
             let Some((pane, bounds)) = geometry.blocks.get(&key) else {
@@ -573,26 +569,12 @@ impl Viewer {
                 "focus" if bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom() => {
                     focus.push(key);
                 }
-                "sticky" => {
-                    if let Some((_, grid_bounds)) = geometry
-                        .sticky_grids
-                        .get(&key)
-                        .and_then(|grid| geometry.blocks.get(grid))
-                    {
-                        let limit = (grid_bounds.bottom() - bounds.bottom()).max(px(0.));
-                        sticky.insert(
-                            key,
-                            (viewport.top() + px(INSET) - bounds.top()).clamp(px(0.), limit),
-                        );
-                    }
-                }
                 _ => {}
             }
         }
         drop(geometry);
-        if self.focus != focus || self.sticky != sticky {
+        if self.focus != focus {
             self.focus = focus;
-            self.sticky = sticky;
             redraw = true;
         }
         if redraw {
@@ -964,18 +946,105 @@ fn column() -> Div {
     div().flex().flex_col().min_w_0().gap_4()
 }
 
+// Record parent bounds before prepainting children, so sticky children use the
+// current frame's grid bounds and scroll offset.
+struct Measured {
+    inner: gpui_kit::AnyElement,
+    key: usize,
+    pane: Pane,
+    geometry: Measurements,
+}
+
+struct Sticky {
+    inner: gpui_kit::AnyElement,
+    grid: usize,
+    geometry: Measurements,
+    scroll: ScrollHandle,
+}
+
+macro_rules! element_wrapper {
+    ($name:ident, $prepaint:expr) => {
+        impl gpui_kit::IntoElement for $name {
+            type Element = Self;
+            fn into_element(self) -> Self {
+                self
+            }
+        }
+
+        impl gpui_kit::Element for $name {
+            type RequestLayoutState = ();
+            type PrepaintState = ();
+            fn id(&self) -> Option<gpui_kit::ElementId> {
+                None
+            }
+            fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+                None
+            }
+            fn request_layout(
+                &mut self,
+                _: Option<&gpui_kit::GlobalElementId>,
+                _: Option<&gpui_kit::InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (gpui_kit::LayoutId, ()) {
+                (self.inner.request_layout(window, cx), ())
+            }
+            fn prepaint(
+                &mut self,
+                _: Option<&gpui_kit::GlobalElementId>,
+                _: Option<&gpui_kit::InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                _: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                ($prepaint)(self, bounds, window, cx);
+            }
+            fn paint(
+                &mut self,
+                _: Option<&gpui_kit::GlobalElementId>,
+                _: Option<&gpui_kit::InspectorElementId>,
+                _: Bounds<Pixels>,
+                _: &mut (),
+                _: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                self.inner.paint(window, cx);
+            }
+        }
+    };
+}
+
+element_wrapper!(Measured, |this: &mut Measured, bounds, window, cx| {
+    this.geometry
+        .borrow_mut()
+        .blocks
+        .insert(this.key, (this.pane, bounds));
+    this.inner.prepaint(window, cx);
+});
+
+element_wrapper!(Sticky, |this: &mut Sticky,
+                          bounds: Bounds<Pixels>,
+                          window: &mut Window,
+                          cx| {
+    let grid = this.geometry.borrow().blocks.get(&this.grid).copied();
+    let offset = grid.map_or(px(0.), |(_, grid)| {
+        let limit = (grid.bottom() - bounds.bottom()).max(px(0.));
+        (this.scroll.bounds().top() + px(INSET) - bounds.top()).clamp(px(0.), limit)
+    });
+    window.with_element_offset(gpui_kit::point(px(0.), offset), |window| {
+        this.inner.prepaint(window, cx);
+    });
+});
+
 fn measure(content: Div, key: usize, pane: Pane, geometry: &Measurements) -> Div {
-    let geometry = geometry.clone();
-    div().relative().min_w_0().child(content).child(
-        canvas(
-            move |bounds, _, _| {
-                geometry.borrow_mut().blocks.insert(key, (pane, bounds));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0(),
-    )
+    div().min_w_0().child(Measured {
+        inner: content.into_any_element(),
+        key,
+        pane,
+        geometry: geometry.clone(),
+    })
 }
 
 fn raw(text: &str, cx: &App) -> Div {

@@ -3,7 +3,8 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 use anyhow::{bail, ensure, Context as _, Result};
 use gpui_kit::{
     point, px, size, AnyWindowHandle, AppContext as _, AsyncApp, Entity, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, WindowingModes,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent,
+    WindowingModes,
 };
 
 use super::{attr, Pane, Viewer};
@@ -60,9 +61,14 @@ impl Runner {
             .await?;
         self.scroll_body(cx, -400.)?;
         self.wait(cx, "sticky figure beyond the focus", |view| {
-            view.focus.is_empty() && view.sticky.values().any(|offset| *offset > px(50.))
+            view.focus.is_empty()
+                && bounds(view, "mechanism-a")
+                    .is_some_and(|(_, diagram)| diagram.top() >= view.body.bounds().top())
         })
         .await?;
+        self.verify_sticky_frames(cx)?;
+        self.verify_sticky_transitions(cx)?;
+        self.scroll_body(cx, -400.)?;
         capture(
             cx,
             self.handle,
@@ -116,6 +122,10 @@ impl Runner {
             view.swapped && view.materials.bounds().left() < view.body.bounds().left()
         })
         .await?;
+        self.scroll_body(cx, -400.)?;
+        self.verify_sticky_frames(cx)?;
+        self.verify_sticky_transitions(cx)?;
+        self.scroll_body(cx, -400.)?;
         capture(
             cx,
             self.handle,
@@ -179,7 +189,6 @@ impl Runner {
             bounds(view, "mechanism-a").is_some_and(|(_, diagram)| {
                 diagram.top() >= view.body.bounds().top()
                     && diagram.bottom() <= view.body.bounds().bottom()
-                    && view.sticky.is_empty()
             })
         })
         .await?;
@@ -290,6 +299,92 @@ impl Runner {
             smol::Timer::after(Duration::from_millis(25)).await;
         }
         bail!("Timed out waiting for {description}");
+    }
+
+    fn verify_sticky_transitions(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.scroll_body(cx, 0.)?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let position = view.body.bounds().center();
+            let diagram = view.document.by_id("mechanism-a").unwrap().range.start;
+            let sticky = view.document.by_id("sticky-mechanism").unwrap().range.start;
+            let grid = view.document.by_id("overview").unwrap().range.start;
+            let mut previous_y = view.geometry.borrow().diagrams[&diagram].top();
+            let mut previous_scroll = view.body.offset().y;
+            let mut phases = [false; 3];
+            for _ in 0..120 {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                let view = self.view.read(cx);
+                let geometry = view.geometry.borrow();
+                let y = geometry.diagrams[&diagram].top();
+                let natural = geometry.blocks[&sticky].1;
+                let container = geometry.blocks[&grid].1;
+                let scroll = view.body.offset().y;
+                ensure!(
+                    (y - previous_y).abs() <= (scroll - previous_scroll).abs() + px(1.),
+                    "sticky position jumped: {previous_y:?} to {y:?}"
+                );
+                let desired = view.body.bounds().top() + px(super::INSET) - natural.top();
+                let limit = (container.bottom() - natural.bottom()).max(px(0.));
+                let phase = if desired <= px(0.) {
+                    0
+                } else if desired < limit {
+                    1
+                } else {
+                    2
+                };
+                phases[phase] = true;
+                previous_y = y;
+                previous_scroll = scroll;
+            }
+            ensure!(
+                phases == [true, true, true],
+                "sticky start, pin, and end were not all reached: {phases:?}"
+            );
+            Ok(())
+        })?
+    }
+
+    fn verify_sticky_frames(&self, cx: &mut AsyncApp) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let position = view.body.bounds().center();
+            let diagram = view.document.by_id("mechanism-a").unwrap().range.start;
+            let initial = view.geometry.borrow().diagrams[&diagram].top();
+            let initial_scroll = view.body.offset().y;
+            for _ in 0..5 {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-8.))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                let view = self.view.read(cx);
+                let y = view.geometry.borrow().diagrams[&diagram].top();
+                ensure!(
+                    (y - initial).abs() <= px(1.),
+                    "sticky diagram moved from {initial:?} to {y:?}"
+                );
+            }
+            ensure!(
+                self.view.read(cx).body.offset().y < initial_scroll,
+                "wheel did not scroll the document"
+            );
+            Ok(())
+        })?
     }
 
     fn scroll_body(&self, cx: &mut AsyncApp, y: f32) -> Result<()> {
