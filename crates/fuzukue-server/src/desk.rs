@@ -1,9 +1,11 @@
 //! The desk owns conversational turns. Project workers use the separate Toryo route.
 
+mod claude;
 mod codex;
+pub(crate) mod memory;
 
 use crate::{service::Server, store::{Store, Turn}};
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
 use fuzukue_server_protocol::{Event, EventBody};
@@ -31,18 +33,21 @@ impl Desk {
     ) -> Result<Option<String>> {
         let home = &server.home;
         let store = &server.store;
-        let mcp_servers = request.persist.then_some(&server.settings.desk.mcp_servers);
         let saved = if request.persist {
             store.conversation(&turn.thread_id)?
         } else {
             None
         };
-        ensure!(
-            saved
-                .as_ref()
-                .is_none_or(|saved| saved.runtime == codex::RUNTIME),
-            "The desk conversation runtime is unavailable"
-        );
+        if request.persist && server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
+            let saved = saved.as_ref().filter(|c| c.runtime == claude::RUNTIME);
+            return claude::reply(server, turn, request, saved).await;
+        }
+        let saved = saved.filter(|c| c.runtime == codex::RUNTIME);
+        let mcp_servers = request
+            .persist
+            .then(|| memory::codex_servers(server))
+            .transpose()?;
+        let mcp_servers = mcp_servers.as_ref();
         let connection = self.codex.connection(home).await?;
         let opened = connection
             .open(

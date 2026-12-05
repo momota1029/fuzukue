@@ -131,7 +131,7 @@ impl ClaudeProcess {
     }
 
     /// Close the input and let the CLI flush its session before reaping its process tree.
-    pub(crate) async fn finish(mut self) -> Result<(), String> {
+    pub async fn finish(mut self) -> Result<(), String> {
         drop(self.stdin.take());
         let _ = timeout(Duration::from_secs(3), async {
             while let Ok(Some(_)) = self.next().await {}

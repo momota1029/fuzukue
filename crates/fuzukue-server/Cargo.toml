@@ -6,7 +6,10 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 base64 = "0.22"
+rand = "0.8"
+tempfile = "3"
 tokio.workspace = true
 toml = "0.8"
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -15,6 +18,3 @@ serde.workspace = true
 serde_json.workspace = true
 
 toryo-core = { path = "../toryo-core" }
-
-[dev-dependencies]
-tempfile = "3"

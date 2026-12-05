@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 from restart_client import replay, request, terminal
@@ -25,6 +26,7 @@ def codex_fixture():
     held = {}
     approvals = {}
     mcp_threads = set()
+    memory_threads = {}
     sequence = 0
 
     def emit(**message):
@@ -60,18 +62,22 @@ def codex_fixture():
         elif method in {"thread/start", "thread/resume"}:
             configured = params["config"]["mcp_servers"].copy()
             approval_server = configured.pop("approval_fixture", None)
+            memory = configured.pop("fuzukue_memory")
+            assert memory["enabled"] is True
+            assert memory["url"].startswith("http://127.0.0.1:")
+            assert {"memory_save", "memory_list", "memory_read", "memory_update",
+                    "memory_delete", "memory_condense", "memory_restore"} == set(memory["tools"])
+            assert "Save a useful durable fact" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
             assert params["sandbox"] == "read-only"
-            if approval_server is None:
-                assert params["approvalPolicy"] == "never"
-            else:
+            if approval_server is not None:
                 assert approval_server == {"command": "mock-mcp", "enabled": True}
-                assert params["approvalPolicy"] == {"granular": {
-                    "mcp_elicitations": True, "sandbox_approval": False, "rules": False,
-                    "request_permissions": False, "skill_approval": False,
-                }}
-                assert params["approvalsReviewer"] == "user"
+            assert params["approvalPolicy"] == {"granular": {
+                "mcp_elicitations": True, "sandbox_approval": False, "rules": False,
+                "request_permissions": False, "skill_approval": False,
+            }}
+            assert params["approvalsReviewer"] == "user"
             assert Path(params["cwd"]) == Path.cwd()
             assert "RESIDENT-FIXTURE" in params["developerInstructions"]
             model_and_effort = [params["model"], params["config"]["model_reasoning_effort"]]
@@ -86,6 +92,7 @@ def codex_fixture():
             assert state[thread] == model_and_effort
             if approval_server is not None:
                 mcp_threads.add(thread)
+            memory_threads[thread] = memory
             result = {
                 "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
                 "reasoningEffort": model_and_effort[1],
@@ -104,6 +111,28 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if original == "hello":
+                memory = memory_threads[thread]
+                body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "memory_save", "arguments": {
+                        "scope": "global", "title": "Fixture preference", "body": "Synthetic preference body",
+                    },
+                }}
+                headers = {**memory["http_headers"], "Content-Type": "application/json"}
+                with urlopen(Request(memory["url"], json.dumps(body).encode(), headers), timeout=5) as response:
+                    result = json.load(response)["result"]
+                assert not result["isError"], result
+                emit(method="item/completed", params={
+                    "threadId": thread, "turnId": turn, "item": {
+                        "id": "fixture-save", "type": "mcpToolCall",
+                        "server": "fuzukue_memory", "tool": "memory_save",
+                    },
+                })
+            if original == "new":
+                assert received["memory_index"]["items"][0]["title"] == "Fixture preference"
+                assert "Synthetic preference body" not in json.dumps(received["memory_index"])
+            if original == "Wake this thread":
+                assert received["request_source"] == "external_event"
             if original.startswith("mcp-"):
                 assert thread in mcp_threads
                 prompt = f"fixture-{turn}"
@@ -209,6 +238,7 @@ project_model = "fixture-worker"
             assert events[-1]["outcome"] == outcome, events
             assert all(e["type"] not in {"job_linked", "result_linked"} for e in events), events
             assert "".join(e["text"] for e in events if e["type"] == "reply_delta") == (reply or ""), events
+            return events
 
         def saved(thread):
             with sqlite3.connect(home / "conversations.sqlite3") as db:
@@ -230,7 +260,8 @@ project_model = "fixture-worker"
         try:
             start()
             a, b = create("First"), create("Second")
-            finish(a, post(a, "hello"), reply="hello")
+            events = finish(a, post(a, "hello"), reply="hello")
+            assert any(event.get("text") == "memory_save · fuzukue memory" for event in events), events
             first = saved(a)
             assert first[1:] == ("fixture-front", "low"), first
             pid = int(first[0].split("-")[0])
@@ -325,7 +356,7 @@ project_model = "fixture-worker"
         finally:
             stop()
 
-    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, external event replay, native MCP decisions and recovery, shutdown passed")
+    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, MCP memory and approvals, external event replay, shutdown passed")
 
 
 if __name__ == "__main__":

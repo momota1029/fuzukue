@@ -26,8 +26,8 @@ def request(address, **body):
         return response
 
 
-def replay(address, thread_id, after, until):
-    with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
+def replay(address, thread_id, after, until, timeout=35):
+    with socket.create_connection(address, timeout=timeout) as conn, conn.makefile("rb") as reader:
         send(conn, op="subscribe", thread_id=thread_id, after=after)
         while True:
             response = recv(reader)

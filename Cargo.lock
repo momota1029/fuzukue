@@ -1134,8 +1134,10 @@ name = "fuzukue-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "fuzukue-server-protocol",
+ "rand 0.8.8",
  "rusqlite",
  "serde",
  "serde_json",

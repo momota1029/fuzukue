@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
 
+pub(crate) mod memory;
+
 pub struct Store(Mutex<Connection>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,12 +46,23 @@ pub struct Turn {
     pub thread_id: String,
     pub cursor: i64,
     pub text: String,
+    pub request_id: String,
     pub work: Option<Value>,
     pub pending: bool,
     pub cancel: bool,
 }
 
 impl Turn {
+    pub fn source(&self) -> &'static str {
+        if self.request_id.starts_with("external:") {
+            "external_event"
+        } else if self.request_id.starts_with("scheduled:") {
+            "scheduled"
+        } else {
+            "user"
+        }
+    }
+
     pub fn had_desk_approval(&self) -> bool {
         self.work.as_ref().is_some_and(|work| work["desk_approval"] == true)
     }
@@ -161,6 +174,7 @@ impl Store {
                  PRAGMA user_version = 6;",
             )?;
         }
+        memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -391,16 +405,16 @@ impl Store {
     pub fn active_turns(&self) -> Result<Vec<Turn>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT thread_id, cursor, text, work, pending IS NOT NULL, cancel_cursor IS NOT NULL
+                "SELECT thread_id, cursor, text, work, pending IS NOT NULL, cancel_cursor IS NOT NULL, request_id
                  FROM turns WHERE finished = 0",
             )?;
             let rows = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?, row.get(4)?, row.get(5)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
             })?;
             rows.map(|row| {
-                let (thread_id, cursor, text, work, pending, cancel) = row?;
+                let (thread_id, cursor, text, work, pending, cancel, request_id) = row?;
                 Ok(Turn {
-                    thread_id, cursor, text, pending, cancel,
+                    thread_id, cursor, text, pending, cancel, request_id,
                     work: work.map(|work| serde_json::from_str(&work)).transpose()?,
                 })
             }).collect()
