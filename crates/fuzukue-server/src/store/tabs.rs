@@ -10,6 +10,7 @@ pub(crate) enum TabChange {
     Open(EditorTabTarget),
     CreateMemo,
     Close(EditorTab),
+    SetPinned(EditorTab, bool),
     Expire(EditorTab, i64),
     Restore,
 }
@@ -100,6 +101,23 @@ pub(super) fn init_usage(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn init_inactivity(tx: &Transaction<'_>) -> Result<()> {
+    let has_pinned: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_tabs') WHERE name = 'pinned')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_pinned {
+        tx.execute_batch(
+            "ALTER TABLE editor_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1));",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS editor_draft_windows (id TEXT PRIMARY KEY);",
+    )?;
+    Ok(())
+}
+
 const INACTIVITY_SECONDS: i64 = 7 * 24 * 60 * 60;
 const TAB_HAS_WORK: &str = "EXISTS (
     SELECT 1 FROM (
@@ -174,14 +192,48 @@ impl Store {
         })
     }
 
-    pub(crate) fn open_editor_tabs(&self) -> Result<Vec<EditorTab>> {
+    pub(crate) fn editor_tab_snapshot(&self) -> Result<(Vec<EditorTab>, Vec<EditorTab>)> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT thread_id, document_id, memo_id, generation
+                "SELECT thread_id, document_id, memo_id, generation, pinned
                  FROM editor_tabs WHERE closed_sequence IS NULL ORDER BY position",
             )?;
-            let rows = stmt.query_map([], tab_row)?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let rows = stmt.query_map([], |row| Ok((tab_row(row)?, row.get::<_, bool>(4)?)))?;
+            let (mut tabs, mut pinned) = (Vec::new(), Vec::new());
+            for row in rows {
+                let (tab, is_pinned) = row?;
+                if is_pinned {
+                    pinned.push(tab.clone());
+                }
+                tabs.push(tab);
+            }
+            Ok((tabs, pinned))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_editor_tabs(&self) -> Result<Vec<EditorTab>> {
+        Ok(self.editor_tab_snapshot()?.0)
+    }
+
+    pub(crate) fn register_editor_draft_window(&self, id: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("INSERT OR IGNORE INTO editor_draft_windows VALUES (?1)", [id])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn close_editor_draft_window(&self, id: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM editor_draft_windows WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn editor_draft_window_count(&self) -> Result<usize> {
+        self.read(|conn| {
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM editor_draft_windows", [], |row| row.get(0))?;
+            Ok(usize::try_from(count)?)
         })
     }
 
@@ -189,7 +241,7 @@ impl Store {
         self.read(|conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT thread_id, document_id, memo_id, generation FROM editor_tabs AS tab
-                 WHERE closed_sequence IS NULL AND last_used_at <= ?1
+                 WHERE closed_sequence IS NULL AND pinned = 0 AND last_used_at <= ?1
                        AND NOT {TAB_HAS_WORK}
                  ORDER BY position",
             ))?;
@@ -198,16 +250,15 @@ impl Store {
         })
     }
 
-    pub(crate) fn record_editor_tab_use(&self, tab: &EditorTab) -> Result<()> {
+    pub(crate) fn record_editor_tab_use(&self, tab: &EditorTab) -> Result<bool> {
         let (thread, document, memo) = ids(&tab.target);
         self.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
                  WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3 AND generation = ?4
-                       AND closed_sequence IS NULL AND last_used_at < unixepoch()",
+                       AND closed_sequence IS NULL",
                 params![thread, document, memo, tab.generation],
-            )?;
-            Ok(())
+            )? != 0)
         })
     }
 
@@ -288,6 +339,19 @@ impl Store {
                     }
                     Some(EditorTab { target, generation })
                 }
+                TabChange::SetPinned(tab, pinned) => {
+                    let (thread, document, memo) = ids(&tab.target);
+                    let changed = tx.execute(
+                        "UPDATE editor_tabs SET pinned = ?5
+                         WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3
+                               AND generation = ?4 AND closed_sequence IS NULL",
+                        params![thread, document, memo, tab.generation, pinned],
+                    )?;
+                    if changed == 0 {
+                        return Ok(TabOutcome::Stale);
+                    }
+                    Some(tab)
+                }
                 TabChange::Close(tab) | TabChange::Expire(tab, _) => {
                     let (thread, document, memo) = ids(&tab.target);
                     let changed = tx.execute(
@@ -295,7 +359,7 @@ impl Store {
                             "UPDATE editor_tabs AS tab SET closed_sequence = ?5
                              WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3
                                    AND generation = ?4 AND closed_sequence IS NULL
-                                   AND (?6 IS NULL OR (last_used_at <= ?6 AND NOT {TAB_HAS_WORK}))",
+                                   AND (?6 IS NULL OR (pinned = 0 AND last_used_at <= ?6 AND NOT {TAB_HAS_WORK}))",
                         ),
                         params![thread, document, memo, tab.generation, sequence, expiry_cutoff],
                     )?;
@@ -470,8 +534,9 @@ mod tests {
         )?;
 
         migrate_memos(&tx)?;
+        init_inactivity(&tx)?;
         let mut stmt = tx.prepare(
-            "SELECT thread_id, document_id, memo_id, generation, position, closed_sequence, last_used_at
+            "SELECT thread_id, document_id, memo_id, generation, position, closed_sequence, last_used_at, pinned
              FROM editor_tabs ORDER BY position",
         )?;
         let rows = stmt
@@ -481,6 +546,7 @@ mod tests {
                     row.get::<_, i64>(4)?,
                     row.get::<_, Option<i64>>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, bool>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -496,7 +562,8 @@ mod tests {
                     },
                     2,
                     Some(4),
-                    400
+                    400,
+                    false,
                 ),
                 (
                     EditorTab {
@@ -507,7 +574,8 @@ mod tests {
                     },
                     5,
                     None,
-                    500
+                    500,
+                    false,
                 ),
             ]
         );

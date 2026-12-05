@@ -91,6 +91,11 @@ impl Client {
         let Some(thread) = self.selected.clone() else {
             return;
         };
+        let draft = self.drafts.get_mut(&thread).expect("attachment draft");
+        if draft.picking_attachments {
+            return;
+        }
+        draft.picking_attachments = true;
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -98,13 +103,14 @@ impl Client {
             prompt: Some(self.locale.text("fuzukue-client-attach").into()),
         });
         cx.spawn(async move |view, cx| {
-            let Ok(selection) = selection.await else {
-                return;
-            };
-            let _ = view.update(cx, |this, cx| match selection {
-                Ok(Some(paths)) => this.queue_paths(thread, paths, cx),
-                Ok(None) => {}
-                Err(error) => this.attachment_error(&thread, error.to_string(), cx),
+            let result = selection.await;
+            let _ = view.update(cx, |this, cx| {
+                this.drafts.get_mut(&thread).expect("attachment draft").picking_attachments = false;
+                match result {
+                    Ok(Ok(Some(paths))) => this.queue_paths(thread, paths, cx),
+                    Ok(Err(error)) => this.attachment_error(&thread, error.to_string(), cx),
+                    _ => {}
+                }
             });
         })
         .detach();

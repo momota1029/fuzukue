@@ -223,6 +223,7 @@ impl Store {
         if version < 14 {
             tabs::migrate_memos(&tx)?;
         }
+        tabs::init_inactivity(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))

@@ -13,7 +13,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Context, Entity, PathPromptOptions, Window,
+    px, Context, Entity, Focusable as _, PathPromptOptions, Window,
 };
 
 use super::{memo::MemoEditor, rich_document::Viewer, unexpected, wire, Client};
@@ -26,6 +26,7 @@ pub(super) type FileSelection =
 
 pub(super) struct Tab {
     pub(super) opening: EditorTab,
+    pub(super) pinned: bool,
     pub(super) viewer: Option<Entity<Viewer>>,
     pub(super) last_activity: Option<std::time::Instant>,
     pub(super) document: Option<Document>,
@@ -52,6 +53,7 @@ enum TabAction {
     Open(EditorTabTarget),
     CreateMemo,
     Close(EditorTab),
+    SetPinned(EditorTab, bool),
     Restore,
 }
 
@@ -98,9 +100,6 @@ impl Client {
             } else if window.window_handle().window_id() == window_id {
                 let _ = view.update(cx, |this, cx| {
                     this.record_active_tab_use(cx);
-                    if this.checking_active_tab() {
-                        cx.stop_propagation();
-                    }
                 });
             }
         })
@@ -203,6 +202,16 @@ impl Client {
         self.change_tabs(TabAction::CreateMemo, window, cx);
     }
 
+    pub(super) fn set_tab_pinned(
+        &mut self,
+        opening: EditorTab,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::SetPinned(opening, pinned), window, cx);
+    }
+
     fn change_tabs(&mut self, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_busy || self.close_request.is_some() {
             return;
@@ -253,6 +262,11 @@ impl Client {
                         tab: tab.clone(),
                         client_request_id,
                     },
+                    TabAction::SetPinned(tab, pinned) => Request::SetEditorTabPinned {
+                        tab: tab.clone(),
+                        pinned: *pinned,
+                        client_request_id,
+                    },
                     TabAction::Restore => Request::RestoreEditorTab { client_request_id },
                 };
                 match tab_command(address, &request).await {
@@ -263,21 +277,20 @@ impl Client {
             .await;
 
             let mut focus = None;
+            let mut fallback = matches!(action, TabAction::Startup(_)).then_some(0);
             let error = match (&action, changed) {
                 (TabAction::Close(expected), Ok(Some(tab))) if *expected == tab => {
                     loaded.retain(|opening| opening.target != tab.target);
-                    let _ = view.update_in(cx, |this, window, cx| {
+                    fallback = view.update_in(cx, |this, window, cx| {
                         this.closing_tab = None;
-                        if let Some(index) = this.tabs.iter().position(|entry| entry.opening == tab)
-                        {
-                            this.remove_tab(index, window, cx);
-                        }
-                    });
+                        this.remove_closed_tab(&tab, window, cx)
+                    }).ok().flatten();
                     None
                 }
                 (TabAction::Close(_), Ok(_)) => {
                     Some("Unexpected close receipt from fuzukue-server".into())
                 }
+                (TabAction::SetPinned(..), Ok(_)) => None,
                 (_, Ok(tab)) => {
                     focus = tab.map(|tab| tab.target);
                     None
@@ -286,7 +299,7 @@ impl Client {
             };
 
             let snapshot = match tab_command(address, &Request::ListEditorTabs).await {
-                Response::EditorTabs { tabs } => {
+                Response::EditorTabs { tabs, pinned } => {
                     let mut snapshot = Vec::with_capacity(tabs.len());
                     for opening in tabs {
                         let content = if loaded.contains(&opening) {
@@ -311,12 +324,28 @@ impl Client {
                                 None
                             }
                         };
-                        snapshot.push((opening, content));
+                        let is_pinned = pinned.contains(&opening);
+                        snapshot.push((opening, is_pinned, content));
                     }
                     Ok(snapshot)
                 }
                 response => Err(unexpected(response)),
             };
+
+            // Switching editors must be ordered with expiration, including
+            // fallback selection after startup or an explicit close.
+            let fallback = match (&snapshot, fallback) {
+                (Ok(tabs), Some(index)) => tabs.get(index.min(tabs.len().saturating_sub(1))),
+                _ => None,
+            };
+            if let Some((opening, _, _)) = fallback {
+                let response = wire::command(address, &Request::RecordEditorTabUse {
+                    tab: opening.clone(),
+                }).await;
+                if matches!(response, Ok(Response::EditorTabUseRecorded)) {
+                    focus = Some(opening.target.clone());
+                }
+            }
 
             let _ = view.update_in(cx, |this, window, cx| {
                 this.tab_busy = false;
@@ -341,7 +370,7 @@ impl Client {
 
     fn apply_tab_snapshot(
         &mut self,
-        snapshot: Vec<(EditorTab, Option<Result<TabContent>>)>,
+        snapshot: Vec<(EditorTab, bool, Option<Result<TabContent>>)>,
         focus: Option<EditorTabTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -350,7 +379,7 @@ impl Client {
             .active_tab
             .map(|index| self.tabs[index].opening.clone());
         let mut old = std::mem::take(&mut self.tabs);
-        for (opening, content) in snapshot {
+        for (opening, pinned, content) in snapshot {
             let mut tab = if let Some(index) = old
                 .iter()
                 .position(|tab| tab.opening.target == opening.target)
@@ -361,6 +390,7 @@ impl Client {
             } else {
                 Tab {
                     opening,
+                    pinned,
                     viewer: None,
                     last_activity: None,
                     document: None,
@@ -368,6 +398,7 @@ impl Client {
                     error: None,
                 }
             };
+            tab.pinned = pinned;
             if let Some(content) = content {
                 match content {
                     Ok(TabContent::Document(document)) if tab.viewer.is_none() => {
@@ -391,7 +422,7 @@ impl Client {
                     }
                     Ok(TabContent::Document(document)) => tab.document = Some(document),
                     Ok(TabContent::Memo(memo)) => {
-                        if !tab.memo.as_ref().is_some_and(|editor| editor.dirty(cx)) {
+                        if !tab.memo.as_ref().is_some_and(|editor| editor.saving || editor.dirty(cx)) {
                             tab.memo = Some(MemoEditor::new(tab.opening.clone(), memo, self.locale, window, cx));
                             tab.error = None;
                         }
@@ -405,7 +436,7 @@ impl Client {
         for tab in old {
             // Another client may have closed an opening. Keep any local edits
             // until this client has resolved its own discard confirmation.
-            if self.tab_has_draft(&tab, cx) || tab.memo.as_ref().is_some_and(|memo| memo.saving) {
+            if self.tab_has_draft(&tab, cx) {
                 self.tabs.push(tab);
             } else if let Some(viewer) = tab.viewer {
                 viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
@@ -413,17 +444,20 @@ impl Client {
         }
 
         let focused = focus.as_ref().and_then(|target| self.tab_index(target));
-        let index = focused
-            .or_else(|| {
-                previous
-                    .as_ref()
-                    .and_then(|tab| self.tab_index(&tab.target))
-            })
-            .or_else(|| (!self.tabs.is_empty()).then_some(0));
+        let index = focused.or_else(|| {
+            previous.as_ref().and_then(|tab| self.tab_index(&tab.target))
+        });
         self.active_tab = index;
-        if let Some(index) = index {
-            if focused.is_some() || previous.as_ref() != Some(&self.tabs[index].opening) {
-                self.focus_tab(index, window, cx);
+        if let Some(index) = focused {
+            self.focus_tab(index, window, cx);
+        } else if let Some(index) = index {
+            // A concurrent reopen may require new subscriptions for the current
+            // conversation. A background refresh leaves focus where it is.
+            let opening = &self.tabs[index].opening;
+            if let EditorTabTarget::Conversation { thread_id } = &opening.target {
+                if previous.as_ref() != Some(opening) {
+                    self.select(thread_id.clone(), opening.clone(), window, cx);
+                }
             }
         } else {
             self.clear_conversation();
@@ -437,12 +471,11 @@ impl Client {
     }
 
     pub(super) fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let opening = &self.tabs[index].opening;
-        if self.checking_tab(opening) {
-            self.open_tab(opening.target.clone(), window, cx);
-        } else {
+        if self.active_tab == Some(index) || self.tab_has_draft(&self.tabs[index], cx) {
             self.focus_tab(index, window, cx);
             self.record_active_tab_use(cx);
+        } else {
+            self.open_tab(self.tabs[index].opening.target.clone(), window, cx);
         }
     }
 
@@ -452,7 +485,8 @@ impl Client {
         let opening = self.tabs[index].opening.clone();
         match &opening.target {
             EditorTabTarget::Conversation { thread_id } => {
-                self.select(thread_id.clone(), opening, window, cx);
+                self.select(thread_id.clone(), opening.clone(), window, cx);
+                self.drafts[thread_id].input.read(cx).focus_handle(cx).focus(window, cx);
             }
             EditorTabTarget::Document { .. } => {
                 self.clear_conversation();
@@ -491,23 +525,27 @@ impl Client {
         }
     }
 
-    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.tabs.remove(index);
-        if let Some(viewer) = tab.viewer {
+    fn remove_closed_tab(
+        &mut self,
+        opening: &EditorTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let index = self.tabs.iter().position(|tab| &tab.opening == opening)?;
+        if let Some(viewer) = self.tabs.remove(index).viewer {
             viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
         }
-        if let Some(active) = self.active_tab {
-            if active == index && self.tabs.is_empty() {
-                self.active_tab = None;
-                self.clear_conversation();
-                self.tab_focus.focus(window, cx);
-            } else if active == index {
-                self.focus_tab(index.min(self.tabs.len() - 1), window, cx);
-            } else if active > index {
-                self.active_tab = Some(active - 1);
-            }
-        }
         cx.notify();
+        let active = self.active_tab?;
+        if active == index {
+            self.active_tab = None;
+            self.clear_conversation();
+            return Some(index);
+        }
+        if active > index {
+            self.active_tab = Some(active - 1);
+        }
+        None
     }
 
     fn restore_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

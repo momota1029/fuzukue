@@ -46,12 +46,11 @@ impl Runner {
         let opening = open_tabs(address).await?.remove(0);
         ensure!(
             self.update(cx, |view, window, cx| {
-                let clean = view.check_drafts(vec![opening.clone()], window, cx);
-                let guarded = view.checking_active_tab();
-                view.finish_draft_check(false, window, cx);
-                clean == [opening.clone()] && guarded && !view.checking_active_tab()
+                let focus = window.focused(cx);
+                view.check_drafts(vec![opening.clone()], window, cx).is_empty()
+                    && focus == window.focused(cx)
             })?,
-            "The clean active editor was not guarded for the duration of its draft check"
+            "The active editor must hold its tab and keep its focus during a draft check"
         );
         let fuzukue_server_protocol::EditorTabTarget::Document { document_id } = opening.target
         else {
@@ -120,6 +119,8 @@ impl Runner {
         )
         .await?;
         self.click(cx, "tab-0")?;
+        self.wait(cx, "document tab activated", |view| view.active_tab == Some(0) && !view.tab_busy)
+            .await?;
         self.capture(cx, "stage1-document-tab.png")?;
 
         self.click(cx, "edit-intro")?;
@@ -138,6 +139,15 @@ impl Runner {
             "The editor did not receive the draft"
         );
         self.click(cx, "tab-2")?;
+        self.wait(cx, "conversation tab activated", |view| view.active_tab == Some(2) && !view.tab_busy)
+            .await?;
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                let candidates = view.tabs[..2].iter().map(|tab| tab.opening.clone()).collect();
+                view.check_drafts(candidates, window, cx).is_empty()
+            })?,
+            "The draft check must hold the background file and conversation drafts"
+        );
         ensure!(
             self.update(cx, |view, _, cx| !view.window_can_close(cx))?,
             "Window close would discard a draft in a background tab"
@@ -167,12 +177,7 @@ impl Runner {
         let before = open_tabs(address).await?;
         ensure!(
             self.update(cx, |view, window, cx| {
-                for tab in &mut view.tabs {
-                    tab.last_activity = None;
-                }
-                let clean = view.check_drafts(before.clone(), window, cx);
-                view.finish_draft_check(false, window, cx);
-                clean == [before[2].clone()]
+                view.check_drafts(before.clone(), window, cx) == [before[2].clone()]
             })?,
             "The draft check must hold both the dirty file and the unsent conversation"
         );
@@ -470,6 +475,9 @@ impl Runner {
                 .expect("open conversation")
         })?;
         self.click(cx, &format!("tab-{chat_index}"))?;
+        self.wait(cx, "conversation activated before searching again", |view| {
+            !view.tab_busy && view.active_tab == Some(chat_index)
+        }).await?;
         self.search(cx, &file_title).await?;
         self.click(cx, &format!("document-{document_id}"))?;
         self.wait(cx, "existing file focused from search with its original generation", |view| {
@@ -500,6 +508,10 @@ impl Runner {
                 !memo.saving && memo.saved_text() == text
             })
         }).await?;
+        self.click(cx, &format!("pin-tab-{memo_index}"))?;
+        self.wait(cx, "memo pinned by the sidebar", |view| {
+            !view.tab_busy && view.tabs[memo_index].pinned && view.active_tab == Some(memo_index)
+        }).await?;
         self.capture(cx, "sidebar-open-tabs.png")?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
@@ -512,6 +524,25 @@ impl Runner {
             view.sidebar_search.visible = false;
             cx.notify();
         })?;
+        self.click(cx, &format!("tab-{chat_index}"))?;
+        self.wait(cx, "memo in the background", |view| {
+            !view.tab_busy && view.active_tab == Some(chat_index)
+        }).await?;
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                let tab = &mut view.tabs[memo_index];
+                let opening = tab.opening.clone();
+                let input = tab.memo.as_ref().unwrap().input.clone();
+                tab.memo.as_mut().unwrap().saving = true;
+                let saving_blocks = view.check_drafts(vec![opening.clone()], window, cx).is_empty();
+                input.update(cx, |state, cx| state.set_value("Local unsaved edit", window, cx));
+                view.tabs[memo_index].memo.as_mut().unwrap().saving = false;
+                let dirty_blocks = view.check_drafts(vec![opening.clone()], window, cx).is_empty();
+                input.update(cx, |state, cx| state.set_value(text, window, cx));
+                saving_blocks && dirty_blocks && view.check_drafts(vec![opening.clone()], window, cx) == [opening]
+            })?,
+            "A pending save and a dirty memo must each hold a background tab"
+        );
         self.click(cx, &format!("close-tab-{memo_index}"))?;
         self.wait(cx, "memo closed", |view| !view.tab_busy && view.tabs.len() == count).await?;
         self.search(cx, "fragment to find").await?;
@@ -584,7 +615,7 @@ impl Runner {
 
 async fn open_tabs(address: SocketAddr) -> Result<Vec<EditorTab>> {
     match wire::command(address, &Request::ListEditorTabs).await? {
-        Response::EditorTabs { tabs } => Ok(tabs),
+        Response::EditorTabs { tabs, .. } => Ok(tabs),
         response => Err(unexpected(response)),
     }
 }
@@ -635,5 +666,15 @@ async fn replay_close(
     let mut snapshot = serde_json::to_vec(&wire::command(server, &request).await?)?;
     snapshot.push(b'\n');
     list.get_mut().write_all(&snapshot).await?;
+
+    let (fallback, _) = listener.accept().await?;
+    let mut fallback = BufReader::new(fallback);
+    let mut line = String::new();
+    fallback.read_line(&mut line).await?;
+    let request = serde_json::from_str(&line)?;
+    ensure!(matches!(request, Request::RecordEditorTabUse { .. }));
+    let mut response = serde_json::to_vec(&wire::command(server, &request).await?)?;
+    response.push(b'\n');
+    fallback.get_mut().write_all(&response).await?;
     Ok(())
 }

@@ -311,10 +311,17 @@ fn parent_matches(document: &Document, expectation: &DocumentParentExpectation) 
 }
 
 fn set_parent(tx: &Transaction<'_>, document: &str, thread: &str) -> Result<()> {
-    tx.execute(
-        "UPDATE documents SET parent_thread_id = ?2 WHERE id = ?1",
+    let changed = tx.execute(
+        "UPDATE documents SET parent_thread_id = ?2 WHERE id = ?1 AND parent_thread_id IS NOT ?2",
         params![document, thread],
     )?;
+    if changed != 0 {
+        tx.execute(
+            "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
+             WHERE document_id = ?1 AND closed_sequence IS NULL",
+            [document],
+        )?;
+    }
     Ok(())
 }
 

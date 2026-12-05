@@ -1,17 +1,39 @@
-use std::time::{Duration, Instant};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use fuzukue_server_protocol::{EditorTab, EditorTabTarget, Request, Response};
-use gpui_kit::{AppContext as _, Context, FocusHandle, Task, Window, component::WindowExt as _};
+use gpui_kit::{AppContext as _, Context, Task, Window, component::WindowExt as _};
 
 use super::{Client, unexpected, wire};
 
 #[derive(Default)]
 pub(super) struct TabInactivity {
-    checked: Vec<EditorTab>,
-    focus: Option<(EditorTab, FocusHandle)>,
+    window: Option<(SocketAddr, String)>,
     task: Option<Task<()>>,
     pub(super) refresh_pending: bool,
+}
+
+impl Drop for TabInactivity {
+    fn drop(&mut self) {
+        // Retire only when the view and its local drafts are being dropped. In
+        // particular, a broken watch connection cannot retire a live editor.
+        self.task.take();
+        if let Some((address, window_id)) = self.window.take() {
+            smol::block_on(smol::future::race(
+                async {
+                    let _ =
+                        wire::command(address, &Request::CloseEditorTabDraftSession { window_id })
+                            .await;
+                },
+                async {
+                    smol::Timer::after(Duration::from_millis(250)).await;
+                },
+            ));
+        }
+    }
 }
 
 impl Client {
@@ -20,6 +42,7 @@ impl Client {
             !draft.input.read(cx).value().is_empty()
                 || draft.post.is_some()
                 || draft.action_pending
+                || draft.picking_attachments
                 || !draft.attachments.pending.is_empty()
         })
     }
@@ -29,17 +52,8 @@ impl Client {
             EditorTabTarget::Conversation { thread_id } => {
                 self.conversation_has_draft(thread_id, cx)
             }
-            _ => tab.has_unsaved_changes(cx),
+            _ => tab.has_unsaved_changes(cx) || tab.memo.as_ref().is_some_and(|memo| memo.saving),
         }
-    }
-
-    pub(super) fn checking_tab(&self, opening: &EditorTab) -> bool {
-        self.inactivity.checked.contains(opening)
-    }
-
-    pub(super) fn checking_active_tab(&self) -> bool {
-        self.active_tab
-            .is_some_and(|index| self.checking_tab(&self.tabs[index].opening))
     }
 
     pub(super) fn record_active_tab_use(&mut self, cx: &mut Context<Self>) {
@@ -63,7 +77,7 @@ impl Client {
     }
 
     pub(super) fn check_drafts(
-        &mut self,
+        &self,
         tabs: Vec<EditorTab>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -71,57 +85,25 @@ impl Client {
         if self.tab_busy || self.close_request.is_some() || window.has_active_dialog(cx) {
             return Vec::new();
         }
-        // Keep the checked editors out of the input path until the server
-        // finishes. Local drafts from an older generation also hold the target.
-        let clean: Vec<_> = tabs
-            .into_iter()
+        let active = self
+            .active_tab
+            .map(|index| &self.tabs[index].opening.target);
+        // An active editor can accept input at any time. A background editor
+        // must record use on the server before it can become active.
+        tabs.into_iter()
             .filter(|opening| {
-                if let EditorTabTarget::Conversation { thread_id } = &opening.target {
-                    if self.conversation_has_draft(thread_id, cx) {
-                        return false;
-                    }
+                if active == Some(&opening.target) {
+                    return false;
                 }
-                !self.tabs.iter().any(|tab| {
-                    tab.opening.target == opening.target
-                        && (tab.has_unsaved_changes(cx)
-                            || tab.memo.as_ref().is_some_and(|memo| memo.saving)
-                            || tab
-                                .last_activity
-                                .is_some_and(|last| last.elapsed() < Duration::from_secs(30)))
-                })
+                if let EditorTabTarget::Conversation { thread_id } = &opening.target {
+                    return !self.conversation_has_draft(thread_id, cx);
+                }
+                !self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.opening.target == opening.target && self.tab_has_draft(tab, cx))
             })
-            .collect();
-        self.inactivity.checked.clone_from(&clean);
-        if self.checking_active_tab() {
-            let opening = self.tabs[self.active_tab.unwrap()].opening.clone();
-            self.inactivity.focus = window.focused(cx).map(|focus| (opening, focus));
-            self.tab_focus.focus(window, cx);
-        }
-        cx.notify();
-        clean
-    }
-
-    pub(super) fn finish_draft_check(
-        &mut self,
-        changed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.inactivity.checked.clear();
-        if let Some((opening, focus)) = self.inactivity.focus.take() {
-            if self
-                .active_tab
-                .is_some_and(|index| self.tabs[index].opening == opening)
-                && self.tab_focus.is_focused(window)
-            {
-                focus.focus(window, cx);
-            }
-        }
-        if changed {
-            self.inactivity.refresh_pending = true;
-            self.refresh_after_inactivity(window, cx);
-        }
-        cx.notify();
+            .collect()
     }
 
     pub(super) fn refresh_after_inactivity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,12 +121,19 @@ impl Client {
     ) {
         self.tab_busy = true;
         let address = self.address;
+        let window_id = format!("{:032x}", rand::random::<u128>());
+        self.inactivity.window = Some((address, window_id.clone()));
         self.inactivity.task = Some(cx.spawn_in(window, async move |view, cx| {
             let mut startup = Some(document);
             loop {
                 let session = async {
-                    let mut connection =
-                        wire::Connection::open(address, &Request::WatchEditorTabDrafts).await?;
+                    let mut connection = wire::Connection::open(
+                        address,
+                        &Request::WatchEditorTabDrafts {
+                            window_id: Some(window_id.clone()),
+                        },
+                    )
+                    .await?;
                     match connection.bounded_receive().await? {
                         Response::EditorTabDraftSession => Ok(connection),
                         response => Err(unexpected(response)),
@@ -152,28 +141,23 @@ impl Client {
                 }
                 .await;
 
-                if let Some(document) = startup.take() {
+                if let Ok(mut connection) = session {
+                    let initial = startup.take();
                     if view
                         .update_in(cx, |this, window, cx| {
-                            this.tab_busy = false;
-                            this.load_tabs(document, window, cx);
+                            if let Some(document) = initial {
+                                this.tab_busy = false;
+                                this.load_tabs(document, window, cx);
+                            } else {
+                                this.inactivity.refresh_pending = true;
+                                this.refresh_after_inactivity(window, cx);
+                            }
                         })
                         .is_err()
                     {
                         return;
                     }
-                } else if session.is_ok()
-                    && view
-                        .update_in(cx, |this, window, cx| {
-                            this.inactivity.refresh_pending = true;
-                            this.refresh_after_inactivity(window, cx);
-                        })
-                        .is_err()
-                {
-                    return;
-                }
 
-                if let Ok(mut connection) = session {
                     let _: Result<()> = async {
                         loop {
                             let Response::CheckEditorTabDrafts { tabs } =
@@ -191,20 +175,15 @@ impl Client {
                             let Response::EditorTabDraftCheckFinished { changed } = response else {
                                 return Err(unexpected(response));
                             };
-                            view.update_in(cx, |this, window, cx| {
-                                this.finish_draft_check(changed, window, cx)
-                            })?;
+                            if changed {
+                                view.update_in(cx, |this, window, cx| {
+                                    this.inactivity.refresh_pending = true;
+                                    this.refresh_after_inactivity(window, cx);
+                                })?;
+                            }
                         }
                     }
                     .await;
-                    if view
-                        .update_in(cx, |this, window, cx| {
-                            this.finish_draft_check(false, window, cx)
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
                 }
                 smol::Timer::after(Duration::from_secs(3)).await;
             }

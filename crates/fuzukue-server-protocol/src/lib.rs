@@ -122,10 +122,20 @@ pub enum Request {
     /// The durable open tab set, in display order.
     ListEditorTabs,
     /// Dedicated connection for one draft-capable editor window.
-    WatchEditorTabDrafts,
+    WatchEditorTabDrafts {
+        #[serde(default)]
+        window_id: Option<String>,
+    },
+    /// Retire a window after it has discarded its local editor state.
+    CloseEditorTabDraftSession { window_id: String },
     /// Reply on that connection for the outstanding check. Omitted tabs are held.
     EditorTabDraftCheck { clean: Vec<EditorTab> },
     RecordEditorTabUse { tab: EditorTab },
+    SetEditorTabPinned {
+        tab: EditorTab,
+        pinned: bool,
+        client_request_id: String,
+    },
     ListSidebarItems,
     CreateMemo {
         client_request_id: String,
@@ -381,8 +391,13 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
-    EditorTabs { tabs: Vec<EditorTab> },
+    EditorTabs {
+        tabs: Vec<EditorTab>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pinned: Vec<EditorTab>,
+    },
     EditorTabDraftSession,
+    EditorTabDraftSessionClosed,
     CheckEditorTabDrafts { tabs: Vec<EditorTab> },
     EditorTabDraftCheckFinished { changed: bool },
     EditorTabUseRecorded,

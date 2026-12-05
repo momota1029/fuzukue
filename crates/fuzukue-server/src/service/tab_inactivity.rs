@@ -24,7 +24,12 @@ pub(super) struct DraftSessions(Mutex<Sessions>);
 #[derive(Default)]
 struct Sessions {
     revision: u64,
-    clients: HashMap<u64, mpsc::Sender<Check>>,
+    clients: HashMap<String, LiveWindow>,
+}
+
+struct LiveWindow {
+    connection: u64,
+    checks: mpsc::Sender<Check>,
 }
 
 struct Check {
@@ -34,45 +39,83 @@ struct Check {
 }
 
 struct Session<'a> {
-    id: u64,
+    id: String,
+    connection: u64,
     sessions: &'a DraftSessions,
 }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         let mut sessions = self.sessions.0.lock().unwrap();
-        sessions.clients.remove(&self.id);
-        sessions.revision += 1;
-    }
-}
-
-impl DraftSessions {
-    fn register(&self) -> (Session<'_>, mpsc::Receiver<Check>) {
-        let mut sessions = self.0.lock().unwrap();
-        sessions.revision += 1;
-        let id = sessions.revision;
-        let (sender, receiver) = mpsc::channel(1);
-        sessions.clients.insert(id, sender);
-        (Session { id, sessions: self }, receiver)
+        if sessions
+            .clients
+            .get(&self.id)
+            .is_some_and(|window| window.connection == self.connection)
+        {
+            sessions.clients.remove(&self.id);
+            sessions.revision += 1;
+        }
     }
 }
 
 impl Server {
+    fn register_editor_draft_window(
+        &self,
+        id: String,
+    ) -> Result<(Session<'_>, mpsc::Receiver<Check>)> {
+        let mut sessions = self.draft_sessions.0.lock().unwrap();
+        self.store.register_editor_draft_window(&id)?;
+        sessions.revision += 1;
+        let connection = sessions.revision;
+        let (checks, receiver) = mpsc::channel(1);
+        sessions
+            .clients
+            .insert(id.clone(), LiveWindow { connection, checks });
+        Ok((
+            Session {
+                id,
+                connection,
+                sessions: &self.draft_sessions,
+            },
+            receiver,
+        ))
+    }
+
+    pub(super) fn close_editor_draft_window(&self, id: &str) -> Result<()> {
+        let mut sessions = self.draft_sessions.0.lock().unwrap();
+        self.store.close_editor_draft_window(id)?;
+        sessions.clients.remove(id);
+        sessions.revision += 1;
+        Ok(())
+    }
+
     pub(super) async fn watch_editor_drafts(
         &self,
+        window_id: Option<String>,
         input: &mut (impl AsyncBufRead + Unpin),
         output: &mut (impl AsyncWrite + Unpin),
     ) -> Result<()> {
-        let (_session, mut checks) = self.draft_sessions.register();
+        ensure!(
+            window_id
+                .as_ref()
+                .is_none_or(|id| !id.is_empty() && id.len() <= 64),
+            "Invalid editor draft window ID"
+        );
+        // A disconnected window can still contain local drafts. Keep its registration
+        // until it reconnects or explicitly retires, including across a server restart.
+        let id = window_id.unwrap_or_else(|| format!("legacy-{:032x}", rand::random::<u128>()));
+        let (_session, mut checks) = self.register_editor_draft_window(id)?;
         send(output, Response::EditorTabDraftSession).await?;
         loop {
             let check = tokio::select! {
+                biased;
                 read = input.fill_buf() => {
                     ensure!(read?.is_empty(), "Unexpected editor draft check response");
                     return Ok(());
                 }
-                check = checks.recv() => check.expect("registered draft session"),
+                check = checks.recv() => check,
             };
+            let Some(check) = check else { return Ok(()) };
             let Check {
                 tabs,
                 reply,
@@ -90,7 +133,8 @@ impl Server {
                 if (&mut *input)
                     .take(MAX_REQUEST)
                     .read_until(b'\n', &mut frame)
-                    .await? == 0
+                    .await?
+                    == 0
                 {
                     return Ok(false);
                 }
@@ -123,20 +167,24 @@ impl Server {
     }
 
     pub(super) async fn close_inactive_editor_tabs(&self) -> Result<()> {
-        let tabs = Arc::new(self.store.inactive_editor_tabs(unix_seconds()?)?);
+        let checked_at = unix_seconds()?;
+        let tabs = Arc::new(self.store.inactive_editor_tabs(checked_at)?);
         if tabs.is_empty() {
             return Ok(());
         }
         let (finished, _) = watch::channel(false);
         let (revision, replies) = {
             let sessions = self.draft_sessions.0.lock().unwrap();
-            if sessions.clients.is_empty() {
+            if sessions.clients.is_empty()
+                || sessions.clients.len() != self.store.editor_draft_window_count()?
+            {
                 return Ok(());
             }
             let mut replies = Vec::with_capacity(sessions.clients.len());
             for client in sessions.clients.values() {
                 let (reply, receiver) = oneshot::channel();
                 if client
+                    .checks
                     .try_send(Check {
                         tabs: tabs.clone(),
                         reply,
@@ -173,7 +221,7 @@ impl Server {
                         if matches!(
                             self.store.change_editor_tab(
                                 &request,
-                                TabChange::Expire(tab, unix_seconds()?)
+                                TabChange::Expire(tab, checked_at.min(unix_seconds()?))
                             )?,
                             TabOutcome::Applied(_)
                         ) {

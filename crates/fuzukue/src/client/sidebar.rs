@@ -25,6 +25,7 @@ const FILE: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
 const NEW_CHAT: &[u8] = include_bytes!("../../assets/icons/sidebar-chat-plus.svg");
 const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.svg");
 const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
+const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
 
 pub(super) struct Search {
@@ -353,6 +354,12 @@ impl Client {
                         let mut args = fuzukue_i18n::FluentArgs::new();
                         args.set("title", label.clone());
                         let close = locale.format("fuzukue-client-close-tab", &args);
+                        let pinned = tab.pinned;
+                        let pin = locale.format(
+                            if pinned { "fuzukue-client-unpin-tab" } else { "fuzukue-client-pin-tab" },
+                            &args,
+                        );
+                        let pin_opening = opening.clone();
                         h_flex()
                             .flex_none()
                             .rounded_md()
@@ -373,6 +380,20 @@ impl Client {
                                         if let Some(index) = this.tab_index(&target) {
                                             this.activate_tab(index, window, cx);
                                         }
+                                    })),
+                            )
+                            .child(
+                                Button::new(format!("pin-tab-{index}"))
+                                    .ghost()
+                                    .small()
+                                    .size(px(44.))
+                                    .icon(icon(PIN))
+                                    .selected(pinned)
+                                    .accessibility_label(pin.clone())
+                                    .tooltip(pin)
+                                    .disabled(!available)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_tab_pinned(pin_opening.clone(), !pinned, window, cx);
                                     })),
                             )
                             .child(

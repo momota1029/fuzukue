@@ -249,8 +249,12 @@ impl Server {
                     | Request::RemoveAttachment { .. })) => {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
                 }
-                Ok(Request::WatchEditorTabDrafts) => {
-                    return self.watch_editor_drafts(&mut input, &mut output).await;
+                Ok(Request::WatchEditorTabDrafts { window_id }) => {
+                    return self.watch_editor_drafts(window_id, &mut input, &mut output).await;
+                }
+                Ok(Request::CloseEditorTabDraftSession { window_id }) => {
+                    self.close_editor_draft_window(&window_id)?;
+                    send(&mut output, Response::EditorTabDraftSessionClosed).await?;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
@@ -471,6 +475,7 @@ impl Server {
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::RecordEditorTabUse { .. }
+            | Request::SetEditorTabPinned { .. }
             | Request::RegisterDocument { .. } | Request::GetDocument { .. }
             | Request::ListSidebarItems | Request::CreateMemo { .. } | Request::GetMemo { .. }
             | Request::SaveMemo { .. } => {
@@ -478,7 +483,8 @@ impl Server {
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
-            | Request::WatchEditorTabDrafts | Request::EditorTabDraftCheck { .. }
+            | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
+            | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -609,12 +615,19 @@ async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Res
 
 fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> {
     let response = match request {
-        Request::ListEditorTabs => Response::EditorTabs {
-            tabs: store.open_editor_tabs()?,
-        },
+        Request::ListEditorTabs => {
+            let (tabs, pinned) = store.editor_tab_snapshot()?;
+            Response::EditorTabs { tabs, pinned }
+        }
         Request::RecordEditorTabUse { tab } => {
-            store.record_editor_tab_use(tab)?;
-            Response::EditorTabUseRecorded
+            if store.record_editor_tab_use(tab)? {
+                Response::EditorTabUseRecorded
+            } else {
+                error("tab_closed", "The editor tab opening has expired")
+            }
+        }
+        Request::SetEditorTabPinned { tab, pinned, client_request_id } => {
+            change_tab(store, client_request_id, TabChange::SetPinned(tab.clone(), *pinned))?
         }
         Request::ListSidebarItems => Response::SidebarItems {
             documents: store.list_documents()?,

@@ -53,7 +53,8 @@ fn handle(s: &mut State, q: Q) -> R {
         },
         Q::ListEditorTabs | Q::OpenEditorTab { .. } | Q::CloseEditorTab { .. }
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
-        | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts
+        | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts { .. }
+        | Q::CloseEditorTabDraftSession { .. } | Q::SetEditorTabPinned { .. }
         | Q::EditorTabDraftCheck { .. } | Q::RecordEditorTabUse { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
         Q::ListThreads => R::Threads {
@@ -371,6 +372,14 @@ fn client(
             send(&mut stream, &response)?;
             line.clear();
             continue;
+        }
+        if matches!(q, Q::WatchEditorTabDrafts { .. }) {
+            send(&mut stream, &R::EditorTabDraftSession)?;
+            while !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        if matches!(q, Q::CloseEditorTabDraftSession { .. }) {
+            return send(&mut stream, &R::EditorTabDraftSessionClosed);
         }
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
             if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {

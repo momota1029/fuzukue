@@ -58,6 +58,7 @@ struct Draft {
     action_pending: bool,
     worker_answer: Option<String>,
     attachments: attachments::Attachments,
+    picking_attachments: bool,
 }
 
 struct Post {
@@ -222,7 +223,7 @@ impl Client {
     }
 
     fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.drafts.entry(id.clone()).or_insert_with(|| {
+        self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 7)
@@ -236,9 +237,9 @@ impl Client {
                 action_pending: false,
                 worker_answer: None,
                 attachments: attachments::Attachments::default(),
+                picking_attachments: false,
             }
         });
-        draft.input.read(cx).focus_handle(cx).focus(window, cx);
         if self.selected_opening.as_ref() == Some(&opening) {
             return;
         }
@@ -1015,10 +1016,8 @@ impl Render for Client {
             .text_color(foreground)
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
                 this.record_active_tab_use(cx);
-                if !this.checking_active_tab() {
-                    if let Some(thread) = this.selected.clone() {
-                        this.queue_paths(thread, paths.paths().to_vec(), cx);
-                    }
+                if let Some(thread) = this.selected.clone() {
+                    this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
             }))
             .child(self.sidebar(cx))
@@ -1031,9 +1030,6 @@ impl Render for Client {
                     .child(div().flex_1().min_h_0().w_full()
                         .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                             this.record_active_tab_use(cx);
-                            if this.checking_active_tab() {
-                                cx.stop_propagation();
-                            }
                         }))
                         .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
                         .child(content)),
