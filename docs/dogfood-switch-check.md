@@ -14,4 +14,24 @@
 
 切り替え前に Windows のクライアント・サーバーと Windows / WSL の Toryo で委譲と判断の往復を再確認する。クライアントを閉じた間の完了・判断待ちの通知、長文の貼り付けと添付、長い履歴の閲覧も確認する。メモリは同一プロセスの待機前後と子プロセスを含むピークを測り直す。
 
-通常 dogfood は更新後に両 Toryo の workspace が `Open`、Writable ポリシーが利用可能であることを確認した。Windows は承認済み、既定ルートは WSL。WSL clone は既存コミットを残して main をマージし、Windows clone と launcher worktree は fast-forward した。
+## 外部 Git watcher の確認
+
+2026-12-05、Linux / WSL の隔離サーバーと架空の bare remote で、サインイン済み Codex の
+スレッドが Git 新着から一度だけ起動することを確認した。サーバーが停止している間の待機と、
+watcher・サーバーの再起動後の再配信も確認した。Xvfb 上のクライアントで、watcher 自身の
+MCP 承認カードから Approve と Decline を操作し、両方のリモート先端を照合した。
+Windows ローカルのソースから server、client、watcher、Toryo をビルドし、server と
+watcher のテストを Windows でも実行した。Windows の合成 workspace に Toryo で登録・照会し、
+Windows の bare remote の新着からサインイン済み Codex の応答とネイティブクライアントの
+接続を確認した。Toryo の合成ジョブでは、管理下のデータを掃除したあとも登録 clone から
+公開 ref と統合ブランチを取得できた。
+
+実運用で残る確認は、非公開リモートへの認証済み fetch、Lean 4.35.0 の約 40 分のビルド、
+永続監査 clone からの probe・ログの再取得、サインイン済み Claude Code のネイティブ質問・承認。
+切り替え手順は [dot 監督の運用](dot-supervision.md) を参照。
+
+`27fcf4cf` の実行ファイルへ更新する直前に、通常 dogfood `127.0.0.1:49964` の実行中ターンと
+接続クライアントがともに 0 件であることを確認した。更新後、既存の会話 1 件と両 Toryo の起動を確認し、
+サーバーを稼働させた。live watcher は監視先と統合先の設定が空の状態で起動した。
+
+旧版の通常 dogfood は更新後に両 Toryo の workspace が `Open`、Writable ポリシーが利用可能であることを確認した。Windows は承認済み、既定ルートは WSL。WSL clone は既存コミットを残して main をマージし、Windows clone と launcher worktree は fast-forward した。

@@ -1,6 +1,6 @@
 # dot 監督を新スタックへ移す
 
-対象は Windows の fuzukue-client/server と Windows・WSL の Toryo。Git 監視と委譲は既存の登録済み clone を使用する。
+対象は Windows の fuzukue-client/server と Windows・WSL の Toryo。Git 監視と統合 push は独立した `fuzukue-git-watch` が担当する。委譲は Toryo の登録済み clone を使用する。
 
 | 要件 | 状態 | 根拠・残る条件 |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 | 監査 clone・probe をジョブの掃除後も保持 | 一部 | Toryo は結果スナップショット、ログ、共有ビルドキャッシュを保存する。登録した永続 clone はホストに残り、ジョブの作業コピーは一時的。監査ごとの clone・probe を保存し、次のジョブから参照する手順は未検証。 |
 | 非公開 GitHub リモートから fetch | 一部 | 監視は起動ユーザーの Git と既存の認証を使用する。ネットワークを許可した書き込み用 Toryo workspace には、サーバー側のルートにも `allow_network = true` を設定できる。隔離スタックで Toryo から Codex に許可が届くことを確認した。実際の非公開リモートへの認証済み fetch は未検証。 |
 | 統合 clone にローカル commit | 一部 | Toryo は変更された出力を Git コミットと `refs/toryo/jobs/…` に保存する。Get result の `git_result` から SHA と ref を確認できる。統合ブランチへの取り込みは担当者が既存の Toryo 統合キューかローカル Git で行う。Toryo のライフサイクルテストで、管理下のジョブデータを削除したあとも、公開 ref と統合済みのローカルブランチが残ることを確認した。 |
-| 承認カードを受けて一つのブランチへ push | 有 | 設定した一枝と完全なコミット SHA を指定すると、カードに送信範囲を表示する。Approve はその範囲を送信し、Decline は送信せずに終了する。隔離したローカル bare remote と Linux のヘッドレスクライアントで検証。 |
+| 承認カードを受けて一つのブランチへ push | 有 | `git_watch` の MCP ツール `push` が送信範囲を提示し、同じ呼び出しで利用者の判断を待つ。承認時に先端が変わっていれば拒否する。 |
 | ジョブの取り消し | 有 | クライアントの中止操作をサーバーが Toryo のキャンセルに伝える。 |
 | `AGENTS.md` による話し方 | 有 | サーバーホームの `AGENTS.md` と `front/AGENTS.md`、`command/AGENTS.md` が対応する役に適用される。 |
 
@@ -21,31 +21,37 @@
 
 ## Git 監視の設定
 
-既存スレッドの ID（`list_threads` の `threads[].id`）を指定し、サーバーホームの
-`config.toml` に追記する。以下は架空の設定例。リポジトリには Windows 側の Git が読める
-永続 clone の絶対パスを指定する。
+Windows の dogfood では、永続 clone とその clone に使う Git 認証がある Windows 上で、
+`dogfood-windows.ps1 -EnableGitWatch` により監視を起動する。停止時は launcher が watcher も止める。
+状態は dogfood root の `git-watch/watch.sqlite3` に保存する。旧サーバー設定に `[[watch]]` や
+`[integration]` があれば、更新時に削除して watcher 側へ設定する。Windows 側の clone は既存の
+Git 認証で読み取れるものを使う。clone と認証が WSL にある構成では、同じホスト上の
+watcher を使い、接続先サーバーのループバックへ届く構成で運用する。
 
-~~~toml
-[[watch]]
-name = "dot-example"
-thread = "thread-EXAMPLE"
-repo = 'C:\repos\dot-watch'
-remote = "origin"
-branch = "work/example"
-interval_seconds = 60
-paused = false
+launcher が設定する `[desk.mcp_servers.git_watch]` は、`command` に watcher の実行ファイルを、
+`args` に `mcp --state <状態ディレクトリ>` を指定する。別の起動環境で使う場合は
+`fuzukue-git-watch run --state <状態ディレクトリ> --port <サーバーのポート>` を起動する。
+サーバーには、既存のループバック JSON Lines 接続で `external_event` と
+`thread_id`、`idempotency_key`、`text` を送る。保存したイベントは
+`external_event_accepted` を返す。キーはスレッド内で一意とし、同じキーと本文の再送を受け付ける。
 
-[[watch.files]]
-glob = "reports/cycle-*.md"
-last_seen = 42
+デスクに `watch_configure` を依頼し、既存スレッドの ID（`list_threads` の `threads[].id`）
+を指定する。以下は架空のツール引数。
 
-[[watch.files]]
-regex = '^questions/\d{4}-\d{2}-\d{2}-c(\d+)-.*\.md$'
-last_seen = 40
-
-[watch.heartbeat]
-file = "status/heartbeat.md"
-stale_minutes = 25
+~~~json
+{
+  "name": "dot-example",
+  "thread": "thread-EXAMPLE",
+  "repo": "C:\\repos\\dot-watch",
+  "remote": "origin",
+  "branch": "work/example",
+  "interval_seconds": 60,
+  "files": [
+    {"glob": "reports/cycle-*.md", "last_seen": 42},
+    {"regex": "^questions/\\d{4}-\\d{2}-\\d{2}-c(\\d+)-.*\\.md$", "last_seen": 40}
+  ],
+  "heartbeat": {"file": "status/heartbeat.md", "stale_minutes": 25}
+}
 ~~~
 
 - `remote` の既定は `origin`。点検間隔の既定は 60 秒、最短は 15 秒。
@@ -54,12 +60,13 @@ stale_minutes = 25
   保存後はソースごとの最大番号から進み、直近と同じ番号の新しい質問パスも拾う。
 - `updated` または `heartbeat_utc` は RFC 3339。 `status: completed` は途絶の対象外。
   初回から閾値を超えていれば通知する。既知の時刻はファイルが一時的に欠けても保持する。
-- Git は指定ブランチを取得し、専用の `refs/fuzukue/server-watch/<name>/head` を更新する。
-  取得エラーはサーバーログに残り、次回の点検で再試行する。番号付きファイルの追加後に削除が
-  あっても前回取得以降の履歴から拾う。クライアントを閉じて監視を続けるにはサーバーを起動したままにする。
-- 設定はサーバー再起動時に反映する。 `paused = true` で点検と待機中の通知を止め、
-  `false` で再開する。設定ブロックを削除して再起動すると保存状態と未配信の通知を削除する。
-  配信済みの履歴と取得した Git ref は残る。監視先やスレッドを変更する場合は別の名前を使う。
+- Git は専用の `refs/fuzukue/git-watch/<name>/head` に指定ブランチを取得する。点検結果は
+  `watch_status` で確認できる。番号付きファイルの追加後に削除があっても前回取得以降の履歴から拾う。
+- watcher はサーバーが受理するまで同じキーで送信を再試行する。受理済みイベントはスレッドに
+  実行中のターンがあれば待機し、両プロセスを再起動してもキーごとに一度だけターンを起こす。
+- `watch_pause` で点検と未送信イベントの配信を止める。`watch_delete` は監視の状態と
+  未送信イベントを削除する。受理済みイベントと取得した Git ref は残る。
+  監視先やスレッドを変える場合は別の名前を使う。
 
 ## 並行委譲と監査結果の保存
 
@@ -69,7 +76,8 @@ stale_minutes = 25
 
 ## 統合 push
 
-サーバーホスト上の統合 clone と一つの送信先を設定する。下は架空のローカル検証例。
+watcher の状態ディレクトリにある `config.toml` に、同じホストの統合 clone と一つの送信先を設定する。
+下は架空のローカル検証例。
 
 ~~~toml
 [integration]
@@ -78,13 +86,32 @@ destination = 'C:\repos\example-remote.git'
 branch = "integration"
 ~~~
 
-送信先には Git URL または bare remote の絶対パスを設定する。最新のブランチ先端を取り込み、統合 commit の完全な SHA を会話で指定する。`/push <SHA>` でカードを直接開ける。カードには送信先ブランチと `現在のSHA..送信するSHA` が出る。承認待ちに先端が進んだ場合は、その時点の範囲で依頼し直す。
+送信先には Git URL または bare remote の絶対パスを設定する。統合 clone で最新の先端を取り込み、
+完全なコミット SHA をデスクに伝えて `git_watch` の `push` ツールを依頼する。
+launcher は `[desk.mcp_servers.git_watch.tools.push]` の `approval_mode = "approve"` を設定し、
+`push` 自体の承認カードを使う。MCP の承認カードにブランチと `現在のSHA..送信するSHA` が出る。承認するとその範囲だけを
+fast-forward する。承認待ちに先端が進んだ場合は、更新した範囲で依頼し直す。
+
+## 隔離環境での検証
+
+- Linux / WSL でローカル bare remote に架空の報告を追加した。サーバー停止中に watcher が
+  通知を保存し、watcher とサーバーを再起動したあとにサインイン済み Codex が一度だけ応答した。
+  両方を再起動して同じキーを再送し、会話にターンが追加されないことも確認した。
+- Linux の Xvfb で実際の GPUI クライアントから二件の MCP 承認を操作した。ブランチと SHA の範囲を
+  カードで確認した。Decline では bare remote の先端が維持され、Approve では指定した SHA へ進んだ。
+  承認待ちに先端が進むケースの拒否は watcher の Git テストで確認した。
+- Windows ローカルのソースから server、client、watcher、Toryo をネイティブにビルドした。
+  Windows の bare remote を使い、watcher が新着を届け、サインイン済みの Windows Codex が
+  応答し、Windows クライアントが同じ隔離サーバーに接続することを確認した。launcher での
+  watcher の起動と停止も隔離環境で確認した。
+- Toryo の合成ジョブでは、テスト通過後にローカル統合し、管理下のジョブデータを削除しても
+  登録 clone に公開 ref と統合ブランチが残ることを再確認した。
 
 ## 切り替え前の実機確認
 
-1. Windows の監視用 clone で既存の認証による fetch を確認し、取得した入力を Toryo へ渡す。監査 clone、probe、ログと統合 commit を保存し、ジョブの掃除後に再取得する。
+1. Windows の監視用 clone で非公開リモートへの認証済み fetch を確認し、取得した入力を Toryo へ渡す。実運用の永続監査 clone に probe とログを保存し、ジョブの掃除後に次のジョブから再取得する。
 2. 監督ターンから同時に二件を依頼し、子スレッドの判断、親スレッドの結果、実行中の中止を確認する。Lean 4.35.0 の約 40 分のビルドは実測が必要。
-3. Windows クライアントで承認カードの範囲を確認し、隔離リモートで Approve と Decline を操作する。サインイン済み Claude Code でネイティブな質問・承認を確認する。Git 監視を別プロセスに移す作業は未実装。
+3. Windows クライアントで承認カードの範囲を確認し、隔離リモートで Approve と Decline を操作する。サインイン済み Claude Code でネイティブな質問・承認を確認する。
 
 ## 切り替えチェックリスト
 
