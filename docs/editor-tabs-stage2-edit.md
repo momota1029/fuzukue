@@ -39,3 +39,5 @@ Linux は `renameat2(RENAME_EXCHANGE)` で置換用ファイルと現在のフ�
 本文として読めないバイト列も変換せず保持することを、同じ fixture で確認した。Windows の部分失敗コードと、ext4・NTFS 以外での置換はこの試験で再現していない。server の `document_preview_and_write_cross_the_real_toryo_bridge` は `ProcessRunner` と隔離した登録ルートを使う。Linux は `FUZUKUE_EDIT_TEST_BRIDGE` にビルド済みの `toryo-server` を指定し、実バイナリを `--bridge` としてだけ起動する。Windows は一時ディレクトリ内に公開した名前付きパイプを使う。試験の実行には `--ignored` を付ける。
 
 `WriteDocument` は Toryo が Linux または Windows の場合に利用できる。その他のプラットフォームと未対応の Toryo は `document_write_unavailable` を返す。
+
+共有 server・protocol ベースの Linux 検証では、実 Toryo bridge を通した `ReadDocument` の応答から文書 ID と revision を受け取り、手動保存と提案の受け入れ保存に渡した。両方で古い revision を拒否し、既存の本文を維持すること、競合を含むプレビューと現在の revision での保存を確認した。別の bridge 試験では外部変更を `FileChanged` として受信した。復旧パス・メッセージと保存結果の protocol 越しの伝達は制御された bridge で確認し、実ファイルの競合と復旧は Toryo core の隔離試験で確認した。

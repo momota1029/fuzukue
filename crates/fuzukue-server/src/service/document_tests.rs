@@ -496,9 +496,11 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     }))?;
     let id = registered["document"]["id"].as_str().context("Missing document ID")?.to_owned();
     let read = server.document_request(Request::ReadDocument { document_id: id.clone() }).await;
-    let Response::DocumentRead { snapshot: base, .. } = read else {
+    let Response::DocumentRead { document_id: read_id, snapshot: base } = read else {
         anyhow::bail!("The server could not read the Toryo fixture");
     };
+    assert_eq!(read_id, id);
+    let id = read_id;
 
     // Manual saves and accepted edits share the same conditional write operation.
     let manual_text = "opening\nhuman save\nclosing\n";
@@ -509,6 +511,14 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     assert!(matches!(manual, Response::DocumentWrite {
         outcome: DocumentWriteOutcome::Saved { revision, concurrent_save: None }, ..
     } if revision == DocumentSnapshot::new(manual_text.into()).revision));
+    assert_eq!(fs::read_to_string(&path)?, manual_text);
+    let stale_manual = server.document_request(Request::WriteDocument {
+        document_id: id.clone(), operation_id: "manual-stale".into(),
+        expected_revision: base.revision.clone(), text: "stale manual".into(),
+    }).await;
+    assert!(matches!(stale_manual, Response::DocumentWrite {
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+    } if current_revision == DocumentSnapshot::new(manual_text.into()).revision));
     assert_eq!(fs::read_to_string(&path)?, manual_text);
     let proposed = server.document_request(Request::PreviewDocumentEdit {
         document_id: id.clone(),
