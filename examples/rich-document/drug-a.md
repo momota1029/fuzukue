@@ -55,16 +55,22 @@ $$
 </fuzukue:grid>
 
 <fuzukue:materials id="materials">
+<fuzukue:tabs id="evidence-tabs">
+<fuzukue:tab id="conditions-tab" label="測定条件">
 <fuzukue:markdown id="measurement-note">
 #### 測定メモ
 
 二つの試料は同じ温度と時間で測定したと仮定します。以下の抜粋は観察の記録だけを示します。条件の一覧と対照の取り方は照合待ちです。
 </fuzukue:markdown>
+</fuzukue:tab>
+<fuzukue:tab id="excerpt-tab" label="実験記録">
 <fuzukue:markdown id="ref-binding" verification="unverified" origin="paper-a.txt#L3-L4">
 #### 実験記録の抜粋
 
 架空の実験では、薬 A を加えた試料で受容体 R に関連する信号が観察された。直接結合を確かめる測定は行っていない。
 </fuzukue:markdown>
+</fuzukue:tab>
+</fuzukue:tabs>
 <fuzukue:markdown id="follow-up">
 #### 照合の記録
 

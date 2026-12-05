@@ -45,6 +45,7 @@ struct ReturnPoint {
     offset: Point<Pixels>,
     anchor: usize,
     wide: bool,
+    tabs: HashMap<String, String>,
 }
 
 struct Edit {
@@ -71,6 +72,8 @@ pub(super) struct Viewer {
     swapped: bool,
     collapsed: bool,
     selected: Option<String>,
+    tabs: HashMap<String, String>,
+    pending_restore: Option<(Pane, Point<Pixels>)>,
     pending_jump: Option<usize>,
     return_point: Option<ReturnPoint>,
     focus: Vec<usize>,
@@ -105,6 +108,8 @@ impl Viewer {
             swapped: false,
             collapsed: false,
             selected: None,
+            tabs: HashMap::new(),
+            pending_restore: None,
             pending_jump: None,
             return_point: None,
             focus: Vec::new(),
@@ -143,18 +148,41 @@ impl Viewer {
             offset: self.scroll(pane).offset(),
             anchor,
             wide,
+            tabs: self.tabs.clone(),
         });
+        let target_start = target.range.start;
+        for container in self.document.elements() {
+            if let Some(tabs) = self.document.tabs(container) {
+                if let Some(tab) = tabs.iter().find(|tab| tab.range.contains(&target_start)) {
+                    self.tabs.insert(
+                        container.id().unwrap().to_owned(),
+                        tab.id().unwrap().to_owned(),
+                    );
+                }
+            }
+        }
         self.collapsed = false;
         self.selected = Some(id.into());
-        self.pending_jump = Some(target.range.start);
+        self.pending_jump = Some(if matches!(target.name.as_str(), "node" | "edge") {
+            self.document
+                .elements()
+                .into_iter()
+                .find(|element| {
+                    element.name == "mechanism" && element.content_range.contains(&target_start)
+                })
+                .map_or(target_start, |element| element.range.start)
+        } else {
+            target_start
+        });
         self.notice = None;
         cx.notify();
     }
 
     fn back(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.return_point.take() {
+            self.tabs = previous.tabs;
             if previous.wide == Self::wide(window) {
-                self.scroll(previous.pane).set_offset(previous.offset);
+                self.pending_restore = Some((previous.pane, previous.offset));
                 self.pending_jump = None;
             } else {
                 self.pending_jump = Some(previous.anchor);
@@ -383,6 +411,7 @@ impl Viewer {
         let cells = match element.children.as_slice() {
             [left, right]
                 if region.wide
+                    && !region.material
                     && region.grid.is_none()
                     && left.name == "cell"
                     && right.name == "cell"
@@ -498,6 +527,45 @@ impl Viewer {
                 }
                 body
             }
+            "tabs" => {
+                if let Some(tabs) = self.document.tabs(element) {
+                    let tabs_id = element.id().unwrap().to_owned();
+                    let active = self
+                        .tabs
+                        .get(&tabs_id)
+                        .and_then(|id| tabs.iter().find(|tab| tab.id() == Some(id)))
+                        .unwrap_or(&tabs[0]);
+                    let mut buttons = div().flex().flex_wrap().gap_1();
+                    for tab in tabs {
+                        let tab_id = tab.id().unwrap().to_owned();
+                        let container_id = tabs_id.clone();
+                        let button = Button::new(format!("tab-{tab_id}"))
+                            .label(attr(tab, "label").unwrap().to_owned())
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tabs.insert(container_id.clone(), tab_id.clone());
+                                cx.notify();
+                            }));
+                        buttons = buttons.child(if tab.id() == active.id() {
+                            button.outline()
+                        } else {
+                            button.ghost()
+                        });
+                    }
+                    let mut content = self.children(active, region, cx);
+                    if active.id() == self.selected.as_deref() {
+                        content = content.border_2().border_color(accent(cx)).rounded_md();
+                    }
+                    column().gap_2().child(buttons).child(measure(
+                        content,
+                        active.range.start,
+                        region.pane,
+                        &self.geometry,
+                    ))
+                } else {
+                    raw(element.raw(&self.document.source), cx)
+                }
+            }
             "grid" => self.grid(element, region, cx),
             "focus" => self
                 .children(element, region, cx)
@@ -543,6 +611,10 @@ impl Viewer {
     fn sync_layout(&mut self, rendered_jump: Option<usize>, cx: &mut Context<Self>) {
         let geometry = self.geometry.borrow();
         let mut redraw = false;
+        if let Some((pane, offset)) = self.pending_restore.take() {
+            self.scroll(pane).set_offset(offset);
+            redraw = true;
+        }
         if let Some(key) = rendered_jump.filter(|key| self.pending_jump == Some(*key)) {
             self.pending_jump = None;
             if let Some((pane, bounds)) = geometry.blocks.get(&key) {

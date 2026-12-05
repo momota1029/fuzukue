@@ -93,7 +93,10 @@ impl Viewer {
             .filter_map(|focus| attr(focus, "highlight"))
             .flat_map(str::split_whitespace)
             .collect();
-        let active = |edge: &Element| edge.id().is_some_and(|id| highlighted.contains(id));
+        let active = |edge: &Element| {
+            edge.id()
+                .is_some_and(|id| highlighted.contains(id) || self.selected.as_deref() == Some(id))
+        };
         let links: Vec<_> = edges
             .iter()
             .filter_map(|edge| {
@@ -163,7 +166,11 @@ impl Viewer {
                     .h(px(NODE_HEIGHT))
                     .border_1()
                     .rounded_md()
-                    .border_color(theme.border)
+                    .border_color(if node.id() == self.selected.as_deref() {
+                        accent
+                    } else {
+                        theme.border
+                    })
                     .bg(theme.background)
                     .flex()
                     .items_center()

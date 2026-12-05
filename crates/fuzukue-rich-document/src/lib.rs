@@ -42,6 +42,8 @@ impl Element {
                 | "node"
                 | "edge"
                 | "materials"
+                | "tabs"
+                | "tab"
         )
     }
 }
@@ -370,6 +372,43 @@ impl Document {
         parts
     }
 
+    /// Return the tabs only when the entire container has a valid, lossless shape.
+    pub fn tabs<'a>(&self, element: &'a Element) -> Option<&'a [Element]> {
+        if element.name != "tabs"
+            || element.id().filter(|id| !id.is_empty()).is_none()
+            || self.by_id(element.id().unwrap()).is_none()
+            || element.children.is_empty()
+            || element
+                .children
+                .iter()
+                .any(|tab| tab.id().is_some_and(|id| self.by_id(id).is_none()))
+            || element.children.iter().any(|tab| {
+                tab.name != "tab"
+                    || tab.id().filter(|id| !id.is_empty()).is_none()
+                    || tab
+                        .attributes
+                        .get("label")
+                        .filter(|label| !label.is_empty())
+                        .is_none()
+            })
+            || self
+                .opaque_ranges
+                .iter()
+                .any(|range| range.start < element.range.end && range.end > element.range.start)
+            || self
+                .parts(element.content_range.clone(), &element.children)
+                .iter()
+                .any(|part| match part {
+                    Part::Element(_) => false,
+                    Part::Markdown(range) => !self.source[range.clone()].trim().is_empty(),
+                    Part::Opaque(_) => true,
+                })
+        {
+            return None;
+        }
+        Some(&element.children)
+    }
+
     pub fn markdown_events(&self, range: Range<usize>) -> Vec<Event<'_>> {
         let mut opts = Options::empty();
         opts.insert(Options::ENABLE_TABLES | Options::ENABLE_MATH);
@@ -529,6 +568,53 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_preserve_nested_content_and_allow_block_replacement() {
+        let source = "<fuzukue:tabs id=\"choices\">\n<fuzukue:tab id=\"first\" label=\"First\">\nA\n</fuzukue:tab>\n<fuzukue:tab id=\"second\" label=\"Second\">\n<fuzukue:markdown id=\"target\">\n| x | y |\n| - | - |\n| 1 | 2 |\n\n$x$\n</fuzukue:markdown>\n</fuzukue:tab>\n</fuzukue:tabs>\n";
+        let document = Document::parse(source);
+        assert!(document.diagnostics.is_empty());
+        assert_eq!(
+            document
+                .tabs(document.by_id("choices").unwrap())
+                .unwrap()
+                .len(),
+            2
+        );
+        let target = document.by_id("target").unwrap();
+        let replacement = "<fuzukue:markdown id=\"target\">\nChanged.\n</fuzukue:markdown>\n";
+        let updated = document
+            .replace("target", target.raw(source), replacement)
+            .unwrap();
+        assert_eq!(updated, source.replace(target.raw(source), replacement));
+        assert!(Document::parse(updated).by_id("second").is_some());
+    }
+
+    #[test]
+    fn tabs_can_contain_grids_and_figures_in_materials() {
+        let source = "<fuzukue:materials id=\"m\">\n<fuzukue:tabs id=\"t\">\n<fuzukue:tab id=\"a\" label=\"A\">\n<fuzukue:grid id=\"g\">\n<fuzukue:cell id=\"c\">\n<fuzukue:mechanism id=\"figure\">\n<fuzukue:node id=\"n\" label=\"N\"/>\n</fuzukue:mechanism>\n</fuzukue:cell>\n</fuzukue:grid>\n</fuzukue:tab>\n</fuzukue:tabs>\n</fuzukue:materials>\n";
+        let document = Document::parse(source);
+        assert!(document.diagnostics.is_empty());
+        assert!(document.tabs(document.by_id("t").unwrap()).is_some());
+        assert!(document
+            .by_id("a")
+            .unwrap()
+            .content_range
+            .contains(&document.by_id("n").unwrap().range.start));
+    }
+
+    #[test]
+    fn invalid_tab_shapes_are_not_interpreted() {
+        for source in [
+            "<fuzukue:tabs id=\"t\">\n<fuzukue:tab id=\"a\">\nA\n</fuzukue:tab>\n</fuzukue:tabs>\n",
+            "<fuzukue:tabs id=\"t\">\nstray text\n<fuzukue:tab id=\"a\" label=\"A\">\nA\n</fuzukue:tab>\n</fuzukue:tabs>\n",
+        ] {
+            let document = Document::parse(source);
+            let container = document.by_id("t").unwrap();
+            assert!(document.tabs(container).is_none());
+            assert_eq!(container.raw(source), source);
+        }
+    }
 
     #[test]
     fn fictional_sample_keeps_materials_when_body_is_replaced() {

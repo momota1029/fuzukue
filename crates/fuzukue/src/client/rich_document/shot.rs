@@ -56,6 +56,44 @@ impl Runner {
         self.wait(cx, "focus paragraph", |view| !view.focus.is_empty())
             .await?;
         capture(cx, self.handle, &self.output.join("rich-document-wide.png"))?;
+        let path = self.read(cx, |view| view.path.clone())?;
+        let before_switch = std::fs::read_to_string(&path)?;
+        click(cx, self.handle, "tab-excerpt-tab")?;
+        self.wait(cx, "wide tab switch", |view| {
+            view.tabs.get("evidence-tabs").map(String::as_str) == Some("excerpt-tab")
+        })
+        .await?;
+        capture(cx, self.handle, &self.output.join("rich-tabs-wide.png"))?;
+        ensure!(
+            std::fs::read_to_string(&path)? == before_switch,
+            "Switching a tab changed the file"
+        );
+        click(cx, self.handle, "edit-ref-binding")?;
+        self.wait(cx, "tab block editor", |view| view.edit.is_some())
+            .await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let edit = self.view.read(cx).edit.as_ref().unwrap();
+            let value = edit.expected.replace("実験記録の抜粋", "実験記録の要約");
+            edit.input
+                .clone()
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        })?;
+        click(cx, self.handle, "save-rich-block")?;
+        self.wait(cx, "tab block saved", |view| {
+            view.edit.is_none()
+                && view.notice.as_deref() == Some("Saved #ref-binding")
+                && view.tabs.get("evidence-tabs").map(String::as_str) == Some("excerpt-tab")
+        })
+        .await?;
+        ensure!(
+            std::fs::read_to_string(&path)?
+                == before_switch.replacen("実験記録の抜粋", "実験記録の要約", 1)
+        );
+        click(cx, self.handle, "tab-conditions-tab")?;
+        self.wait(cx, "wide first tab", |view| {
+            view.tabs.get("evidence-tabs").map(String::as_str) == Some("conditions-tab")
+        })
+        .await?;
         click(cx, self.handle, "materials-toggle")?;
         self.wait(cx, "collapsed materials", |view| view.collapsed)
             .await?;
@@ -84,7 +122,8 @@ impl Runner {
             click_at(window, cx, middle);
         })?;
         self.wait(cx, "edge source", |view| {
-            target_visible(view, Pane::Materials)
+            view.tabs.get("evidence-tabs").map(String::as_str) == Some("excerpt-tab")
+                && target_visible(view, Pane::Materials)
                 && !view.collapsed
                 && view.materials.offset().y < px(0.)
                 && view.notice.is_none()
@@ -113,9 +152,12 @@ impl Runner {
         click(cx, self.handle, "close-original")?;
         click(cx, self.handle, "rich-back")?;
         self.wait(cx, "return to the edge", |view| {
-            view.selected.is_none() && view.body.offset().y == previous_y
+            view.selected.is_none()
+                && view.body.offset().y == previous_y
+                && view.tabs.get("evidence-tabs").map(String::as_str) == Some("conditions-tab")
         })
         .await?;
+        capture(cx, self.handle, &self.output.join("rich-tabs-return-wide.png"))?;
 
         click(cx, self.handle, "materials-swap")?;
         self.wait(cx, "swapped panes", |view| {
@@ -162,6 +204,7 @@ impl Runner {
             &self.output.join("rich-document-moved-node.png"),
         )?;
 
+        click(cx, self.handle, "tab-excerpt-tab")?;
         cx.update_window(self.handle, |_, window, _| {
             window.resize(size(px(525.), px(690.)))
         })?;
@@ -197,6 +240,19 @@ impl Runner {
             self.handle,
             &self.output.join("rich-document-narrow.png"),
         )?;
+        let tabs_y = self.read(cx, |view| {
+            let (_, tabs) = bounds(view, "evidence-tabs").unwrap();
+            f32::from(view.body.offset().y + view.body.bounds().top() + px(20.) - tabs.top())
+        })?;
+        self.scroll_body(cx, tabs_y)?;
+        self.wait(cx, "narrow tabs visible", |view| {
+            bounds(view, "evidence-tabs").is_some_and(|(_, tabs)| {
+                tabs.top() >= view.body.bounds().top() && tabs.top() < view.body.bounds().bottom()
+            })
+        })
+        .await?;
+        capture(cx, self.handle, &self.output.join("rich-tabs-narrow.png"))?;
+        click(cx, self.handle, "tab-conditions-tab")?;
         self.scroll_body(cx, 0.)?;
         self.wait(
             cx,
@@ -214,7 +270,8 @@ impl Runner {
             click_at(window, cx, text.origin + point(px(28.), px(9.)));
         })?;
         self.wait(cx, "inline link scrolls to the material", |view| {
-            target_visible(view, Pane::Body)
+            view.tabs.get("evidence-tabs").map(String::as_str) == Some("excerpt-tab")
+                && target_visible(view, Pane::Body)
                 && view.body.offset().y < previous_y
                 && view.notice.is_none()
         })
@@ -226,9 +283,12 @@ impl Runner {
         )?;
         click(cx, self.handle, "rich-back")?;
         self.wait(cx, "return to the inline link", |view| {
-            view.selected.is_none() && view.body.offset().y == previous_y
+            view.selected.is_none()
+                && view.body.offset().y == previous_y
+                && view.tabs.get("evidence-tabs").map(String::as_str) == Some("conditions-tab")
         })
         .await?;
+        capture(cx, self.handle, &self.output.join("rich-tabs-return-narrow.png"))?;
         self.verify_edit(cx).await
     }
 
