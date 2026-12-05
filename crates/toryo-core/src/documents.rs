@@ -34,8 +34,8 @@ impl ToryoCore {
             let entry = entry.map_err(read_error)?;
             let kind = entry.file_type().map_err(read_error)?;
             if !kind.is_file() && !kind.is_dir() { continue; }
-            let name = entry.file_name().into_string().map_err(|_| Error::InvalidInput)?;
-            if name.contains(['/', '\\', '\0']) { continue; }
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.contains(['/', '\\', '\0']) || !paths::relative(Path::new(&name)) { continue; }
             let relative_path = if relative_path.is_empty() { name.clone() } else { format!("{relative_path}/{name}") };
             entries.push(FileEntry { name, relative_path, is_directory: kind.is_dir(), document_id: None });
         }

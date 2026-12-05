@@ -6,6 +6,8 @@ usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
@@ -16,6 +18,8 @@ project=
 second_project=
 mode=fixture
 attachment_address=
+tabs_fixture=false
+editor_fixture=false
 git_fixture=false
 auto_review=0
 review_shot=
@@ -27,6 +31,20 @@ while [[ $# -gt 0 ]]; do
             mode=fuzukue-client
             attachment_address=$2
             shift 2
+            break
+            ;;
+        --fuzukue-client-editor)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            editor_fixture=true
+            shift
+            break
+            ;;
+        --fuzukue-client-tabs)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            tabs_fixture=true
+            shift
             break
             ;;
         --fuzukue-client | --rich-document)
@@ -57,6 +75,8 @@ done
 if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     [[ $# -le 1 ]] || usage
     stem=$mode
+    if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
+    if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -303,7 +323,19 @@ elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
 elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
+    fixture_documents=
+    if [[ $tabs_fixture == true ]]; then
+        copy_fixture "$root/examples/rich-document" "$run/document"
+        fixture_documents=$run/document
+    elif [[ $editor_fixture == true ]]; then
+        mkdir -p "$run/document"
+        fixture_documents=$run/document
+    fi
+    if [[ -n $fixture_documents ]]; then
+        git -C "$fixture_documents" init --quiet --template=
+    fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+        FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
     server_group=$server
@@ -351,6 +383,22 @@ fi
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
+        if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
+        if [[ $tabs_fixture == true || $editor_fixture == true ]]; then
+            mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"
+            python3 - "$run/document" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[2], "w") as roots:
+    json.dump([{"toryo_id": "fixture-toryo", "root_id": "documents", "path": sys.argv[1]}], roots)
+PY
+            if [[ $tabs_fixture == true ]]; then
+                capture+=(--document "$run/document/drug-a.md")
+            else
+                capture+=(--document "$run/document/introduction.md")
+            fi
+        fi
     else
         capture+=(--headless-shot "$scenario" "$out" "$url" "$mode")
     fi

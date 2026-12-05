@@ -154,7 +154,6 @@ chat-usage-cost = Cost: ${ $cost }
 chat-unknown-model = Unknown model
 chat-unspecified = Unspecified
 chat-up-to-attachments-per-message = Up to { $max_attachments } attachments per message
-chat-unsupported-clipboard-image = This clipboard image format isn’t supported
 chat-usage-turns = Reasoning: { $effort }{ STATUS_SEPARATOR() }{ $turns ->
     [one] { $turn_count } turn
    *[other] { $turn_count } turns

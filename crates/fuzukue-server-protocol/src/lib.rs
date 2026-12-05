@@ -45,6 +45,14 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
+/// A configured Toryo project workspace available for document selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentRoot {
+    pub toryo_id: String,
+    pub root_id: String,
+    pub name: String,
+}
+
 /// An entry in one Toryo workspace directory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
@@ -201,7 +209,15 @@ pub enum Request {
         text: String,
         edit: DocumentEditContext,
     },
+    ListDocumentRoots,
     ListFiles { toryo_id: String, relative_path: String },
+    ListLegacyTabDocuments { toryo_id: String },
+    /// Move an old client-local selection into a verified Toryo workspace.
+    MigrateDocument {
+        document_id: DocumentId,
+        previous_locator: DocumentLocator,
+        locator: DocumentLocator,
+    },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
     WatchFile { document_id: DocumentId, revision: String },
     ReadDocument {
@@ -414,6 +430,8 @@ pub enum Response {
     AttachmentRemoved,
     Thread { thread: Thread },
     Document { document: Document },
+    DocumentRoots { roots: Vec<DocumentRoot> },
+    LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
     FileChunk { document_id: DocumentId, chunk: FileChunk },
     FileChanged { document_id: DocumentId, revision: Option<String> },

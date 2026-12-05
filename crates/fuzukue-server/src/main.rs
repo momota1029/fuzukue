@@ -1,3 +1,4 @@
+use fuzukue_server::service::FixtureEditorTabs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -105,7 +106,7 @@ fn handle(s: &mut State, q: Q) -> R {
                 | Q::Answer { thread_id, .. }
                 | Q::Approve { thread_id, .. }
                 | Q::Cancel { thread_id } => thread_id,
-                _ => unreachable!(),
+                _ => return error("unsupported", "Request requires the regular server"),
             };
             let Some(t) = s.threads.iter_mut().find(|t| &t.id == id) else {
                 return error("not_found", "thread not found");
@@ -351,6 +352,7 @@ fn client(
     mut stream: TcpStream,
     state: Arc<Mutex<State>>,
     path: PathBuf,
+    tabs: Arc<FixtureEditorTabs>,
     event_interval: Duration,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -364,15 +366,43 @@ fn client(
                 continue;
             }
         };
-        if let Q::Subscribe {
-            thread_id,
-            mut after,
-        } = q
-        {
+        if let Some(response) = tabs.dispatch(&q).map_err(io::Error::other)? {
+            send(&mut stream, &response)?;
+            line.clear();
+            continue;
+        }
+        if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
+            if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+            }
+            send(&mut stream, &R::OpenWork {
+                thread_id: thread_id.clone(),
+                work: serde_json::json!({"todos": [], "jobs": []}),
+            })?;
+            while tabs.has_thread(tab, thread_id).map_err(io::Error::other)?
+                && !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        let subscription = match &q {
+            Q::Subscribe { thread_id, after } => Some((thread_id, *after, None)),
+            Q::SubscribeEditorTab { tab, thread_id, after } => Some((thread_id, *after, Some(tab))),
+            _ => None,
+        };
+        if let Some((thread_id, mut after, tab)) = subscription {
+            if let Some(tab) = tab {
+                if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                    return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+                }
+            }
             loop {
+                if let Some(tab) = tab {
+                    if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                        return Ok(());
+                    }
+                }
                 let batch = {
                     let s = state.lock().unwrap();
-                    let Some(t) = s.threads.iter().find(|t| t.id == thread_id) else {
+                    let Some(t) = s.threads.iter().find(|t| &t.id == thread_id) else {
                         send(&mut stream, &error("not_found", "thread not found"))?;
                         return Ok(());
                     };
@@ -410,7 +440,13 @@ fn client(
         }
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
+        let creating = matches!(q, Q::CreateThread { .. });
         let response = handle(&mut next, q);
+        if creating {
+            if let R::Thread { thread } = &response {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
         if !matches!(response, R::Error { .. }) {
             if let Err(e) = persist(&path, &next) {
                 send(&mut stream, &error("storage", &e.to_string()))?;
@@ -443,6 +479,14 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
+    let mut tabs = FixtureEditorTabs::open(&path).map_err(io::Error::other)?;
+    if let Some(root) = std::env::var_os("FUZUKUE_SERVER_FIXTURE_DOCUMENTS").filter(|root| !root.is_empty()) {
+        tabs = tabs.with_files(&path.with_extension("toryo"), Path::new(&root)).map_err(io::Error::other)?;
+    }
+    let tabs = Arc::new(tabs);
+    for thread in &state.threads {
+        tabs.sync_thread(thread).map_err(io::Error::other)?;
+    }
     let address =
         std::env::var("FUZUKUE_SERVER_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
     let event_interval = std::env::var("FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS")
@@ -463,8 +507,9 @@ fn fixture() -> io::Result<()> {
         let stream = stream?;
         let state = state.clone();
         let path = path.clone();
+        let tabs = tabs.clone();
         thread::spawn(move || {
-            let _ = client(stream, state, path, event_interval);
+            let _ = client(stream, state, path, tabs, event_interval);
         });
     }
     Ok(())
@@ -487,8 +532,9 @@ mod tests {
     #[test]
     fn wire_reconnect_replays_persisted_events() {
         use std::net::TcpListener;
-        let path = std::env::temp_dir().join(format!("fuzukue-server-wire-{}.json", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.json");
+        let tabs = Arc::new(FixtureEditorTabs::open(&path).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
@@ -497,8 +543,9 @@ mod tests {
             for stream in listener.incoming() {
                 let state = state.clone();
                 let path = saved.clone();
+                let tabs = tabs.clone();
                 thread::spawn(move || {
-                    let _ = client(stream.unwrap(), state, path, Duration::ZERO);
+                    let _ = client(stream.unwrap(), state, path, tabs, Duration::ZERO);
                 });
             }
         });

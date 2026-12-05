@@ -354,6 +354,8 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "cjk_emphasis_tests.rs"
                 | "shot.rs" // Japanese fixture text for headless scenarios.
                 | "client/shot.rs" // Japanese IME fixture for fuzukue-client.
+                | "client/shot/editor.rs" // Japanese document fixture and edits.
+                | "client/rich_document/shot.rs" // Japanese document fixture expectations.
                 | "shot/navigation_shortcuts_test.rs" // IME preedit test fixture.
                 | "shot/file_browser_test.rs" // Japanese fixture names for the folder-tree layout test.
                 // Japanese fixture text for headless selection/deck tests.

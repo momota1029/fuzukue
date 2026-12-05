@@ -1,6 +1,8 @@
+mod editor;
+mod tabs;
+
 use std::{
     cell::RefCell,
-    ffi::OsString,
     net::SocketAddr,
     path::PathBuf,
     process::Command,
@@ -19,17 +21,26 @@ use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::{composing, unexpected, window_options, wire, Client, Role};
 
-pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Result<()> {
+pub(super) fn run(
+    output: PathBuf,
+    address: SocketAddr,
+    attachments: bool,
+    editor: bool,
+    document: Option<PathBuf>,
+) -> Result<()> {
     use std::net::IpAddr;
-
-    let address = address
-        .to_str()
-        .context("Expected a fixture address")?
-        .parse::<SocketAddr>()?;
     ensure!(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
+    let legacy = match &document {
+        Some(path) if editor => {
+            editor::prepare_fixture(path.parent().context("Missing editor fixture folder")?)?;
+            None
+        }
+        Some(path) => Some(smol::block_on(tabs::seed_legacy_tab(address, path))?),
+        None => None,
+    };
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
     gpui_kit::platform::linux(WindowingModes::X11)
@@ -39,7 +50,7 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, window, cx))
+                cx.new(|cx| Client::new(address, document.clone(), window, cx))
             })
             .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
@@ -48,7 +59,15 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
                     view,
                     output,
                 };
-                let result = if attachments {
+                let result = if let Some(document) = document {
+                    if editor {
+                        runner.verify_editor_workspace(&document, cx).await
+                    } else if let Some(legacy) = legacy {
+                        runner.verify_tabs(address, &document, legacy, cx).await
+                    } else {
+                        Err(anyhow::anyhow!("Missing legacy tab"))
+                    }
+                } else if attachments {
                     runner.verify_attachments(address, cx).await
                 } else {
                     runner.verify(address, cx).await
@@ -77,12 +96,14 @@ impl Runner {
         const REVIEW: &str = "The sidebar and composer are ready for review.";
         const MESSAGE: &str = "日本語の入力を確認";
         self.wait(cx, "initial thread list", |view| {
-            !view.fetching && view.list_error.is_none()
+            !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
         self.click(cx, "refresh-threads")?;
+        self.wait(cx, "protocol thread in sidebar", |view| view.threads.iter().any(|thread| thread.id == protocol)).await?;
+        self.click(cx, &format!("thread-{protocol}"))?;
         self.wait(cx, "protocol thread history", |view| {
             rows_match(
                 view,
@@ -450,13 +471,15 @@ impl Runner {
         use gpui_kit::{point, px, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat};
         use std::io::Cursor;
 
-        self.wait(cx, "initial thread list", |view| !view.fetching).await?;
+        self.wait(cx, "initial thread list", |view| !view.tab_busy && !view.fetching).await?;
         let response = wire::command(address, &Request::CreateThread {
             title: "Attachment preview".into(),
         }).await?;
         let Response::Thread { thread } = response else { return Err(unexpected(response)) };
         let thread = thread.id;
         self.click(cx, "refresh-threads")?;
+        self.wait(cx, "attachment thread in sidebar", |view| view.threads.iter().any(|entry| entry.id == thread)).await?;
+        self.click(cx, &format!("thread-{thread}"))?;
         self.wait(cx, "attachment thread", |view| {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;
@@ -487,7 +510,7 @@ impl Runner {
         }).await?;
         self.update(cx, |view, window, cx| {
             view.attachment_images.clear();
-            view.select(thread.clone(), window, cx);
+            view.open_conversation(thread.clone(), window, cx);
         })?;
         self.wait(cx, "image materialized from server history on reconnect", |view| {
             view.transcript.as_ref().is_some_and(|transcript| {
