@@ -10,7 +10,7 @@
 </style>
 </head>
 <body>
-<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。上部バーとチャット設定の機能は決定事項。表示文言の一部、対象の表示や配置の細部は未確認の提案。閉じたタブは Ctrl+Shift+T で復元でき、会話・文書・メモは一つの検索欄から検索できる。</p></header>
+<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>合意済み設計の静的モック。画面構成の例であり、操作はできない。閉じたタブは Ctrl+Shift+T で復元でき、会話・文書・メモは一つの検索欄から検索できる。</p></header>
 <main class="wrap">
 <h2>1. 軽い編集ビューと資料</h2>
 <div class="scroll"><div class="window">
@@ -27,7 +27,7 @@
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span><span title="軽い編集に戻る" style="color:#346a9b">⟨/⟩</span>　 資料を一緒に出す　 チャットの設定</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
+<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span><span title="ソース表示の切り替え" style="color:#346a9b">⟨/⟩</span>　 資料を一緒に出す　 チャットの設定</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
 
 この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。
 
@@ -37,7 +37,7 @@
 
 ![研究の構成](figure.png)</pre><div class="input" style="margin-top:auto"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div></section>
-</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。上部バーをビュー切り替えの主な導線とする。固定位置のトグルアイコン、ソース表示中の強調、ホバー時の説明は未確認の提案。</p>
+</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。上部バーをビュー切り替えの主な導線とする。固定位置の一つのトグルアイコンで往復し、ソース表示中は強調する。ホバー時に名前を表示する。</p>
 <h2>3. 軽い編集ビューで指示欄にフォーカスした状態</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
@@ -66,4 +66,10 @@
 <p class="note">メモは fuzukue-server に紐づけて DB に保存し、後から取り出せる。ワークスペースには紐づけない。ファイルとして保存するときは、保存先の toryo（PC・実行環境）とファイル名を選ぶ。保存は移動であり、タブはファイル文書に変わり、明示的に始めた会話があれば引き継ぐ。メモ一覧から外れ、保存先を検索できる履歴だけが残る。</p>
 <p class="note">チャットに昇格すると、メモは新しい会話に移動し、タブはチャットに変わる。検索可能な移動履歴を残し、本文を入力欄に未送信の下書きとして置く。送信されるまで指示として扱わない。</p>
 <p class="note">メモは独立タブの軽い編集で開き、ファイル名を尋ねず入力に応じて自動保存し、先頭行をタイトルにする。空のまま閉じたメモは残さない。</p>
+<h2>7. 文書の送信先</h2>
+<div class="scroll"><div class="window"><div class="bar"><span>notes.md · チャットの設定</span><span>閉じる</span></div><div style="padding:24px"><p>対象：notes.md</p><p>再接続の確認：序論の下書き → 研究の相談</p><p>キャンセル　　再接続する</p></div></div></div>
+<div class="scroll"><div class="window"><div class="bar"><span>新しい文書.md</span></div><div class="input"><small>対象：新しい文書.md · 送信すると新しい会話が作成されます</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></div></div>
+<div class="scroll"><div class="window"><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small>第2段落を短くして<span class="arrow">↑</span><small>送信先に接続できません。入力した文章は保持されています。</small></div></div></div>
+<p class="note">文書の親会話は一つ。会話内での作成時または親のない文書への最初の指示時に設定する。別の会話からの指示はその会話で進め、親は変わらない。再接続前には対象と変更前後の会話を確認する。接続できない場合は文章を保持し、別の会話へ勝手に送らない。</p>
+<p class="note">同名で内容の異なる MCP 定義は、作業フォルダを含むワークスペースの定義を使う。どちらも該当しない場合は提供元を付けて両方表示し、内容が同じ定義は一つにまとめる。</p>
 </main></body></html>
