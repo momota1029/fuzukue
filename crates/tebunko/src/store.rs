@@ -8,6 +8,15 @@ use tebunko_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSumm
 
 pub struct Store(Mutex<Connection>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: String,
+    pub runtime: String,
+    pub model_provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
     New(u64),
@@ -84,13 +93,77 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
+            (APPLICATION_ID, 2 | 3) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
             _ => bail!("Expected a tebunko conversation database"),
         }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE codex_threads (
+                    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+                    codex_id TEXT NOT NULL
+                );
+                PRAGMA user_version = 2;",
+            )?;
+        }
+        if version < 3 {
+            tx.execute_batch(
+                "ALTER TABLE codex_threads RENAME TO desk_conversations;
+                 ALTER TABLE desk_conversations RENAME COLUMN codex_id TO conversation_id;
+                 ALTER TABLE desk_conversations ADD COLUMN runtime TEXT NOT NULL DEFAULT 'codex';
+                 ALTER TABLE desk_conversations ADD COLUMN model_provider TEXT;
+                 ALTER TABLE desk_conversations ADD COLUMN model TEXT;
+                 ALTER TABLE desk_conversations ADD COLUMN effort TEXT;
+                 PRAGMA user_version = 3;",
+            )?;
+        }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
+    }
+
+    pub fn conversation(&self, thread_id: &str) -> Result<Option<Conversation>> {
+        self.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT conversation_id, runtime, model_provider, model, effort
+                     FROM desk_conversations WHERE thread_id = ?1",
+                    [thread_id],
+                    |row| {
+                        Ok(Conversation {
+                            id: row.get(0)?,
+                            runtime: row.get(1)?,
+                            model_provider: row.get(2)?,
+                            model: row.get(3)?,
+                            effort: row.get(4)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn set_conversation(&self, thread_id: &str, conversation: &Conversation) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO desk_conversations
+                     (thread_id, conversation_id, runtime, model_provider, model, effort)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(thread_id) DO UPDATE SET conversation_id = excluded.conversation_id,
+                     runtime = excluded.runtime, model_provider = excluded.model_provider,
+                     model = excluded.model, effort = excluded.effort",
+                params![
+                    thread_id,
+                    conversation.id,
+                    conversation.runtime,
+                    conversation.model_provider,
+                    conversation.model,
+                    conversation.effort
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -506,6 +579,84 @@ mod tests {
             matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
         );
         assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
+        Ok(())
+    }
+
+    #[test]
+    fn desk_conversation_settings_survive_reopen_and_replacement() -> Result<()> {
+        fn conversation(id: &str) -> Conversation {
+            Conversation {
+                id: id.into(),
+                runtime: "codex".into(),
+                model_provider: Some("openai".into()),
+                model: Some("fixture".into()),
+                effort: Some("low".into()),
+            }
+        }
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let first = db.create("first")?.id;
+        let second = db.create("second")?.id;
+        assert_eq!(db.conversation(&first)?, None);
+        db.set_conversation(&first, &conversation("codex-1"))?;
+        db.set_conversation(&second, &conversation("codex-2"))?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.conversation(&first)?, Some(conversation("codex-1")));
+        assert_eq!(db.conversation(&second)?, Some(conversation("codex-2")));
+        db.set_conversation(&first, &conversation("codex-3"))?;
+        assert_eq!(db.conversation(&first)?, Some(conversation("codex-3")));
+        assert!(db
+            .set_conversation("missing", &conversation("codex-4"))
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn version_one_database_migrates_without_losing_threads() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("existing")?.id;
+        drop(db);
+        let conn = Connection::open(&path)?;
+        conn.execute_batch("DROP TABLE desk_conversations; PRAGMA user_version = 1;")?;
+        drop(conn);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.get(&id)?.unwrap().title, "existing");
+        assert_eq!(db.conversation(&id)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn version_two_database_keeps_existing_codex_id() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("existing")?.id;
+        drop(db);
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "DROP TABLE desk_conversations;
+             CREATE TABLE codex_threads (thread_id TEXT PRIMARY KEY, codex_id TEXT NOT NULL);
+             PRAGMA user_version = 2;",
+        )?;
+        conn.execute("INSERT INTO codex_threads VALUES (?1, 'resumable')", [&id])?;
+        drop(conn);
+        let db = Store::open(&path)?;
+        assert_eq!(
+            db.conversation(&id)?,
+            Some(Conversation {
+                id: "resumable".into(),
+                runtime: "codex".into(),
+                model_provider: None,
+                model: None,
+                effort: None,
+            })
+        );
         Ok(())
     }
 

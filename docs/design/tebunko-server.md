@@ -1,6 +1,7 @@
 # Windows tebunko server
 
-The Windows server calls the Toryo Codex agent API on Windows or in WSL.
+The Windows server runs its desk through a resident native Codex app-server.
+It calls the Toryo agent API on Windows or in WSL for project work.
 Build `tebunko` from the workspace with the Windows Rust toolchain.
 Start it with `tebunko.exe serve` or point it at an isolated directory with
 `tebunko.exe serve --home DIRECTORY`. The positional JSON fixture invocation
@@ -10,7 +11,10 @@ The server listens on IPv4 loopback. It creates `conversations.sqlite3` in the
 configured home, which defaults to `%USERPROFILE%\.tebunko`. It opens only a
 fresh database or one it recognizes as its own. Thread IDs are assigned by
 tebunko. Reuse the same home to recover threads, subscriptions, pending
-conversation questions, and in-flight jobs after restarting tebunko.
+conversation questions, and in-flight jobs after restarting tebunko. The desk
+also keeps the conversation ID, agent runtime, model provider, model, and
+reasoning effort in the database for each thread. New conversations use the
+current configuration.
 
 ## Native Windows route
 
@@ -33,26 +37,36 @@ with the path to that directory.
 .\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin
 ```
 
-Each launch creates a new desk, Git project, conversation home, and Toryo
-management directory under `%LOCALAPPDATA%\Fuzukue-Stage3\runs`. The launcher
-accepts the native runner's weak-isolation policy for those workspaces and
+Each launch creates a Git project, conversation home, and Toryo management
+directory under `%LOCALAPPDATA%\Fuzukue-Stage3\runs`. The launcher accepts the
+native runner's weak-isolation policy for the disposable project and
 removes the temporary owner key before starting tebunko. It uses the Windows
 user's signed-in Codex session. Use `-DisposableProject` to work on an existing
 disposable Git clone. Use `-Port` or `-Model` to override the defaults
 (`127.0.0.1:49943`, `gpt-6.2-sol`).
 
 Set the disposable project's test command with `-TestArgv` and optionally
-`-TestTimeoutMs`. For a Rust project, use the following PowerShell command.
+`-TestTimeoutMs`. This launcher command uses a checked-in `verify.cmd`.
 
 ```powershell
 .\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin -DisposableProject C:\path\to\disposable-clone `
-    -TestArgv @('cargo', 'test', '--locked') -TestTimeoutMs 120000
+    -TestArgv @('cmd.exe', '/d', '/c', 'verify.cmd') -TestTimeoutMs 120000
 ```
+
+The equivalent configuration is `argv = ["cmd.exe", "/d", "/c", "verify.cmd"]`
+under `[toryo.test]`. The native runner resolves the first argument in System32
+or the staged working directory, or accepts an absolute path to an executable.
+The AppContainer account must have permission to run that executable and its
+dependencies. Its PATH contains System32 and its home is temporary. Native
+shared-build probes launched Git and Windows PowerShell by their absolute
+paths. The installed Cargo binary also reported its version by absolute path,
+but `cargo test --offline` could not find `rustc`. Explicitly pointing Cargo
+at the installed compiler then hit access denied (Windows error 5).
 
 Enter a thread title, press Enter, type a message, and click **Send**. **Get
 result** opens the project job's saved result. Edits are saved in Toryo's output
-snapshot. Close the client to stop tebunko, then press Ctrl+C in the separate
-Toryo console to stop Toryo.
+snapshot. Closing the mini client stops the session's tebunko and Toryo
+processes.
 
 ## WSL route
 
@@ -63,10 +77,9 @@ Use the `toryo-server` binary from candidate `65b3b77` on
 toryo-server /path/to/management tebunko --agent-owner --owner-key-file /path/to/owner-key
 ```
 
-The candidate's owner client supports registering and opening two WSL
-workspaces under that actor. Use a desk workspace for the two tebunko roles
-and a project workspace for the project worker. Use explicit model IDs present
-in the WSL Codex catalog. Tebunko starts the candidate's `--bridge` child with
+Register and open a WSL workspace under that actor for the project worker.
+Use model IDs supported by each host's Codex installation. Tebunko starts
+the candidate's `--bridge` child with
 `wsl.exe --distribution DISTRO --user USER --exec` and authenticates to the
 Toryo instance using its existing owner API.
 
@@ -90,7 +103,6 @@ user = "WSL_USER"
 bridge = "/home/WSL_USER/bin/toryo-server"
 socket = "/home/WSL_USER/run/toryo.sock"
 owner_key_file = '\\wsl.localhost\Ubuntu-26.04\home\WSL_USER\run\owner-key'
-desk_workspace = "DESK_WORKSPACE_ID"
 project_workspace = "PROJECT_WORKSPACE_ID"
 project_model = "PROJECT_MODEL_ID"
 project_skills = 'C:\path\to\project\skills'
@@ -118,11 +130,14 @@ the cadence from there.
 
 - Put shared desk instructions in `AGENTS.md` and role instructions in
   `front/AGENTS.md` and `command/AGENTS.md` inside the tebunko home. The front
-  desk answers ordinary messages using the conversation. When it decides a
+  desk answers ordinary messages in its Codex conversation. When it decides a
   request needs project work, it sends a short acknowledgment before the
   project command role starts. That role chooses one unit of work and its
   skills, then reviews the worker's report before handing it back to the front
-  desk. A conversation question pauses the turn until an answer arrives.
+  desk. Project planning uses temporary Codex conversations in the same
+  app-server. A conversation question pauses the turn until an answer arrives.
+  Set `models.front_effort` to select the reasoning effort for new desk
+  conversations. The installed Codex profile supplies the default effort.
 - Put user skills in `skills/NAME/SKILL.md` and their supporting files alongside
   it. The configured project directory takes precedence for matching names.
   Include `target_os: linux` in the skill front matter for WSL scripts. Tebunko
@@ -159,17 +174,13 @@ Only results linked to that thread and the current Toryo host can be fetched.
 An unknown link returns `not_found`; an unavailable Toryo returns
 `toryo_unavailable`. A new subscription can resume after the last applied cursor.
 
-The restart exercise lives in
-[`restart_client.py`](../../crates/tebunko/tests/restart_client.py). Give it a
-fresh isolated home, the Windows executable, and the configured loopback port.
-For the bundled [Codex app-server fixture](../../crates/tebunko/tests/codex_fixture.py),
-start Toryo with the fixture executable named `codex` at the front of its
-`PATH`. Set all three model IDs to `fixture`, use a recurring job named
-`Recurring check` every 16 seconds, and supply the role and skill markers that
-the fixture asserts. The client restarts tebunko during progress and after
-completion, compares replay with history, waits for a second result on the same
-thread, recovers a pending question across another restart, and checks that
-Toryo confirms cancellation of an active job.
+On Linux, run
+`python3 crates/tebunko/tests/resident_desk.py /path/to/tebunko` with a
+disposable `TMPDIR`. The fixture exercises simultaneous desk turns,
+cancellation, app-server death, conversation resumption, replay of recent
+events when resumption is rejected, and process cleanup after tebunko exits.
+The [native Windows latency measurements](tebunko-windows-reply-latency.md)
+cover mini fuzukue and a writable Toryo job.
 
 ## Scope of the first route
 

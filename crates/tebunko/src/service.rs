@@ -1,4 +1,5 @@
 use crate::{
+    desk::Desk,
     jobs,
     settings::{self, Settings},
     store::{Action, Admission, Store, Turn},
@@ -18,40 +19,58 @@ use tokio::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
         TcpListener, TcpStream,
     },
-    sync::{watch, Mutex, Notify},
+    sync::{watch, Notify},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}
+
 pub struct Server {
     pub home: PathBuf,
     pub settings: Settings,
     pub store: Store,
-    pub desk_snapshot: Mutex<Option<String>>,
+    pub desk: Desk,
     changed: watch::Sender<()>,
     wake_jobs: Notify,
 }
 
 pub fn run() -> Result<()> {
-    let home = settings::home_from_args()?;
+    let home = std::path::absolute(settings::home_from_args()?)?;
     let settings = Settings::load(&home)?;
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     let (changed, _) = watch::channel(());
-    let desk_snapshot = Mutex::new(settings.toryo.desk_snapshot.clone());
     let server = Arc::new(Server {
         home,
         settings,
         store,
-        desk_snapshot,
+        desk: Desk::default(),
         changed,
         wake_jobs: Notify::new(),
     });
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(server.serve())
+        .block_on(async {
+            let result = Arc::clone(&server).serve().await;
+            server.desk.shutdown().await;
+            result
+        })
 }
 
 impl Server {
@@ -64,6 +83,8 @@ impl Server {
         let mut running = HashSet::new();
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let shutdown = shutdown_signal();
+        tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 client = listener.accept() => {
@@ -106,10 +127,7 @@ impl Server {
                         }
                     }
                 }
-                signal = tokio::signal::ctrl_c() => {
-                    signal?;
-                    return Ok(());
-                }
+                signal = &mut shutdown => return signal,
             }
         }
     }

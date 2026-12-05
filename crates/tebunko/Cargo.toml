@@ -14,7 +14,6 @@ tebunko-protocol = { path = "../tebunko-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(windows)'.dependencies]
 toryo-core = { path = "../toryo-core" }
 
 [dev-dependencies]

@@ -1,5 +1,6 @@
 use crate::{
     bridge::RemoteError,
+    desk,
     service::Server,
     settings::{self, ProjectTest, Skill},
     store::Turn,
@@ -21,18 +22,16 @@ Return exactly one JSON object, with no Markdown:
 {"action":"question","text":"one question for the user"}"#;
 
 const FRONT: &str = r#"You are tebunko's front desk, the sole voice the user sees.
-Use the supplied conversation and project command handoff or project result to answer the user.
-You cannot dispatch work. Preserve the result, including any caveats, and keep conversational style out of artifacts.
-For a question handoff, ask that question directly in the user's language. Return only your user-facing text."#;
-
-const INTAKE: &str = r#"You are tebunko's front desk, the sole voice the user sees.
-Respond directly to the latest user message in the user's language, using the conversation history.
-Use only the supplied conversation. Do not call tools, read files, or run commands.
-If the user needs work in the project, acknowledge the specific request briefly without claiming it is done.
-Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
-Return one JSON object with no Markdown:
+You work in the tebunko desk home. Keep the desk read-only and leave project work to the project worker.
+Respond in the user's language. Use the conversation and any supplied history.
+If the input has a handoff field, use the project command handoff and project result to answer.
+Preserve the result and any caveats. Keep conversational style out of artifacts.
+If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
+For other inputs, return one JSON object with no Markdown:
 {"action":"reply","text":"your answer to the user"}
-{"action":"work","text":"your short acknowledgment before project work begins"}"#;
+{"action":"work","text":"your short acknowledgment before project work begins"}
+Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
+For project work, acknowledge the specific request briefly without claiming it is done."#;
 
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
 Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
@@ -94,6 +93,47 @@ struct Remote {
     refreshed_snapshot: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     test: Option<ProjectTest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_outcome: Option<TestOutcome>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TestOutcome {
+    Passed,
+    Failed(String),
+    Unverified,
+}
+
+impl TestOutcome {
+    fn from_item(item: &Value) -> Option<Self> {
+        if item["type"] != "mcpToolCall" || item["server"] != "toryo" || item["tool"] != "run_tests"
+        {
+            return None;
+        }
+        let report = item["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<toryo_core::BuildReport>(text).ok());
+        Some(match report {
+            Some(report) if !report.passed => Self::Failed(report.outcome),
+            Some(report) if report.outcome == "Exit(0)" && item["status"] == "completed" => {
+                Self::Passed
+            }
+            _ => Self::Unverified,
+        })
+    }
+
+    fn failure_reply(outcome: Option<&Self>) -> Option<String> {
+        match outcome {
+            Some(Self::Passed) => None,
+            Some(Self::Failed(outcome)) => Some(format!(
+                "Toryo's configured run_tests failed ({outcome}). Open Get result for the project job details."
+            )),
+            _ => Some(
+                "The desk could not confirm a passing result from Toryo's configured run_tests. Open Get result for the project job details.".into()
+            ),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -132,6 +172,9 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if work.remote.is_none() {
         if turn.cancel {
             return finish(server, &turn, "cancelled", Vec::new());
+        }
+        if work.phase.uses_desk() {
+            return run_desk(server, &turn, work.phase).await;
         }
         let remote = match prepare(server, &turn, &work.phase).await {
             Ok(remote) => remote,
@@ -173,8 +216,9 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
                             matches!(error.kind(), "StaleVersion" | "VersionExpired")
                         }) =>
                 {
-                    let old = text_field(&remote.input, "snapshot")?;
-                    let snapshot = desk_snapshot(server, Some(old)).await?;
+                    // A server upgrade can leave a desk job already in Toryo.
+                    let workspace = text_field(&remote.input, "workspace")?;
+                    let snapshot = observe(server, workspace).await?;
                     let remote = work.remote.as_mut().expect("prepared");
                     remote.input["snapshot"] = json!(snapshot);
                     remote.refreshed_snapshot = true;
@@ -255,23 +299,134 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         }
     }
 
-    let output = if remote.output.is_empty() {
+    // A successful agent turn only establishes that Codex finished. Use the
+    // tool's report to decide whether the configured tests passed.
+    if remote.test.is_some() {
+        if let Some(text) = TestOutcome::failure_reply(remote.test_outcome.as_ref()) {
+            events.push(Event::ReplyDelta { text });
+            return finish(server, &turn, "failed", events);
+        }
+    }
+    let mut output = if remote.output.is_empty() {
         remote.draft
     } else {
         remote.output
     };
+    if remote.test_outcome == Some(TestOutcome::Passed) {
+        output = format!("Toryo recorded a passing run_tests result (Exit(0)).\n\n{output}");
+    }
+    advance(
+        server,
+        &turn,
+        work.phase,
+        output,
+        Some(&remote.request),
+        events,
+    )
+}
+
+async fn run_desk(server: &Server, turn: &Turn, phase: Phase) -> Result<()> {
+    let result = desk_reply(server, turn, &phase).await;
+    if server.store.cancel_requested(turn)? {
+        return finish(server, turn, "cancelled", Vec::new());
+    }
+    match result {
+        Ok(Some(output)) => advance(server, turn, phase, output, None, Vec::new()),
+        Ok(None) => finish(server, turn, "cancelled", Vec::new()),
+        Err(error) => failed(server, turn, format!("{}: {error:#}", phase.label())),
+    }
+}
+
+async fn desk_reply(server: &Server, turn: &Turn, phase: &Phase) -> Result<Option<String>> {
+    let models = &server.settings.models;
+    let (role, instructions, model, effort, input) = match phase {
+        Phase::Intake => (
+            "front",
+            FRONT,
+            &models.front,
+            models.front_effort.as_deref(),
+            json!({"original_request":turn.text}),
+        ),
+        Phase::Front {
+            report,
+            question,
+            project_result,
+        } => (
+            "front",
+            FRONT,
+            &models.front,
+            models.front_effort.as_deref(),
+            json!({"original_request":turn.text,"handoff":report,"question":question,"project_result":project_result}),
+        ),
+        Phase::Command { project_result } => {
+            server.checkpoint(
+                turn,
+                turn.work.as_ref(),
+                None,
+                &[progress("Project command preparing".into())],
+            )?;
+            let descriptions: BTreeMap<_, _> = catalog(server)?
+                .into_iter()
+                .map(|(name, dir)| {
+                    let main = std::fs::read_to_string(dir.join("SKILL.md"))?;
+                    let description = main
+                        .lines()
+                        .find_map(|line| line.strip_prefix("description:"))
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    Ok((name, description))
+                })
+                .collect::<Result<_>>()?;
+            (
+                "command",
+                COMMAND,
+                &models.command,
+                None,
+                json!({"original_request":turn.text,"available_skills":descriptions,"project_result":project_result}),
+            )
+        }
+        Phase::Project { .. } => unreachable!("project work is routed to Toryo"),
+    };
+    let developer = settings::role_instructions(&server.home, role, instructions)?;
+    server
+        .desk
+        .reply(
+            &server.home,
+            &server.store,
+            turn,
+            desk::Request {
+                developer: &developer,
+                model,
+                effort,
+                input,
+                persist: role == "front",
+                include_history: matches!(phase, Phase::Front { .. }),
+            },
+        )
+        .await
+}
+
+fn advance(
+    server: &Server,
+    turn: &Turn,
+    phase: Phase,
+    output: String,
+    request: Option<&str>,
+    mut events: Vec<Event>,
+) -> Result<()> {
     if output.trim().is_empty() {
         events.push(progress(format!(
             "{} returned an empty result",
-            work.phase.label()
+            phase.label()
         )));
-        return finish(server, &turn, "failed", events);
+        return finish(server, turn, "failed", events);
     }
-    let next = match work.phase {
+    let next = match phase {
         Phase::Intake => match serde_json::from_str::<IntakeDecision>(json_text(&output)) {
             Ok(IntakeDecision::Reply { text }) if !text.trim().is_empty() => {
                 events.push(Event::ReplyDelta { text });
-                return finish(server, &turn, "completed", events);
+                return finish(server, turn, "completed", events);
             }
             Ok(IntakeDecision::Work { text }) if !text.trim().is_empty() => {
                 events.push(Event::ReplyDelta {
@@ -284,7 +439,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
             _ => {
                 return failed(
                     server,
-                    &turn,
+                    turn,
                     "Front desk did not return a valid reply".into(),
                 )
             }
@@ -313,7 +468,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
                 _ => {
                     return failed(
                         server,
-                        &turn,
+                        turn,
                         "Project command did not return a valid handoff".into(),
                     )
                 }
@@ -326,14 +481,22 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
             question: false, ..
         } => {
             events.push(Event::ReplyDelta { text: output });
-            return finish(server, &turn, "completed", events);
+            return finish(server, turn, "completed", events);
         }
         Phase::Front {
             question: true,
             project_result,
             ..
         } => {
-            let prompt_id = format!("question-{}", remote.request);
+            let prompt_id = if let Some(request) = request {
+                format!("question-{request}")
+            } else {
+                let cursor = server
+                    .store
+                    .last_cursor(&turn.thread_id)?
+                    .context("Missing active thread")?;
+                format!("question-{}-{cursor}", turn.thread_id)
+            };
             events.push(Event::Question {
                 prompt_id: prompt_id.clone(),
                 text: output,
@@ -343,7 +506,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
                 remote: None,
             };
             return server.checkpoint(
-                &turn,
+                turn,
                 Some(&serde_json::to_value(resume)?),
                 Some(&prompt_id),
                 &events,
@@ -352,7 +515,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     };
     save(
         server,
-        &turn,
+        turn,
         &Work {
             phase: next,
             remote: None,
@@ -370,103 +533,41 @@ fn json_text(output: &str) -> &str {
 }
 
 async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> {
+    let Phase::Project {
+        instruction,
+        skills,
+    } = phase
+    else {
+        unreachable!("only project work is submitted to Toryo");
+    };
     let route = &server.settings.toryo;
-    let thread = server
+    let last_cursor = server
         .store
         .get(&turn.thread_id)?
-        .context("Missing active thread")?;
-    let last_cursor = thread.events.last().context("Missing active turn")?.cursor;
-    let mut history: Vec<_> = thread
+        .context("Missing active thread")?
         .events
-        .into_iter()
-        .rev()
-        .filter(|event| {
-            event.cursor as i64 != turn.cursor
-                && matches!(
-                    event.body,
-                    Event::UserMessage { .. }
-                        | Event::ReplyDelta { .. }
-                        | Event::Question { .. }
-                        | Event::Answered { .. }
-                )
+        .last()
+        .context("Missing active turn")?
+        .cursor;
+    let catalog = catalog(server)?;
+    let snapshots: Vec<_> = skills
+        .iter()
+        .map(|name| {
+            let directory = catalog
+                .get(name)
+                .with_context(|| format!("Unknown project skill {name}"))?;
+            Skill::read(name, directory)
         })
-        .take(24)
-        .collect();
-    history.reverse();
-
-    let (workspace, model, developer, message, writable) = match phase {
-        Phase::Intake => (
-            &route.desk_workspace,
-            &server.settings.models.front,
-            settings::role_instructions(&server.home, "front", INTAKE)?,
-            json!({"original_request":turn.text,"history":history}),
-            false,
-        ),
-        Phase::Command { project_result } => {
-            let catalog = catalog(server)?;
-            let descriptions: BTreeMap<_, _> = catalog
-                .iter()
-                .map(|(name, dir)| {
-                    let main = std::fs::read_to_string(dir.join("SKILL.md"))?;
-                    let description = main
-                        .lines()
-                        .find_map(|line| line.strip_prefix("description:"))
-                        .unwrap_or("")
-                        .trim()
-                        .to_owned();
-                    Ok((name, description))
-                })
-                .collect::<Result<_>>()?;
-            (
-                &route.desk_workspace,
-                &server.settings.models.command,
-                settings::role_instructions(&server.home, "command", COMMAND)?,
-                json!({"original_request":turn.text,"history":history,"available_skills":descriptions,"project_result":project_result}),
-                false,
-            )
-        }
-        Phase::Project {
-            instruction,
-            skills,
-        } => {
-            let catalog = catalog(server)?;
-            let snapshots: Vec<_> = skills
-                .iter()
-                .map(|name| {
-                    let directory = catalog
-                        .get(name)
-                        .with_context(|| format!("Unknown project skill {name}"))?;
-                    Skill::read(name, directory)
-                })
-                .collect::<Result<_>>()?;
-            (
-                &route.project_workspace,
-                &route.project_model,
-                format!(
-                    "{WORKER}\n\nSelected skill snapshots (relative paths and contents):\n{}",
-                    serde_json::to_string(&snapshots)?
-                ),
-                json!({"command":instruction,"original_request":turn.text}),
-                route.writable,
-            )
-        }
-        Phase::Front {
-            report,
-            question,
-            project_result,
-        } => (
-            &route.desk_workspace,
-            &server.settings.models.front,
-            settings::role_instructions(&server.home, "front", FRONT)?,
-            json!({"original_request":turn.text,"history":history,"handoff":report,"question":question,"project_result":project_result}),
-            false,
-        ),
-    };
-    let snapshot = if phase.uses_desk() {
-        desk_snapshot(server, None).await?
-    } else {
-        observe(server, workspace).await?
-    };
+        .collect::<Result<_>>()?;
+    let developer = format!(
+        "{WORKER}\n\nSelected skill snapshots (relative paths and contents):\n{}",
+        serde_json::to_string(&snapshots)?
+    );
+    let message = json!({"command":instruction,"original_request":turn.text});
+    let workspace = &route.project_workspace;
+    let model = &route.project_model;
+    let writable = route.writable;
+    let snapshot = observe(server, workspace).await?;
     let input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
         "model":model, "instruction":message.to_string(), "developer_instructions":developer,
@@ -489,6 +590,7 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
         unsupported_prompt: false,
         refreshed_snapshot: false,
         test: if writable { route.test.clone() } else { None },
+        test_outcome: None,
     })
 }
 
@@ -509,16 +611,6 @@ impl Remote {
         }
         call
     }
-}
-
-async fn desk_snapshot(server: &Server, rejected: Option<&str>) -> Result<String> {
-    let mut cached = server.desk_snapshot.lock().await;
-    if let Some(snapshot) = cached.as_ref().filter(|id| Some(id.as_str()) != rejected) {
-        return Ok(snapshot.clone());
-    }
-    let snapshot = observe(server, &server.settings.toryo.desk_workspace).await?;
-    *cached = Some(snapshot.clone());
-    Ok(snapshot)
 }
 
 async fn observe(server: &Server, workspace: &str) -> Result<String> {
@@ -644,6 +736,12 @@ fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Vec<Event> 
                 }
                 None
             }
+            Some("item/completed") if remote.test.is_some() => {
+                if let Some(outcome) = TestOutcome::from_item(&details["item"]) {
+                    remote.test_outcome = Some(outcome);
+                }
+                None
+            }
             Some("item/started") => match details["item"]["type"].as_str() {
                 Some("commandExecution") => Some(format!("{label} running a command")),
                 Some("fileChange") => Some(format!("{label} editing files")),
@@ -680,4 +778,42 @@ fn finish(server: &Server, turn: &Turn, outcome: &str, mut events: Vec<Event>) -
 
 fn progress(text: String) -> Event {
     Event::Progress { text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(status: &str, passed: bool, outcome: &str) -> Value {
+        let report = json!({
+            "outcome":outcome,"passed":passed,"started":0,"finished":1,
+            "log_directory":"tests","stdout":"","stderr":""
+        });
+        json!({
+            "type":"mcpToolCall","server":"toryo","tool":"run_tests","status":status,
+            "result":{"content":[{"type":"text","text":report.to_string()}]}
+        })
+    }
+
+    #[test]
+    fn configured_test_status_comes_from_the_toryo_tool_report() {
+        let failed = TestOutcome::from_item(&test_item("failed", false, "Exit(1)"));
+        assert_eq!(failed, Some(TestOutcome::Failed("Exit(1)".into())));
+        assert!(TestOutcome::failure_reply(failed.as_ref())
+            .unwrap()
+            .contains("failed (Exit(1))"));
+
+        let passed = TestOutcome::from_item(&test_item("completed", true, "Exit(0)"));
+        assert_eq!(passed, Some(TestOutcome::Passed));
+        assert!(TestOutcome::failure_reply(passed.as_ref()).is_none());
+
+        let ambiguous = TestOutcome::from_item(&test_item("failed", true, "Exit(0)"));
+        assert_eq!(ambiguous, Some(TestOutcome::Unverified));
+        assert!(TestOutcome::failure_reply(ambiguous.as_ref()).is_some());
+
+        let mut unrelated = test_item("completed", true, "Exit(0)");
+        unrelated["server"] = json!("other");
+        assert_eq!(TestOutcome::from_item(&unrelated), None);
+        assert!(TestOutcome::failure_reply(None).is_some());
+    }
 }

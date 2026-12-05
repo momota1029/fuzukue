@@ -1,4 +1,5 @@
 mod bridge;
+mod desk;
 mod jobs;
 pub mod service;
 mod settings;

@@ -7,6 +7,8 @@ mod session;
 
 pub use claude::{ClaudeStreamDecoder, ClaudeStreamEvent};
 pub use codex::CodexAdapter;
+#[cfg(any(unix, windows))]
+pub use codex::CodexTransport;
 pub use model::{
     agent_capabilities, AgentCapabilities, AgentModel, AgentModels, AgentRuntime, CapabilityStatus,
     ModelProvider,
