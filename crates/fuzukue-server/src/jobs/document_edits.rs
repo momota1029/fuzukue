@@ -1,7 +1,7 @@
 use super::{finish_desk, Event, Server, Turn};
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{
-    valid_document_text, Document, DocumentEditContext, DocumentEditProposal,
+    valid_document_text, Document, DocumentEditContext, DocumentEditProposal, DocumentEditReference,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -19,6 +19,7 @@ pub(super) async fn run(
     turn: &Turn,
     document: &Document,
     edit: &DocumentEditContext,
+    client_request_id: String,
 ) -> Result<()> {
     let selection = edit
         .selection
@@ -41,7 +42,10 @@ pub(super) async fn run(
     }
     match reply {
         Ok(Some(reply)) => match parse_reply(edit, &reply) {
-            Ok((proposal, summary)) => save_proposal(server, turn, proposal, summary),
+            Ok((proposal, summary)) => save_proposal(server, turn, proposal, summary, DocumentEditReference {
+                document_id: document.id.clone(),
+                client_request_id,
+            }),
             Err(_) => failed(server, turn, "The edit model returned an invalid proposal"),
         },
         Ok(None) => finish_desk(server, turn, "cancelled", Vec::new()),
@@ -74,13 +78,14 @@ fn save_proposal(
     turn: &Turn,
     proposal: DocumentEditProposal,
     summary: String,
+    reference: DocumentEditReference,
 ) -> Result<()> {
     server.checkpoint(
         turn,
         Some(&json!({"document_edit_proposal": proposal})),
         None,
         &[
-            Event::ReplyDelta { text: summary },
+            Event::ReplyDelta { text: summary, document_edit: Some(reference) },
             Event::TurnFinished {
                 outcome: "completed".into(),
             },

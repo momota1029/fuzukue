@@ -54,6 +54,13 @@ impl DocumentEditContext {
     }
 }
 
+/// Locates a completed edit proposal in conversation history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct DocumentEditReference {
+    pub document_id: String,
+    pub client_request_id: String,
+}
+
 /// Replacement text expressed against the base revision of the instruction.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentEditProposal {

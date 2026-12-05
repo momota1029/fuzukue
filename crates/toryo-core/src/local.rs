@@ -146,6 +146,7 @@ pub enum Response {
     CommonAgentProgress(crate::CommonAgentProgress),
     AgentStatus(AgentStatus),
     AgentResult(AgentResult),
+    PublishedDocuments(fuzukue_server_protocol::PublishedDocuments),
     End,
     Error(Error),
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context as _, Result};
-use fuzukue_server_protocol::{DocumentLocator, EditorTab, EditorTabTarget, Request, Response};
+use fuzukue_server_protocol::{Document, DocumentCreation, DocumentLocator, DocumentSnapshot, EditorTab, EditorTabTarget, Request, Response};
 use gpui_kit::{component::WindowExt as _, AsyncApp, ClipboardItem};
 use sha2::{Digest as _, Sha256};
 use smol::{
@@ -53,11 +53,16 @@ impl Runner {
             anyhow::bail!("Startup argument did not register a server document");
         };
         let response = wire::command(address, &Request::GetDocument { document_id }).await?;
+        let Response::Document {
+            document: main_document,
+        } = response
+        else {
+            return Err(unexpected(response));
+        };
         ensure!(
-            matches!(response, Response::Document { document }
-            if document.locator.toryo_id == "fixture-toryo"
-                && document.locator.root_id == "documents"
-                && document.locator.relative_path == "drug-a.md"),
+            main_document.locator.toryo_id == "fixture-toryo"
+                && main_document.locator.root_id == "documents"
+                && main_document.locator.relative_path == "drug-a.md",
             "The startup document did not use its configured Toryo root"
         );
         let first = seed(address, "Protocol notes", "Keep the conversation draft.").await?;
@@ -305,6 +310,7 @@ impl Runner {
             view.tabs.len() == 3 && view.active_tab == Some(0)
         })
         .await?;
+        self.wait_document_button(cx, "edit-intro").await?;
         ensure!(
             self.update(cx, |view, _, cx| {
                 view.tabs[0].viewer.as_ref().is_some_and(|viewer| {
@@ -394,6 +400,7 @@ impl Runner {
                 !view.tab_busy && view.tabs.len() == 4 && view.active_tab == Some(0)
             })
             .await?;
+        restarted.wait_document_button(cx, "edit-intro").await?;
         ensure!(
             restarted.update(cx, |view, _, cx| {
                 view.tabs[0].opening.target == before[0].target
@@ -428,7 +435,267 @@ impl Runner {
                     })
             })
             .await?;
-        Ok(())
+        restarted
+            .verify_document_creations(address, startup_document, main_document, cx)
+            .await
+    }
+
+    async fn verify_document_creations(
+        &self,
+        address: SocketAddr,
+        startup_document: &Path,
+        main: Document,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let thread = self
+            .update(cx, |view, _, _| view.selected.clone())?
+            .context("The creation test needs an open conversation")?;
+        let original_tabs = open_tabs(address).await?;
+        emit_creation(
+            address,
+            &thread,
+            "explicit",
+            vec![main.clone()],
+            Some(main.id.clone()),
+        )
+        .await?;
+        self.wait(cx, "creation focused the existing document", |view| {
+            !view.tab_busy && view.active_tab == Some(0) && view.tabs[0].viewer.is_some()
+        })
+        .await?;
+        ensure!(
+            open_tabs(address).await? == original_tabs,
+            "Creation changed the open tab set"
+        );
+        self.click(cx, "tab-4")?;
+        self.wait(cx, "creation replay preserved conversation focus", |view| {
+            !view.tab_busy
+                && view.selected.as_deref() == Some(&thread)
+                && view
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|transcript| transcript.cursor > 0)
+        })
+        .await?;
+
+        let name = "supporting-notes.md";
+        fs::write(
+            startup_document.with_file_name(name),
+            "# Supporting notes\n",
+        )?;
+        let mut locator = main.locator.clone();
+        locator.relative_path = name.into();
+        let response = wire::command(
+            address,
+            &Request::RegisterDocument {
+                locator,
+                display_name: name.into(),
+                origin_thread_id: Some(thread.clone()),
+            },
+        )
+        .await?;
+        let Response::Document { document: support } = response else {
+            return Err(unexpected(response));
+        };
+        emit_creation(
+            address,
+            &thread,
+            "ambiguous",
+            vec![main, support.clone()],
+            None,
+        )
+        .await?;
+        self.wait(cx, "ambiguous creation displayed both candidates", |view| {
+            !view.tab_busy
+                && view.selected.as_deref() == Some(&thread)
+                && view.transcript.as_ref().is_some_and(|transcript| {
+                    transcript.document_candidates.values().any(|creation| {
+                        creation.documents.len() == 2 && creation.main_document_id.is_none()
+                    })
+                })
+        })
+        .await?;
+        ensure!(
+            open_tabs(address).await? == original_tabs,
+            "Ambiguous creation added a tab"
+        );
+        self.capture(cx, "chat-created-document-candidates.png")?;
+
+        self.click(cx, "close-tab-0")?;
+        self.wait(cx, "generated document explicitly closed", |view| {
+            !view.tab_busy && view.tabs.len() == 4
+        })
+        .await?;
+        let expected = open_tabs(address).await?;
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                use gpui_kit::AppContext as _;
+                cx.new(|cx| Client::new(address, None, window, cx))
+            })
+        })?;
+        let restarted = Runner {
+            handle: handle.into(),
+            view,
+            output: self.output.clone(),
+        };
+        self.update(cx, |_, window, _| window.remove_window())?;
+        restarted
+            .wait(
+                cx,
+                "closed generated tab stayed closed at startup",
+                |view| {
+                    !view.tab_busy
+                        && !view.fetching
+                        && view.tabs.iter().map(|tab| &tab.opening).eq(expected.iter())
+                },
+            )
+            .await?;
+        restarted.click(cx, &format!("thread-{thread}"))?;
+        restarted
+            .wait(
+                cx,
+                "creation history replayed without reopening the closed tab",
+                |view| {
+                    !view.tab_busy
+                        && view.selected.as_deref() == Some(&thread)
+                        && view
+                            .transcript
+                            .as_ref()
+                            .is_some_and(|transcript| transcript.document_candidates.len() == 1)
+                        && view.tabs.iter().map(|tab| &tab.opening).eq(expected.iter())
+                },
+            )
+            .await?;
+        restarted.capture(cx, "chat-created-documents-after-restart.png")?;
+
+        let index = restarted.update(cx, |view, _, _| {
+            view.transcript
+                .as_ref()
+                .unwrap()
+                .document_candidates
+                .keys()
+                .copied()
+                .next()
+                .unwrap()
+        })?;
+        restarted.click(cx, &format!("created-document-{index}-{}", support.id))?;
+        restarted
+            .wait(
+                cx,
+                "candidate opened explicitly from conversation",
+                |view| {
+                    !view.tab_busy
+                        && view.tabs.len() == expected.len() + 1
+                        && view.active_tab.is_some_and(|index| {
+                            view.tabs[index].opening.target
+                                == EditorTabTarget::Document {
+                                    document_id: support.id.clone(),
+                                }
+                                && view.tabs[index].viewer.is_some()
+                        })
+                },
+            )
+            .await?;
+        restarted.verify_document_command(address, startup_document, &thread, support, cx).await
+    }
+
+    async fn verify_document_command(
+        &self,
+        address: SocketAddr,
+        startup_document: &Path,
+        thread: &str,
+        support: Document,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.click(cx, &format!("thread-{thread}"))?;
+        self.wait(cx, "parent conversation is open", |view| {
+            !view.tab_busy && view.selected.as_deref() == Some(thread) && view.transcript.is_some()
+        }).await?;
+        let previous = open_tabs(address).await?;
+        let name = "generated-main.md";
+        let path = startup_document.with_file_name(name);
+        let original = "# Generated draft\n\n猫のメモ\n";
+        fs::write(&path, original)?;
+        let mut locator = support.locator.clone();
+        locator.relative_path = name.into();
+        let response = wire::command(address, &Request::RegisterDocument {
+            locator, display_name: name.into(), origin_thread_id: Some(thread.into()),
+        }).await?;
+        let Response::Document { document } = response else { return Err(unexpected(response)) };
+        emit_creation(address, thread, "unique-main", vec![document.clone(), support], Some(document.id.clone())).await?;
+        let target = EditorTabTarget::Document { document_id: document.id.clone() };
+        self.wait(cx, "unique main document opened and focused", |view| {
+            !view.tab_busy && view.active_tab.is_some_and(|index| view.tabs[index].opening.target == target)
+        }).await?;
+        let opened = open_tabs(address).await?;
+        ensure!(opened.len() == previous.len() + 1 && opened[..previous.len()] == previous
+            && opened.last().is_some_and(|tab| tab.target == target));
+        let command = "Add a short concluding line.";
+        let viewer = self.update(cx, |view, _, _| view.tabs[view.active_tab.unwrap()].viewer.clone())?
+            .context("Missing generated document viewer")?;
+        let start = Instant::now();
+        while !self.update(cx, |_, _, cx| viewer.read(cx).shot_content_ready())? {
+            ensure!(start.elapsed() < Duration::from_secs(12), "Waiting for the generated document text");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        self.click(cx, "toggle-document-source")?;
+        self.key(cx, "ctrl-a")?;
+        self.update(cx, |view, window, cx| {
+            let id = &document.id;
+            view.document_commands[id].input.update(cx, |input, cx| input.set_value(command, window, cx));
+        })?;
+        self.capture(cx, "document-command.png")?;
+        self.click(cx, "document-command-send")?;
+        self.wait(cx, "command arrived in the document's parent conversation", |view| {
+            view.selected.as_deref() == Some(thread) && view.transcript.as_ref().is_some_and(|transcript| {
+                transcript.lines.iter().any(|line| line.role == Role::User && line.text == command)
+                    && transcript.document_edits.values().any(|reference| reference.document_id == document.id)
+            })
+        }).await?;
+        let (index, reference) = self.update(cx, |view, _, _| {
+            view.transcript.as_ref().unwrap().document_edits.iter()
+                .find(|(_, reference)| reference.document_id == document.id)
+                .map(|(index, reference)| (*index, reference.clone())).unwrap()
+        })?;
+        let proposal = wire::command(address, &Request::GetDocumentEditProposal {
+            document_id: document.id.clone(), client_request_id: reference.client_request_id.clone(),
+        }).await?;
+        let Response::DocumentEditProposal { edit, proposal, .. } = proposal else { return Err(unexpected(proposal)) };
+        ensure!(edit.base == DocumentSnapshot::new(original.into()) && proposal.base_revision == edit.base.revision
+            && edit.selection.is_some_and(|range| range.start == 0 && range.end == original.len()),
+            "The first command did not send the displayed document and its revision");
+        ensure!(fs::read_to_string(&path)? == original, "The proposal wrote to the file before confirmation");
+        ensure!(open_tabs(address).await? == opened, "Sending to the existing parent changed the tab set");
+
+        let review = format!("review-document-edit-{index}");
+        let apply = format!("apply-document-edit-{index}");
+        self.click(cx, &review)?;
+        self.wait(cx, "initial conversation edit preview", |view| {
+            view.edit_reviews.get(&reference).and_then(|state| state.preview.as_ref())
+                .is_some_and(|preview| preview.current_revision == edit.base.revision && preview.text == proposal.text)
+        }).await?;
+        self.capture(cx, "conversation-edit-preview.png")?;
+        let external = format!("Reviewer note.\n\n{original}");
+        fs::write(&path, &external)?;
+        self.click(cx, &apply)?;
+        self.wait(cx, "WriteDocument rejected the stale preview", |view| {
+            view.edit_reviews.get(&reference).and_then(|state| state.notice.as_deref())
+                == Some(view.locale.text("fuzukue-client-edit-revision-changed"))
+        }).await?;
+        ensure!(fs::read_to_string(&path)? == external, "A stale preview overwrote a concurrent edit");
+        self.click(cx, &review)?;
+        let expected = format!("Reviewer note.\n\n{}", proposal.text);
+        self.wait(cx, "refreshed preview includes the external change", |view| {
+            view.edit_reviews.get(&reference).and_then(|state| state.preview.as_ref())
+                .is_some_and(|preview| preview.text == expected && preview.conflicts.is_empty())
+        }).await?;
+        self.click(cx, &apply)?;
+        self.wait(cx, "the merged edit was saved through WriteDocument", |view| {
+            view.edit_reviews.get(&reference).and_then(|state| state.notice.as_deref())
+                == Some(view.locale.text("fuzukue-client-edit-applied"))
+        }).await?;
+        ensure!(fs::read_to_string(&path)? == expected, "The file does not match the confirmed preview");
+        self.capture(cx, "conversation-edit-applied.png")
     }
 
     pub(super) async fn pick_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
@@ -494,6 +761,37 @@ pub(super) async fn seed_legacy_tab(address: SocketAddr, path: &Path) -> Result<
     };
     match wire::command(address, &request).await? {
         Response::EditorTabChanged { tab: Some(tab) } => Ok(tab),
+        response => Err(unexpected(response)),
+    }
+}
+
+async fn emit_creation(
+    address: SocketAddr,
+    thread: &str,
+    operation: &str,
+    documents: Vec<Document>,
+    main_document_id: Option<String>,
+) -> Result<()> {
+    let event_id = format!("fixture-{thread}-{operation}");
+    let creation = DocumentCreation {
+        event_id: event_id.clone(),
+        conversation_id: thread.into(),
+        operation_id: operation.into(),
+        documents,
+        main_explicit: main_document_id.is_some(),
+        main_document_id,
+    };
+    match wire::command(
+        address,
+        &Request::ExternalEvent {
+            thread_id: thread.into(),
+            idempotency_key: event_id,
+            text: serde_json::to_string(&creation)?,
+        },
+    )
+    .await?
+    {
+        Response::ExternalEventAccepted { thread_id } if thread_id == thread => Ok(()),
         response => Err(unexpected(response)),
     }
 }

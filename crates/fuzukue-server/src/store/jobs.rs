@@ -1,9 +1,17 @@
 use super::{Action, Store, Turn, active, append};
 use anyhow::{Context, Result, ensure};
-use fuzukue_server_protocol::{EventBody, PromptKind};
+use fuzukue_server_protocol::{
+    DocumentCreation, DocumentGeneration, DocumentLocator, EventBody, PromptKind, PublishedDocuments,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::Value;
+
+pub(crate) struct DocumentPublication<'a> {
+    pub host: &'a str,
+    pub intent: &'a DocumentGeneration,
+    pub receipt: &'a PublishedDocuments,
+}
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -289,6 +297,7 @@ impl Store {
         status: &str,
         report: &str,
         result: Option<(&str, &str)>,
+        publication: Option<DocumentPublication<'_>>,
     ) -> Result<()> {
         self.write(|tx| {
             let changed = tx.execute(
@@ -309,6 +318,9 @@ impl Store {
                     toryo_host: host.into(), job_id: remote_id.into(), result_id: job.id.clone(),
                 })?;
             }
+            if let Some(publication) = publication {
+                record_document_creation(tx, job, publication)?;
+            }
             append(tx, &job.thread_id, &EventBody::WorkerStatus {
                 job_id: job.id.clone(), workspace: job.workspace.clone(), status: status.to_owned(),
             })?;
@@ -324,6 +336,49 @@ impl Store {
             notify(tx, job, &job.id, status, &text, None)
         })
     }
+}
+
+fn record_document_creation(
+    tx: &Transaction<'_>,
+    job: &WorkerJob,
+    publication: DocumentPublication<'_>,
+) -> Result<()> {
+    let DocumentPublication { host, intent, receipt } = publication;
+    if receipt.paths.is_empty() {
+        return Ok(());
+    }
+
+    let mut main_document_id = None;
+    let mut documents = Vec::with_capacity(receipt.paths.len());
+    for path in &receipt.paths {
+        let locator = DocumentLocator {
+            toryo_id: host.to_owned(),
+            root_id: receipt.root_id.clone(),
+            relative_path: path.clone(),
+        };
+        let name = path.rsplit('/').next().context("Missing generated file name")?;
+        let document = super::documents::register_generated(tx, &locator, name, &job.thread_id)?;
+        if intent.main_path.as_ref() == Some(path) {
+            main_document_id = Some(document.id.clone());
+        }
+        documents.push(document);
+    }
+    let main_explicit = intent.main_explicit
+        && (main_document_id.is_some() || (intent.main_path.is_none() && documents.len() == 1));
+    if documents.len() == 1 {
+        main_document_id = Some(documents[0].id.clone());
+    }
+    append(tx, &job.thread_id, &EventBody::DocumentCreated {
+        creation: DocumentCreation {
+            event_id: format!("document-created-{}", job.id),
+            operation_id: job.id.clone(),
+            conversation_id: job.thread_id.clone(),
+            documents,
+            main_document_id,
+            main_explicit,
+        },
+    })?;
+    Ok(())
 }
 
 pub(super) fn decide(
@@ -473,12 +528,14 @@ mod tests {
                 "completed",
                 "synthetic report",
                 Some(("host", &job.id)),
+                None,
             )?;
             db.finish_worker(
                 job,
                 "completed",
                 "synthetic report",
                 Some(("host", &job.id)),
+                None,
             )?;
         }
         assert!(db.open_work(&thread)?["jobs"].as_array().unwrap().is_empty());

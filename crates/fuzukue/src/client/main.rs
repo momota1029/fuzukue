@@ -15,6 +15,7 @@ mod i18n;
 mod test_app;
 mod attachments;
 mod document_browser;
+mod document_commands;
 mod document_content;
 mod document_paths;
 mod rich_document;
@@ -75,11 +76,14 @@ struct Client {
     active_tab: Option<usize>,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
+    pending_created_tabs: Vec<(EditorTab, String, u64)>,
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
     tab_focus: FocusHandle,
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
+    document_commands: HashMap<String, document_commands::DocumentCommand>,
+    edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     title: Entity<InputState>,
@@ -124,11 +128,14 @@ impl Client {
             active_tab: None,
             selected_opening: None,
             tab_busy: false,
+            pending_created_tabs: Vec::new(),
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
             tab_focus: cx.focus_handle(),
             close_request: None,
             document_error: None,
+            document_commands: HashMap::new(),
+            edit_reviews: HashMap::new(),
             transcript: None,
             drafts: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -209,6 +216,7 @@ impl Client {
                 if let Some(thread) = created {
                     this.open_conversation(thread.id, window, cx);
                 }
+                this.open_queued_documents(window, cx);
                 cx.notify();
             });
         })
@@ -279,13 +287,25 @@ impl Client {
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
+            let mut document_events = true;
             loop {
                 let result: Result<()> = async {
                     if cursor.is_none() {
-                        let request = Request::GetThread {
-                            thread_id: id.clone(),
+                        let legacy = Request::GetThread { thread_id: id.clone() };
+                        let response = if document_events {
+                            match wire::command(address, &Request::GetThreadWithDocumentEvents {
+                                thread_id: id.clone(),
+                            }).await? {
+                                Response::Error { code, .. } if code == "invalid_request" => {
+                                    document_events = false;
+                                    wire::command(address, &legacy).await?
+                                }
+                                response => response,
+                            }
+                        } else {
+                            wire::command(address, &legacy).await?
                         };
-                        let history = match wire::command(address, &request).await? {
+                        let history = match response {
                             Response::Thread { thread } if thread.id == id => thread,
                             response => return Err(unexpected(response)),
                         };
@@ -298,8 +318,15 @@ impl Client {
                                 {
                                     this.confirm_post(&id, client_request_id, window, cx);
                                 }
+                                this.queue_created_document(&opening, &id, event);
+                            }
+                            if !this.threads.iter().any(|thread| thread.id == history.id) {
+                                this.threads.push(ThreadSummary {
+                                    id: history.id.clone(), title: history.title.clone(), active: history.active,
+                                });
                             }
                             this.transcript = Some(Transcript::from_history(history));
+                            this.open_queued_documents(window, cx);
                             this.load_transcript_images(cx);
                             this.stream_error = None;
                             this.scroll.scroll_to_bottom();
@@ -307,10 +334,15 @@ impl Client {
                         })?;
                         cursor = Some(received_at);
                     }
-                    let request = Request::SubscribeEditorTab {
-                        tab: opening.clone(),
-                        thread_id: id.clone(),
-                        after: cursor.unwrap_or(0),
+                    let after = cursor.unwrap_or(0);
+                    let request = if document_events {
+                        Request::SubscribeEditorTabWithDocumentEvents {
+                            tab: opening.clone(), thread_id: id.clone(), after,
+                        }
+                    } else {
+                        Request::SubscribeEditorTab {
+                            tab: opening.clone(), thread_id: id.clone(), after,
+                        }
                     };
                     let mut stream = wire::Connection::open(address, &request).await?;
                     view.update_in(cx, |this, _, cx| {
@@ -335,9 +367,11 @@ impl Client {
                                     {
                                         this.confirm_post(&id, client_request_id, window, cx);
                                     }
+                                    this.queue_created_document(&opening, &id, &event);
                                     if let Some(transcript) = &mut this.transcript {
                                         transcript.apply(event);
                                     }
+                                    this.open_queued_documents(window, cx);
                                     this.load_transcript_images(cx);
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
@@ -858,8 +892,29 @@ impl Client {
                                         }),
                                     ),
                                     Role::Reply => div()
-                                        .child(TextView::markdown(format!("reply-{index}"), text)),
+                                        .child(TextView::markdown(format!("reply-{index}"), text))
+                                        .children(self.transcript.as_ref()
+                                            .and_then(|transcript| transcript.document_edits.get(&index))
+                                            .map(|reference| self.proposal_controls(index, reference, cx))),
                                     Role::Status => {
+                                        if let Some(creation) = self.transcript.as_ref()
+                                            .and_then(|transcript| transcript.document_candidates.get(&index))
+                                        {
+                                            return div().text_sm().text_color(muted).child(
+                                                v_flex().items_start().gap_1()
+                                                    .child(self.locale.text("fuzukue-client-created-documents"))
+                                                    .children(creation.documents.iter().map(|document| {
+                                                        let id = document.id.clone();
+                                                        Button::new(format!("created-document-{index}-{id}"))
+                                                            .label(document.locator.relative_path.clone())
+                                                            .ghost().small()
+                                                            .disabled(self.tab_busy)
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.open_document_id(id.clone(), window, cx);
+                                                            }))
+                                                    })),
+                                            );
+                                        }
                                         let mut row = div().text_sm().text_color(muted).child(text)
                                             .children(self.worker_controls(index, cx));
                                         if let (Some(thread_id), Some(result_id)) =
@@ -1106,7 +1161,10 @@ impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
         let content = match self.active_document() {
-            Some(Ok(viewer)) => viewer.into_any_element(),
+            Some(Ok(viewer)) => v_flex().size_full()
+                .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
+                .children(self.document_command(&viewer, cx))
+                .into_any_element(),
             Some(Err(message)) => div().p_4().child(message).into_any_element(),
             None => self.conversation(cx).into_any_element(),
         };

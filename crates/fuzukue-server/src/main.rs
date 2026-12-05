@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 use fuzukue_server_protocol::{
-    Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
+    DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
+    Thread, ThreadSummary,
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -55,6 +56,23 @@ fn handle(s: &mut State, q: Q) -> R {
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
         | Q::WatchEditorTabOpenWork { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
+        Q::ExternalEvent { thread_id, idempotency_key, text } => {
+            let Ok(creation) = serde_json::from_str::<DocumentCreation>(&text) else {
+                return error("invalid_request", "Invalid document creation fixture");
+            };
+            if creation.conversation_id != thread_id || creation.event_id != idempotency_key {
+                return error("invalid_request", "Document creation fixture identity mismatch");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "Thread not found");
+            };
+            if !thread.events.iter().any(|event| matches!(&event.body,
+                E::DocumentCreated { creation } if creation.event_id == idempotency_key
+            )) {
+                emit(thread, E::DocumentCreated { creation });
+            }
+            R::ExternalEventAccepted { thread_id }
+        }
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
@@ -88,7 +106,7 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(_) => error("busy", "Change permissions between desk turns"),
             None => error("not_found", "thread not found"),
         },
-        Q::GetThread { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
+        Q::GetThread { thread_id } | Q::GetThreadWithDocumentEvents { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
@@ -160,9 +178,10 @@ fn handle(s: &mut State, q: Q) -> R {
                         t,
                         E::ReplyDelta {
                             text: "Fixture reply: ".into(),
+                            document_edit: None,
                         },
                     );
-                    emit(t, E::ReplyDelta { text: text.clone() });
+                    emit(t, E::ReplyDelta { text: text.clone(), document_edit: None });
                     if text.contains("[question]") {
                         let id = format!("question-{}", cursor);
                         t.pending = Some(Pending {
@@ -266,7 +285,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
         });
     }
     let reply = if starting { "I queued the review." } else { "The review is running." };
-    emit(thread, E::ReplyDelta { text: reply.into() });
+    emit(thread, E::ReplyDelta { text: reply.into(), document_edit: None });
     emit(thread, E::TurnFinished { outcome: "completed".into() });
     if !starting {
         emit(thread, E::WorkerStatus {
@@ -278,7 +297,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
         emit(thread, E::WorkerEvent {
             job_id: JOB.into(), status: "completed".into(), text: "Review finished.".into(), prompt_id: None,
         });
-        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into() });
+        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into(), document_edit: None });
         emit(thread, E::TurnFinished { outcome: "completed".into() });
     }
     thread.active = false;
@@ -421,7 +440,10 @@ fn client(
         }
         let subscription = match &q {
             Q::Subscribe { thread_id, after } => Some((thread_id, *after, None)),
-            Q::SubscribeEditorTab { tab, thread_id, after } => Some((thread_id, *after, Some(tab))),
+            Q::SubscribeEditorTab { tab, thread_id, after }
+            | Q::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => {
+                Some((thread_id, *after, Some(tab)))
+            }
             _ => None,
         };
         if let Some((thread_id, mut after, tab)) = subscription {
@@ -477,9 +499,29 @@ fn client(
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
         let creating = matches!(q, Q::CreateThread { .. });
-        let response = handle(&mut next, q);
+        let response = if matches!(q, Q::PostDocumentEdit { .. }) {
+            for thread in &next.threads {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+            let (response, thread) = tabs.post_edit(&q).map_err(io::Error::other)?;
+            if let Some(thread) = thread {
+                if let Some(existing) = next.threads.iter_mut().find(|existing| existing.id == thread.id) {
+                    *existing = thread;
+                } else {
+                    next.threads.push(thread);
+                }
+            }
+            response
+        } else {
+            handle(&mut next, q)
+        };
         if creating {
             if let R::Thread { thread } = &response {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
+        if let R::ExternalEventAccepted { thread_id } = &response {
+            if let Some(thread) = next.threads.iter().find(|thread| &thread.id == thread_id) {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
         }

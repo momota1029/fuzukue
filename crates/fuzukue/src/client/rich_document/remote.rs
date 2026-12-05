@@ -1,18 +1,14 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use anyhow::{anyhow, Result};
-use fuzukue_i18n::{FluentArgs, Locale};
+use anyhow::Result;
+use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
-    valid_document_text, DocumentRecoveryNotice, DocumentSnapshot, DocumentWriteOutcome, Request,
-    Response,
+    DocumentEditContext, DocumentRange, DocumentSnapshot, DocumentWriteOutcome,
 };
 use gpui_kit::{img, ObjectFit, RenderImage, Task};
 
 use super::*;
-use crate::{
-    document_content::{Content, DocumentFile, Media},
-    unexpected, wire,
-};
+use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media};
 
 pub(super) struct Remote {
     pub(super) address: SocketAddr,
@@ -102,7 +98,33 @@ impl Viewer {
         )
     }
 
-    pub(super) fn is_editable_text(&self) -> bool {
+    pub(crate) fn supports_document_command(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| matches!(remote.file.media(), Media::Text))
+    }
+
+    pub(crate) fn command_context(&self, cx: &App) -> Option<DocumentEditContext> {
+        if !self.supports_document_command() || !self.is_editable_text() {
+            return None;
+        }
+        let source = self.workspace.as_ref().and_then(Workspace::source_input);
+        let mut text = self.document.source.clone();
+        let mut selection = None;
+        if let Some(input) = source {
+            let input = input.read(cx);
+            if self.source_is_dirty(cx) {
+                text = input.text().to_string();
+            }
+            let range = input.selected_range();
+            if !range.is_empty() && input.text() == text.as_str() && text.get(range.clone()).is_some() {
+                selection = Some(DocumentRange { start: range.start, end: range.end });
+            }
+        } else if let Some(edit) = self.edit.as_ref().filter(|edit| edit.is_dirty(cx)) {
+            text = self.document.replace(&edit.id, &edit.expected, &edit.replacement(cx)).ok()?;
+        }
+        Some(DocumentEditContext { base: DocumentSnapshot::new(text), selection })
+    }
+
+    pub(crate) fn is_editable_text(&self) -> bool {
         self.remote.as_ref().is_none_or(|remote| {
             remote.revision.is_some() && matches!(remote.file.media(), Media::Text)
         })
@@ -387,7 +409,7 @@ impl Viewer {
         if remote.save_task.is_some() {
             return;
         }
-        if !valid_document_text(&text) {
+        if !fuzukue_server_protocol::valid_document_text(&text) {
             remote.save_notice = Some(SaveNotice::Status(
                 remote
                     .locale
@@ -398,35 +420,10 @@ impl Viewer {
             return;
         }
         let address = remote.address;
-        let file = remote.file.clone();
+        let document_id = remote.file.id.clone();
         let locale = remote.locale;
-        let operation_id = format!("{:032x}", rand::random::<u128>());
-        let request = Request::WriteDocument {
-            document_id: file.id.clone(),
-            operation_id: operation_id.clone(),
-            expected_revision,
-            text: text.clone(),
-        };
         remote.save_task = Some(cx.spawn_in(window, async move |view, cx| {
-            let response = send_save(address, &request).await;
-            let outcome = match response {
-                Ok(Response::DocumentWrite {
-                    document_id,
-                    operation_id: receipt,
-                    outcome,
-                }) if document_id == file.id && receipt == operation_id => Ok(outcome),
-                Ok(Response::Error { code, .. }) if code == "toryo_unavailable" => Err(locale
-                    .text("fuzukue-client-document-save-unconfirmed")
-                    .to_owned()),
-                Ok(response) => Err(format!(
-                    "{} {}",
-                    locale.text("fuzukue-client-document-save-error"),
-                    unexpected(response)
-                )),
-                Err(_) => Err(locale
-                    .text("fuzukue-client-document-save-unconfirmed")
-                    .to_owned()),
-            };
+            let outcome = write_document(address, &document_id, expected_revision, text.clone(), locale).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.finish_save(outcome, text, save, window, cx);
             });
@@ -522,19 +519,4 @@ impl Viewer {
             .as_ref()
             .is_some_and(|remote| remote.read_notice.is_some())
     }
-}
-
-fn recovery_notice(locale: Locale, key: &str, notice: DocumentRecoveryNotice) -> String {
-    let mut args = FluentArgs::new();
-    args.set("path", notice.recovery_path);
-    locale.format(key, &args)
-}
-
-async fn send_save(address: SocketAddr, request: &Request) -> Result<Response> {
-    let mut connection = wire::Connection::open(address, request).await?;
-    smol::future::race(connection.receive(), async {
-        smol::Timer::after(Duration::from_secs(30)).await;
-        Err(anyhow!("Document save confirmation timed out"))
-    })
-    .await
 }

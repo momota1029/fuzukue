@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -27,6 +27,9 @@ pub(crate) struct Transcript {
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, Pending>,
+    pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
+    pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
+    creation_ids: HashSet<String>,
 }
 
 impl Transcript {
@@ -53,7 +56,10 @@ impl Transcript {
                 self.progress = None;
                 self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
             }
-            EventBody::ReplyDelta { text } => {
+            EventBody::ReplyDelta { text, document_edit } => {
+                if let Some(reference) = document_edit {
+                    self.document_edits.insert(self.reply.unwrap_or(self.lines.len()), reference);
+                }
                 if let Some(index) = self.reply {
                     self.lines[index].text.push_str(&text);
                 } else {
@@ -170,6 +176,12 @@ impl Transcript {
                     self.push(Role::Status, text);
                 }
             }
+            EventBody::DocumentCreated { creation } => {
+                if self.creation_ids.insert(creation.event_id.clone()) && creation.documents.len() > 1 {
+                    self.document_candidates.insert(self.lines.len(), creation);
+                    self.push(Role::Status, String::new());
+                }
+            }
             EventBody::Progress { text } => self.progress = Some(text),
             EventBody::JobLinked {
                 toryo_host,
@@ -215,7 +227,7 @@ fn replayed_cursor_does_not_duplicate_a_reply_delta() {
     for (cursor, text) in [(1, "first "), (1, "first "), (2, "second")] {
         transcript.apply(Event {
             cursor,
-            body: EventBody::ReplyDelta { text: text.into() },
+            body: EventBody::ReplyDelta { text: text.into(), document_edit: None },
         });
     }
     assert_eq!(transcript.lines.len(), 1);
@@ -254,6 +266,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
             cursor: 4,
             body: EventBody::ReplyDelta {
                 text: "reply".into(),
+                document_edit: None,
             },
         },
         Event {

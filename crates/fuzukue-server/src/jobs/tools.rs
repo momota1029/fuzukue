@@ -84,6 +84,15 @@ pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Re
             let spec: Delegate = serde_json::from_value(args)?;
             check_text(&spec.instruction)?;
             let route = server.settings.workspace(spec.workspace.as_deref())?;
+            if let Some(generation) = &spec.generation {
+                ensure!(generation.is_valid(), "Invalid document generation paths or main document");
+                let turn = store.active_turn(thread)?.context("No active desk turn")?;
+                ensure!(
+                    route.writable && !matches!(turn.permission_mode,
+                        fuzukue_server_protocol::PermissionMode::Confirm | fuzukue_server_protocol::PermissionMode::Plan),
+                    "Document generation requires a writable workspace and permission mode"
+                );
+            }
             let available = catalog(server, route)?;
             for skill in &spec.skills {
                 ensure!(
@@ -173,7 +182,15 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool(
             "delegate",
             "Queue a project job and return its job ID immediately. Use the configured workspace, model, effort, and skills unless you need to select them. Finish the current turn normally. A later turn will report the outcome.",
-            json!({"instruction":string,"workspace":string,"skills":{"type":"array","items":string},"model":string,"effort":string}),
+            json!({
+                 "instruction":string,"workspace":string,"skills":{"type":"array","items":string},
+                 "model":string,"effort":string,
+                 "generation":{"type":"object","properties":{
+                     "paths":{"type":"array","items":string,"minItems":1,"maxItems":32},
+                     "main_path":string,
+                     "main_explicit":{"type":"boolean"}
+                 },"required":["paths"],"additionalProperties":false}
+             }),
             &["instruction"],
             false,
         ),

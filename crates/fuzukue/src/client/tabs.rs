@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use fuzukue_server_protocol::{Document, EditorTab, EditorTabTarget, Request, Response};
+use fuzukue_server_protocol::{Document, EditorTab, EditorTabTarget, Event, EventBody, Request, Response};
 use gpui_kit::{
     base::{Disableable as _, Selectable as _, StyledExt as _},
     component::{
@@ -31,7 +31,7 @@ pub(super) const SIDEBAR_WIDTH: f32 = 245.;
 pub(super) struct Tab {
     pub(super) opening: EditorTab,
     pub(super) viewer: Option<Entity<Viewer>>,
-    document: Option<Document>,
+    pub(super) document: Option<Document>,
     error: Option<String>,
 }
 
@@ -45,6 +45,7 @@ enum TabAction {
     Refresh,
     OpenDocument(String),
     OpenConversation(String),
+    OpenCreated(Vec<(EditorTab, String, u64)>),
     Close(EditorTab),
     Restore,
 }
@@ -120,6 +121,30 @@ impl Client {
         self.change_tabs(TabAction::OpenConversation(id), window, cx);
     }
 
+    pub(super) fn open_document_id(
+        &mut self,
+        document_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
+    }
+
+    pub(super) fn queue_created_document(&mut self, source: &EditorTab, thread: &str, event: &Event) {
+        if let EventBody::DocumentCreated { creation } = &event.body {
+            if creation.conversation_id == thread && creation.main_document_id.is_some() {
+                self.pending_created_tabs.push((source.clone(), thread.to_owned(), event.cursor));
+            }
+        }
+    }
+
+    pub(super) fn open_queued_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_busy && self.close_request.is_none() && !self.pending_created_tabs.is_empty() {
+            let queued = std::mem::take(&mut self.pending_created_tabs);
+            self.change_tabs(TabAction::OpenCreated(queued), window, cx);
+        }
+    }
+
     fn change_tabs(&mut self, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_busy || self.close_request.is_some() {
             return;
@@ -153,6 +178,7 @@ impl Client {
                 _ => Ok(HashMap::new()),
             };
             let client_request_id = format!("{:032x}", rand::random::<u128>());
+            let mut focus_source = None;
             let changed = async {
                 let request = match &action {
                     TabAction::Startup(None) | TabAction::Refresh => return Ok(None),
@@ -170,8 +196,28 @@ impl Client {
                         target: EditorTabTarget::Conversation {
                             thread_id: thread_id.clone(),
                         },
+
                         client_request_id,
                     },
+                    TabAction::OpenCreated(creations) => {
+                        let mut focused = None;
+                        for (source, thread_id, cursor) in creations {
+                            let request = Request::OpenCreatedDocument {
+                                source: source.clone(),
+                                thread_id: thread_id.clone(),
+                                cursor: *cursor,
+                            };
+                            match tab_command(address, &request).await {
+                                Response::CreatedDocumentTab { tab: Some(tab), focus: true } => {
+                                    focus_source = Some(source.clone());
+                                    focused = Some(tab);
+                                }
+                                Response::CreatedDocumentTab { .. } => {}
+                                response => return Err(unexpected(response)),
+                            }
+                        }
+                        return Ok(focused);
+                    }
                     TabAction::Close(tab) => Request::CloseEditorTab {
                         tab: tab.clone(),
                         client_request_id,
@@ -241,6 +287,9 @@ impl Client {
                 this.tab_busy = false;
                 this.closing_tab = None;
                 this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
+                let focus = focus.filter(|_| focus_source.as_ref().is_none_or(|source| {
+                    this.active_tab.is_some_and(|index| this.tabs[index].opening == *source)
+                }));
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(
                         snapshot, migrations.unwrap_or_default(), focus, window, cx,
@@ -250,6 +299,7 @@ impl Client {
                 if let TabAction::Startup(_) = action {
                     this.load_threads(None, window, cx);
                 }
+                this.open_queued_documents(window, cx);
                 cx.notify();
             });
         })
@@ -317,7 +367,9 @@ impl Client {
                                         }
                                     }
                                 }
+                                cx.notify();
                             }).detach();
+                            self.init_document_command(&document.id, window, cx);
                             tab.viewer = Some(viewer);
                             tab.error = None;
                         }
@@ -597,8 +649,9 @@ impl Client {
                     Button::new("keep-editing")
                         .label("Keep editing")
                         .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.close_request = None;
+                            this.open_queued_documents(window, cx);
                             cx.notify();
                         })),
                 )

@@ -407,11 +407,12 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
 
     let home = tempfile::tempdir()?;
     let server = fixture(home.path())?;
-    let document = register(&server, "edit.md", None)?["document"]["id"].clone();
+    let parent_thread = server.store.create("Parent conversation")?.id;
+    let document = register(&server, "edit.md", Some(&parent_thread))?["document"]["id"].clone();
     let base = DocumentSnapshot::new("猫 in the heading\n".into());
     let edit = json!({"base": base, "selection": {"start": 0, "end": 3}});
     let proposal = json!({"base_revision": base.revision, "text": "猫 in the title\n"});
-    let mut request = instruction(&document, "edit-one", parent(unassigned()));
+    let mut request = instruction(&document, "edit-one", parent(thread(&parent_thread)));
     request["op"] = "post_document_edit".into();
     request["edit"] = edit.clone();
 
@@ -424,8 +425,11 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
 
     let accepted = rpc(&server, request.clone())?;
     assert_eq!(accepted["type"], "accepted");
+    assert_eq!(accepted["thread_id"], parent_thread);
+    assert_eq!(server.store.list()?.len(), 1);
     let turn = server.store.active_turns()?.pop().unwrap();
-    let (target, context) = server.store.turn_document_edit(&turn)?.unwrap();
+    let (target, context, request_id) = server.store.turn_document_edit(&turn)?.unwrap();
+    assert_eq!(request_id, "edit-one");
     assert_eq!(target.id, document.as_str().unwrap());
     assert_eq!(serde_json::to_value(context)?, edit);
 
@@ -439,7 +443,13 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
         Some(&json!({"document_edit_proposal": proposal})),
         None,
         &[
-            EventBody::ReplyDelta { text: "Proposed title".into() },
+            EventBody::ReplyDelta {
+                text: "Proposed title".into(),
+                document_edit: Some(fuzukue_server_protocol::DocumentEditReference {
+                    document_id: target.id,
+                    client_request_id: request_id,
+                }),
+            },
             EventBody::TurnFinished { outcome: "completed".into() },
         ],
     )?;
@@ -453,6 +463,11 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
     let stored = rpc(&server, lookup)?;
     assert_eq!(stored["edit"], edit);
     assert_eq!(stored["proposal"], proposal);
+    let history = rpc(&server, json!({"op": "get_thread", "thread_id": parent_thread}))?;
+    assert!(history["thread"]["events"].as_array().unwrap().iter().any(|event| {
+        event["type"] == "reply_delta" && event["text"] == "Proposed title"
+            && event["document_edit"] == json!({"document_id": document, "client_request_id": "edit-one"})
+    }));
     let read = server.document_request(Request::ReadDocument {
         document_id: document.as_str().unwrap().into(),
     }).await;
@@ -483,10 +498,12 @@ async fn write_recovery_details_cross_server_protocol() -> Result<()> {
     fs::write(&bridge, r##"#!/bin/sh
 printf '%s\n' '{"type":"authenticated"}'
 IFS= read -r request
-case "$request" in
-  *'"expected_revision":"base"'*'"op":"write_document"'*'"relative_path":"fixture.md"'*'"workspace":"fixture-root"'*'"op":"owner_command"'*) ;;
-  *) exit 1 ;;
-esac
+for field in '"expected_revision":"base"' '"op":"write_document"' '"relative_path":"fixture.md"' '"workspace":"fixture-root"' '"op":"owner_command"'; do
+    case "$request" in
+        *"$field"*) ;;
+        *) exit 1 ;;
+    esac
+done
 case "$request" in
   *'"text":"manual"'*) printf '%s\n' '{"type":"document_write","value":{"status":"saved","revision":"written","concurrent_save":{"recovery_path":".fuzukue-recovery-test/manual","message":"manual recovery"}}}' ;;
   *'"text":"accepted"'*) printf '%s\n' '{"type":"document_write","value":{"status":"recovery_needed","notice":{"recovery_path":".fuzukue-recovery-test/accepted","message":"accepted recovery"}}}' ;;

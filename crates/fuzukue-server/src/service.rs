@@ -37,6 +37,18 @@ mod tab_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
+struct EventReplay {
+    after: u64,
+    document_events: bool,
+}
+
+fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
+    if !document_events && matches!(event.body, EventBody::DocumentCreated { .. }) {
+        // Old subscribers require contiguous cursors and cannot decode new event types.
+        event.body = EventBody::Progress { text: String::new() };
+    }
+}
+
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
     {
@@ -245,7 +257,7 @@ impl Server {
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(after), None)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
@@ -253,9 +265,15 @@ impl Server {
                         .stream(&mut input, &mut output, thread_id, None, Some(tab))
                         .await;
                 }
-                Ok(Request::SubscribeEditorTab { tab, thread_id, after }) => {
+                Ok(request @ (Request::SubscribeEditorTab { .. } | Request::SubscribeEditorTabWithDocumentEvents { .. })) => {
+                    let document_events = matches!(request, Request::SubscribeEditorTabWithDocumentEvents { .. });
+                    let (tab, thread_id, after) = match request {
+                        Request::SubscribeEditorTab { tab, thread_id, after }
+                        | Request::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => (tab, thread_id, after),
+                        _ => unreachable!(),
+                    };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(after), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -358,7 +376,7 @@ impl Server {
 
     fn dispatch(&self, request: Request) -> Result<Response> {
         if let Some(response) = editor_request(&self.store, &request)? {
-            if matches!(response, Response::EditorTabChanged { .. }) {
+            if matches!(response, Response::EditorTabChanged { .. } | Response::CreatedDocumentTab { tab: Some(_), .. }) {
                 self.announce_changes();
             }
             return Ok(response);
@@ -369,13 +387,22 @@ impl Server {
             Action::Conflict => error("conflict", "The thread has no matching pending action"),
         };
         let response = match request {
+
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
             Request::CreateThread { title } => Response::Thread {
                 thread: self.store.create(&title)?,
             },
-            Request::GetThread { thread_id } => self
+            Request::GetThread { thread_id } => {
+                self.store.get(&thread_id)?.map_or_else(missing, |mut thread| {
+                    for event in &mut thread.events {
+                        compatible_event(event, false);
+                    }
+                    Response::Thread { thread }
+                })
+            }
+            Request::GetThreadWithDocumentEvents { thread_id } => self
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
@@ -486,8 +513,9 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
-            | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. }
-            | Request::GetDocument { .. } | Request::ListLegacyTabDocuments { .. } => {
+            | Request::RestoreEditorTab { .. } | Request::OpenCreatedDocument { .. }
+            | Request::RegisterDocument { .. } | Request::GetDocument { .. }
+            | Request::ListLegacyTabDocuments { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
@@ -495,6 +523,7 @@ impl Server {
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+            | Request::SubscribeEditorTabWithDocumentEvents { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -542,7 +571,7 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: String,
-        after: Option<u64>,
+        replay: Option<EventReplay>,
         tab: Option<EditorTab>,
     ) -> Result<()> {
         let mut changed = self.changed.subscribe();
@@ -562,11 +591,11 @@ impl Server {
                 let Some(last) = self.store.last_cursor(&id)? else {
                     return send(writer, missing()).await;
                 };
-                match after {
-                    Some(after) if after > last => {
+                match replay {
+                    Some(replay) if replay.after > last => {
                         send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
                     }
-                    Some(after) => self.subscribe(reader, writer, &id, after, &mut changed).await,
+                    Some(replay) => self.subscribe(reader, writer, &id, replay, &mut changed).await,
                     None => self.watch_open_work(reader, writer, &id, &mut changed).await,
                 }
             } => result,
@@ -614,11 +643,12 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: &str,
-        mut after: u64,
+        replay: EventReplay,
         changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
         // The receiver was installed before the first query, so a racing commit either
         // appears in the rows or wakes the next query.
+        let mut after = replay.after;
         loop {
             changed.borrow_and_update();
             let events = self.store.events_after(id, after)?;
@@ -628,8 +658,9 @@ impl Server {
                     _ = reader.fill_buf() => return Ok(()),
                 }
             }
-            for event in events {
+            for mut event in events {
                 after = event.cursor;
+                compatible_event(&mut event, replay.document_events);
                 send(
                     writer,
                     Response::Event {
@@ -660,6 +691,11 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
             client_request_id,
         } => {
             change_tab(store, client_request_id, TabChange::Open(target.clone()))?
+        }
+        Request::OpenCreatedDocument { source, thread_id, cursor } => {
+            let opened = store.open_created_document(source, thread_id, *cursor)?;
+            let (tab, focus) = opened.map_or((None, false), |(tab, focus)| (Some(tab), focus));
+            Response::CreatedDocumentTab { tab, focus }
         }
         Request::CloseEditorTab {
             tab,
@@ -752,8 +788,44 @@ impl FixtureEditorTabs {
                 "INSERT OR IGNORE INTO threads (id, title) VALUES (?1, ?2)",
                 [&thread.id, &thread.title],
             )?;
+            for event in &thread.events {
+                tx.execute(
+                    "INSERT OR IGNORE INTO events (thread_id, cursor, body) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![thread.id, i64::try_from(event.cursor)?, serde_json::to_string(&event.body)?],
+                )?;
+            }
             Ok(())
         })
+    }
+
+    pub fn post_edit(&self, request: &Request) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        use fuzukue_server_protocol::{valid_document_text, DocumentEditProposal, DocumentEditReference};
+
+        let Request::PostDocumentEdit { document_id, client_request_id, route, text, edit } = request else {
+            unreachable!("fixture document edit request")
+        };
+        let proposed_text = format!("{}\nFixture edit: {}\n", edit.base.text, text.trim());
+        if !valid_request_id(client_request_id) || text.trim().is_empty() || !edit.is_valid()
+            || !valid_document_text(&proposed_text)
+        {
+            return Ok((error("invalid_document_edit", "Invalid fixture document edit"), None));
+        }
+        let result = self.store.post_document_instruction(document_id, client_request_id, route, text, Some(edit))?;
+        let DocumentOutcome::Accepted((thread_id, cursor)) = result else {
+            return Ok((document_response(result, |_| unreachable!()), None));
+        };
+        if let Some(turn) = self.store.active_turn(&thread_id)?.filter(|turn| u64::try_from(turn.cursor) == Ok(cursor)) {
+            let proposal = DocumentEditProposal { base_revision: edit.base.revision.clone(), text: proposed_text };
+            let reference = DocumentEditReference {
+                document_id: document_id.clone(), client_request_id: client_request_id.clone(),
+            };
+            self.store.checkpoint(&turn, Some(&serde_json::json!({"document_edit_proposal": proposal})), None, &[
+                EventBody::ReplyDelta { text: "Fixture document edit".into(), document_edit: Some(reference) },
+                EventBody::TurnFinished { outcome: "completed".into() },
+            ])?;
+        }
+        let thread = self.store.get(&thread_id)?;
+        Ok((Response::Accepted { thread_id, cursor }, thread))
     }
 
     pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
@@ -796,6 +868,20 @@ impl FixtureEditorTabs {
                     Ok(snapshot) => Response::DocumentRead { document_id: document_id.clone(), snapshot },
                     Err(_) => unavailable(),
                 },
+                None => missing_document(),
+            },
+            Request::GetDocumentEditProposal { document_id, client_request_id } => self.store
+                .document_edit_proposal(document_id, client_request_id)?
+                .map_or_else(|| error("not_found", "No completed document edit proposal for this request"),
+                    |(edit, proposal)| Response::DocumentEditProposal { document_id: document_id.clone(), edit, proposal }),
+            Request::PreviewDocumentEdit { document_id, base, proposal } => match self.document_file(document_id)? {
+                Some((files, path)) => files.core.read_document(&files.actor, &files.workspace, &path)
+                    .map_or_else(|_| unavailable(), |current| {
+                        fuzukue_server_protocol::preview_document_edit(base, proposal, &current).map_or_else(
+                            || error("invalid_document_edit", "Invalid fixture document edit"),
+                            |preview| Response::DocumentEditPreview { document_id: document_id.clone(), preview },
+                        )
+                    }),
                 None => missing_document(),
             },
             Request::ReadFileChunk { document_id, offset } => match self.document_file(document_id)? {

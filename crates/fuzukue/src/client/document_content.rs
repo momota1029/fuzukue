@@ -1,14 +1,50 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context as _, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{Document, DocumentLocator, DocumentSnapshot, Request, Response};
+use fuzukue_i18n::{FluentArgs, Locale};
+use fuzukue_server_protocol::{
+    Document, DocumentLocator, DocumentRecoveryNotice, DocumentSnapshot, DocumentWriteOutcome,
+    Request, Response,
+};
 use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{document_browser::list_folder, unexpected, wire};
+
+pub(super) fn recovery_notice(locale: Locale, key: &str, notice: DocumentRecoveryNotice) -> String {
+    let mut args = FluentArgs::new();
+    args.set("path", notice.recovery_path);
+    locale.format(key, &args)
+}
+
+pub(super) async fn write_document(
+    address: SocketAddr,
+    id: &str,
+    expected_revision: String,
+    text: String,
+    locale: Locale,
+) -> Result<DocumentWriteOutcome, String> {
+    let operation_id = format!("{:032x}", rand::random::<u128>());
+    let request = Request::WriteDocument {
+        document_id: id.into(), operation_id: operation_id.clone(), expected_revision, text,
+    };
+    let unconfirmed = || locale.text("fuzukue-client-document-save-unconfirmed").to_owned();
+    let mut connection = wire::Connection::open(address, &request).await.map_err(|_| unconfirmed())?;
+    let response = smol::future::race(connection.receive(), async {
+        smol::Timer::after(Duration::from_secs(30)).await;
+        Err(anyhow::anyhow!("Document save confirmation timed out"))
+    }).await;
+    match response {
+        Ok(Response::DocumentWrite { document_id, operation_id: receipt, outcome })
+            if document_id == id && receipt == operation_id => Ok(outcome),
+        Ok(Response::Error { code, .. }) if code == "toryo_unavailable" => Err(unconfirmed()),
+        Ok(response) => Err(format!("{} {}",
+            locale.text("fuzukue-client-document-save-error"), unexpected(response))),
+        Err(_) => Err(unconfirmed()),
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DocumentFile {

@@ -10,6 +10,20 @@ use std::{
 
 #[cfg(any(target_os = "linux", windows))]
 mod write;
+#[cfg(unix)]
+mod generation;
+
+#[cfg(not(unix))]
+impl ToryoCore {
+    pub fn publish_documents(
+        &self,
+        _actor: &ActorId,
+        _job: &crate::JobId,
+        _generation: fuzukue_server_protocol::DocumentGeneration,
+    ) -> Result<fuzukue_server_protocol::PublishedDocuments, Error> {
+        Err(Error::DocumentWriteUnavailable)
+    }
+}
 
 impl ToryoCore {
     /// Read a UTF-8 file from the owning actor's registered workspace.

@@ -56,6 +56,69 @@ pub(super) fn remove_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn register(
+    tx: &Transaction<'_>,
+    locator: &DocumentLocator,
+    display_name: &str,
+    origin: Option<&str>,
+) -> Result<DocumentOutcome<Document>> {
+    let locator_params = params![locator.toryo_id, locator.root_id, locator.relative_path];
+    let existing = tx
+        .query_row(
+            "SELECT id FROM documents
+             WHERE toryo_id = ?1 AND root_id = ?2 AND relative_path = ?3",
+            locator_params,
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            if let Some(thread_id) = origin {
+                if title(tx, thread_id)?.is_none() {
+                    return Ok(DocumentOutcome::MissingThread);
+                }
+            }
+            tx.query_row(
+                "INSERT INTO documents
+                     (id, toryo_id, root_id, relative_path, display_name, parent_thread_id)
+                 VALUES ('document-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5)
+                 RETURNING id",
+                params![
+                    locator.toryo_id,
+                    locator.root_id,
+                    locator.relative_path,
+                    display_name,
+                    origin
+                ],
+                |row| row.get(0),
+            )?
+        }
+    };
+    let document = get_document(tx, &id)?.context("Read registered document")?;
+    Ok(DocumentOutcome::Accepted(document))
+}
+
+pub(super) fn register_generated(
+    tx: &Transaction<'_>,
+    locator: &DocumentLocator,
+    display_name: &str,
+    origin: &str,
+) -> Result<Document> {
+    let DocumentOutcome::Accepted(mut document) = register(tx, locator, display_name, Some(origin))? else {
+        anyhow::bail!("Missing document generation conversation");
+    };
+    // A file listing can register the locator between publication and completion.
+    if document.parent.is_none() {
+        tx.execute(
+            "UPDATE documents SET parent_thread_id = ?1 WHERE id = ?2",
+            params![origin, document.id],
+        )?;
+        document = get_document(tx, &document.id)?.context("Read generated document")?;
+    }
+    Ok(document)
+}
+
 impl Store {
     pub(crate) fn register_document(
         &self,
@@ -63,43 +126,7 @@ impl Store {
         display_name: &str,
         origin: Option<&str>,
     ) -> Result<DocumentOutcome<Document>> {
-        self.write(|tx| {
-            let locator_params = params![locator.toryo_id, locator.root_id, locator.relative_path];
-            let existing = tx
-                .query_row(
-                    "SELECT id FROM documents
-                     WHERE toryo_id = ?1 AND root_id = ?2 AND relative_path = ?3",
-                    locator_params,
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let id = match existing {
-                Some(id) => id,
-                None => {
-                    if let Some(thread_id) = origin {
-                        if title(tx, thread_id)?.is_none() {
-                            return Ok(DocumentOutcome::MissingThread);
-                        }
-                    }
-                    tx.query_row(
-                        "INSERT INTO documents
-                             (id, toryo_id, root_id, relative_path, display_name, parent_thread_id)
-                         VALUES ('document-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5)
-                         RETURNING id",
-                        params![
-                            locator.toryo_id,
-                            locator.root_id,
-                            locator.relative_path,
-                            display_name,
-                            origin
-                        ],
-                        |row| row.get(0),
-                    )?
-                }
-            };
-            let document = get_document(tx, &id)?.context("Read registered document")?;
-            Ok(DocumentOutcome::Accepted(document))
-        })
+        self.write(|tx| register(tx, locator, display_name, origin))
     }
 
     pub(crate) fn document(&self, id: &str) -> Result<Option<Document>> {
@@ -172,21 +199,21 @@ impl Store {
     pub(crate) fn turn_document_edit(
         &self,
         turn: &Turn,
-    ) -> Result<Option<(Document, DocumentEditContext)>> {
+    ) -> Result<Option<(Document, DocumentEditContext, String)>> {
         self.read(|conn| {
             let request = conn.query_row(
-                "SELECT document_id, operation FROM document_requests WHERE thread_id = ?1 AND cursor = ?2",
+                "SELECT document_id, operation, request_id FROM document_requests WHERE thread_id = ?1 AND cursor = ?2",
                 params![turn.thread_id, turn.cursor],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             ).optional()?;
-            let Some((id, operation)) = request else {
+            let Some((id, operation, request_id)) = request else {
                 return Ok(None);
             };
             let Some(edit) = decode_edit(&operation)? else {
                 return Ok(None);
             };
             let document = get_document(conn, &id)?.context("Read document for edit")?;
-            Ok(Some((document, edit)))
+            Ok(Some((document, edit, request_id)))
         })
     }
 

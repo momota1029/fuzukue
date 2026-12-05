@@ -10,7 +10,7 @@ mod attachments;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
-pub(crate) use jobs::WorkerJob;
+pub(crate) use jobs::{DocumentPublication, WorkerJob};
 
 pub(crate) mod memory;
 pub(crate) mod todos;
@@ -869,6 +869,7 @@ mod tests {
             &[
                 EventBody::ReplyDelta {
                     text: "Finished".into(),
+                    document_edit: None,
                 },
                 EventBody::ResultLinked {
                     toryo_host: "wsl".into(),
@@ -887,7 +888,7 @@ mod tests {
         assert!(!thread.active);
         assert_eq!(thread.events.len(), 6);
         assert!(
-            matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
+            matches!(&thread.events[3].body, EventBody::ReplyDelta { text, .. } if text == "Finished")
         );
         assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
         Ok(())
