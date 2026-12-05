@@ -325,7 +325,7 @@ impl Client {
                                     id: history.id.clone(), title: history.title.clone(), active: history.active,
                                 });
                             }
-                            this.transcript = Some(Transcript::from_history(history));
+                            this.transcript = Some(Transcript::from_history(history, this.locale));
                             this.open_queued_documents(window, cx);
                             this.load_transcript_images(cx);
                             this.stream_error = None;

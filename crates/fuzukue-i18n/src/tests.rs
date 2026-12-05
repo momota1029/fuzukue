@@ -393,6 +393,22 @@ fn ui_source_has_no_new_japanese_literals() {
 }
 
 #[test]
+fn pdf_page_count_uses_locale_plural_rules() {
+    let en = Locale::supported("en").unwrap();
+    let ja = Locale::supported("ja").unwrap();
+    for (locale, count, expected) in [
+        (en, 1, "1 page"),
+        (en, 2, "2 pages"),
+        (ja, 1, "1 ページ"),
+        (ja, 2, "2 ページ"),
+    ] {
+        let mut args = FluentArgs::new();
+        args.set("count", count);
+        assert_eq!(locale.format("material-pdf-page-count", &args), expected);
+    }
+}
+
+#[test]
 fn supported_tags_and_plural_rules() {
     let en = Locale::supported("en_US").unwrap();
     assert_eq!(en.tag(), "en");

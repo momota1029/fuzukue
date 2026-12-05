@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use fuzukue_i18n::{FluentArgs, Locale};
+
 use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub(crate) struct Transcript {
     pub(crate) pending: Option<Pending>,
     pub(crate) permission_mode: fuzukue_server_protocol::PermissionMode,
     pub(crate) progress: Option<String>,
+    locale: Option<Locale>,
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, Pending>,
@@ -33,8 +36,8 @@ pub(crate) struct Transcript {
 }
 
 impl Transcript {
-    pub(crate) fn from_history(thread: Thread) -> Self {
-        let mut transcript = Self::default();
+    pub(crate) fn from_history(thread: Thread, locale: Locale) -> Self {
+        let mut transcript = Self { locale: Some(locale), ..Self::default() };
         for event in thread.events {
             transcript.apply(event);
         }
@@ -192,16 +195,22 @@ impl Transcript {
                     Some(workspace) => format!("{toryo_host} / {workspace}"),
                     None => toryo_host,
                 };
-                self.push(Role::Status, format!("Project job on {location}"));
+                let mut args = FluentArgs::new();
+                args.set("location", location.as_str());
+                self.push(Role::Status, self.locale().format("fuzukue-client-project-job-on", &args));
                 self.progress = Some("Project job accepted".into());
             }
             EventBody::ResultLinked { result_id, .. } => self.lines.push(Line {
                 role: Role::Status,
-                text: "Project result".into(),
+                text: self.locale().text("fuzukue-client-project-result").into(),
                 result_id: Some(result_id),
                 attachments: Vec::new(),
             }),
         }
+    }
+
+    fn locale(&self) -> Locale {
+        self.locale.unwrap_or_else(|| Locale::supported("en").expect("English locale"))
     }
 
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
@@ -217,6 +226,39 @@ impl Transcript {
             result_id: None,
             attachments: Vec::new(),
         });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_labels_follow_locale_for_live_events() {
+    for (tag, expected_job, expected_result) in [
+        ("en", "Project job on host / My Project", "Project result"),
+        ("ja", "host / My Project のプロジェクトの仕事", "プロジェクトの結果"),
+    ] {
+        let mut transcript = Transcript {
+            locale: Locale::supported(tag),
+            ..Transcript::default()
+        };
+        transcript.apply(Event {
+            cursor: 1,
+            body: EventBody::JobLinked {
+                toryo_host: "host".into(),
+                workspace: Some("My Project".into()),
+                job_id: "job".into(),
+            },
+        });
+        transcript.apply(Event {
+            cursor: 2,
+            body: EventBody::ResultLinked {
+                toryo_host: "host".into(),
+                job_id: "job".into(),
+                result_id: "result".into(),
+            },
+        });
+        assert_eq!(transcript.lines[0].text, expected_job);
+        assert_eq!(transcript.lines[1].text, expected_result);
+        assert_eq!(transcript.lines[1].result_id.as_deref(), Some("result"));
     }
 }
 

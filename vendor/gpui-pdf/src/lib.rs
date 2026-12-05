@@ -669,7 +669,7 @@ pub struct PdfView {
     path: PathBuf,
     style: PdfStyleFn,
     quality: PdfQualityFn,
-    locale: fn() -> Locale,
+    locale: Rc<dyn Fn() -> Locale>,
     page_count_label: Option<fn(usize) -> String>,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
@@ -825,7 +825,13 @@ impl PdfView {
 
     /// Read the host's current locale each time the viewer renders.
     pub fn set_locale(&mut self, locale: fn() -> Locale, cx: &mut Context<Self>) {
-        self.locale = locale;
+        self.locale = Rc::new(locale);
+        cx.notify();
+    }
+
+    /// Use a fixed locale for this viewer.
+    pub fn set_fixed_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        self.locale = Rc::new(move || locale);
         cx.notify();
     }
 
@@ -902,7 +908,7 @@ impl PdfView {
             path,
             style,
             quality,
-            locale: || Locale::supported("en").unwrap(),
+            locale: Rc::new(|| Locale::supported("en").unwrap()),
             page_count_label: None,
             pdf: None,
             bytes: None,

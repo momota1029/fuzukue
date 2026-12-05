@@ -10,6 +10,8 @@ fuzukue-client-attachment-count = A message can include up to eight files.
 fuzukue-client-todo = To do
 fuzukue-client-doing = In progress
 fuzukue-client-job = Job
+fuzukue-client-project-job-on = Project job on { $location }
+fuzukue-client-project-result = Project result
 fuzukue-client-created-documents = Created documents
 
 fuzukue-client-refresh = Refresh

@@ -226,6 +226,7 @@ impl Viewer {
                     Rc::new(|| 1.),
                     cx,
                 );
+                pdf.set_fixed_locale(remote.locale, cx);
                 if let Some(page) = page {
                     pdf.restore_reading_position(
                         gpui_pdf::ReadingPosition {
