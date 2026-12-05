@@ -1,0 +1,311 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use anyhow::{ensure, Context as _, Result};
+use gpui_kit::{AppContext as _, AsyncApp, Bounds, ClipboardItem, Pixels};
+
+use super::Runner;
+
+const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。\n\n<fuzukue:markdown id=\"question\">\nまず先行研究の観点を確認し、次に本稿で扱う問いを述べる。\n</fuzukue:markdown>\n\n数式の例：$a^2 + b^2 = c^2$\n\n## 調査の構成\n\n- 関連する資料から論点を抜き出す。\n- 問いを整理し、次節で比較の方法を述べる。\n";
+
+pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
+    let introduction = dir.join("introduction.md");
+    fs::write(&introduction, INTRODUCTION)?;
+    fs::write(
+        dir.join("methods.md"),
+        "# 方法\n\n対象となる資料を読み、研究ごとに使われている定義と測定条件を記録する。条件が一致する例を比較する。\n\n## 比較の手順\n\n- 記録を定義と測定に分ける。\n- 同じ条件で得られた結果を表にまとめる。\n",
+    )?;
+    fs::write(
+        dir.join("reference.pdf"),
+        include_bytes!("../../../../../tests/fixtures/reading-companion/synthetic/note/main.pdf"),
+    )?;
+    fs::write(dir.join("reference.md"), "# 関連資料\n\n参考文献の要約。\n")?;
+    fs::write(
+        dir.join("average.rs"),
+        "fn average(a: f64, b: f64) -> f64 {\n    (a + b) / 2.0\n}\n",
+    )?;
+    fs::write(
+        dir.join("notes.tex"),
+        r"An identity is \[a^2 + b^2 = c^2.\]",
+    )?;
+    Ok(introduction)
+}
+
+impl Runner {
+    pub(super) async fn verify_editor_workspace(
+        &self,
+        introduction: &Path,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let dir = introduction
+            .parent()
+            .context("Missing editor fixture directory")?;
+        self.wait(cx, "editor fixture document", |view| {
+            !view.fetching && view.active_tab == Some(0) && view.tabs.len() == 1
+        })
+        .await?;
+        let intro_viewer = self
+            .update(cx, |view, _, _| view.tabs[0].viewer.clone())?
+            .context("Missing introduction editor")?;
+        ensure!(
+            self.editor_element(cx, "toggle-document-source")?,
+            "Missing Markdown source switch"
+        );
+        ensure!(
+            !self.editor_element(cx, "document-reference-pane")?,
+            "Unexpected reference pane"
+        );
+
+        self.click(cx, "toggle-document-reference")?;
+        let pdf = dir.join("reference.pdf");
+        self.pick_reference_fixture(cx, pdf.clone())?;
+        self.wait_for_pdf(cx).await?;
+        self.capture(cx, "stage2-rendered-with-pdf.png")?;
+
+        self.click(cx, "toggle-document-source")?;
+        ensure!(
+            self.update(cx, |_, _, cx| intro_viewer.read(cx).shot_working_source(cx))?
+                == INTRODUCTION,
+            "Source mode did not preserve the complete original text"
+        );
+        self.click(cx, "toggle-document-source")?;
+        self.click(cx, "edit-question")?;
+        self.key(cx, "down")?;
+        self.key(cx, "end")?;
+        self.paste_editor(cx, "（下書き）")?;
+        self.click(cx, "toggle-document-source")?;
+        ensure!(
+            self.editor_element(cx, "document-source-editor")?,
+            "Source mode did not open"
+        );
+        ensure!(
+            self.update(cx, |_, _, cx| intro_viewer
+                .read(cx)
+                .shot_working_source(cx)
+                .contains("（下書き）"))?,
+            "Switching to source lost the rich block draft"
+        );
+        self.capture(cx, "stage2-source-with-pdf.png")?;
+
+        self.key(cx, "ctrl-end")?;
+        self.paste_editor(cx, "\n追加の段落。\n")?;
+        self.click(cx, "toggle-document-source")?;
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                let viewer = intro_viewer.read(cx);
+                let source = viewer.shot_working_source(cx);
+                viewer.has_unsaved_changes(cx)
+                    && source.contains("（下書き）")
+                    && source.ends_with("追加の段落。\n")
+            })?,
+            "The rendered view did not receive both edits"
+        );
+        ensure!(
+            fs::read_to_string(introduction)? == INTRODUCTION,
+            "Switching views saved a draft"
+        );
+        self.click(cx, "save-document-source")?;
+        let saved = fs::read_to_string(introduction)?;
+        ensure!(
+            saved.contains("（下書き）") && saved.ends_with("追加の段落。\n"),
+            "Shared draft was not saved"
+        );
+        ensure!(
+            !self.update(cx, |_, _, cx| intro_viewer.read(cx).has_unsaved_changes(cx))?,
+            "Saved draft stayed dirty"
+        );
+        self.click(cx, "toggle-document-source")?;
+
+        self.pick_file(cx, Some(dir.join("methods.md")))?;
+        self.wait(cx, "second document", |view| view.active_tab == Some(1))
+            .await?;
+        ensure!(
+            !self.editor_element(cx, "document-source-editor")?,
+            "Second document inherited source mode"
+        );
+        ensure!(
+            !self.editor_element(cx, "document-reference-pane")?,
+            "Second document inherited an open pane"
+        );
+        self.click(cx, "toggle-document-reference")?;
+        self.pick_reference_fixture(cx, dir.join("reference.md"))?;
+        let started = Instant::now();
+        while !self.update(cx, |view, _, cx| {
+            view.tabs[1]
+                .viewer
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .shot_document_reference_ready()
+        })? {
+            ensure!(
+                started.elapsed() < Duration::from_secs(12),
+                "Waiting for Markdown reference"
+            );
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        self.capture(cx, "stage2-rich-reference.png")?;
+        self.click(cx, "toggle-document-reference")?;
+        self.capture(cx, "stage2-switched-document.png")?;
+        self.click(cx, "close-tab-1")?;
+        self.wait(cx, "second document closed", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
+        self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "second document restored", |view| {
+            !view.tab_busy && view.active_tab == Some(1)
+        })
+        .await?;
+        ensure!(
+            !self.editor_element(cx, "document-reference-pane")?,
+            "Reopening lost the closed pane state"
+        );
+
+        self.click(cx, "tab-0")?;
+        ensure!(
+            self.editor_element(cx, "document-source-editor")?,
+            "First document lost source mode"
+        );
+        self.wait_for_pdf(cx).await?;
+        self.capture(cx, "stage2-switched-back.png")?;
+        self.click(cx, "close-tab-0")?;
+        self.wait(cx, "first document closed", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
+        self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "first document restored", |view| {
+            !view.tab_busy && view.tabs.len() == 2 && view.active_tab == Some(0)
+        })
+        .await?;
+        self.wait_for_pdf(cx).await?;
+        ensure!(
+            self.editor_element(cx, "document-source-editor")?,
+            "Reopening lost source mode"
+        );
+
+        // A write conflict keeps the source draft and the external file intact.
+        let external = format!("{saved}\nAn external edit.\n");
+        fs::write(introduction, &external)?;
+        self.key(cx, "ctrl-end")?;
+        self.paste_editor(cx, "\nLocal draft.")?;
+        self.click(cx, "save-document-source")?;
+        ensure!(
+            fs::read_to_string(introduction)? == external,
+            "Source save overwrote an external edit"
+        );
+        ensure!(
+            self.editor_element(cx, "save-document-source")?,
+            "Source save lost a conflicting draft"
+        );
+
+        self.click(cx, "close-tab-0")?;
+        self.click(cx, "discard-and-close")?;
+        self.wait(cx, "document closed after discard", |view| {
+            !view.tab_busy && view.tabs.len() == 1
+        })
+        .await?;
+        fs::remove_file(pdf)?;
+        self.key(cx, "ctrl-shift-t")?;
+        self.wait(cx, "document restored with missing reference", |view| {
+            !view.tab_busy && view.tabs.len() == 2
+        })
+        .await?;
+        ensure!(
+            self.update(cx, |view, _, cx| {
+                view.tabs[0]
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|viewer| viewer.read(cx).shot_reference_missing())
+            })?,
+            "Reopening did not report a missing PDF"
+        );
+
+        self.pick_file(cx, Some(dir.join("average.rs")))?;
+        self.wait(cx, "source-only document", |view| {
+            view.active_tab == Some(2)
+        })
+        .await?;
+        ensure!(
+            self.editor_element(cx, "document-source-editor")?,
+            "Code did not open in source mode"
+        );
+        ensure!(
+            !self.editor_element(cx, "toggle-document-source")?,
+            "Code offered a source switch"
+        );
+        self.capture(cx, "stage2-source-only.png")?;
+
+        self.pick_file(cx, Some(dir.join("notes.tex")))?;
+        self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
+            .await?;
+        ensure!(
+            !self.editor_element(cx, "document-source-editor")?,
+            "TeX opened in source mode"
+        );
+        self.click(cx, "toggle-document-source")?;
+        ensure!(
+            self.editor_element(cx, "document-source-editor")?,
+            "TeX source switch did not work"
+        );
+        Ok(())
+    }
+
+    fn editor_element(&self, cx: &mut AsyncApp, id: &str) -> Result<bool> {
+        Ok(self.editor_bounds(cx, id)?.is_some())
+    }
+
+    fn editor_bounds(&self, cx: &mut AsyncApp, id: &str) -> Result<Option<Bounds<Pixels>>> {
+        Ok(cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.shot_element_bounds(id)
+        })?)
+    }
+
+    fn paste_editor(&self, cx: &mut AsyncApp, text: &str) -> Result<()> {
+        self.update(cx, |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()))
+        })?;
+        self.key(cx, "ctrl-v")
+    }
+
+    fn pick_reference_fixture(&self, cx: &mut AsyncApp, path: PathBuf) -> Result<()> {
+        let (reply, selection) = futures::channel::oneshot::channel();
+        self.update(cx, |view, _, cx| {
+            let viewer = view.tabs[view.active_tab.unwrap()].viewer.as_ref().unwrap();
+            viewer.update(cx, |viewer, _| viewer.shot_pick_reference(selection));
+        })?;
+        self.click(cx, "pick-document-reference")?;
+        ensure!(
+            reply.send(Ok(Some(vec![path]))).is_ok(),
+            "Reference picker dropped its response"
+        );
+        Ok(())
+    }
+
+    async fn wait_for_pdf(&self, cx: &mut AsyncApp) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let pane = self.editor_bounds(cx, "document-reference-pane")?;
+            if self.update(cx, |view, _, cx| {
+                let viewer = view
+                    .active_tab
+                    .and_then(|index| view.tabs[index].viewer.as_ref());
+                viewer
+                    .zip(pane)
+                    .is_some_and(|(viewer, pane)| viewer.read(cx).shot_pdf_ready(pane, cx))
+            })? {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(12),
+                "Waiting for reference PDF"
+            );
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+    }
+}

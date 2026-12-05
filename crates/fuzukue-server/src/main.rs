@@ -1,3 +1,4 @@
+use fuzukue_server::service::FixtureEditorTabs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -9,7 +10,8 @@ use std::{
     time::Duration,
 };
 use fuzukue_server_protocol::{
-    Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
+    DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
+    Thread, ThreadSummary,
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -54,6 +56,23 @@ fn handle(s: &mut State, q: Q) -> R {
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
         | Q::WatchEditorTabOpenWork { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
+        Q::ExternalEvent { thread_id, idempotency_key, text } => {
+            let Ok(creation) = serde_json::from_str::<DocumentCreation>(&text) else {
+                return error("invalid_request", "Invalid document creation fixture");
+            };
+            if creation.conversation_id != thread_id || creation.event_id != idempotency_key {
+                return error("invalid_request", "Document creation fixture identity mismatch");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "Thread not found");
+            };
+            if !thread.events.iter().any(|event| matches!(&event.body,
+                E::DocumentCreated { creation } if creation.event_id == idempotency_key
+            )) {
+                emit(thread, E::DocumentCreated { creation });
+            }
+            R::ExternalEventAccepted { thread_id }
+        }
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
@@ -87,7 +106,7 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(_) => error("busy", "Change permissions between desk turns"),
             None => error("not_found", "thread not found"),
         },
-        Q::GetThread { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
+        Q::GetThread { thread_id } | Q::GetThreadWithDocumentEvents { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
@@ -105,7 +124,7 @@ fn handle(s: &mut State, q: Q) -> R {
                 | Q::Answer { thread_id, .. }
                 | Q::Approve { thread_id, .. }
                 | Q::Cancel { thread_id } => thread_id,
-                _ => unreachable!(),
+                _ => return error("unsupported", "Request requires the regular server"),
             };
             let Some(t) = s.threads.iter_mut().find(|t| &t.id == id) else {
                 return error("not_found", "thread not found");
@@ -351,6 +370,7 @@ fn client(
     mut stream: TcpStream,
     state: Arc<Mutex<State>>,
     path: PathBuf,
+    tabs: Arc<FixtureEditorTabs>,
     event_interval: Duration,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -364,15 +384,46 @@ fn client(
                 continue;
             }
         };
-        if let Q::Subscribe {
-            thread_id,
-            mut after,
-        } = q
-        {
+        if let Some(response) = tabs.dispatch(&q).map_err(io::Error::other)? {
+            send(&mut stream, &response)?;
+            line.clear();
+            continue;
+        }
+        if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
+            if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+            }
+            send(&mut stream, &R::OpenWork {
+                thread_id: thread_id.clone(),
+                work: serde_json::json!({"todos": [], "jobs": []}),
+            })?;
+            while tabs.has_thread(tab, thread_id).map_err(io::Error::other)?
+                && !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        let subscription = match &q {
+            Q::Subscribe { thread_id, after } => Some((thread_id, *after, None)),
+            Q::SubscribeEditorTab { tab, thread_id, after }
+            | Q::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => {
+                Some((thread_id, *after, Some(tab)))
+            }
+            _ => None,
+        };
+        if let Some((thread_id, mut after, tab)) = subscription {
+            if let Some(tab) = tab {
+                if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                    return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+                }
+            }
             loop {
+                if let Some(tab) = tab {
+                    if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                        return Ok(());
+                    }
+                }
                 let batch = {
                     let s = state.lock().unwrap();
-                    let Some(t) = s.threads.iter().find(|t| t.id == thread_id) else {
+                    let Some(t) = s.threads.iter().find(|t| &t.id == thread_id) else {
                         send(&mut stream, &error("not_found", "thread not found"))?;
                         return Ok(());
                     };
@@ -410,7 +461,18 @@ fn client(
         }
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
+        let creating = matches!(q, Q::CreateThread { .. });
         let response = handle(&mut next, q);
+        if creating {
+            if let R::Thread { thread } = &response {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
+        if let R::ExternalEventAccepted { thread_id } = &response {
+            if let Some(thread) = next.threads.iter().find(|thread| &thread.id == thread_id) {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
         if !matches!(response, R::Error { .. }) {
             if let Err(e) = persist(&path, &next) {
                 send(&mut stream, &error("storage", &e.to_string()))?;
@@ -443,6 +505,10 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
+    let tabs = Arc::new(FixtureEditorTabs::open(&path).map_err(io::Error::other)?);
+    for thread in &state.threads {
+        tabs.sync_thread(thread).map_err(io::Error::other)?;
+    }
     let address =
         std::env::var("FUZUKUE_SERVER_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
     let event_interval = std::env::var("FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS")
@@ -463,8 +529,9 @@ fn fixture() -> io::Result<()> {
         let stream = stream?;
         let state = state.clone();
         let path = path.clone();
+        let tabs = tabs.clone();
         thread::spawn(move || {
-            let _ = client(stream, state, path, event_interval);
+            let _ = client(stream, state, path, tabs, event_interval);
         });
     }
     Ok(())
@@ -487,8 +554,9 @@ mod tests {
     #[test]
     fn wire_reconnect_replays_persisted_events() {
         use std::net::TcpListener;
-        let path = std::env::temp_dir().join(format!("fuzukue-server-wire-{}.json", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.json");
+        let tabs = Arc::new(FixtureEditorTabs::open(&path).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
@@ -497,8 +565,9 @@ mod tests {
             for stream in listener.incoming() {
                 let state = state.clone();
                 let path = saved.clone();
+                let tabs = tabs.clone();
                 thread::spawn(move || {
-                    let _ = client(stream.unwrap(), state, path, Duration::ZERO);
+                    let _ = client(stream.unwrap(), state, path, tabs, Duration::ZERO);
                 });
             }
         });

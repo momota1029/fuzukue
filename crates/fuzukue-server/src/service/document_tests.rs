@@ -409,10 +409,12 @@ async fn write_recovery_details_cross_server_protocol() -> Result<()> {
     fs::write(&bridge, r##"#!/bin/sh
 printf '%s\n' '{"type":"authenticated"}'
 IFS= read -r request
-case "$request" in
-  *'"expected_revision":"base"'*'"op":"write_document"'*'"relative_path":"fixture.md"'*'"workspace":"fixture-root"'*'"op":"owner_command"'*) ;;
-  *) exit 1 ;;
-esac
+for field in '"expected_revision":"base"' '"op":"write_document"' '"relative_path":"fixture.md"' '"workspace":"fixture-root"' '"op":"owner_command"'; do
+    case "$request" in
+        *"$field"*) ;;
+        *) exit 1 ;;
+    esac
+done
 case "$request" in
   *'"text":"manual"'*) printf '%s\n' '{"type":"document_write","value":{"status":"saved","revision":"written","concurrent_save":{"recovery_path":".fuzukue-recovery-test/manual","message":"manual recovery"}}}' ;;
   *'"text":"accepted"'*) printf '%s\n' '{"type":"document_write","value":{"status":"recovery_needed","notice":{"recovery_path":".fuzukue-recovery-test/accepted","message":"accepted recovery"}}}' ;;
