@@ -23,7 +23,7 @@ for line in sys.stdin:
     method = request["method"]
     params = request.get("params", {})
     if method == "initialize":
-        response(request, userAgent="tebunko-fixture")
+        response(request, userAgent="fuzukue-server-fixture")
     elif method == "initialized":
         continue
     elif method == "model/list":
@@ -61,7 +61,7 @@ for line in sys.stdin:
                 answer = json.dumps({"action": "reply", "text": "Hello"})
             else:
                 answer = json.dumps({"action": "work", "text": "I’ll check."})
-        elif developer.startswith("You are tebunko's project command role."):
+        elif developer.startswith("You are fuzukue-server's project command role."):
             assert "COMMON-FIXTURE" in developer and "COMMAND-FIXTURE" in developer
             assert "FRONT-FIXTURE" not in developer
             if turn["project_result"]:

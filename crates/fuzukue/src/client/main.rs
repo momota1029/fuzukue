@@ -8,6 +8,8 @@ mod wire;
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
+use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::{EventBody, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
     base::{input::Enter, Disableable as _, Selectable as _},
     component::{
@@ -22,7 +24,6 @@ use gpui_kit::{
     px, relative, rems, size, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
     WindowBounds, WindowOptions,
 };
-use tebunko_protocol::{EventBody, PromptKind, Request, Response, ThreadSummary};
 
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
@@ -42,8 +43,9 @@ struct Post {
     sending: bool,
 }
 
-struct Mini {
+struct Client {
     address: SocketAddr,
+    locale: Locale,
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
     transcript: Option<Transcript>,
@@ -57,7 +59,7 @@ struct Mini {
     results: HashMap<(String, String), String>,
 }
 
-impl Mini {
+impl Client {
     fn new(address: SocketAddr, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Thread title"));
         cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
@@ -67,8 +69,12 @@ impl Mini {
         })
         .detach();
 
-        let mut mini = Self {
+        let locale = sys_locale::get_locales()
+            .find_map(|tag| Locale::supported(&tag))
+            .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
+        let mut client = Self {
             address,
+            locale,
             title,
             threads: Vec::new(),
             selected: None,
@@ -81,8 +87,8 @@ impl Mini {
             stream_error: None,
             results: HashMap::new(),
         };
-        mini.load_threads(None, window, cx);
-        mini
+        client.load_threads(None, window, cx);
+        client
     }
 
     fn create_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,7 +237,7 @@ impl Mini {
                                 }
                                 if Some(event.cursor - 1) != cursor {
                                     cursor = None;
-                                    bail!("Gap in Tebunko event history");
+                                    bail!("Gap in fuzukue-server event history");
                                 }
                                 let applied_cursor = event.cursor;
                                 view.update_in(cx, |this, window, cx| {
@@ -625,7 +631,7 @@ impl Mini {
             .iter()
             .find(|thread| self.selected.as_ref() == Some(&thread.id))
             .map(|thread| thread.title.as_str())
-            .unwrap_or("mini fuzukue");
+            .unwrap_or("fuzukue-client");
         let background = theme.background;
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -635,7 +641,7 @@ impl Mini {
         } else {
             match &self.transcript {
                 Some(transcript) if transcript.pending.is_some() => {
-                    Some("Waiting for a response in Tebunko")
+                    Some(self.locale.text("fuzukue-client-waiting-for-response"))
                 }
                 Some(transcript) if transcript.active => {
                     Some(transcript.progress.as_deref().unwrap_or("Replying"))
@@ -869,7 +875,7 @@ impl Mini {
     }
 }
 
-impl Render for Mini {
+impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
         h_flex()
@@ -883,7 +889,7 @@ impl Render for Mini {
 fn unexpected(response: Response) -> anyhow::Error {
     match response {
         Response::Error { message, .. } => anyhow::anyhow!("{message}"),
-        _ => anyhow::anyhow!("Unexpected response from Tebunko"),
+        _ => anyhow::anyhow!("Unexpected response from fuzukue-server"),
     }
 }
 
@@ -912,7 +918,7 @@ fn main() -> Result<()> {
         .parse::<SocketAddr>()
         .context("Expected a TCP address such as 127.0.0.1:7878")?;
     if args.next().is_some() {
-        bail!("Usage: mini-fuzukue [ADDRESS]");
+        bail!("Usage: fuzukue-client [ADDRESS]");
     }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -920,10 +926,10 @@ fn main() -> Result<()> {
             gpui_kit::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                window.set_window_title("mini fuzukue");
-                cx.new(|cx| Mini::new(address, window, cx))
+                window.set_window_title("fuzukue-client");
+                cx.new(|cx| Client::new(address, window, cx))
             })
-            .expect("open mini fuzukue window");
+            .expect("open fuzukue-client window");
         });
     Ok(())
 }

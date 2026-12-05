@@ -85,10 +85,10 @@ impl CodexDesk {
         }
 
         let executable =
-            std::env::var_os("TEBUNKO_CODEX").unwrap_or_else(|| OsString::from("codex"));
+            std::env::var_os("FUZUKUE_SERVER_CODEX").unwrap_or_else(|| OsString::from("codex"));
         let mut rpc = CodexTransport::start_resident(&executable, home)
             .map_err(|_| anyhow::anyhow!("Could not launch the front desk Codex app-server"))?;
-        rpc.initialize_as("tebunko")
+        rpc.initialize_as("fuzukue-server")
             .await
             .map_err(|_| anyhow::anyhow!("Could not initialize the front desk Codex app-server"))?;
 

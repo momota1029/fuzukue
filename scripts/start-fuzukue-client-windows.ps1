@@ -10,13 +10,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $binDir = (Resolve-Path -LiteralPath $Bin).Path
-foreach ($name in 'toryo-server.exe', 'toryo.exe', 'tebunko.exe', 'mini-fuzukue.exe') {
+foreach ($name in 'toryo-server.exe', 'toryo.exe', 'fuzukue-server.exe', 'fuzukue-client.exe') {
     if (!(Test-Path -LiteralPath (Join-Path $binDir $name) -PathType Leaf)) { throw "Missing $name in $binDir" }
 }
 $run = Join-Path $env:LOCALAPPDATA ('Fuzukue-Stage3\runs\' + [guid]::NewGuid().ToString('N'))
 $state = Join-Path $run 'toryo'
 $key = Join-Path $run 'bootstrap.key'
-$serverHome = Join-Path $run 'tebunko'
+$serverHome = Join-Path $run 'fuzukue-server'
 $utf8 = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = $utf8
 
@@ -58,7 +58,7 @@ try { $probe.Start() } finally { $probe.Stop() }
 $server = $null
 $client = $null
 $toryo = Start-Process (Join-Path $binDir 'toryo-server.exe') -WorkingDirectory $run -PassThru -ArgumentList @(
-    ('"{0}"' -f $state), 'mini-desk', '--agent-owner', '--owner-key-file', ('"{0}"' -f $key),
+    ('"{0}"' -f $state), 'fuzukue-server', '--agent-owner', '--owner-key-file', ('"{0}"' -f $key),
     '--windows-test-runner', $WindowsTestRunner
 )
 try {
@@ -87,7 +87,7 @@ writable = true
         $config += "`n[toryo.test]`nargv = $argvJson`ntimeout = $TestTimeoutMs`n"
     }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $utf8)
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $binDir 'tebunko.exe'), ('serve --home "{0}"' -f $serverHome))
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $binDir 'fuzukue-server.exe'), ('serve --home "{0}"' -f $serverHome))
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
     $start.WorkingDirectory = $run
@@ -98,15 +98,15 @@ writable = true
     $server.StandardInput.Close()
     $owner = $null
     for ($i = 0; ; $i++) {
-        if ($server.HasExited -or $i -ge 150) { throw 'Tebunko did not start' }
+        if ($server.HasExited -or $i -ge 150) { throw 'fuzukue-server did not start' }
         $tcp = [Net.Sockets.TcpClient]::new()
         try { $tcp.Connect('127.0.0.1', $Port); break }
         catch [Net.Sockets.SocketException] { Start-Sleep -Milliseconds 100 }
         finally { $tcp.Dispose() }
     }
-    $client = Start-Process (Join-Path $binDir 'mini-fuzukue.exe') -ArgumentList "127.0.0.1:$Port" -WorkingDirectory $run -PassThru
-    Write-Host "Session $run on 127.0.0.1:$Port (client $($client.Id), tebunko $($server.Id), Toryo $($toryo.Id))"
-    Write-Host 'To stop this session, close mini fuzukue.'
+    $client = Start-Process (Join-Path $binDir 'fuzukue-client.exe') -ArgumentList "127.0.0.1:$Port" -WorkingDirectory $run -PassThru
+    Write-Host "Session $run on 127.0.0.1:$Port (client $($client.Id), fuzukue-server $($server.Id), Toryo $($toryo.Id))"
+    Write-Host 'To stop this session, close fuzukue-client.'
     while (!$client.HasExited -and !$server.HasExited -and !$toryo.HasExited) { Start-Sleep -Milliseconds 500 }
 } finally {
     if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }
