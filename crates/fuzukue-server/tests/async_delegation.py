@@ -253,6 +253,7 @@ timeout = 10000
             ask("answer", f"Fixture answer {prompt['prompt_id']}", "")
             wait_for(lambda: completed("completed", job), "completion after worker answer")
             assert any(e.get("text") == "Selected answer from desk" for e in snapshot()["events"])
+            request(address, op="set_permission_mode", thread_id=thread, mode="accept_edits")
             ask("gated", "Fixture delegate TEST_GATE", "")
             job = wait_for(lambda: (gate / "TEST_GATE").read_text() if (gate / "TEST_GATE").exists() else None,
                            "configured test job")

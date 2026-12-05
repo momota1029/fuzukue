@@ -22,19 +22,20 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{EventBody, Pending, PromptKind, Request, Response, ThreadSummary};
+use fuzukue_server_protocol::{EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
     base::{input::Enter, Disableable as _, Selectable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState, TextareaState},
+        menu::{DropdownMenu as _, PopupMenuItem},
         text::TextView,
         v_flex, ActiveTheme as _, Sizable as _,
     },
     div,
     prelude::*,
-    px, relative, rems, size, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
+    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
     WindowBounds, WindowOptions,
 };
 
@@ -697,6 +698,36 @@ impl Client {
             )
     }
 
+    fn permission_menu(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let transcript = self.transcript.as_ref()?;
+        let current = transcript.permission_mode;
+        let disabled = transcript.active || self.drafts[id].action_pending || self.stream_error.is_some();
+        let locale = self.locale.clone();
+        let id = id.to_owned();
+        let view = cx.weak_entity();
+        Some(Button::new("permission-mode")
+            .label(permission_label(&locale, current))
+            .ghost()
+            .small()
+            .disabled(disabled)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                for mode in PermissionMode::LEVELS {
+                    let view = view.clone();
+                    let id = id.clone();
+                    menu = menu.item(PopupMenuItem::new(permission_label(&locale, mode))
+                        .checked(mode == current)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.action(id.clone(), Request::SetPermissionMode {
+                                    thread_id: id.clone(), mode,
+                                }, None, window, cx);
+                            });
+                        }));
+                }
+                menu
+            }).into_any_element())
+    }
+
     fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let title = self
@@ -944,6 +975,7 @@ impl Client {
                             .border_color(border)
                             .p_2()
                             .pl_3()
+                            .children(self.permission_menu(id, cx))
                             .child(Button::new("attach")
                                 .label(self.locale.text("fuzukue-client-attach")).ghost().small()
                                 .disabled(sending || files.len() >= fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS)
@@ -998,6 +1030,16 @@ impl Render for Client {
             .child(self.sidebar(cx))
             .child(self.conversation(cx))
     }
+}
+
+fn permission_label(locale: &Locale, mode: PermissionMode) -> &'static str {
+    locale.text(match mode {
+        PermissionMode::Confirm => "chat-ask-every-time",
+        PermissionMode::AcceptEdits => "chat-approve-edits-automatically",
+        PermissionMode::Plan => "chat-plan-only",
+        PermissionMode::Auto => "chat-permission-auto",
+        PermissionMode::AllowAll => "chat-permission-allow-all",
+    })
 }
 
 fn unexpected(response: Response) -> anyhow::Error {

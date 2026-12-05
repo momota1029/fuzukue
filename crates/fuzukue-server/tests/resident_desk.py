@@ -84,13 +84,10 @@ def codex_fixture():
             assert "Save a useful durable fact" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
-            assert params["sandbox"] == "read-only"
+            assert params["sandbox"] in {"read-only", "workspace-write", "danger-full-access"}
             if approval_server is not None:
                 assert approval_server == {"command": "mock-mcp", "enabled": True}
-            assert params["approvalPolicy"] == {"granular": {
-                "mcp_elicitations": True, "sandbox_approval": False, "rules": False,
-                "request_permissions": False, "skill_approval": False,
-            }}
+            assert params["approvalPolicy"] in {"untrusted", "on-request"}
             assert params["approvalsReviewer"] == "user"
             assert Path(params["cwd"]) == Path.cwd()
             assert "RESIDENT-FIXTURE" in params["developerInstructions"]
@@ -111,7 +108,11 @@ def codex_fixture():
                 "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
                 "reasoningEffort": model_and_effort[1],
                 "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
-                "approvalPolicy": params["approvalPolicy"], "sandbox": {"type": "readOnly", "networkAccess": False},
+                "approvalPolicy": params["approvalPolicy"], "sandbox": {
+                    "type": {"read-only": "readOnly", "workspace-write": "workspaceWrite",
+                             "danger-full-access": "dangerFullAccess"}[params["sandbox"]],
+                    "networkAccess": False,
+                },
             }
         elif method == "mcpServerStatus/list":
             result = {"data": [{"name": "registered", "runtimeStatus": "disabled", "tools": {}}]}

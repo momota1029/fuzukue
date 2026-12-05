@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{path::Path, sync::Mutex};
-use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
+use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
 mod jobs;
@@ -55,6 +55,7 @@ pub struct Turn {
     pub request_id: String,
     pub work: Option<Value>,
     pub cancel: bool,
+    pub permission_mode: PermissionMode,
 }
 
 impl Turn {
@@ -128,7 +129,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=8) => {}
+            (APPLICATION_ID, 2..=9) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -193,6 +194,13 @@ impl Store {
         }
         if version < 8 {
             jobs::migrate(&tx)?;
+        }
+        if version < 9 {
+            tx.execute_batch(
+                r#"ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '"confirm"';
+                   ALTER TABLE turns ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '"confirm"';
+                   PRAGMA user_version = 9;"#,
+            )?;
         }
         memory::init(&tx)?;
         tx.commit()?;
@@ -300,8 +308,36 @@ impl Store {
                 title,
                 active: turn.is_some(),
                 pending,
+                permission_mode: permission_mode(conn, id)?,
                 events: events_after(conn, id, 0, i64::MAX)?,
             }))
+        })
+    }
+
+    pub fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<Action> {
+        self.write(|tx| {
+            if title(tx, id)?.is_none() {
+                return Ok(Action::Missing);
+            }
+            // A desk turn keeps the permission selected at admission.
+            if active(tx, id)?.is_some() {
+                return Ok(Action::Conflict);
+            }
+            if permission_mode(tx, id)? == mode {
+                return Ok(Action::Accepted(last_cursor(tx, id)? as u64));
+            }
+            tx.execute(
+                "UPDATE threads SET permission_mode = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(&mode)?],
+            )?;
+            Ok(Action::Accepted(append(tx, id, &EventBody::PermissionModeChanged { mode })? as u64))
+        })
+    }
+
+    pub(crate) fn active_turn(&self, thread: &str) -> Result<Option<Turn>> {
+        self.read(|conn| {
+            let sql = format!("{SELECT_TURN} WHERE turns.thread_id = ?1 AND finished = 0");
+            conn.query_row(&sql, [thread], turn_row).optional()?.map(decode_turn).transpose()
         })
     }
 
@@ -375,10 +411,7 @@ impl Store {
                 if worker {
                     let body: EventBody = serde_json::from_str(&text)?;
                     let cursor = append(tx, &thread, &body)?;
-                    tx.execute(
-                        "INSERT INTO turns(thread_id, cursor, request_id, text) VALUES (?1, ?2, ?3, ?4)",
-                        params![thread, cursor, format!("worker:{id}"), text],
-                    )?;
+                    record_turn(tx, &thread, cursor, &format!("worker:{id}"), &text)?;
                 } else {
                     let request: String = tx.query_row(
                         "SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0),
@@ -468,7 +501,8 @@ impl Store {
                 "UPDATE turns SET work = ?3,
                     pending = coalesce(?4, CASE WHEN ?5 OR pending = ?6 THEN NULL ELSE pending END),
                     finished = ?5
-                 WHERE thread_id = ?1 AND cursor = ?2 AND finished = 0",
+                 WHERE thread_id = ?1 AND cursor = ?2 AND finished = 0
+                   AND (?4 IS NULL OR pending IS NULL OR pending = ?4)",
                 params![turn.thread_id, turn.cursor, work, pending, finished, closed],
             )?;
             if changed != 1 {
@@ -530,7 +564,7 @@ impl Store {
             let body: Option<String> = conn.query_row(
                 "SELECT body FROM events WHERE thread_id = ?1 AND cursor > ?2
                    AND json_extract(body, '$.prompt_id') = ?3
-                   AND json_extract(body, '$.type') IN ('answered', 'worker_answered', 'approval_decided')",
+                   AND json_extract(body, '$.type') IN ('answered', 'worker_answered', 'approval_decided', 'auto_approved')",
                 params![turn.thread_id, turn.cursor, prompt_id],
                 |row| row.get(0),
             ).optional()?;
@@ -585,22 +619,23 @@ impl Store {
 
 const SELECT_TURN: &str =
     "SELECT turns.thread_id, turns.cursor, text, work, cancel_cursor IS NOT NULL, request_id,
-            COALESCE(json_extract(body, '$.attachments'), '[]')
+            COALESCE(json_extract(body, '$.attachments'), '[]'), turns.permission_mode
      FROM turns JOIN events USING (thread_id, cursor)";
 
-type TurnRow = (String, i64, String, Option<String>, bool, String, String);
+type TurnRow = (String, i64, String, Option<String>, bool, String, String, String);
 
 fn turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRow> {
     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-        row.get(4)?, row.get(5)?, row.get(6)?))
+        row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?))
 }
 
 fn decode_turn(row: TurnRow) -> Result<Turn> {
-    let (thread_id, cursor, text, work, cancel, request_id, attachments) = row;
+    let (thread_id, cursor, text, work, cancel, request_id, attachments, mode) = row;
     Ok(Turn {
         thread_id, cursor, text, cancel, request_id,
         work: work.map(|work| serde_json::from_str(&work)).transpose()?,
         attachments: serde_json::from_str(&attachments)?,
+        permission_mode: serde_json::from_str(&mode)?,
     })
 }
 
@@ -616,6 +651,7 @@ fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
         title: title.to_owned(),
         active: false,
         pending: None,
+        permission_mode: PermissionMode::default(),
         events: Vec::new(),
     })
 }
@@ -693,11 +729,22 @@ fn create_turn(
             attachments,
         },
     )?;
+    record_turn(tx, id, cursor, request, text)?;
+    Ok(cursor as u64)
+}
+
+fn record_turn(tx: &Transaction<'_>, id: &str, cursor: i64, request: &str, text: &str) -> Result<()> {
     tx.execute(
-        "INSERT INTO turns(thread_id, cursor, request_id, text) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO turns(thread_id, cursor, request_id, text, permission_mode)
+         SELECT id, ?2, ?3, ?4, permission_mode FROM threads WHERE id = ?1",
         params![id, cursor, request, text],
     )?;
-    Ok(cursor as u64)
+    Ok(())
+}
+
+fn permission_mode(conn: &Connection, id: &str) -> Result<PermissionMode> {
+    let mode: String = conn.query_row("SELECT permission_mode FROM threads WHERE id = ?1", [id], |row| row.get(0))?;
+    Ok(serde_json::from_str(&mode)?)
 }
 
 fn prompt_kind(conn: &Connection, id: &str, turn: i64, prompt_id: &str) -> Result<PromptKind> {
@@ -860,7 +907,9 @@ mod tests {
             "DROP TABLE worker_prompts;
              DROP TABLE worker_messages;
              DROP TABLE worker_jobs;
-             ALTER TABLE external_events DROP COLUMN worker;",
+             ALTER TABLE external_events DROP COLUMN worker;
+             ALTER TABLE turns DROP COLUMN permission_mode;
+             ALTER TABLE threads DROP COLUMN permission_mode;",
         )?;
         Ok(())
     }

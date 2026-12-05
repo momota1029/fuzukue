@@ -1,5 +1,6 @@
 use crate::{service::Server, store::{Conversation, Turn}};
 use anyhow::{bail, ensure, Context, Result};
+use fuzukue_server_protocol::PermissionMode;
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -13,7 +14,7 @@ use tokio::{
     task::JoinHandle,
     time::{interval, sleep_until, timeout, Instant as TokioInstant, MissedTickBehavior},
 };
-use toryo_core::CodexTransport;
+use toryo_core::{CodexApproval, CodexTransport};
 
 pub const RUNTIME: &str = "codex";
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
@@ -37,7 +38,7 @@ pub struct Connection {
     disabled_mcp: Arc<Map<String, Value>>,
 }
 
-type IdleThreads = Arc<StdMutex<HashMap<String, Instant>>>;
+type IdleThreads = Arc<StdMutex<HashMap<String, (Instant, PermissionMode)>>>;
 type Reply = oneshot::Sender<Result<Value, Rejected>>;
 
 #[derive(Debug)]
@@ -74,6 +75,7 @@ pub struct ThreadSettings<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub ephemeral: bool,
+    pub mode: PermissionMode,
     pub mcp_servers: Option<&'a BTreeMap<String, toml::Table>>,
 }
 
@@ -165,20 +167,11 @@ impl Connection {
             }
             mcp.insert(name.clone(), config);
         }
-        let approval_policy = if mcp.values().any(|config| config["enabled"] == true) {
-            json!({"granular":{
-                "mcp_elicitations":true,
-                "sandbox_approval":false,
-                "rules":false,
-                "request_permissions":false,
-                "skill_approval":false
-            }})
-        } else {
-            json!("never")
-        };
+        let approval_policy = approval_policy(settings.mode);
+        let (sandbox, sandbox_type) = sandbox(settings.mode);
         let mut params = json!({
             "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
-            "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":"read-only",
+            "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":sandbox,
             "developerInstructions":settings.developer,
             "config":{
                 "mcp_servers":mcp,
@@ -193,17 +186,12 @@ impl Connection {
             params["config"]["model_reasoning_effort"] = json!(effort);
         }
         let (opened, resumed) = if let Some(saved) = saved {
-            if self
-                .idle
-                .lock()
-                .expect("idle threads")
-                .remove(&saved.id)
-                .is_some()
-            {
-                return Ok(Opened {
-                    conversation: saved.clone(),
-                    resumed: true,
-                });
+            let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
+            if let Some((_, mode)) = idle {
+                if mode == settings.mode {
+                    return Ok(Opened { conversation: saved.clone(), resumed: true });
+                }
+                self.disconnect(saved.id.clone()).await;
             }
             let mut resume = params.clone();
             resume["threadId"] = json!(saved.id);
@@ -223,9 +211,9 @@ impl Connection {
                 opened["cwd"] == json!(settings.cwd)
                     && opened["runtimeWorkspaceRoots"] == json!([settings.cwd])
                     && opened["approvalPolicy"] == approval_policy
-                    && opened["sandbox"]["type"] == "readOnly"
-                    && opened["sandbox"]["networkAccess"] == false,
-                "Codex did not confirm the read-only desk working directory and policy"
+                    && opened["sandbox"]["type"] == sandbox_type
+                    && (settings.mode == PermissionMode::AllowAll || opened["sandbox"]["networkAccess"] == false),
+                "Codex did not confirm the desk working directory and permission policy"
             );
             ensure!(
                 opened["model"] == model
@@ -292,11 +280,11 @@ impl Connection {
         Ok(())
     }
 
-    pub fn keep(&self, id: String) {
+    pub fn keep(&self, id: String, mode: PermissionMode) {
         self.idle
             .lock()
             .expect("idle threads")
-            .insert(id, Instant::now());
+            .insert(id, (Instant::now(), mode));
     }
 
     pub async fn disconnect(&self, id: String) {
@@ -321,7 +309,23 @@ impl Connection {
         input.extend(desk_turn.attachments.iter().filter(|file| file.is_image()).map(|file| {
             json!({"type":"localImage","path":crate::attachments::path(&server.home, file)})
         }));
-        let mut params = json!({"threadId":thread,"input":input});
+        let mode = desk_turn.permission_mode;
+        let (_, sandbox_type) = sandbox(mode);
+        let mut sandbox_policy = json!({"type":sandbox_type});
+        if mode != PermissionMode::AllowAll {
+            sandbox_policy["networkAccess"] = json!(false);
+        }
+        if sandbox_type == "workspaceWrite" {
+            sandbox_policy["writableRoots"] = json!([server.home]);
+        }
+        let mut params = json!({
+            "threadId":thread,"input":input,
+            "approvalPolicy":approval_policy(mode),"approvalsReviewer":"user","sandboxPolicy":sandbox_policy,
+            "collaborationMode":{
+                "mode":if mode == PermissionMode::Plan {"plan"} else {"default"},
+                "settings":{"model":conversation.model,"reasoning_effort":conversation.effort,"developer_instructions":null}
+            }
+        });
         if let Some(effort) = &conversation.effort {
             params["effort"] = json!(effort);
         }
@@ -389,6 +393,10 @@ impl McpApproval<'_> {
     async fn handle(&self, frame: &Value) -> Result<()> {
         let id = &frame["id"];
         let params = &frame["params"];
+        if frame["method"] != "mcpServer/elicitation/request" {
+            let response = self.native_request(frame).await?;
+            return self.respond(id, response).await;
+        }
         let name = field(params, "serverName")?;
         let message = field(params, "message")?;
         let configured = self.mcp_servers.and_then(|servers| servers.get(name));
@@ -409,15 +417,61 @@ impl McpApproval<'_> {
         } else {
             "decline"
         };
-        self.connection.commands.send(Command::Respond(json!({
-            "id": id,
-            "result": {
-                "action": action,
-                "content": if action == "accept" { json!({}) } else { Value::Null }
-            }
-        }))).await.map_err(|_| anyhow::anyhow!("Codex stopped awaiting tool approval"))?;
-        Ok(())
+        self.respond(id, json!({
+            "action": action,
+            "content": if action == "accept" { json!({}) } else { Value::Null }
+        })).await
     }
+
+    async fn native_request(&self, frame: &Value) -> Result<Value> {
+        let method = field(frame, "method")?;
+        let params = &frame["params"];
+        let prompt = format!("native-{}-{}", self.turn.cursor, frame["id"]);
+        if method == "item/tool/requestUserInput" {
+            let answers = super::ask_fields(self.server, self.turn, &prompt, &params["questions"]).await?
+                .unwrap_or_default().into_iter().map(|(id, text)| (id, json!({"answers":[text]})))
+                .collect::<Map<_, _>>();
+            return Ok(json!({"answers":answers}));
+        }
+        let text = params["command"].as_str().or_else(|| params["reason"].as_str())
+            .unwrap_or(match method {
+                "item/fileChange/requestApproval" => "Codex file change",
+                "item/permissions/requestApproval" => "Codex permissions request",
+                _ => "Codex command execution",
+            });
+        let decision = super::ask_approval(self.server, self.turn, &prompt, text.to_owned()).await?;
+        Ok(if method == "item/permissions/requestApproval" {
+            json!({"scope":"turn","permissions":if decision == "accept" {params["permissions"].clone()} else {json!({})}})
+        } else {
+            json!({"decision":decision})
+        })
+    }
+
+    async fn respond(&self, id: &Value, result: Value) -> Result<()> {
+        self.connection.commands.send(Command::Respond(json!({"id":id,"result":result})))
+            .await.map_err(|_| anyhow::anyhow!("Codex stopped awaiting a native response"))
+    }
+}
+
+fn native_request(method: &str) -> bool {
+    matches!(method, "mcpServer/elicitation/request" | "item/commandExecution/requestApproval"
+        | "item/fileChange/requestApproval" | "item/permissions/requestApproval" | "item/tool/requestUserInput")
+}
+
+fn sandbox(mode: PermissionMode) -> (&'static str, &'static str) {
+    match mode {
+        PermissionMode::Confirm | PermissionMode::Plan => ("read-only", "readOnly"),
+        PermissionMode::AcceptEdits | PermissionMode::Auto => ("workspace-write", "workspaceWrite"),
+        PermissionMode::AllowAll => ("danger-full-access", "dangerFullAccess"),
+    }
+}
+
+fn approval_policy(mode: PermissionMode) -> Value {
+    match mode {
+        PermissionMode::Confirm | PermissionMode::AllowAll => CodexApproval::Untrusted,
+        PermissionMode::AcceptEdits | PermissionMode::Auto => CodexApproval::OnRequest,
+        PermissionMode::Plan => CodexApproval::ElicitationOnly,
+    }.native_policy()
 }
 
 async fn follow(
@@ -446,7 +500,7 @@ async fn follow(
         };
         let params = &frame["params"];
         match frame["method"].as_str() {
-            Some("mcpServer/elicitation/request") if params["turnId"].is_null() || params["turnId"] == turn => {
+            Some(method) if native_request(method) && (params["turnId"].is_null() || params["turnId"] == turn) => {
                 if let Some(approval) = approval {
                     let started = TokioInstant::now();
                     tokio::select! {
@@ -547,8 +601,8 @@ async fn dispatch(
             frame = rpc.read() => {
                 let frame = frame.map_err(|_| anyhow::anyhow!("Codex app-server stream closed"))?;
                 if let Some(method) = frame["method"].as_str() {
-                    let elicitation = method == "mcpServer/elicitation/request" && frame.get("id").is_some();
-                    if elicitation || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
+                    let native = native_request(method) && frame.get("id").is_some();
+                    if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 if stream.try_send(frame.clone()).is_ok() {
@@ -572,7 +626,7 @@ async fn dispatch(
                 pending.retain(|_, (_, reply)| !reply.is_closed());
                 streams.retain(|_, stream| !stream.is_closed());
                 let mut expired = Vec::new();
-                idle.lock().expect("idle threads").retain(|id, last_used| {
+                idle.lock().expect("idle threads").retain(|id, (last_used, _)| {
                     let keep = last_used.elapsed() < IDLE_TIMEOUT;
                     if !keep {
                         expired.push(id.clone());

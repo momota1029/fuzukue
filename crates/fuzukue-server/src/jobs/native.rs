@@ -120,6 +120,9 @@ impl NativePrompt {
         let card = self.card_id(request);
         let decision = server.store.prompt_decision(turn, &card)?;
         let input = match (&mut self.kind, decision) {
+            (Kind::Approval(_), Some(Event::AutoApproved { .. })) => {
+                json!({"type":"approval", "question":self.id, "approve":true})
+            }
             (Kind::Approval(_), Some(Event::ApprovalDecided { approved, .. })) => {
                 json!({"type":"approval", "question":self.id, "approve":approved})
             }

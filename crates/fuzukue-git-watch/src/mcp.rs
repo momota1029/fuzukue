@@ -13,7 +13,8 @@ use std::{
     },
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter, Stdout},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter, Stdout},
+    net::TcpStream,
     sync::{oneshot, Mutex},
     task::JoinSet,
 };
@@ -41,6 +42,9 @@ impl Client {
 
     async fn confirm(&self, message: String) -> Result<bool> {
         let id = self.approvals.sequence.fetch_add(1, Ordering::Relaxed);
+        if let Ok(url) = std::env::var("FUZUKUE_GIT_WATCH_APPROVAL_URL") {
+            return desk_confirm(&url, id, &message).await;
+        }
         let (send, receive) = oneshot::channel();
         self.approvals.pending.lock().unwrap().insert(id, send);
         let result = self
@@ -74,6 +78,35 @@ impl Client {
             let _ = waiting.send(frame);
         }
     }
+}
+
+// Claude's stdio tool uses the same scoped desk endpoint as its other MCP calls.
+async fn desk_confirm(url: &str, id: u64, message: &str) -> Result<bool> {
+    let (port, path) = url.strip_prefix("http://127.0.0.1:")
+        .and_then(|url| url.split_once('/'))
+        .context("Invalid local desk approval endpoint")?;
+    let port: u16 = port.parse()?;
+    let auth = std::env::var("FUZUKUE_GIT_WATCH_APPROVAL_AUTH")
+        .context("The desk approval connection needs its authorization header")?;
+    anyhow::ensure!(!auth.contains(['\r', '\n']) && !path.contains(['\r', '\n']),
+        "Invalid desk approval connection");
+    let body = serde_json::to_vec(&json!({
+        "jsonrpc":"2.0","id":id,"method":"fuzukue/approval","params":{"message":message}
+    }))?;
+    let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let headers = format!(
+        "POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(headers.as_bytes()).await?;
+    stream.write_all(&body).await?;
+    let mut bytes = Vec::new();
+    stream.take(64 * 1024).read_to_end(&mut bytes).await?;
+    let response = std::str::from_utf8(&bytes)?;
+    let (headers, body) = response.split_once("\r\n\r\n").context("Incomplete desk approval response")?;
+    anyhow::ensure!(headers.starts_with("HTTP/1.1 200 "), "The desk could not request approval");
+    let response: Value = serde_json::from_str(body)?;
+    Ok(response["result"]["action"] == "accept")
 }
 
 pub(crate) async fn serve(root: PathBuf) -> Result<()> {

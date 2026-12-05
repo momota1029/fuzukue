@@ -312,6 +312,13 @@ impl Server {
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
+            Request::SetPermissionMode { thread_id, mode } => {
+                let action = self.store.set_permission_mode(&thread_id, mode)?;
+                match action {
+                    Action::Conflict => error("busy", "Change permissions between desk turns"),
+                    action => action_response(thread_id, action),
+                }
+            }
             Request::PostMessage {
                 thread_id,
                 client_request_id,

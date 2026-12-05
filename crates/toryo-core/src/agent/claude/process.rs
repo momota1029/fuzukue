@@ -103,7 +103,8 @@ impl ClaudeProcess {
         })).await
     }
 
-    pub(crate) async fn write_frame(&mut self, frame: &Value) -> Result<(), String> {
+    /// Send a control response on the same stream as turn input.
+    pub async fn write_frame(&mut self, frame: &Value) -> Result<(), String> {
         let mut frame = serde_json::to_vec(frame).map_err(|error| error.to_string())?;
         frame.push(b'\n');
         let stdin = self.stdin.as_mut().ok_or("Claude stdin is closed")?;

@@ -74,6 +74,7 @@ pub(crate) struct WorkerJob {
     pub workspace: String,
     pub spec: String,
     pub remote: Option<String>,
+    pub auto_approve: bool,
 }
 
 #[derive(Serialize)]
@@ -154,11 +155,14 @@ impl Store {
     pub(crate) fn active_workers(&self) -> Result<Vec<WorkerJob>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, thread_id, origin, workspace, spec, remote FROM worker_jobs WHERE outcome IS NULL",
+                "SELECT job.id, job.thread_id, job.origin, job.workspace, job.spec, job.remote, turn.permission_mode = ?1
+                 FROM worker_jobs job JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = job.origin
+                 WHERE job.outcome IS NULL",
             )?;
-            let rows = stmt.query_map([], |row| Ok(WorkerJob {
+            let allow_all = serde_json::to_string(&fuzukue_server_protocol::PermissionMode::AllowAll)?;
+            let rows = stmt.query_map([allow_all], |row| Ok(WorkerJob {
                 id: row.get(0)?, thread_id: row.get(1)?, origin: row.get(2)?,
-                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?,
+                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?, auto_approve: row.get(6)?,
             }))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -247,6 +251,11 @@ impl Store {
             ensure!(changed == 1, "Worker job already finished");
             for event in events {
                 match event {
+                    EventBody::Approval { prompt_id, text } if job.auto_approve => {
+                        append(tx, &job.thread_id, &EventBody::AutoApproved {
+                            text: format!("Worker · {text}"), prompt_id: Some(prompt_id.clone()),
+                        })?;
+                    }
                     EventBody::Question { prompt_id, text } | EventBody::Approval { prompt_id, text } => {
                         let (kind, status) = if matches!(event, EventBody::Question { .. }) {
                             (PromptKind::Question, "needs_answer")
@@ -513,4 +522,42 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_inherits_approval_mode_while_event_turn_uses_current_selection() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("permissions.sqlite3");
+    let db = Store::open(&path)?;
+    let thread = db.create("Permissions")?.id;
+    assert_eq!(db.get(&thread)?.unwrap().permission_mode, PermissionMode::Confirm);
+    assert!(matches!(db.set_permission_mode(&thread, PermissionMode::AllowAll)?, Action::Accepted(_)));
+    db.admit(&thread, "message", "Delegate this")?;
+    let turn = db.active_turn(&thread)?.unwrap();
+    assert_eq!(turn.permission_mode, PermissionMode::AllowAll);
+    assert_eq!(db.set_permission_mode(&thread, PermissionMode::Confirm)?, Action::Conflict);
+    db.delegate(&thread, "project", &json!({"instruction":"Check permission"}), 4)?;
+    db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    assert!(matches!(db.set_permission_mode(&thread, PermissionMode::Confirm)?, Action::Accepted(_)));
+    drop(db);
+
+    let db = Store::open(&path)?;
+    let job = db.active_workers()?.pop().unwrap();
+    assert!(job.auto_approve);
+    db.checkpoint_worker(&job, None, &[EventBody::Approval {
+        prompt_id: "approval".into(), text: "Run command".into(),
+    }])?;
+    assert!(matches!(db.prompt_decision(&turn, "approval")?, Some(EventBody::AutoApproved { .. })));
+    db.checkpoint_worker(&job, None, &[EventBody::Question {
+        prompt_id: "question".into(), text: "Which option?".into(),
+    }])?;
+    assert!(db.admit_external_events()?);
+    let automatic_turn = db.active_turn(&thread)?.unwrap();
+    assert_eq!(automatic_turn.source(), "worker_event");
+    assert_eq!(automatic_turn.permission_mode, PermissionMode::Confirm);
+    Ok(())
 }

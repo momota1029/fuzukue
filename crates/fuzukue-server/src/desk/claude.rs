@@ -1,6 +1,7 @@
 //! A Claude Code front turn over the same supervised CLI transport used by Toryo.
 
 use super::{Request, history, memory};
+use fuzukue_server_protocol::PermissionMode;
 use crate::{
     service::Server,
     store::{Conversation, Turn},
@@ -27,17 +28,25 @@ pub(super) async fn reply(
         .and_then(|c| c.model.as_deref())
         .unwrap_or(request.model);
     let effort = saved.map_or(request.effort, |c| c.effort.as_deref());
+    let servers = memory::claude_servers(server, turn)?;
+    let mode = match turn.permission_mode {
+        PermissionMode::Confirm => ClaudePermissionMode::Manual,
+        PermissionMode::AcceptEdits | PermissionMode::AllowAll => ClaudePermissionMode::AcceptEdits,
+        PermissionMode::Plan => ClaudePermissionMode::Plan,
+        PermissionMode::Auto => ClaudePermissionMode::Auto,
+    };
     let mut launch = ClaudeLaunch {
         model: model.to_owned(),
         resume: saved.map(|c| c.id.clone()),
-        permission_mode: Some(ClaudePermissionMode::DontAsk),
-        restricted: true,
-        unattended: true,
+        permission_mode: Some(mode),
+        restricted: turn.permission_mode != PermissionMode::AllowAll,
+        prompt_on_stdio: true,
         effort: effort.map(str::to_owned),
         mcp: Some(memory::connection(server, turn)),
         mcp_name: Some(memory::NAME),
-        mcp_only: true,
-        allowed_mcp_tools: memory::tool_names(),
+        extra_mcp_servers: servers.configured,
+        extra_mcp_env: servers.env,
+        allowed_mcp_tools: servers.allowed,
         system_prompt_file: Some(prompt.path().to_owned()),
         ..Default::default()
     };
@@ -136,6 +145,9 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
                 });
                 anyhow::ensure!(connected, "Claude Code did not connect to the fuzukue MCP endpoint");
             }
+            (Some("control_request"), _) => {
+                handle_request(server, turn, process, &frame).await?;
+            }
             (Some("assistant"), _) => {
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
                     let Some(name) = block["name"]
@@ -173,4 +185,34 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
             _ => {}
         }
     }
+}
+
+async fn handle_request(server: &Server, turn: &Turn, process: &mut ClaudeProcess, frame: &Value) -> Result<()> {
+    let id = frame["request_id"].as_str().context("Claude Code omitted the request ID")?;
+    let request = &frame["request"];
+    let tool = request["tool_name"].as_str().unwrap_or("Claude Code tool");
+    let mut input = request["input"].clone();
+    let response = if request["subtype"] != "can_use_tool" {
+        json!({"behavior":"deny","message":"Unsupported Claude Code permission request"})
+    } else if tool == "AskUserQuestion" {
+        match super::ask_fields(server, turn, id, &input["questions"]).await? {
+            Some(answers) => {
+                input["answers"] = json!(answers);
+                json!({"behavior":"allow","updatedInput":input})
+            }
+            None => json!({"behavior":"deny","message":"The turn was cancelled"}),
+        }
+    } else {
+        let command = input["command"].as_str().or_else(|| input["file_path"].as_str());
+        let text = command.map_or_else(|| tool.to_owned(), |command| format!("{tool} · {command}"));
+        let prompt = format!("claude-{}-{id}", turn.cursor);
+        match super::ask_approval(server, turn, &prompt, text).await? {
+            "accept" => json!({"behavior":"allow","updatedInput":input}),
+            _ => json!({"behavior":"deny","message":"Permission declined"}),
+        }
+    };
+    process.write_frame(&json!({
+        "type":"control_response",
+        "response":{"subtype":"success", "request_id":id,"response":response},
+    })).await.map_err(|error| anyhow!(error))
 }

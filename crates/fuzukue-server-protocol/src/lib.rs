@@ -25,6 +25,21 @@ impl Attachment {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Confirm,
+    AcceptEdits,
+    Plan,
+    Auto,
+    AllowAll,
+}
+
+impl PermissionMode {
+    pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -35,6 +50,10 @@ pub enum Request {
     },
     GetThread {
         thread_id: String,
+    },
+    SetPermissionMode {
+        thread_id: String,
+        mode: PermissionMode,
     },
     GetResult {
         thread_id: String,
@@ -101,6 +120,8 @@ pub struct Thread {
     pub title: String,
     pub active: bool,
     pub pending: Option<Pending>,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
     pub events: Vec<Event>,
 }
 
@@ -168,6 +189,14 @@ pub enum EventBody {
         toryo_host: String,
         job_id: String,
         result_id: String,
+    },
+    PermissionModeChanged {
+        mode: PermissionMode,
+    },
+    AutoApproved {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
     },
     WorkerStatus {
         job_id: String,

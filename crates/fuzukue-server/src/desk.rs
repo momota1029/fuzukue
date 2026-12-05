@@ -8,7 +8,7 @@ use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
-use fuzukue_server_protocol::{Event, EventBody};
+use fuzukue_server_protocol::{Event, EventBody, PermissionMode};
 
 #[derive(Default)]
 pub struct Desk {
@@ -57,6 +57,7 @@ impl Desk {
                     model: request.model,
                     effort: request.effort,
                     ephemeral: false,
+                    mode: turn.permission_mode,
                     mcp_servers,
                 },
                 saved.as_ref(),
@@ -77,7 +78,7 @@ impl Desk {
         }
         .await;
         if result.is_ok() {
-            connection.keep(conversation.id);
+            connection.keep(conversation.id, turn.permission_mode);
         } else {
             connection.disconnect(conversation.id).await;
         }
@@ -89,29 +90,74 @@ impl Desk {
     }
 }
 
-/// Keep the card in conversation history while the native tool waits for a decision.
-async fn ask_approval(server: &Server, turn: &Turn, prompt_id: &str, text: String) -> Result<&'static str> {
+pub(crate) async fn ask_approval(server: &Server, turn: &Turn, prompt_id: &str, text: String) -> Result<&'static str> {
+    match turn.permission_mode {
+        PermissionMode::Plan => return Ok("decline"),
+        PermissionMode::AllowAll if !server.store.cancel_requested(turn)? => {
+            server.checkpoint(turn, turn.work.as_ref(), None, &[EventBody::AutoApproved {
+                text, prompt_id: None,
+            }])?;
+            return Ok("accept");
+        }
+        _ => {}
+    }
+    let event = EventBody::Approval { prompt_id: prompt_id.to_owned(), text };
+    Ok(match ask(server, turn, prompt_id, event).await? {
+        Some(EventBody::ApprovalDecided { approved: true, .. }) => "accept",
+        Some(_) => "decline",
+        None => "cancel",
+    })
+}
+
+async fn ask_fields(
+    server: &Server, turn: &Turn, request: &str, fields: &Value,
+) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+    let mut answers = std::collections::BTreeMap::new();
+    let fields = fields.as_array().context("The native question has no fields")?;
+    for (index, field) in fields.iter().enumerate() {
+        let id = field["id"].as_str().or_else(|| field["question"].as_str())
+            .context("The native question has no ID")?;
+        let mut text = field["question"].as_str().context("The native question has no text")?.to_owned();
+        for option in field["options"].as_array().into_iter().flatten() {
+            if let Some(label) = option["label"].as_str() {
+                text.push_str("\n- ");
+                text.push_str(label);
+                if let Some(description) = option["description"].as_str().filter(|text| !text.is_empty()) {
+                    text.push_str(" · ");
+                    text.push_str(description);
+                }
+            }
+        }
+        let prompt_id = format!("desk-{}-{request}-{index}", turn.cursor);
+        let event = EventBody::Question { prompt_id: prompt_id.clone(), text };
+        let Some(EventBody::Answered { text, .. }) = ask(server, turn, &prompt_id, event).await? else {
+            return Ok(None);
+        };
+        answers.insert(id.to_owned(), text);
+    }
+    Ok(Some(answers))
+}
+
+/// Keep the card in conversation history while the native tool awaits a decision.
+async fn ask(
+    server: &Server, turn: &Turn, prompt_id: &str, event: EventBody,
+) -> Result<Option<EventBody>> {
     let mut changed = server.subscribe_changes();
     let mut work = turn.work.clone().unwrap_or_else(|| serde_json::json!({}));
     work["desk_approval"] = serde_json::json!(true);
-    server.checkpoint(turn, Some(&work), Some(prompt_id), &[EventBody::Approval {
-        prompt_id: prompt_id.to_owned(),
-        text,
-    }])?;
+    server.checkpoint(turn, Some(&work), Some(prompt_id), &[event])?;
     loop {
         changed.borrow_and_update();
         if server.store.cancel_requested(turn)? {
             server.checkpoint(turn, Some(&work), None, &[EventBody::PromptClosed {
                 prompt_id: prompt_id.to_owned(),
             }])?;
-            return Ok("cancel");
+            return Ok(None);
         }
-        if let Some(EventBody::ApprovalDecided { approved, .. }) =
-            server.store.prompt_decision(turn, prompt_id)?
-        {
-            return Ok(if approved { "accept" } else { "decline" });
+        if let Some(decision) = server.store.prompt_decision(turn, prompt_id)? {
+            return Ok(Some(decision));
         }
-        changed.changed().await.context("The desk stopped awaiting approval")?;
+        changed.changed().await.context("The desk stopped awaiting the response")?;
     }
 }
 

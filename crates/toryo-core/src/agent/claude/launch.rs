@@ -53,6 +53,8 @@ pub struct ClaudeLaunch {
     pub mcp: Option<AgentMcpConnection>,
     /// Name of the host's MCP server. Defaults to "toryo".
     pub mcp_name: Option<&'static str>,
+    pub extra_mcp_servers: serde_json::Map<String, serde_json::Value>,
+    pub extra_mcp_env: std::collections::BTreeMap<String, String>,
     /// Disable built-in tools for a desk that only uses the host MCP server.
     pub mcp_only: bool,
     /// Fully qualified MCP tools approved by the host for this launch.
@@ -126,7 +128,8 @@ impl ClaudeLaunch {
         if self.mcp_only {
             command.args(["--tools", ""]);
         }
-        let mut config = serde_json::json!({"mcpServers":{}});
+        command.envs(&self.extra_mcp_env);
+        let mut config = serde_json::json!({"mcpServers":self.extra_mcp_servers});
         if let Some(mcp) = &self.mcp {
             command.env("TORYO_CLAUDE_MCP_URL", &mcp.url);
             command.env("TORYO_CLAUDE_MCP_AUTH", format!("Bearer {}", mcp.bearer));

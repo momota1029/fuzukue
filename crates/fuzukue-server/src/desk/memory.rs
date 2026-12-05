@@ -13,7 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use fuzukue_server_protocol::EventBody;
+use fuzukue_server_protocol::{EventBody, PermissionMode};
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -118,6 +118,12 @@ async fn handle(
     let Some(id) = input.get("id") else {
         return StatusCode::ACCEPTED.into_response();
     };
+    let turn = match server.store.active_turn(&thread) {
+        Ok(turn) => turn,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let plan = turn.as_ref().is_some_and(|turn| turn.permission_mode == PermissionMode::Plan);
+    let allowed = |tool: &Value| !plan || tool["annotations"]["readOnlyHint"] == true || tool["name"] == "delegate";
     let result = match input["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion":input["params"]["protocolVersion"],
@@ -125,10 +131,26 @@ async fn handle(
             "serverInfo":{"name":NAME,"version":env!("CARGO_PKG_VERSION")}
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":tools()}),
+        Some("tools/list") => json!({"tools":tools().into_iter().filter(allowed).collect::<Vec<_>>()}),
+        Some("fuzukue/approval") => {
+            let Some(turn) = turn else { return StatusCode::CONFLICT.into_response() };
+            let Some(message) = input["params"]["message"].as_str() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let prompt_id = format!("git-watch-{}-{id}", turn.cursor);
+            match super::ask_approval(&server, &turn, &prompt_id, message.to_owned()).await {
+                Ok(action) => json!({"action":action}),
+                Err(_) => return StatusCode::CONFLICT.into_response(),
+            }
+        }
         Some("tools/call") => {
             let args = input["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let name = input["params"]["name"].as_str().unwrap_or_default();
+            if plan && !tools().iter().any(|tool| tool["name"] == name && allowed(tool)) {
+                return Json(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "content":[{"type":"text","text":"This tool requires a mode that permits changes"}],"isError":true
+                }})).into_response();
+            }
             let (failed, message) = match if name.starts_with("memory_") {
                 call(&server, name, args)
             } else {
@@ -304,6 +326,66 @@ pub(super) fn connection(server: &Server, turn: &Turn) -> AgentMcpConnection {
 
 pub(super) fn codex_servers(server: &Server, turn: &Turn) -> Result<BTreeMap<String, toml::Table>> {
     let mut servers = server.settings.desk.mcp_servers.clone();
+    if turn.permission_mode == PermissionMode::Plan {
+        for config in servers.values_mut() {
+            config.insert("enabled".into(), false.into());
+        }
+    }
     servers.insert(NAME.to_owned(), codex_config(&connection(server, turn))?);
     Ok(servers)
+}
+
+pub(super) struct ClaudeServers {
+    pub configured: serde_json::Map<String, Value>,
+    pub allowed: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+pub(super) fn claude_servers(server: &Server, turn: &Turn) -> Result<ClaudeServers> {
+    let mut result = ClaudeServers {
+        configured: serde_json::Map::new(),
+        allowed: tool_names(),
+        env: BTreeMap::new(),
+    };
+    if turn.permission_mode == PermissionMode::Plan {
+        return Ok(result);
+    }
+    for (name, raw) in &server.settings.desk.mcp_servers {
+        if name == NAME || raw.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = serde_json::to_value(raw)?;
+        let mut config = if let Some(command) = raw["command"].as_str() {
+            let args = raw["args"].as_array().cloned().unwrap_or_default();
+            let env = raw["env"].as_object().cloned().unwrap_or_default();
+            json!({"type":"stdio","command":command,"args":args,"env":env})
+        } else if let Some(url) = raw["url"].as_str() {
+            let headers = raw["http_headers"].as_object().cloned().unwrap_or_default();
+            json!({"type":"http","url":url,"headers":headers})
+        } else {
+            continue;
+        };
+        // Use Claude's environment expansion for configuration values that may be secrets.
+        for field in ["env", "headers"] {
+            if let Some(values) = config.get_mut(field).and_then(Value::as_object_mut) {
+                for value in values.values_mut() {
+                    if let Some(text) = value.as_str() {
+                        let key = format!("FUZUKUE_CLAUDE_MCP_{}", result.env.len());
+                        result.env.insert(key.clone(), text.to_owned());
+                        *value = json!(format!("${{{key}}}"));
+                    }
+                }
+            }
+        }
+        if name == "git_watch" && config["type"] == "stdio" {
+            config["env"]["FUZUKUE_GIT_WATCH_APPROVAL_URL"] = json!("${TORYO_CLAUDE_MCP_URL}");
+            config["env"]["FUZUKUE_GIT_WATCH_APPROVAL_AUTH"] = json!("${TORYO_CLAUDE_MCP_AUTH}");
+        }
+        if let Some(tools) = raw["tools"].as_object() {
+            result.allowed.extend(tools.iter().filter(|(_, settings)| settings["approval_mode"] == "approve")
+                .map(|(tool, _)| format!("mcp__{name}__{tool}")));
+        }
+        result.configured.insert(name.clone(), config);
+    }
+    Ok(result)
 }

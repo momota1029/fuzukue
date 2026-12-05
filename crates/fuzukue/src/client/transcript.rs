@@ -22,6 +22,7 @@ pub(crate) struct Transcript {
     pub(crate) cursor: u64,
     pub(crate) active: bool,
     pub(crate) pending: Option<Pending>,
+    pub(crate) permission_mode: fuzukue_server_protocol::PermissionMode,
     pub(crate) progress: Option<String>,
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
@@ -36,6 +37,7 @@ impl Transcript {
         }
         transcript.active = thread.active;
         transcript.pending = thread.pending;
+        transcript.permission_mode = thread.permission_mode;
         transcript
     }
 
@@ -112,6 +114,11 @@ impl Transcript {
                 if self.pending.as_ref().is_some_and(|pending| pending.id == prompt_id) {
                     self.pending = None;
                 }
+            }
+            EventBody::PermissionModeChanged { mode } => self.permission_mode = mode,
+            EventBody::AutoApproved { text, .. } => {
+                let action = text.lines().take(2).collect::<Vec<_>>().join(" · ");
+                self.push(Role::Status, format!("Auto-approved: {action}"));
             }
             EventBody::WorkerStatus { job_id, workspace, status } => {
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();

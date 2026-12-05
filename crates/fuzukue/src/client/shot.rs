@@ -426,6 +426,8 @@ impl Runner {
             })
         }).await?;
         self.capture(cx, "fuzukue-client-job-completed.png")?;
+        self.click(cx, "permission-mode")?;
+        self.capture(cx, "fuzukue-client-permission-mode.png")?;
         Ok(())
     }
 

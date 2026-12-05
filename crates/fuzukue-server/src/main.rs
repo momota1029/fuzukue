@@ -64,11 +64,21 @@ fn handle(s: &mut State, q: Q) -> R {
                 title,
                 active: false,
                 pending: None,
+                permission_mode: Default::default(),
                 events: vec![],
             };
             s.threads.push(t.clone());
             R::Thread { thread: t }
         }
+        Q::SetPermissionMode { thread_id, mode } => match s.threads.iter_mut().find(|t| t.id == thread_id) {
+            Some(t) if !t.active => {
+                t.permission_mode = mode;
+                let cursor = emit(t, E::PermissionModeChanged { mode });
+                R::Accepted { thread_id, cursor }
+            }
+            Some(_) => error("busy", "Change permissions between desk turns"),
+            None => error("not_found", "thread not found"),
+        },
         Q::GetThread { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
