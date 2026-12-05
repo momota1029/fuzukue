@@ -1,5 +1,8 @@
 //! Conversion of documented Claude Code stream-json messages.
 
+mod launch;
+pub use launch::{ClaudeLaunch, ClaudePermissionMode};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,0 +1,117 @@
+//! Construction of the documented Claude Code CLI invocation.
+
+use crate::AgentMcpConnection;
+use serde::{Deserialize, Serialize};
+use std::process::Command;
+
+/// A Claude Code permission mode, using the CLI's own terminology.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ClaudePermissionMode {
+    #[serde(rename = "acceptEdits")]
+    AcceptEdits,
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "bypassPermissions")]
+    BypassPermissions,
+    #[serde(rename = "manual")]
+    Manual,
+    #[serde(rename = "dontAsk")]
+    DontAsk,
+    #[serde(rename = "plan")]
+    Plan,
+}
+
+impl ClaudePermissionMode {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::AcceptEdits => "acceptEdits",
+            Self::Auto => "auto",
+            Self::BypassPermissions => "bypassPermissions",
+            Self::Manual => "manual",
+            Self::DontAsk => "dontAsk",
+            Self::Plan => "plan",
+        }
+    }
+}
+
+/// Options for one CLI process. Connection credentials are transient.
+/// Inline MCP environment expansion has not yet been verified against the CLI;
+/// this builder is not connected to Toryo job execution.
+#[derive(Clone, Default)]
+pub struct ClaudeLaunch {
+    pub model: String,
+    pub resume: Option<String>,
+    /// None leaves the user's Claude Code permission setting in effect.
+    pub permission_mode: Option<ClaudePermissionMode>,
+    pub mcp: Option<AgentMcpConnection>,
+}
+
+impl std::fmt::Debug for ClaudeLaunch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ClaudeLaunch")
+            .field("model", &self.model)
+            .field("resume", &self.resume)
+            .field("permission_mode", &self.permission_mode)
+            .field("mcp", &self.mcp.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+impl ClaudeLaunch {
+    /// Apply flags and transient connection environment to an existing command.
+    /// The caller supplies input through stdin and must supervise the process tree.
+    pub fn apply(&self, command: &mut Command) -> Result<(), crate::Error> {
+        if self.model.trim().is_empty() || self.model.contains('\0')
+            || self.resume.as_ref().is_some_and(|id| id.is_empty() || id.contains('\0'))
+        {
+            return Err(crate::Error::InvalidInput);
+        }
+        command.args([
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--strict-mcp-config",
+            "--model", &self.model,
+        ]);
+        if let Some(id) = &self.resume {
+            command.args(["--resume", id]);
+        }
+        if let Some(mode) = self.permission_mode {
+            command.args(["--permission-mode", mode.argument()]);
+        }
+        let config = if let Some(mcp) = &self.mcp {
+            command.env("TORYO_CLAUDE_MCP_URL", &mcp.url);
+            command.env("TORYO_CLAUDE_MCP_AUTH", format!("Bearer {}", mcp.bearer));
+            r#"{"mcpServers":{"toryo":{"type":"http","url":"${TORYO_CLAUDE_MCP_URL}","headers":{"Authorization":"${TORYO_CLAUDE_MCP_AUTH}"}}}}"#
+        } else {
+            r#"{"mcpServers":{}}"#
+        };
+        command.args(["--mcp-config", config]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_and_auth_are_not_in_the_command_arguments() {
+        let launch = ClaudeLaunch {
+            model: "haiku".into(),
+            resume: Some("session-id".into()),
+            permission_mode: None,
+            mcp: Some(AgentMcpConnection {
+                url: "http://127.0.0.1:1234/mcp".into(),
+                bearer: "synthetic-value".into(),
+            }),
+        };
+        let mut command = Command::new("claude");
+        launch.apply(&mut command).unwrap();
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(args.iter().any(|a| a == "--resume"));
+        assert!(!args.iter().any(|a| a.contains("synthetic-value") || a.contains("127.0.0.1")));
+        assert!(!format!("{launch:?}").contains("synthetic-value"));
+        assert!(command.get_envs().any(|(key, value)|
+            key == "TORYO_CLAUDE_MCP_AUTH" && value.is_some()));
+    }
+}
