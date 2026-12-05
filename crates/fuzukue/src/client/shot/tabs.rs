@@ -560,7 +560,7 @@ impl Runner {
         self.capture(cx, "memo-after-client-restart.png")
     }
 
-    fn open_client_window(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<Self> {
+    pub(super) fn open_client_window(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<Self> {
         let (handle, view) = cx.update(|cx| {
             use gpui_kit::AppContext as _;
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
@@ -734,7 +734,7 @@ impl Runner {
         Ok(())
     }
 
-    async fn select_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+    pub(super) async fn select_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
         if !self.update(cx, |view, _, _| {
             view.active_tab == Some(index) && !view.sidebar_search.visible
         })? {
@@ -1346,7 +1346,7 @@ async fn emit_creation(
     }
 }
 
-async fn open_tabs(address: SocketAddr) -> Result<Vec<EditorTab>> {
+pub(super) async fn open_tabs(address: SocketAddr) -> Result<Vec<EditorTab>> {
     match wire::command(address, &Request::ListEditorTabs).await? {
         Response::EditorTabs { tabs, .. } => Ok(tabs),
         response => Err(unexpected(response)),
@@ -1412,7 +1412,7 @@ async fn replay_close(
     Ok(())
 }
 
-async fn create_memo(address: SocketAddr, key: &str) -> Result<EditorTab> {
+pub(super) async fn create_memo(address: SocketAddr, key: &str) -> Result<EditorTab> {
     match wire::command(address, &Request::CreateMemo { client_request_id: key.into() }).await? {
         Response::EditorTabChanged { tab: Some(tab) } => Ok(tab),
         response => Err(unexpected(response)),

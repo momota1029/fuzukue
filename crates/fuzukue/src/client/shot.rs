@@ -1,5 +1,6 @@
 mod document_rename;
 mod editor;
+mod restart;
 mod tabs;
 
 use std::{
@@ -39,6 +40,11 @@ pub(super) fn run(
         .ok()
         .map(|value| serde_json::from_str(&value))
         .transpose()?;
+    let restart_scratch = std::env::var_os(restart::SCRATCH).map(PathBuf::from);
+    let saved = std::env::var(restart::SAVED)
+        .ok()
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
     let (legacy, editor_fixture) = match &document {
         Some(_) if rename.is_some() => (None, None),
         Some(_) if editor => {
@@ -70,6 +76,10 @@ pub(super) fn run(
                 };
                 let result = if let Some(fixture) = memo_restart {
                     runner.verify_memo_restart(fixture, cx).await
+                } else if let Some(saved) = saved {
+                    runner.verify_saved(address, saved, cx).await
+                } else if let Some(scratch) = restart_scratch {
+                    runner.verify_restart(scratch, cx).await
                 } else if let Some(document) = document {
                     if let Some(restart) = rename {
                         runner.verify_document_rename(&document, restart, cx).await

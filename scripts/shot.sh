@@ -9,6 +9,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-rename [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-restart [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
@@ -22,6 +23,7 @@ attachment_address=
 tabs_fixture=false
 editor_fixture=false
 rename_fixture=false
+restart_fixture=false
 git_fixture=false
 auto_review=0
 review_shot=
@@ -39,6 +41,13 @@ while [[ $# -gt 0 ]]; do
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=fuzukue-client
             rename_fixture=true
+            shift
+            break
+            ;;
+        --fuzukue-client-restart)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            restart_fixture=true
             shift
             break
             ;;
@@ -87,6 +96,7 @@ if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
     if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
     if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
+    if [[ $restart_fixture == true ]]; then stem=fuzukue-client-restart; fi
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -330,6 +340,11 @@ if [[ $mode == fixture ]]; then
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
     address=$attachment_address
+elif [[ $restart_fixture == true ]]; then
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
+        -p fuzukue-server -p toryo-core --bins >&2
+    # The scenario starts and restarts its own servers; this address stays unused.
+    address=127.0.0.1:9
 elif [[ $rename_fixture == true ]]; then
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
         -p fuzukue-server -p toryo-core --bins >&2
@@ -412,6 +427,10 @@ fi
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
+        if [[ $restart_fixture == true ]]; then
+            mkdir "$run/restart"
+            export FUZUKUE_SHOT_RESTART_RUN="$run/restart" FUZUKUE_SHOT_RESTART_BIN="$client_target/debug"
+        fi
         if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
         if [[ $tabs_fixture == true || $editor_fixture == true ]]; then
             mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"
