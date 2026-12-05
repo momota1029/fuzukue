@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{DocumentLocator, EditorTab, EditorTabTarget, Request, Response};
-use gpui_kit::{AsyncApp, ClipboardItem};
+use gpui_kit::{component::WindowExt as _, AsyncApp, ClipboardItem};
 use sha2::{Digest as _, Sha256};
 use smol::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -334,8 +334,8 @@ impl Runner {
         self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
         self.key(cx, "escape")?;
         ensure!(
-            self.update(cx, |view, _, _| {
-                view.document_browser.is_none() && view.tabs.len() == 4
+            self.update(cx, |view, window, cx| {
+                !window.has_active_dialog(cx) && view.tabs.len() == 4
             })?,
             "Canceling the file picker changed the tab list"
         );
@@ -452,7 +452,7 @@ impl Runner {
         self.click(cx, "document-toryo:fixture-toryo")
     }
 
-    async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+    pub(super) async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
         let start = Instant::now();
         while !self.editor_element(cx, id)? {
             ensure!(start.elapsed() < Duration::from_secs(12), "Waiting for {id}");

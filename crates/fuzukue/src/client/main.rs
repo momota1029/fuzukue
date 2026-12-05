@@ -15,6 +15,7 @@ mod i18n;
 mod test_app;
 mod attachments;
 mod document_browser;
+mod document_content;
 mod document_paths;
 mod rich_document;
 mod tabs;
@@ -76,7 +77,6 @@ struct Client {
     tab_busy: bool,
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
-    document_browser: Option<document_browser::DocumentBrowser>,
     tab_focus: FocusHandle,
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
@@ -126,7 +126,6 @@ impl Client {
             tab_busy: false,
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
-            document_browser: None,
             tab_focus: cx.focus_handle(),
             close_request: None,
             document_error: None,

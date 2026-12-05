@@ -1,33 +1,44 @@
 use std::{
     ffi::OsString,
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
+use anyhow::Result;
 use fuzukue_i18n::Locale;
 use gpui_kit::{
-    base::Selectable as _,
+    base::{Disableable as _, Selectable as _},
     component::{
         h_flex,
         input::{Editor, EditorState, InputEvent},
         Sizable as _,
     },
-    relative, PathPromptOptions,
+    relative, Task,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::*;
+use crate::{
+    document_browser::{document_roots, DocumentBrowser},
+    document_content::DocumentFile,
+    document_paths::DocumentPaths,
+};
 
-#[cfg(all(target_os = "linux", feature = "headless-shot"))]
-type FileSelection = futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>>;
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedReference {
+    File(DocumentFile),
+    Legacy(OsString),
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
     source: bool,
     reference_open: bool,
-    reference: Option<OsString>,
+    reference: Option<SavedReference>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,30 +71,45 @@ pub(super) struct Workspace {
     source: Option<Entity<EditorState>>,
     // The disk version while the shared document has unapplied changes.
     pub(super) draft_base: Option<String>,
-    reference: Option<Result<Reference>>,
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    shot_reference_selection: Option<FileSelection>,
-}
-
-enum Reference {
-    Pdf(Entity<gpui_pdf::PdfView>),
-    Document(Entity<Viewer>),
+    reference: Option<Entity<Viewer>>,
+    reference_error: Option<String>,
+    reference_task: Option<Task<()>>,
+    paths: Option<DocumentPaths>,
 }
 
 impl Workspace {
-    fn open(path: &Path, locale: Locale) -> Self {
-        let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
-        let settings_path = fuzukue_proto::compat::state_home()
-            .join("fuzukue/client/document-views")
-            .join(format!("{key:x}.json"));
-        let settings = match fs::read(&settings_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("Reading document view settings"),
+    fn open(file: &DocumentFile, locale: Locale, paths: Option<DocumentPaths>) -> Self {
+        let directory = fuzukue_proto::compat::state_home().join("fuzukue/client/document-views");
+        let key = Sha256::digest(file.id.as_bytes());
+        let settings_path = directory.join(format!("{key:x}.json"));
+        let bytes = fs::read(&settings_path).or_else(|error| {
+            if error.kind() != ErrorKind::NotFound {
+                return Err(error);
+            }
+            let path = paths
+                .as_ref()
+                .and_then(|paths| paths.previous_view_path(&file.locator));
+            match path {
+                Some(path) => {
+                    let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
+                    fs::read(directory.join(format!("{key:x}.json")))
+                }
+                None => Err(error),
+            }
+        });
+        let settings = match bytes {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(anyhow::Error::from),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Preferences::default()),
-            Err(error) => Err(error).context("Reading document view settings"),
+            Err(error) => Err(error.into()),
         };
-        let settings_error = settings.as_ref().err().map(|error| format!("{error:#}"));
+        let settings_error = settings.as_ref().err().map(|error| {
+            format!(
+                "{} {error}",
+                locale.text("fuzukue-client-document-preferences-read-error")
+            )
+        });
         Self {
-            format: format(path),
+            format: format(Path::new(&file.locator.relative_path)),
             locale,
             settings_path,
             settings: settings.unwrap_or_default(),
@@ -91,8 +117,9 @@ impl Workspace {
             source: None,
             draft_base: None,
             reference: None,
-            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-            shot_reference_selection: None,
+            reference_error: None,
+            reference_task: None,
+            paths,
         }
     }
 
@@ -133,17 +160,29 @@ impl Workspace {
 impl Viewer {
     pub(crate) fn start_workspace(
         &mut self,
+        paths: Option<DocumentPaths>,
         window: &mut Window,
-        locale: Locale,
         cx: &mut Context<Self>,
     ) {
-        let workspace = Workspace::open(&self.path, locale);
-        let show_source = workspace.format == Format::Source || workspace.settings.source;
-        self.workspace = Some(workspace);
-        if show_source {
+        let remote = self.remote.as_ref().unwrap();
+        self.workspace = Some(Workspace::open(&remote.file, remote.locale, paths));
+        self.watch(window, cx);
+        self.load_reference(window, cx);
+    }
+
+    pub(super) fn restore_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_editable_text()
+            && self.workspace.as_ref().is_some_and(|workspace| {
+                workspace.source.is_none()
+                    && (workspace.format == Format::Source || workspace.settings.source)
+            })
+        {
             self.start_source(window, cx);
         }
-        self.load_reference(cx);
+    }
+
+    pub(super) fn is_source_format(&self) -> bool {
+        format(&self.path) == Format::Source
     }
 
     pub(super) fn is_tex(&self) -> bool {
@@ -164,8 +203,9 @@ impl Viewer {
                 .soft_wrap(true)
                 .default_value(self.document.source.clone())
         });
-        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
+                this.apply_latest_if_clean(window, cx);
                 cx.notify();
             }
         })
@@ -173,7 +213,7 @@ impl Viewer {
         self.workspace.as_mut().unwrap().source = Some(input);
     }
 
-    fn apply_source(&mut self, source: String) {
+    pub(super) fn apply_source(&mut self, source: String) {
         if source == self.document.source {
             return;
         }
@@ -187,6 +227,9 @@ impl Viewer {
     }
 
     fn switch_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving() || !self.is_editable_text() {
+            return;
+        }
         let workspace = self.workspace.as_mut().unwrap();
         if let Some(input) = workspace.source.take() {
             self.apply_source(input.read(cx).value().to_string());
@@ -210,28 +253,25 @@ impl Viewer {
         workspace.settings.source = workspace.source.is_some();
         workspace.persist();
         self.notice = None;
+        self.apply_latest_if_clean(window, cx);
         cx.notify();
     }
 
-    fn save_source(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving() {
+            return;
+        }
         if let Some(input) = self.workspace.as_ref().and_then(Workspace::source_input) {
             self.apply_source(input.read(cx).value().to_string());
         }
-        if self
-            .workspace
-            .as_ref()
-            .is_some_and(|workspace| workspace.draft_base.is_some())
-        {
-            let locale = self.workspace.as_ref().unwrap().locale;
-            let saved = self.save(|document| Ok(document.source.clone()));
-            self.notice = saved.err().map(|error| {
-                format!(
-                    "{}: {error:#}",
-                    locale.text("fuzukue-client-document-save-error")
-                )
-            });
+        if self.source_is_dirty(cx) {
+            self.save_text(
+                self.document.source.clone(),
+                remote::Save::Source,
+                window,
+                cx,
+            );
         }
-        cx.notify();
     }
 
     fn toggle_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,7 +279,7 @@ impl Viewer {
         workspace.settings.reference_open = !workspace.settings.reference_open;
         workspace.persist();
         if workspace.settings.reference_open {
-            self.load_reference(cx);
+            self.load_reference(window, cx);
         } else {
             self.release_reference(window, cx);
         }
@@ -248,143 +288,110 @@ impl Viewer {
 
     pub(crate) fn release_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_reference(window, cx);
+        self.release_remote(window, cx);
         self.close_origin(window, cx);
         self.workspace = None;
         self.edit = None;
     }
 
     fn release_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self
-            .workspace
-            .as_mut()
-            .and_then(|workspace| workspace.reference.take())
-        {
-            Some(Ok(Reference::Pdf(pdf))) => pdf.update(cx, |pdf, cx| pdf.release(window, cx)),
-            Some(Ok(Reference::Document(view))) => {
-                view.update(cx, |view, cx| view.close_origin(window, cx))
+        if let Some(workspace) = &mut self.workspace {
+            workspace.reference_task = None;
+            workspace.reference_error = None;
+            if let Some(view) = workspace.reference.take() {
+                view.update(cx, |view, cx| view.release_tab(window, cx));
             }
-            _ => {}
         }
     }
 
     fn pick_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.workspace.as_ref().unwrap().locale;
-        let prompt = |cx: &mut Context<Self>| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(locale.text("fuzukue-client-pick-reference").into()),
-            })
-        };
-        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-        let selection = self
-            .workspace
-            .as_mut()
-            .unwrap()
-            .shot_reference_selection
-            .take()
-            .unwrap_or_else(|| prompt(cx));
-        #[cfg(not(all(target_os = "linux", feature = "headless-shot")))]
-        let selection = prompt(cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let Ok(selection) = selection.await else {
-                return;
-            };
-            let _ = view.update_in(cx, |this, window, cx| match selection {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.first() {
-                        this.select_reference(path, window, cx);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    this.notice = Some(format!(
-                        "{}: {error}",
-                        locale.text("fuzukue-client-pick-reference-error")
-                    ));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let remote = self.remote.as_ref().unwrap();
+        let view = cx.weak_entity();
+        DocumentBrowser::open(
+            remote.address,
+            remote.locale,
+            "fuzukue-client-pick-reference",
+            window,
+            cx,
+            move |file, window, cx| {
+                let _ = view.update(cx, |this, cx| this.select_reference(file, window, cx));
+            },
+        );
     }
 
-    fn select_reference(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.workspace.as_ref().unwrap().locale;
-        let result = path
-            .canonicalize()
-            .context(locale.text("fuzukue-client-open-reference-error"))
-            .and_then(|path| {
-                ensure!(
-                    path != self.path,
-                    "{}",
-                    locale.text("fuzukue-client-reference-self")
-                );
-                let reference = Self::make_reference(&path, locale, cx)?;
-                Ok((path, reference))
-            });
-        match result {
-            Ok((path, reference)) => {
-                self.release_reference(window, cx);
-                let workspace = self.workspace.as_mut().unwrap();
-                workspace.settings.reference = Some(path.into_os_string());
-                workspace.reference = workspace.settings.reference_open.then_some(Ok(reference));
-                workspace.persist();
-                self.notice = None;
-            }
-            Err(error) => self.notice = Some(format!("{error:#}")),
+    fn select_reference(
+        &mut self,
+        file: DocumentFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        if file.id == self.remote.as_ref().unwrap().file.id {
+            self.notice = Some(
+                workspace
+                    .locale
+                    .text("fuzukue-client-reference-self")
+                    .into(),
+            );
+            cx.notify();
+            return;
         }
+        self.release_reference(window, cx);
+        let workspace = self.workspace.as_mut().unwrap();
+        workspace.settings.reference = Some(SavedReference::File(file));
+        workspace.persist();
+        self.notice = None;
+        self.load_reference(window, cx);
         cx.notify();
     }
 
-    fn load_reference(&mut self, cx: &mut Context<Self>) {
+    fn load_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.as_mut().unwrap();
-        workspace.reference = workspace
-            .settings
-            .reference
-            .as_deref()
-            .filter(|_| workspace.settings.reference_open)
-            .map(|path| Self::make_reference(Path::new(path), workspace.locale, cx));
-    }
-
-    fn make_reference(path: &Path, locale: Locale, cx: &mut Context<Self>) -> Result<Reference> {
-        ensure!(
-            path.is_file(),
-            "{}: {}",
-            locale.text("fuzukue-client-reference-missing"),
-            path.display()
-        );
-        if gpui_pdf::is_pdf(&path.to_string_lossy()) {
-            let theme = cx.theme();
-            let style = gpui_pdf::PdfStyle {
-                bg: theme.muted,
-                border: theme.border,
-                placeholder_bg: theme.secondary,
-                placeholder_fg: theme.muted_foreground,
-                header_fg: theme.foreground,
-                header_muted: theme.muted_foreground,
-            };
-            let pdf = cx.new(|cx| {
-                let mut pdf = gpui_pdf::PdfView::new(
-                    path.to_owned(),
-                    Rc::new(move || style),
-                    Rc::new(|| 1.),
+        if !workspace.settings.reference_open {
+            return;
+        }
+        let remote = self.remote.as_ref().unwrap();
+        let address = remote.address;
+        let locale = workspace.locale;
+        match &workspace.settings.reference {
+            Some(SavedReference::File(file)) => {
+                workspace.reference = Some(Self::read_only_file(
+                    address,
+                    file.clone(),
+                    locale,
+                    None,
+                    window,
                     cx,
-                );
-                pdf.fit_width(cx);
-                pdf
-            });
-            Ok(Reference::Pdf(pdf))
-        } else {
-            ensure!(
-                format(path) != Format::Source,
-                "{}",
-                locale.text("fuzukue-client-reference-formats")
-            );
-            let mut document = Self::open_canonical(path.to_owned(), px(0.))?;
-            document.read_only = true;
-            Ok(Reference::Document(cx.new(|_| document)))
+                ));
+            }
+            Some(SavedReference::Legacy(path)) => {
+                let path = PathBuf::from(path);
+                let paths = workspace.paths.clone();
+                workspace.reference_task = Some(cx.spawn_in(window, async move |view, cx| {
+                    let result = async {
+                        let paths =
+                            paths.context(locale.text("fuzukue-client-reference-missing"))?;
+                        let locator = paths.locate(&path, &document_roots(address).await?)?;
+                        DocumentFile::resolve(address, locator).await
+                    }
+                    .await;
+                    let _ = view.update_in(cx, |this, window, cx| match result {
+                        Ok(file) => this.select_reference(file, window, cx),
+                        Err(error) => {
+                            let workspace = this.workspace.as_mut().unwrap();
+                            workspace.reference_task = None;
+                            workspace.reference_error = Some(format!(
+                                "{} {error:#}",
+                                locale.text("fuzukue-client-reference-missing")
+                            ));
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            None => {}
         }
     }
 
@@ -417,29 +424,43 @@ impl Viewer {
                 h_flex()
                     .flex_none()
                     .gap_1()
-                    .when(self.edit.is_none() && self.source_is_dirty(cx), |row| {
-                        row.child(
-                            Button::new("save-document-source")
-                                .label(workspace.locale.text("fuzukue-client-document-save"))
-                                .primary()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.save_source(cx))),
-                        )
-                    })
-                    .when(workspace.format != Format::Source, |row| {
-                        row.child(
-                            Button::new("toggle-document-source")
-                                .label("⟨/⟩")
-                                .ghost()
-                                .small()
-                                .selected(source)
-                                .tooltip(source_label)
-                                .accessibility_label(source_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.switch_source(window, cx)
-                                })),
-                        )
-                    })
+                    .when(
+                        self.edit.is_none() && (self.source_is_dirty(cx) || self.saving()),
+                        |row| {
+                            row.child(
+                                Button::new("save-document-source")
+                                    .label(workspace.locale.text(if self.saving() {
+                                        "fuzukue-client-document-saving"
+                                    } else {
+                                        "fuzukue-client-document-save"
+                                    }))
+                                    .disabled(self.saving())
+                                    .primary()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_source(window, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        workspace.format != Format::Source && self.is_editable_text(),
+                        |row| {
+                            row.child(
+                                Button::new("toggle-document-source")
+                                    .label("⟨/⟩")
+                                    .ghost()
+                                    .small()
+                                    .selected(source)
+                                    .disabled(self.saving())
+                                    .tooltip(source_label)
+                                    .accessibility_label(source_label)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.switch_source(window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("toggle-document-reference")
                             .label(workspace.locale.text("fuzukue-client-show-reference"))
@@ -508,23 +529,31 @@ impl Viewer {
         let name = workspace
             .settings
             .reference
-            .as_deref()
-            .map(|path| crate::tabs::file_name(Path::new(path)))
+            .as_ref()
+            .map(|reference| {
+                let path = match reference {
+                    SavedReference::File(file) => Path::new(&file.locator.relative_path),
+                    SavedReference::Legacy(path) => Path::new(path),
+                };
+                crate::tabs::file_name(path)
+            })
             .unwrap_or_else(|| workspace.locale.text("fuzukue-client-reference").into());
-        let content = match &workspace.reference {
-            Some(Ok(Reference::Pdf(view))) => view.clone().into_any_element(),
-            Some(Ok(Reference::Document(view))) => view.clone().into_any_element(),
-            Some(Err(error)) => div()
-                .p_4()
-                .text_sm()
-                .child(format!("{error:#}"))
-                .into_any_element(),
-            None => div()
+        let content = if let Some(view) = &workspace.reference {
+            view.clone().into_any_element()
+        } else {
+            let status = if let Some(error) = &workspace.reference_error {
+                error
+            } else if workspace.reference_task.is_some() {
+                workspace.locale.text("fuzukue-client-folder-loading")
+            } else {
+                workspace.locale.text("fuzukue-client-reference-empty")
+            };
+            div()
                 .p_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(workspace.locale.text("fuzukue-client-reference-empty"))
-                .into_any_element(),
+                .child(status.to_owned())
+                .into_any_element()
         };
         Some(
             div()
@@ -574,13 +603,12 @@ impl Viewer {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
-    pub(crate) fn shot_pick_reference(&mut self, selection: FileSelection) {
-        self.workspace.as_mut().unwrap().shot_reference_selection = Some(selection);
-    }
-
     pub(crate) fn shot_pdf_ready(&self, pane: Bounds<Pixels>, cx: &App) -> bool {
-        let Some(Ok(Reference::Pdf(pdf))) =
-            self.workspace.as_ref().and_then(|w| w.reference.as_ref())
+        let Some(pdf) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.reference.as_ref())
+            .and_then(|v| v.read(cx).remote_pdf())
         else {
             return false;
         };
@@ -591,18 +619,20 @@ impl Viewer {
                 .is_some_and(|page| page.left() >= pane.left() && page.right() <= pane.right())
     }
 
-    pub(crate) fn shot_document_reference_ready(&self) -> bool {
-        matches!(
-            self.workspace.as_ref().and_then(|w| w.reference.as_ref()),
-            Some(Ok(Reference::Document(_)))
-        )
-    }
-
-    pub(crate) fn shot_reference_missing(&self) -> bool {
+    pub(crate) fn shot_document_reference_ready(&self, cx: &App) -> bool {
         self.workspace
             .as_ref()
             .and_then(|w| w.reference.as_ref())
-            .is_some_and(Result::is_err)
+            .is_some_and(|v| v.read(cx).shot_content_ready())
+    }
+
+    pub(crate) fn shot_reference_missing(&self, cx: &App) -> bool {
+        self.workspace.as_ref().is_some_and(|w| {
+            w.reference_error.is_some()
+                || w.reference
+                    .as_ref()
+                    .is_some_and(|v| v.read(cx).read_failed())
+        })
     }
 
     pub(crate) fn shot_working_source(&self, cx: &App) -> String {

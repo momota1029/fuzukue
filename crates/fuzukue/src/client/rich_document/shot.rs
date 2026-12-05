@@ -1,13 +1,14 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{fs, io::Write as _, cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-use anyhow::{bail, ensure, Context as _, Result};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use gpui_kit::{
     point, px, size, AnyWindowHandle, AppContext as _, AsyncApp, Entity, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent,
     WindowingModes,
 };
 
-use super::{attr, Pane, Viewer};
+use super::{attr, Document, Origin, Pane, Viewer};
+use gpui_kit::{Context, Point};
 use crate::{
     shot::{capture, click, click_at},
     window_options,
@@ -509,4 +510,132 @@ fn target_visible(view: &Viewer, pane: Pane) -> bool {
                 && target.top() >= viewport.top()
                 && target.top() < viewport.bottom()
         })
+}
+
+impl Viewer {
+    fn open(path: PathBuf) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let source = fs::read_to_string(&path)?;
+        Ok(Self::from_source(path, px(0.), source))
+    }
+
+    pub(super) fn save_fixture(&mut self, replace: impl FnOnce(&Document) -> Result<String, String>) -> Result<()> {
+        let disk_source = fs::read_to_string(&self.path)?;
+        let disk_document;
+        let current = if let Some(base) = self
+            .workspace
+            .as_ref()
+            .and_then(|work| work.draft_base.as_ref())
+        {
+            ensure!(*base == disk_source, "The file changed on disk");
+            &self.document
+        } else {
+            disk_document = Document::parse(disk_source.clone());
+            &disk_document
+        };
+        let updated = replace(current).map_err(|message| anyhow!(message))?;
+        let parent = self
+            .path
+            .parent()
+            .context("Document has no parent directory")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.as_file()
+            .set_permissions(fs::metadata(&self.path)?.permissions())?;
+        file.write_all(updated.as_bytes())?;
+        file.as_file().sync_all()?;
+        ensure!(
+            fs::read_to_string(&self.path)? == disk_source,
+            "The file changed while saving"
+        );
+        file.persist(&self.path).context("Saving document")?;
+        if let Some(workspace) = &mut self.workspace {
+            workspace.draft_base = None;
+        }
+        self.update_document(updated);
+        Ok(())
+    }
+
+    pub(super) fn save_fixture_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &self.edit else { return };
+        let id = edit.id.clone();
+        let expected = edit.expected.clone();
+        let replacement = edit.replacement(cx);
+        let mut conflict = None;
+        let saved = self.save_fixture(|document| {
+            if let Some(element) = document.by_id(&id) {
+                let current = element.raw(&document.source);
+                if current != expected {
+                    conflict = Some(
+                        similar::TextDiff::from_lines(expected.as_str(), current)
+                            .unified_diff()
+                            .header("Opened block", "On disk")
+                            .to_string(),
+                    );
+                }
+            }
+            document.replace(&id, &expected, &replacement)
+        });
+        if let Some(edit) = &mut self.edit {
+            edit.conflict = conflict;
+        }
+        self.notice = match saved {
+            Ok(()) => {
+                self.edit = None;
+                Some(format!("Saved #{id}"))
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn open_fixture_origin(&mut self, origin: &str, cx: &mut Context<Self>) {
+        match self.load_fixture_origin(origin, cx) {
+            Ok(origin) => {
+                self.origin = Some(origin);
+                self.origin_scroll.set_offset(Point::default());
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn load_fixture_origin(&self, origin: &str, cx: &mut Context<Self>) -> Result<Origin> {
+        let (file, fragment) = origin.split_once('#').unwrap_or((origin, ""));
+        let file = self.path.with_file_name(file);
+        ensure!(file.is_file(), "Original is unavailable: {origin}");
+        if gpui_pdf::is_pdf(&file.to_string_lossy()) {
+            let page = fragment
+                .strip_prefix("page=")
+                .and_then(|page| page.parse::<usize>().ok());
+            return Ok(Origin::Pdf(cx.new(|cx| {
+                let mut pdf = gpui_pdf::PdfView::new(
+                    file,
+                    Rc::new(gpui_pdf::PdfStyle::default),
+                    Rc::new(|| 1.),
+                    cx,
+                );
+                if let Some(page) = page {
+                    pdf.restore_reading_position(
+                        gpui_pdf::ReadingPosition {
+                            page: page.saturating_sub(1),
+                            x: 0.,
+                            y: 0.,
+                            zoom: None,
+                            fit_page: false,
+                        },
+                        cx,
+                    );
+                }
+                pdf
+            })));
+        }
+        let text = fs::read_to_string(file)?;
+        let text = super::original_lines(origin, text);
+        Ok(Origin::Text {
+            name: origin.into(),
+            text,
+        })
+    }
+
 }

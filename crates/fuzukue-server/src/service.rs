@@ -791,9 +791,54 @@ impl FixtureEditorTabs {
                 }
             }
             Request::MigrateDocument { .. } => unavailable(),
+            Request::ReadDocument { document_id } => match self.document_file(document_id)? {
+                Some((files, path)) => match files.core.read_document(&files.actor, &files.workspace, &path) {
+                    Ok(snapshot) => Response::DocumentRead { document_id: document_id.clone(), snapshot },
+                    Err(_) => unavailable(),
+                },
+                None => missing_document(),
+            },
+            Request::ReadFileChunk { document_id, offset } => match self.document_file(document_id)? {
+                Some((files, path)) => match files.core.read_file_chunk(&files.actor, &files.workspace, &path, *offset) {
+                    Ok(chunk) => Response::FileChunk { document_id: document_id.clone(), chunk },
+                    Err(_) => unavailable(),
+                },
+                None => missing_document(),
+            },
+            #[cfg(any(target_os = "linux", windows))]
+            Request::WriteDocument { document_id, operation_id, expected_revision, text } =>
+                match self.document_file(document_id)? {
+                    Some((files, path)) => match files.core.write_document(
+                        &files.actor, &files.workspace, &path, expected_revision, text.clone(),
+                    ) {
+                        Ok(outcome) => Response::DocumentWrite {
+                            document_id: document_id.clone(), operation_id: operation_id.clone(), outcome,
+                        },
+                        Err(_) => unavailable(),
+                    },
+                    None => missing_document(),
+                },
             _ => return editor_request(&self.store, request),
         };
         Ok(Some(response))
+    }
+
+    fn document_file(&self, id: &str) -> Result<Option<(&FixtureDocumentRoot, String)>> {
+        let Some(files) = &self.files else { return Ok(None) };
+        Ok(self.store.document(id)?.and_then(|document| {
+            let locator = document.locator;
+            (locator.toryo_id == "fixture-toryo" && locator.root_id == "documents")
+                .then_some((files, locator.relative_path))
+        }))
+    }
+
+    pub fn file_revision(&self, id: &str) -> Result<Option<String>> {
+        let Some((files, path)) = self.document_file(id)? else { return Ok(None) };
+        Ok(files.core.read_document(&files.actor, &files.workspace, &path)
+            .map(|snapshot| snapshot.revision).or_else(|_| {
+                files.core.read_file_chunk(&files.actor, &files.workspace, &path, 0)
+                    .map(|chunk| chunk.revision)
+            }).ok())
     }
 
     pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {

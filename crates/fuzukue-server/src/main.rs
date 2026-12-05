@@ -366,10 +366,46 @@ fn client(
                 continue;
             }
         };
+        if let Q::WriteDocument { document_id, operation_id, .. } = &q {
+            if let Some(path) = std::env::var_os("FUZUKUE_SHOT_SAVE_OUTCOME") {
+                // The headless editor scenario can supply a single recovery receipt.
+                match fs::read(&path) {
+                    Ok(bytes) if fs::remove_file(path).is_ok() => {
+                        let outcome = serde_json::from_slice(&bytes)?;
+                        send(&mut stream, &R::DocumentWrite {
+                            document_id: document_id.clone(),
+                            operation_id: operation_id.clone(),
+                            outcome,
+                        })?;
+                        line.clear();
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
         if let Some(response) = tabs.dispatch(&q).map_err(io::Error::other)? {
             send(&mut stream, &response)?;
             line.clear();
             continue;
+        }
+        if let Q::WatchFile { document_id, revision } = q {
+            let mut previous = Some(revision);
+            loop {
+                let current = tabs.file_revision(&document_id).map_err(io::Error::other)?;
+                if current != previous {
+                    send(&mut stream, &R::FileChanged {
+                        document_id: document_id.clone(),
+                        revision: current.clone(),
+                    })?;
+                    previous = current;
+                }
+                if subscriber_closed(&mut stream, Duration::from_secs(1))? {
+                    return Ok(());
+                }
+            }
         }
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
             if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {

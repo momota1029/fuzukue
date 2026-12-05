@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use fuzukue_server_protocol::{Document, EditorTab, EditorTabTarget, Request, Response};
 use gpui_kit::{
     base::{Disableable as _, Selectable as _, StyledExt as _},
@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 
 use super::{
-    document_browser::{document_roots, list_folder},
+    document_browser::document_roots,
+    document_content::DocumentFile,
     document_paths::DocumentPaths,
     rich_document::Viewer,
     unexpected, wire, Client,
@@ -286,25 +287,39 @@ impl Client {
             if let Some(document) = document {
                 match document {
                     Ok(document) => {
-                        let viewer = if let Some(error) = migration_errors.remove(&document.id)
-                            .filter(|_| document.locator.toryo_id.starts_with("local-client-")) {
-                            Err(anyhow::anyhow!("Could not migrate this saved selection: {error}"))
+                        let legacy = document.locator.toryo_id.strip_prefix("local-client-")
+                            .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                        if legacy {
+                            let message = self.locale.text("fuzukue-client-document-migrate-error");
+                            tab.error = Some(match migration_errors.remove(&document.id) {
+                                Some(error) => format!("{message} {error}"),
+                                None => message.into(),
+                            });
                         } else {
-                            self.document_paths
-                                .as_ref()
-                                .map_err(|err| anyhow::anyhow!("{err}"))
-                                .and_then(|paths| paths.resolve(&document.locator))
-                                .and_then(|path| Viewer::open_canonical(path, px(SIDEBAR_WIDTH)))
-                        };
-                        match viewer {
-                            Ok(mut viewer) => {
-                                tab.viewer = Some(cx.new(|cx| {
-                                    viewer.start_workspace(window, self.locale, cx);
-                                    viewer
-                                }));
-                                tab.error = None;
-                            }
-                            Err(err) => tab.error = Some(format!("{err:#}")),
+                            let paths = self.document_paths.as_ref().ok().cloned();
+                            let locale = self.locale;
+                            let address = self.address;
+                            let file = DocumentFile::from(&document);
+                            let viewer = cx.new(|cx| {
+                                let mut viewer = Viewer::remote(address, file, locale, px(SIDEBAR_WIDTH));
+                                viewer.start_workspace(paths, window, cx);
+                                viewer
+                            });
+                            let mut waiting_for_editor = true;
+                            cx.observe_in(&viewer, window, move |this, viewer, window, cx| {
+                                if waiting_for_editor {
+                                    if let Some(focus) = viewer.read(cx).edit_focus(cx) {
+                                        waiting_for_editor = false;
+                                        let active = this.active_tab
+                                            .and_then(|index| this.tabs[index].viewer.as_ref());
+                                        if active == Some(&viewer) && this.tab_focus.is_focused(window) {
+                                            focus.focus(window, cx);
+                                        }
+                                    }
+                                }
+                            }).detach();
+                            tab.viewer = Some(viewer);
+                            tab.error = None;
                         }
                         tab.document = Some(document);
                     }
@@ -320,7 +335,10 @@ impl Client {
             if tab
                 .viewer
                 .as_ref()
-                .is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
+                .is_some_and(|viewer| {
+                    let viewer = viewer.read(cx);
+                    viewer.saving() || viewer.has_unsaved_changes(cx)
+                })
             {
                 self.tabs.push(tab);
             } else if let Some(viewer) = tab.viewer {
@@ -379,11 +397,12 @@ impl Client {
         let Some(index) = self.tabs.iter().position(|tab| &tab.opening == opening) else {
             return;
         };
-        if self.tabs[index]
-            .viewer
-            .as_ref()
-            .is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
-        {
+        let viewer = self.tabs[index].viewer.as_ref().map(|viewer| viewer.read(cx));
+        if viewer.is_some_and(Viewer::saving) {
+            self.activate_tab(index, window, cx);
+            return;
+        }
+        if viewer.is_some_and(|viewer| viewer.has_unsaved_changes(cx)) {
             self.close_request = Some(CloseRequest::Document(opening.clone()));
             self.activate_tab(index, window, cx);
         } else {
@@ -418,12 +437,11 @@ impl Client {
     }
 
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.viewer.as_ref())
-            .any(|viewer| viewer.read(cx).has_unsaved_changes(cx))
-        {
+        let viewers = || self.tabs.iter().filter_map(|tab| tab.viewer.as_ref());
+        if viewers().any(|viewer| viewer.read(cx).saving()) {
+            return false;
+        }
+        if viewers().any(|viewer| viewer.read(cx).has_unsaved_changes(cx)) {
             self.close_request = Some(CloseRequest::Window);
             cx.notify();
             return false;
@@ -632,15 +650,11 @@ async fn startup_document(
     paths: &Result<DocumentPaths, String>,
     path: &Path,
 ) -> Result<String> {
-    let path = path.canonicalize().with_context(|| format!("Opening {}", path.display()))?;
+    let absolute = std::path::absolute(path)?;
+    let path = path.canonicalize().unwrap_or(absolute);
     let paths = paths.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
     let locator = paths.locate(&path, &document_roots(address).await?)?;
-    let folder = locator.relative_path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    list_folder(address, &locator.toryo_id, folder).await?
-        .into_iter()
-        .find(|entry| entry.relative_path == locator.relative_path)
-        .and_then(|entry| entry.document_id)
-        .with_context(|| format!("{} is missing from its Toryo folder", path.display()))
+    Ok(DocumentFile::resolve(address, locator).await?.id)
 }
 
 pub(super) fn file_name(path: &Path) -> String {

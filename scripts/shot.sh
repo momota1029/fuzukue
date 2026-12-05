@@ -336,6 +336,7 @@ elif [[ $mode == fuzukue-client ]]; then
     fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
+        FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
     server_group=$server
@@ -386,7 +387,14 @@ fi
         if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
         if [[ $tabs_fixture == true || $editor_fixture == true ]]; then
             mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"
-            python3 - "$run/document" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
+            selection_root=$run/document
+            if [[ $editor_fixture == true ]]; then
+                # The startup path maps to a Toryo file without a client-side copy.
+                selection_root=$run/client-documents
+                export FUZUKUE_SHOT_DOCUMENT_ROOT="$run/document"
+                export FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json"
+            fi
+            python3 - "$selection_root" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
 import json
 import sys
 
@@ -396,7 +404,7 @@ PY
             if [[ $tabs_fixture == true ]]; then
                 capture+=(--document "$run/document/drug-a.md")
             else
-                capture+=(--document "$run/document/introduction.md")
+                capture+=(--document "$selection_root/introduction.md")
             fi
         fi
     else

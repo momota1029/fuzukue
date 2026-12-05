@@ -82,35 +82,15 @@ impl DocumentPaths {
         })
     }
 
-    pub(super) fn resolve(&self, locator: &DocumentLocator) -> Result<PathBuf> {
-        if let Some(root) = self
-            .roots
-            .iter()
+    // Existing view preferences were keyed by the old client-side path.
+    pub(super) fn previous_view_path(&self, locator: &DocumentLocator) -> Option<PathBuf> {
+        let relative = Path::new(&locator.relative_path);
+        if relative_name(relative).ok()?.as_str() != locator.relative_path {
+            return None;
+        }
+        self.roots.iter()
             .find(|root| root.toryo_id == locator.toryo_id && root.root_id == locator.root_id)
-        {
-            let relative = Path::new(&locator.relative_path);
-            ensure!(
-                relative_name(relative)? == locator.relative_path,
-                "Invalid relative document path"
-            );
-            let path = root.path.join(relative).canonicalize()?;
-            ensure!(
-                path.starts_with(root.path.canonicalize()?),
-                "Document leaves its authorized root"
-            );
-            return Ok(path);
-        }
-
-        if locator.toryo_id.starts_with("local-client-") {
-            anyhow::bail!(
-                "This saved selection needs a configured Toryo folder before it can be migrated"
-            );
-        }
-        anyhow::bail!(
-            "No local folder is configured for Toryo {} / {}",
-            locator.toryo_id,
-            locator.root_id
-        )
+            .map(|root| root.path.join(relative))
     }
 
     pub(super) fn legacy_owner(&self) -> Result<Option<String>> {

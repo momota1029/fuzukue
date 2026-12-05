@@ -1,16 +1,17 @@
 mod diagram;
+mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
 mod workspace;
 
 use std::{
-    cell::RefCell, collections::HashMap, fs, io::Write as _, ops::Range, path::PathBuf, rc::Rc,
+    cell::RefCell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc,
 };
 
-use anyhow::{anyhow, ensure, Context as _, Result};
+use anyhow::Context as _;
 use fuzukue_rich_document::{Document, Element, Part};
 use gpui_kit::{
-    base::{text::TextView, StyledExt as _},
+    base::{text::TextView, Disableable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         input::{Textarea, TextareaState},
@@ -19,7 +20,7 @@ use gpui_kit::{
     div,
     prelude::*,
     px, rgb, App, Bounds, Context, Div, Entity, Focusable as _, Hsla, MouseButton, Pixels, Point,
-    ScrollHandle, Window,
+    ScrollHandle, Task, Window,
 };
 
 use self::{diagram::Drag, workspace::Workspace};
@@ -80,7 +81,10 @@ impl Edit {
 }
 
 enum Origin {
+    Remote(Entity<Viewer>),
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     Text { name: String, text: String },
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     Pdf(Entity<gpui_pdf::PdfView>),
 }
 
@@ -88,12 +92,14 @@ pub(super) struct Viewer {
     path: PathBuf,
     horizontal_inset: Pixels,
     workspace: Option<Workspace>,
+    remote: Option<remote::Remote>,
     read_only: bool,
     document: Document,
     issues: Vec<String>,
     notice: Option<String>,
     body: ScrollHandle,
     materials: ScrollHandle,
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     origin_scroll: ScrollHandle,
     geometry: Measurements,
     swapped: bool,
@@ -107,6 +113,7 @@ pub(super) struct Viewer {
     edit: Option<Edit>,
     drag: Option<Drag>,
     origin: Option<Origin>,
+    origin_task: Option<Task<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,25 +125,20 @@ struct Region {
 }
 
 impl Viewer {
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    fn open(path: PathBuf) -> Result<Self> {
-        Self::open_canonical(path.canonicalize()?, px(0.))
-    }
-
-    pub(super) fn open_canonical(path: PathBuf, horizontal_inset: Pixels) -> Result<Self> {
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("Reading {}", path.display()))?;
+    fn from_source(path: PathBuf, horizontal_inset: Pixels, source: String) -> Self {
         let document = Document::parse(source);
-        Ok(Self {
+        Self {
             path,
             horizontal_inset,
             workspace: None,
+            remote: None,
             read_only: false,
             issues: issues(&document),
             document,
             notice: None,
             body: ScrollHandle::new(),
             materials: ScrollHandle::new(),
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
             origin_scroll: ScrollHandle::new(),
             geometry: Measurements::default(),
             swapped: false,
@@ -150,7 +152,8 @@ impl Viewer {
             edit: None,
             drag: None,
             origin: None,
-        })
+            origin_task: None,
+        }
     }
 
     pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
@@ -258,43 +261,10 @@ impl Viewer {
         self.focus.clear();
     }
 
-    fn save(&mut self, replace: impl FnOnce(&Document) -> Result<String, String>) -> Result<()> {
-        let disk_source = fs::read_to_string(&self.path)?;
-        let disk_document;
-        let current = if let Some(base) = self
-            .workspace
-            .as_ref()
-            .and_then(|work| work.draft_base.as_ref())
-        {
-            ensure!(*base == disk_source, "The file changed on disk");
-            &self.document
-        } else {
-            disk_document = Document::parse(disk_source.clone());
-            &disk_document
-        };
-        let updated = replace(current).map_err(|message| anyhow!(message))?;
-        let parent = self
-            .path
-            .parent()
-            .context("Document has no parent directory")?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        file.as_file()
-            .set_permissions(fs::metadata(&self.path)?.permissions())?;
-        file.write_all(updated.as_bytes())?;
-        file.as_file().sync_all()?;
-        ensure!(
-            fs::read_to_string(&self.path)? == disk_source,
-            "The file changed while saving"
-        );
-        file.persist(&self.path).context("Saving document")?;
-        if let Some(workspace) = &mut self.workspace {
-            workspace.draft_base = None;
-        }
-        self.update_document(updated);
-        Ok(())
-    }
-
     fn edit_block(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving() {
+            return;
+        }
         let Some(element) = self.document.by_id(id) else {
             return;
         };
@@ -316,107 +286,75 @@ impl Viewer {
         cx.notify();
     }
 
-    fn save_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = &self.edit else { return };
-        let id = edit.id.clone();
-        let expected = edit.expected.clone();
-        let replacement = edit.replacement(cx);
-        let mut conflict = None;
-        let saved = self.save(|document| {
-            if let Some(element) = document.by_id(&id) {
-                let current = element.raw(&document.source);
-                if current != expected {
-                    conflict = Some(
-                        similar::TextDiff::from_lines(expected.as_str(), current)
-                            .unified_diff()
-                            .header("Opened block", "On disk")
-                            .to_string(),
-                    );
-                }
-            }
-            document.replace(&id, &expected, &replacement)
-        });
-        if let Some(edit) = &mut self.edit {
-            edit.conflict = conflict;
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+        if self.remote.is_none() {
+            self.save_fixture_edit(cx);
+            return;
         }
-        self.notice = match saved {
-            Ok(()) => {
-                self.edit = None;
-                Some(format!("Saved #{id}"))
+        if self.saving() {
+            return;
+        }
+        let Some(edit) = &self.edit else { return };
+        let replacement = edit.replacement(cx);
+        match self.document.replace(&edit.id, &edit.expected, &replacement) {
+            Ok(text) => self.save_text(text, remote::Save::Block {
+                value: edit.input.read(cx).value().to_string(), replacement,
+            }, window, cx),
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
             }
-            Err(error) => Some(error.to_string()),
-        };
-        cx.notify();
+        }
     }
 
     fn close_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Origin::Pdf(pdf)) = self.origin.take() {
-            pdf.update(cx, |pdf, cx| pdf.release(window, cx));
+        self.origin_task = None;
+        match self.origin.take() {
+            Some(Origin::Remote(view)) => view.update(cx, |view, cx| view.release_tab(window, cx)),
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            Some(Origin::Pdf(pdf)) => pdf.update(cx, |pdf, cx| pdf.release(window, cx)),
+            _ => {}
         }
         cx.notify();
     }
 
-    fn open_origin(&mut self, origin: &str, cx: &mut Context<Self>) {
-        match self.load_origin(origin, cx) {
-            Ok(origin) => {
-                self.origin = Some(origin);
-                self.origin_scroll.set_offset(Point::default());
-                self.notice = None;
-            }
-            Err(error) => self.notice = Some(error.to_string()),
+    fn open_origin(&mut self, origin: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+        if self.remote.is_none() {
+            self.open_fixture_origin(origin, cx);
+            return;
         }
-        cx.notify();
-    }
-
-    fn load_origin(&self, origin: &str, cx: &mut Context<Self>) -> Result<Origin> {
-        let (file, fragment) = origin.split_once('#').unwrap_or((origin, ""));
-        let file = self.path.with_file_name(file);
-        ensure!(file.is_file(), "Original is unavailable: {origin}");
-        if gpui_pdf::is_pdf(&file.to_string_lossy()) {
-            let page = fragment
-                .strip_prefix("page=")
-                .and_then(|page| page.parse::<usize>().ok());
-            return Ok(Origin::Pdf(cx.new(|cx| {
-                let mut pdf = gpui_pdf::PdfView::new(
-                    file,
-                    Rc::new(gpui_pdf::PdfStyle::default),
-                    Rc::new(|| 1.),
-                    cx,
-                );
-                if let Some(page) = page {
-                    pdf.restore_reading_position(
-                        gpui_pdf::ReadingPosition {
-                            page: page.saturating_sub(1),
-                            x: 0.,
-                            y: 0.,
-                            zoom: None,
-                            fit_page: false,
-                        },
-                        cx,
-                    );
+        self.close_origin(window, cx);
+        let remote = self.remote.as_ref().unwrap();
+        let mut locator = remote.file.locator.clone();
+        let address = remote.address;
+        let locale = remote.locale;
+        let (relative, fragment) = origin.split_once('#').unwrap_or((origin, ""));
+        let relative = relative.to_owned();
+        let fragment = fragment.to_owned();
+        let origin = origin.to_owned();
+        self.notice = None;
+        self.origin_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = async {
+                locator.relative_path = sibling_path(&locator.relative_path, relative.as_str())
+                    .context(locale.text("fuzukue-client-original-invalid-path"))?;
+                crate::document_content::DocumentFile::resolve(address, locator).await
+            }.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.origin_task = None;
+                match result {
+                    Ok(file) => {
+                        this.origin = Some(Origin::Remote(Self::read_only_file(address, file, locale,
+                            Some(fragment), window, cx)));
+                    }
+                    Err(error) => this.notice = Some(format!("{} {origin} ({error})",
+                        locale.text("fuzukue-client-original-unavailable"))),
                 }
-                pdf
-            })));
-        }
-        let text = fs::read_to_string(file)?;
-        let (_, lines) = fuzukue_view::parse_file_ref(origin);
-        let text = if let Some(lines) = lines {
-            let first = lines.start().saturating_sub(1);
-            let count = lines.end().saturating_sub(first);
-            text.lines()
-                .skip(first)
-                .take(count)
-                .enumerate()
-                .map(|(index, line)| format!("{:>4}  {line}", first + index + 1))
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            text
-        };
-        Ok(Origin::Text {
-            name: origin.into(),
-            text,
-        })
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn markdown(&self, range: Range<usize>, anchor: usize, cx: &Context<Self>) -> TextView {
@@ -576,8 +514,8 @@ impl Viewer {
                                     .outline()
                                     .small()
                                     .compact()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_origin(&origin, cx)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_origin(&origin, window, cx)
                                     })),
                             ),
                         );
@@ -899,7 +837,7 @@ impl Render for Viewer {
                             )
                         },
                     )
-                    .when(self.origin.is_some(), |row| {
+                    .when(self.origin.is_some() || self.origin_task.is_some(), |row| {
                         row.child(
                             Button::new("close-original")
                                 .label("Close original")
@@ -940,11 +878,12 @@ impl Render for Viewer {
             .when(
                 (self.workspace.is_none() && !self.read_only)
                     || self.return_point.is_some()
-                    || self.origin.is_some(),
+                    || self.origin.is_some() || self.origin_task.is_some(),
                 |root| root.child(header),
             );
         for notice in [self.workspace_notice(), self.notice.as_deref()]
             .into_iter()
+            .chain(self.remote_notices())
             .flatten()
         {
             root = root.child(
@@ -957,7 +896,7 @@ impl Render for Viewer {
             );
         }
         let source_editor = self.source_editor();
-        if source_editor.is_none() && !self.issues.is_empty() {
+        if source_editor.is_none() && !self.is_source_format() && !self.issues.is_empty() {
             root = root.child(
                 div()
                     .id("rich-diagnostics")
@@ -970,7 +909,9 @@ impl Render for Viewer {
                     .children(self.issues.iter().cloned().map(|issue| div().child(issue))),
             );
         }
-        if let Some(editor) = source_editor {
+        if let Some(body) = self.remote_body(cx) {
+            root = root.child(div().flex_1().min_h_0().overflow_hidden().child(body));
+        } else if let Some(editor) = source_editor {
             root = root.child(editor);
         } else if let Some(edit) = &self.edit {
             root = root.child(
@@ -1000,17 +941,24 @@ impl Render for Viewer {
                             .gap_2()
                             .child(
                                 Button::new("save-rich-block")
-                                    .label("Save block")
+                                    .label(self.locale().text(if self.saving() {
+                                        "fuzukue-client-document-saving"
+                                    } else {
+                                        "fuzukue-client-document-save-block"
+                                    }))
+                                    .disabled(self.saving())
                                     .primary()
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
                             )
                             .child(
                                 Button::new("cancel-rich-edit")
-                                    .label("Cancel")
+                                    .label(self.locale().text("fuzukue-client-folder-cancel"))
+                                    .disabled(self.saving())
                                     .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.edit = None;
                                         this.notice = None;
+                                        this.apply_latest_if_clean(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1018,11 +966,14 @@ impl Render for Viewer {
             );
         } else if let Some(origin) = &self.origin {
             root = root.child(match origin {
+                Origin::Remote(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
+                #[cfg(all(target_os = "linux", feature = "headless-shot"))]
                 Origin::Pdf(view) => div()
                     .flex_1()
                     .min_h_0()
                     .child(view.clone())
                     .into_any_element(),
+                #[cfg(all(target_os = "linux", feature = "headless-shot"))]
                 Origin::Text { name, text } => div()
                     .id("original-text")
                     .flex_1()
@@ -1047,11 +998,11 @@ impl Render for Viewer {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, _, window, cx| this.finish_drag(window, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, _, window, cx| this.finish_drag(window, cx)),
             );
         let available = window.viewport_size().width - self.horizontal_inset;
         div()
@@ -1059,6 +1010,38 @@ impl Render for Viewer {
             .size_full()
             .child(div().flex_1().min_w_0().h_full().child(document))
             .children(self.reference_pane(self.reference_width(available), cx))
+    }
+}
+
+fn sibling_path(path: &str, relative: &str) -> Option<String> {
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let mut parts = parent.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>();
+    for part in relative.split('/') {
+        match part {
+            "." => {}
+            ".." if parts.pop().is_some() => {}
+            ".." | "" => return None,
+            _ if part.contains(['\\', '\0']) => return None,
+            _ => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn original_lines(origin: &str, text: String) -> String {
+    let (_, lines) = fuzukue_view::parse_file_ref(origin);
+    if let Some(lines) = lines {
+        let first = lines.start().saturating_sub(1);
+        let count = lines.end().saturating_sub(first);
+        text.lines()
+            .skip(first)
+            .take(count)
+            .enumerate()
+            .map(|(index, line)| format!("{:>4}  {line}", first + index + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        text
     }
 }
 

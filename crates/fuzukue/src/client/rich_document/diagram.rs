@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     div, point,
     prelude::*,
-    px, relative, rgb, Bounds, Context, Div, Hsla, MouseButton, PathBuilder, Pixels, Point,
+    px, relative, rgb, Bounds, Context, Div, Hsla, MouseButton, PathBuilder, Pixels, Point, Window,
 };
 
 const NODE_WIDTH: f32 = 62.;
@@ -184,6 +184,9 @@ impl Viewer {
                         node.cursor_move().on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                                if this.saving() {
+                                    return;
+                                }
                                 let bounds = this.geometry.borrow().diagrams.get(&key).copied();
                                 if let Some(bounds) = bounds {
                                     this.drag = Some(Drag {
@@ -332,15 +335,29 @@ impl Viewer {
         }
     }
 
-    pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
-        if drag.start != drag.position {
+        if drag.start == drag.position {
+            self.apply_latest_if_clean(window, cx);
+        } else {
             let [x, y] = drag.position;
-            let result = self.save(|document| document.move_node(&drag.id, &drag.expected, x, y));
-            self.notice = Some(match result {
-                Ok(()) => format!("Saved position for #{}", drag.id),
-                Err(error) => error.to_string(),
-            });
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            if self.remote.is_none() {
+                let result = self.save_fixture(|document| document.move_node(&drag.id, &drag.expected, x, y));
+                self.notice = Some(match result {
+                    Ok(()) => format!("Saved position for #{}", drag.id),
+                    Err(error) => error.to_string(),
+                });
+                cx.notify();
+                return;
+            }
+            match self.document.move_node(&drag.id, &drag.expected, x, y) {
+                Ok(text) => {
+                    self.apply_source(text.clone());
+                    self.save_text(text, super::remote::Save::Position, window, cx);
+                }
+                Err(error) => self.notice = Some(error),
+            }
             cx.notify();
         }
     }

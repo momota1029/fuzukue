@@ -22,7 +22,9 @@
 
 現行クライアントの「ファイルを開く…」では、Toryo のワークスペースを選んでフォルダーをたどる。ファイル一覧は Toryo が返し、タブは一覧に含まれるサーバーの文書 ID で開く。既に開いている文書を選ぶと同じタブに移動する。
 
-現行のエディタで本文を開くには、クライアントの設定ディレクトリに `fuzukue/client/document-roots.json` を置く。Linux の既定は `~/.config/fuzukue/client/document-roots.json`。配列の各項目に Toryo の ID、ワークスペースの ID、クライアントから見たルートの絶対パスを指定する。`--document PATH` もこの対応と Toryo の一覧から文書 ID を解決する。
+文書タブと資料ペインは、文書 ID を使って Toryo からテキスト、PDF、画像を読み込む。手動保存では、読み込んだ版を指定して Toryo に書き込む。保存前にファイルが変更されていた場合は下書きを保持し、復旧用のコピーが作られた場合はその場所を表示する。
+
+`--document PATH` での起動と以前のローカル選択の移行には、クライアントの設定ディレクトリに `fuzukue/client/document-roots.json` を置く。Linux の既定は `~/.config/fuzukue/client/document-roots.json`。配列の各項目に Toryo の ID、ワークスペースの ID、クライアントから見たルートの絶対パスを指定する。`--document PATH` はこの対応と Toryo の一覧から文書 ID を解決する。
 
 ```json
 [

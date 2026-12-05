@@ -33,13 +33,14 @@ pub(super) fn run(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
-    let legacy = match &document {
-        Some(path) if editor => {
-            editor::prepare_fixture(path.parent().context("Missing editor fixture folder")?)?;
-            None
+    let (legacy, editor_fixture) = match &document {
+        Some(_) if editor => {
+            let root = PathBuf::from(std::env::var_os("FUZUKUE_SHOT_DOCUMENT_ROOT")
+                .context("Missing editor fixture folder")?);
+            (None, Some(editor::prepare_fixture(&root)?))
         }
-        Some(path) => Some(smol::block_on(tabs::seed_legacy_tab(address, path))?),
-        None => None,
+        Some(path) => (Some(smol::block_on(tabs::seed_legacy_tab(address, path))?), None),
+        None => (None, None),
     };
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
@@ -60,8 +61,8 @@ pub(super) fn run(
                     output,
                 };
                 let result = if let Some(document) = document {
-                    if editor {
-                        runner.verify_editor_workspace(&document, cx).await
+                    if let Some(introduction) = editor_fixture {
+                        runner.verify_editor_workspace(&introduction, cx).await
                     } else if let Some(legacy) = legacy {
                         runner.verify_tabs(address, &document, legacy, cx).await
                     } else {
