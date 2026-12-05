@@ -295,6 +295,12 @@ impl Store {
         self.write(|tx| create(tx, title))
     }
 
+    pub(crate) fn rename(&self, id: &str, title: &str) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute("UPDATE threads SET title = ?2 WHERE id = ?1", [id, title])? != 0)
+        })
+    }
+
     pub fn list(&self) -> Result<Vec<ThreadSummary>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(

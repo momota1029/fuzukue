@@ -179,6 +179,10 @@ pub enum Request {
     GetThread {
         thread_id: String,
     },
+    RenameThread {
+        thread_id: String,
+        title: String,
+    },
     SetPermissionMode {
         thread_id: String,
         mode: PermissionMode,
@@ -413,6 +417,7 @@ pub enum Response {
     AttachmentChunk { data: String, end: bool },
     AttachmentRemoved,
     Thread { thread: Thread },
+    ThreadRenamed { thread_id: String, title: String },
     Document { document: Document },
     /// A retry returns the original result. GetDocument reads the current association.
     DocumentParentChanged { document_id: DocumentId, thread_id: String },

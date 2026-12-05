@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{EditorTab, Request, Response};
-use gpui_kit::{AsyncApp, ClipboardItem};
+use gpui_kit::{component::WindowExt as _, AsyncApp, ClipboardItem};
 use smol::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpListener,
@@ -467,9 +467,19 @@ impl Runner {
                 && view.active_tab == view.tab_index(file)
                 && view.active_document().is_some_and(|result| result.is_ok())
         }).await?;
-        let (opening, count) = self.update(cx, |view, _, _| {
-            (view.tabs[view.active_tab.unwrap()].opening.clone(), view.tabs.len())
+        let (opening, file_index, count) = self.update(cx, |view, _, _| {
+            let index = view.active_tab.unwrap();
+            (view.tabs[index].opening.clone(), index, view.tabs.len())
         })?;
+        self.click(cx, &format!("tab-menu-{file_index}"))?;
+        self.click(cx, "tab-menu-rename")?;
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                window.has_active_dialog(cx) && view.active_tab == Some(file_index)
+            })?,
+            "File rename did not open its entry point"
+        );
+        self.key(cx, "escape")?;
         let chat_index = self.update(cx, |view, _, _| {
             view.tabs.iter().position(|tab| matches!(tab.opening.target, EditorTabTarget::Conversation { .. }))
                 .expect("open conversation")
@@ -485,6 +495,26 @@ impl Runner {
                 view.tabs[index].opening == opening
             })
         }).await?;
+
+        let chat = self.update(cx, |view, _, _| view.tabs[chat_index].opening.clone())?;
+        let EditorTabTarget::Conversation { thread_id } = &chat.target else {
+            anyhow::bail!("Expected a conversation in the open list");
+        };
+        self.rename_tab(cx, chat_index, "Updated conversation", true)?;
+        self.wait(cx, "conversation title updated from its menu", |view| {
+            !view.fetching
+                && view.threads.iter().any(|thread| &thread.id == thread_id && thread.title == "Updated conversation")
+                && view.active_tab == Some(file_index)
+        }).await?;
+        ensure!(
+            matches!(
+                wire::command(self.update(cx, |view, _, _| view.address)?, &Request::GetThread {
+                    thread_id: thread_id.clone(),
+                }).await?,
+                Response::Thread { thread } if thread.title == "Updated conversation"
+            ),
+            "Renaming a conversation did not persist its title"
+        );
 
         self.click(cx, "new-memo")?;
         self.wait(cx, "new memo opened from the sidebar", |view| {
@@ -508,22 +538,14 @@ impl Runner {
                 !memo.saving && memo.saved_text() == text
             })
         }).await?;
-        self.click(cx, &format!("pin-tab-{memo_index}"))?;
-        self.wait(cx, "memo pinned by the sidebar", |view| {
-            !view.tab_busy && view.tabs[memo_index].pinned && view.active_tab == Some(memo_index)
+        self.rename_tab(cx, memo_index, "Updated research notes", false)?;
+        let text = "Updated research notes\n\nA fragment to find later.";
+        self.wait(cx, "memo renamed without changing its body", |view| {
+            view.tabs[memo_index].memo.as_ref().is_some_and(|memo| {
+                !memo.saving && memo.saved_text() == text
+            })
         }).await?;
-        self.capture(cx, "sidebar-open-tabs.png")?;
-        self.update(cx, |view, _, cx| {
-            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
-            view.sidebar_search.visible = true;
-            cx.notify();
-        })?;
-        self.capture(cx, "sidebar-open-tabs-ja.png")?;
-        self.update(cx, |view, _, cx| {
-            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
-            view.sidebar_search.visible = false;
-            cx.notify();
-        })?;
+        self.verify_pin_menu(cx, memo_index).await?;
         self.click(cx, &format!("tab-{chat_index}"))?;
         self.wait(cx, "memo in the background", |view| {
             !view.tab_busy && view.active_tab == Some(chat_index)
@@ -554,10 +576,6 @@ impl Runner {
             view.tabs[view.active_tab.unwrap()].memo.as_ref().unwrap().input.read(cx).value().as_ref() == text
         })?, "Reopened memo lost its saved text");
 
-        let chat = self.update(cx, |view, _, _| view.tabs[chat_index].opening.clone())?;
-        let EditorTabTarget::Conversation { thread_id } = &chat.target else {
-            anyhow::bail!("Expected a conversation in the open list");
-        };
         self.click(cx, &format!("close-tab-{chat_index}"))?;
         self.wait(cx, "conversation closed before search", |view| {
             !view.tab_busy && view.tab_index(&chat.target).is_none()
@@ -571,6 +589,143 @@ impl Runner {
                 })
         }).await?;
         Ok(())
+    }
+
+    fn rename_tab(&self, cx: &mut AsyncApp, index: usize, title: &str, enter: bool) -> Result<()> {
+        self.click(cx, &format!("tab-menu-{index}"))?;
+        self.click(cx, "tab-menu-rename")?;
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(title.into())))?;
+        self.key(cx, "ctrl-v")?;
+        if enter {
+            self.key(cx, "enter")
+        } else {
+            self.click(cx, "tab-rename-submit")
+        }
+    }
+
+    fn tap_tab_action(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        use gpui_kit::{AppContext as _, PlatformInput, TouchEvent, TouchId, TouchPhase};
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds(id)
+                .with_context(|| format!("Missing touch target {id}"))?.center();
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                window.dispatch_event(PlatformInput::Touch(TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }), cx);
+            }
+            Ok(())
+        })?
+    }
+
+    async fn verify_pin_menu(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+        use gpui_kit::AppContext as _;
+
+        let (address, opening, count) = self.update(cx, |view, _, _| {
+            (view.address, view.tabs[index].opening.clone(), view.tabs.len())
+        })?;
+        let close = cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.shot_element_bounds(&format!("close-tab-{index}")).expect("Close button")
+        })?;
+        let menu = format!("tab-menu-{index}");
+        self.tap_tab_action(cx, &menu)?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            use gpui_kit::px;
+
+            window.draw(cx).clear(cx);
+            [&menu[..], "tab-menu-rename", "tab-menu-pin", "tab-menu-close"]
+                .into_iter()
+                .all(|id| window.shot_element_bounds(id).is_some_and(|bounds| {
+                    bounds.size.width >= px(44.) && bounds.size.height >= px(44.)
+                }))
+        })?, "A tab action has a touch target smaller than 44 logical pixels");
+        self.capture(cx, "sidebar-tab-menu-en.png")?;
+        self.key(cx, "escape")?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.shot_element_bounds("tab-menu-pin").is_none()
+        })?, "Escape did not dismiss the menu");
+
+        self.click(cx, &menu)?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            use gpui_kit::{point, px};
+
+            window.draw(cx).clear(cx);
+            let list = window.shot_element_bounds("open-tabs").expect("Tab list");
+            super::click_at(window, cx, list.bottom_left() + point(px(12.), px(-12.)));
+            window.draw(cx).clear(cx);
+            window.shot_element_bounds("tab-menu-pin").is_none()
+        })?, "Clicking outside did not dismiss the menu");
+        self.click(cx, &menu)?;
+        self.tap_tab_action(cx, "tab-menu-pin")?;
+        self.wait(cx, "memo pinned by the sidebar menu", |view| {
+            !view.tab_busy && view.tabs[index].pinned && view.active_tab == Some(index)
+        }).await?;
+        let mut pinned_order: Vec<_> = (0..count).collect();
+        pinned_order.retain(|&row| row != index);
+        pinned_order.insert(0, index);
+        ensure!(self.tab_order(cx)? == pinned_order, "Pinning changed the relative order of unpinned tabs");
+        ensure!(cx.update_window(self.handle, |_, window, _| {
+            let pin = window.shot_element_bounds(&format!("unpin-tab-{index}"));
+            pin.is_some_and(|pin| pin.origin.x == close.origin.x && pin.size == close.size)
+                && window.shot_element_bounds(&format!("close-tab-{index}")).is_none()
+                && window.shot_element_bounds("tab-menu-pin").is_none()
+        })?, "The pinned tab did not place the pin in the close button slot");
+        self.capture(cx, "sidebar-open-tabs.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
+            cx.notify();
+        })?;
+        self.click(cx, &menu)?;
+        self.capture(cx, "sidebar-tab-menu-ja.png")?;
+        self.key(cx, "escape")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            cx.notify();
+        })?;
+
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                use gpui_kit::AppContext as _;
+                cx.new(|cx| Client::new(address, None, window, cx))
+            })
+        })?;
+        let restarted = Runner { handle: handle.into(), view, output: self.output.clone() };
+        restarted.wait(cx, "pinned memo loaded by a new client", |view| {
+            !view.fetching && !view.tab_busy && view.tabs.len() == count
+                && view.tabs.get(index).is_some_and(|tab| tab.opening == opening && tab.pinned)
+        }).await?;
+        ensure!(restarted.tab_order(cx)? == pinned_order, "Restart changed the pinned order");
+        restarted.update(cx, |_, window, _| window.remove_window())?;
+
+        self.click(cx, &menu)?;
+        self.click(cx, "tab-menu-pin")?;
+        self.wait(cx, "memo unpinned by the sidebar menu", |view| {
+            !view.tab_busy && !view.tabs[index].pinned && view.active_tab == Some(index)
+        }).await?;
+        ensure!(self.tab_order(cx)? == (0..count).collect::<Vec<_>>(), "Unpinning did not restore the original order");
+        Ok(())
+    }
+
+    fn tab_order(&self, cx: &mut AsyncApp) -> Result<Vec<usize>> {
+        use gpui_kit::AppContext as _;
+
+        let count = self.update(cx, |view, _, _| view.tabs.len())?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let mut rows: Vec<_> = (0..count).map(|index| {
+                let bounds = window.shot_element_bounds(&format!("tab-{index}")).expect("Tab row");
+                (index, bounds.origin.y)
+            }).collect();
+            rows.sort_by(|(_, y), (_, other)| y.partial_cmp(other).expect("Valid tab position"));
+            rows.into_iter().map(|(index, _)| index).collect()
+        })
     }
 
     pub(super) async fn search(&self, cx: &mut AsyncApp, query: &str) -> Result<()> {

@@ -370,6 +370,17 @@ impl Server {
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
+            Request::RenameThread { thread_id, title } => {
+                let title = title.trim();
+                if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                    return Ok(error("invalid_request", "A single-line title is required"));
+                }
+                if self.store.rename(&thread_id, title)? {
+                    Response::ThreadRenamed { thread_id, title: title.to_owned() }
+                } else {
+                    missing()
+                }
+            }
             Request::SetPermissionMode { thread_id, mode } => {
                 let action = self.store.set_permission_mode(&thread_id, mode)?;
                 match action {

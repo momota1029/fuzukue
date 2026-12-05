@@ -74,6 +74,30 @@ async fn document(server: &Arc<Server>, thread: &str) -> Result<Value> {
 }
 
 #[tokio::test]
+async fn sidebar_conversation_rename_persists_the_title() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Original title")?;
+    let rename = |id: &str, title: &str| json!({
+        "op": "rename_thread", "thread_id": id, "title": title,
+    });
+    assert_eq!(rpc(&server, rename(&thread.id, "   ")).await?["code"], "invalid_request");
+    assert_eq!(rpc(&server, rename("missing", "Title")).await?["code"], "not_found");
+    let response = rpc(&server, rename(&thread.id, "  Updated title  ")).await?;
+    assert_eq!(response, json!({
+        "type": "thread_renamed", "thread_id": thread.id, "title": "Updated title",
+    }));
+    drop(server);
+
+    let server = Arc::new(fixture(home.path())?);
+    let listed = rpc(&server, json!({"op": "list_threads"})).await?;
+    assert_eq!(listed["threads"][0]["title"], "Updated title");
+    let loaded = rpc(&server, json!({"op": "get_thread", "thread_id": thread.id})).await?;
+    assert_eq!(loaded["thread"]["title"], "Updated title");
+    Ok(())
+}
+
+#[tokio::test]
 async fn sidebar_memo_lifecycle() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);

@@ -72,6 +72,26 @@ pub(super) fn title(text: &str, locale: Locale) -> &str {
 }
 
 impl Client {
+    pub(super) fn rename_memo(
+        &mut self,
+        opening: &EditorTab,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.tabs.iter().find(|tab| &tab.opening == opening)
+            .and_then(|tab| tab.memo.as_ref()) else { return };
+        let input = editor.input.clone();
+        let text = input.read(cx).value();
+        let body = text.find('\n').map_or("", |end| {
+            let end = end - usize::from(text[..end].ends_with('\r'));
+            &text[end..]
+        });
+        input.update(cx, |state, cx| state.set_value(format!("{title}{body}"), window, cx));
+        self.save_memo(&opening.target, window, cx);
+        cx.notify();
+    }
+
     fn save_memo(&mut self, target: &EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tab_index(target) else {
             return;

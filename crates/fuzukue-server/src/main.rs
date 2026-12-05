@@ -81,6 +81,17 @@ fn handle(s: &mut State, q: Q) -> R {
             s.threads.push(t.clone());
             R::Thread { thread: t }
         }
+        Q::RenameThread { thread_id, title } => {
+            let title = title.trim();
+            if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                return error("invalid_request", "A single-line title is required");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "thread not found");
+            };
+            thread.title = title.to_owned();
+            R::ThreadRenamed { thread_id, title: thread.title.clone() }
+        }
         Q::SetPermissionMode { thread_id, mode } => match s.threads.iter_mut().find(|t| t.id == thread_id) {
             Some(t) if !t.active => {
                 t.permission_mode = mode;

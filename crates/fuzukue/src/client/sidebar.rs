@@ -1,21 +1,22 @@
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{DocumentSummary, EditorTabTarget, Memo, Request, Response};
+use fuzukue_server_protocol::{DocumentSummary, EditorTab, EditorTabTarget, Memo, Request, Response};
 use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        v_flex, ActiveTheme as _, Icon, Sizable as _,
+        popover::Popover,
+        v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     },
     div,
     prelude::*,
-    px, AnyElement, Context, Entity, Focusable as _, Window,
+    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
 };
 
 use super::{
     composing, memo,
-    tabs::{Tab, SIDEBAR_WIDTH},
+    tabs::{tab_command, Tab, SIDEBAR_WIDTH},
     unexpected, wire, Client,
 };
 
@@ -27,6 +28,8 @@ const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.sv
 const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
 const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
+const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
+const TOUCH_SIZE: f32 = 44.;
 
 pub(super) struct Search {
     pub(super) visible: bool,
@@ -86,14 +89,24 @@ fn icon(data: &'static [u8]) -> Icon {
     Icon::default().data(data)
 }
 
-fn icon_button(id: &'static str, name: &str, data: &'static [u8]) -> Button {
+fn icon_button(id: impl Into<ElementId>, name: &str, data: &'static [u8]) -> Button {
     Button::new(id)
         .ghost()
         .with_size(px(28.))
-        .size(px(44.))
+        .size(px(TOUCH_SIZE))
         .icon(icon(data))
         .accessibility_label(name.to_owned())
         .tooltip(name.to_owned())
+}
+
+fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
+    Button::new(id)
+        .ghost()
+        .h(px(TOUCH_SIZE))
+        .w_full()
+        .justify_start()
+        .label(label)
+        .accessibility_label(name.to_owned())
 }
 
 impl Client {
@@ -292,7 +305,6 @@ impl Client {
         let sidebar = theme.sidebar;
         let border = theme.border;
         let muted = theme.muted_foreground;
-        let selected = theme.secondary;
         let available = self.tabs_available();
         let locale = self.locale;
         v_flex()
@@ -342,77 +354,11 @@ impl Client {
                     .overflow_y_scroll()
                     .px_2()
                     .pb_2()
-                    .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                        let opening = tab.opening.clone();
-                        let target = opening.target.clone();
-                        let label = self.tab_label(tab, cx);
-                        let tooltip = tab.document.as_ref().map_or_else(
-                            || label.clone(),
-                            |document| document.locator.relative_path.clone(),
-                        );
-                        let active = !self.sidebar_search.visible && self.active_tab == Some(index);
-                        let mut args = fuzukue_i18n::FluentArgs::new();
-                        args.set("title", label.clone());
-                        let close = locale.format("fuzukue-client-close-tab", &args);
-                        let pinned = tab.pinned;
-                        let pin = locale.format(
-                            if pinned { "fuzukue-client-unpin-tab" } else { "fuzukue-client-pin-tab" },
-                            &args,
-                        );
-                        let pin_opening = opening.clone();
-                        h_flex()
-                            .flex_none()
-                            .rounded_md()
-                            .when(active, |row| row.bg(selected))
-                            .child(
-                                Button::new(format!("tab-{index}"))
-                                    .ghost()
-                                    .small()
-                                    .h(px(44.))
-                                    .selected(active)
-                                    .min_w_0()
-                                    .flex_1()
-                                    .icon(icon(icon_for(&target)))
-                                    .accessibility_label(label.clone())
-                                    .tooltip(tooltip)
-                                    .child(div().w_full().truncate().text_left().child(label))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(index) = this.tab_index(&target) {
-                                            this.activate_tab(index, window, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("pin-tab-{index}"))
-                                    .ghost()
-                                    .small()
-                                    .size(px(44.))
-                                    .icon(icon(PIN))
-                                    .selected(pinned)
-                                    .accessibility_label(pin.clone())
-                                    .tooltip(pin)
-                                    .disabled(!available)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_tab_pinned(pin_opening.clone(), !pinned, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("close-tab-{index}"))
-                                    .ghost()
-                                    .small()
-                                    .size(px(44.))
-                                    .icon(icon(CLOSE))
-                                    .accessibility_label(close.clone())
-                                    .tooltip(close)
-                                    .disabled(
-                                        !available
-                                            || tab.memo.as_ref().is_some_and(|memo| memo.saving),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_tab(&opening, window, cx);
-                                    })),
-                            )
-                    })),
+                    .children(
+                        [true, false].into_iter().flat_map(|pinned| {
+                            self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
+                        }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
+                    ),
             )
             .children(self.list_error.as_ref().map(|error| {
                 div()
@@ -422,6 +368,250 @@ impl Client {
                     .text_color(muted)
                     .child(error.clone())
             }))
+    }
+
+    fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+        let opening = tab.opening.clone();
+        let target = opening.target.clone();
+        let label = self.tab_label(tab, cx);
+        let tooltip = tab.document.as_ref().map_or_else(
+            || label.clone(),
+            |document| document.locator.relative_path.clone(),
+        );
+        let active = !self.sidebar_search.visible && self.active_tab == Some(index);
+        let pinned = tab.pinned;
+        let available = self.tabs_available();
+        let can_close = available && !tab.memo.as_ref().is_some_and(|memo| memo.saving);
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("title", label.clone());
+        let locale = self.locale;
+        let close_name = locale.format("fuzukue-client-close-tab", &args);
+        let pin_name = locale.format(
+            if pinned { "fuzukue-client-unpin-tab" } else { "fuzukue-client-pin-tab" },
+            &args,
+        );
+        let control = if pinned {
+            icon_button(format!("unpin-tab-{index}"), &pin_name, PIN)
+                .selected(true)
+                .disabled(!available)
+                .on_click(cx.listener({
+                    let opening = opening.clone();
+                    move |this, _, window, cx| this.set_tab_pinned(opening.clone(), false, window, cx)
+                }))
+        } else {
+            icon_button(format!("close-tab-{index}"), &close_name, CLOSE)
+                .disabled(!can_close)
+                .on_click(cx.listener({
+                    let opening = opening.clone();
+                    move |this, _, window, cx| this.close_tab(&opening, window, cx)
+                }))
+        };
+        let view = cx.weak_entity();
+        let rename_name = locale.format("fuzukue-client-rename-tab", &args);
+        let menu = Popover::new(format!("tab-actions-{opening:?}"))
+            .anchor(Anchor::TopRight)
+            .trigger(icon_button(
+                format!("tab-menu-{index}"),
+                &locale.format("fuzukue-client-tab-menu", &args),
+                MORE,
+            ))
+            .content(move |_, _, cx| {
+                let rename = opening.clone();
+                let pin = opening.clone();
+                let close = opening.clone();
+                let rename_view = view.clone();
+                let pin_view = view.clone();
+                let close_view = view.clone();
+                v_flex()
+                    .min_w(px(168.))
+                    .child(
+                        tab_menu_item("tab-menu-rename", locale.text("fuzukue-client-rename"), &rename_name)
+                            .disabled(!available)
+                            .on_click(cx.listener(move |menu, _, window, cx| {
+                                menu.dismiss(window, cx);
+                                let _ = rename_view.update(cx, |this, cx| {
+                                    this.open_tab_rename(&rename, window, cx);
+                                });
+                            })),
+                    )
+                    .child(
+                        tab_menu_item(
+                            "tab-menu-pin",
+                            locale.text(if pinned { "fuzukue-client-unpin" } else { "fuzukue-client-pin" }),
+                            &pin_name,
+                        )
+                        .disabled(!available)
+                        .on_click(cx.listener(move |menu, _, window, cx| {
+                            menu.dismiss(window, cx);
+                            let _ = pin_view.update(cx, |this, cx| {
+                                this.set_tab_pinned(pin.clone(), !pinned, window, cx);
+                            });
+                        })),
+                    )
+                    .child(
+                        tab_menu_item("tab-menu-close", locale.text("fuzukue-client-close"), &close_name)
+                            .disabled(!can_close)
+                            .on_click(cx.listener(move |menu, _, window, cx| {
+                                menu.dismiss(window, cx);
+                                let _ = close_view.update(cx, |this, cx| {
+                                    this.close_tab(&close, window, cx);
+                                });
+                            })),
+                    )
+            });
+        h_flex()
+            .flex_none()
+            .rounded_md()
+            .when(active, |row| row.bg(cx.theme().secondary))
+            .child(
+                Button::new(format!("tab-{index}"))
+                    .ghost()
+                    .small()
+                    .h(px(TOUCH_SIZE))
+                    .selected(active)
+                    .min_w_0()
+                    .flex_1()
+                    .icon(icon(icon_for(&target)))
+                    .accessibility_label(label.clone())
+                    .tooltip(tooltip)
+                    .child(div().w_full().truncate().text_left().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(index) = this.tab_index(&target) {
+                            this.activate_tab(index, window, cx);
+                        }
+                    })),
+            )
+            .child(menu)
+            .child(control)
+    }
+
+    fn open_tab_rename(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs_available() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| &tab.opening == opening) else { return };
+        let locale = self.locale;
+        let (heading, name) = match &opening.target {
+            EditorTabTarget::Conversation { .. } => (
+                locale.text("fuzukue-client-rename-conversation"),
+                self.tab_label(tab, cx),
+            ),
+            EditorTabTarget::Memo { .. } => {
+                let Some(editor) = tab.memo.as_ref() else { return };
+                (
+                    locale.text("fuzukue-client-rename-memo"),
+                    editor.input.read(cx).value().lines().next().unwrap_or_default().trim().to_owned(),
+                )
+            }
+            EditorTabTarget::Document { .. } => {
+                window.open_dialog(cx, move |dialog, _, _| {
+                    dialog.title(locale.text("fuzukue-client-rename-file"))
+                        .close_button(false)
+                        .child(locale.text("fuzukue-client-rename-file-unavailable"))
+                        .footer(h_flex().justify_end().child(
+                            Button::new("tab-rename-file-close").h(px(TOUCH_SIZE))
+                                .label(locale.text("fuzukue-client-close"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ))
+                });
+                return;
+            }
+        };
+
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(name, window, cx);
+            input
+        });
+        let opening = opening.clone();
+        cx.subscribe_in(&input, window, {
+            let opening = opening.clone();
+            move |this, input, event, window, cx| match event {
+                InputEvent::Change => window.refresh(),
+                InputEvent::PressEnter { .. } if !composing(input, window, cx) => {
+                    this.submit_tab_rename(&opening, input, window, cx);
+                }
+                _ => {}
+            }
+        }).detach();
+        let view = cx.weak_entity();
+        let dialog_input = input.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let input = dialog_input.clone();
+            let opening = opening.clone();
+            let view = view.clone();
+            dialog.title(heading)
+                .close_button(false)
+                .on_ok(|_, _, _| false)
+                .child(
+                    Input::new(&input)
+                        .id("tab-rename-name")
+                        .with_size(px(TOUCH_SIZE))
+                        .aria_label(locale.text("fuzukue-client-tab-name")),
+                )
+                .footer(
+                    h_flex().justify_end().gap_2()
+                        .child(
+                            Button::new("tab-rename-cancel").ghost().h(px(TOUCH_SIZE))
+                                .label(locale.text("fuzukue-client-cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("tab-rename-submit").h(px(TOUCH_SIZE))
+                                .label(locale.text("fuzukue-client-rename-confirm"))
+                                .disabled(input.read(cx).value().trim().is_empty())
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.submit_tab_rename(&opening, &input, window, cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        input.update(cx, |input, cx| input.select_all(window, cx));
+    }
+
+    fn submit_tab_rename(
+        &mut self,
+        opening: &EditorTab,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = input.read(cx).value().trim().to_owned();
+        if title.is_empty() || title.contains(['\n', '\r', '\0'])
+            || !self.tabs_available() || !self.tabs.iter().any(|tab| &tab.opening == opening)
+        {
+            return;
+        }
+        window.close_dialog(cx);
+        match &opening.target {
+            EditorTabTarget::Memo { .. } => self.rename_memo(opening, &title, window, cx),
+            EditorTabTarget::Conversation { thread_id } => {
+                self.fetching = true;
+                self.list_error = None;
+                let address = self.address;
+                let request = Request::RenameThread { thread_id: thread_id.clone(), title };
+                cx.spawn_in(window, async move |view, cx| {
+                    let response = tab_command(address, &request).await;
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        this.fetching = false;
+                        match response {
+                            Response::ThreadRenamed { thread_id, title } => {
+                                if let Some(thread) = this.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                                    thread.title = title;
+                                }
+                            }
+                            response => this.list_error = Some(unexpected(response).to_string()),
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+                cx.notify();
+            }
+            EditorTabTarget::Document { .. } => {}
+        }
     }
 
     pub(super) fn tab_label(&self, tab: &Tab, cx: &Context<Self>) -> String {
