@@ -1,0 +1,120 @@
+# toryo と受付のエージェント実行系・モデル提供元
+
+調査日: 2026-12-05。対象は local main `bf6d5d585da5e83a250b87e8f669e72fa41031cd` と、別作業中の `/home/momota1029/fuzukue-front-desk-resident`。後者の HEAD は `1a51f77ebcaddf80e712883507cf3b15774bc441` で、受付ファイルは未追跡の作業中ファイルである。後者の行番号は調査時の作業ツリーのものであり、main の行番号ではない。実装案であり、設定名や互換性を既存機能とみなさない。インストール済み `codex-cli 0.173.0`、`claude 2.1.335` の version/help と Codex の生成 schema を確認した。Claude/OpenRouter の実モデル呼び出し、資格情報・利用者設定の内容の読み取り、インストールは行っていない。
+
+## 結論
+
+実行系（Codex / Claude Code）、推論提供元（OpenAI / Anthropic / OpenRouter）、モデル ID を別々に記録する。全直積が動くとは限らず、組ごとの能力と検証状態を持つ。まず既存 Codex の振る舞いを維持して toryo と受付それぞれに実行系アダプター境界を設ける。次に Claude Code の CLI `stream-json` を限定的に試し、承認・中断・途中入力・MCP とセッション復元が満たせなければ公式 Agent SDK の小さなサイドカーを採用する。OpenRouter は先に Codex Responses provider を実験し、Claude Code 経由は Anthropic first-party provider に限定した実験経路とする。直接 API は独自エージェントループを新設する必要があるため後回しにする。
+
+**鍵の分離は未解決の採用条件である。** ランタイム子プロセスへの環境変数限定は、さらにそのプロセスが起動するシェルや MCP 子プロセスへの継承を防ぐことを意味しない。同一ユーザー権限のジョブからプロセス環境やファイルが見える環境もある。既存ランタイムの環境除外・隔離を実測し、鍵をジョブに見せない要件を満たせない組は無効にする。新しい秘密管理・プロキシを暗黙に導入して解決したことにはしない。
+
+## 現状と境界
+
+- toryo の `AgentAdapter` には Claude 列挙値があるが、要求は実行系と model を別に持ち、Codex 固有の approval、plan、fast も混在する（`crates/toryo-core/src/agent.rs:18`, `:24`）。実行時は Codex 以外を拒否する（同 `:560`）。既存の一時 MCP 接続は bearer を保存せず Debug を伏せる契約（同 `:75`）。イベントは入力配送・質問・完了に加え native の method/details を持つ（同 `:189`）。
+- Codex は catalog と指定モデルの一致を検査し、thread の start/resume、MCP 状態、turn と完了を扱う（`crates/toryo-core/src/agent/codex.rs:369`, `:438`, `:469`, `:575`, `:707`）。停止は `turn/interrupt`（`crates/toryo-core/src/agent/codex/transport.rs:221`）。既存の再開失敗時の経路もある（`crates/toryo-core/src/agent/codex.rs:197`, `:240`）。MCP 設定を起動・thread 設定で組み立てる（`crates/toryo-core/src/agent/codex/transport.rs:41`, `crates/toryo-core/src/agent/codex.rs:402`）。
+- resident 受付案では `Desk` が `CodexDesk` を直接所有し、保存した provider を照合して conversation を開き、ID を保存し、非 resume 時は履歴を渡す（resident `crates/tebunko/src/desk.rs:12`, `:34`, `:60`）。接続は保存済み model/provider を参照し、start/resume と interrupt を実装する（resident `crates/tebunko/src/desk/codex.rs:150`, `:195`, `:244`, `:319`）。このブランチの現在のコードは変動し得る。
+- toryo は MCP からも tebunko からも使われる。両入口で同一の job ID、入力・承認・停止・イベントカーソルの意味を保持し、実行系固有の JSON を入口ごとに分岐させない。受付はジョブと別の会話寿命を持ち、共有するのはアダプターの型・イベント変換・起動部であり、ストアとスケジューラはそれぞれの所有とする。
+
+### 提案する契約
+
+`open(start | resume, runtime, provider, model, cwd, policy, context)`、`start_turn(input)`、`send_during_turn(input)`、`interrupt(turn)`、`respond_approval(id, decision)`、`close`、`list_models(provider)` とイベント購読を持つ。能力表には streaming、実行中入力の即時反映か次境界キューか、割り込み、承認、resume、usage、画像、モデル一覧を明記する。未対応は明示エラーとし、送信成功と実際の配送を区別する。ランタイム固有 policy は型付きで保持し、共通名への変換で強い保護を偽装しない。
+
+共通イベントは会話・ターン ID と順序、text delta、tool 開始/結果、承認、usage（入力・出力・cache・費用は存在する場合のみ）、完了/失敗/中断を表す。未知の native event はサイズ制限・秘密の除去後に名前空間付きで残す。delta と最終テキストの重複、途中切断、重複イベント、遅れて届く終了通知、同一 ID の再送を扱う。受付も同じ変換を UI に流し、会話ごとに直列化する。MCP と tebunko の両経路からの重複操作は永続 input ID と配送状態で判定する。保存前のクラッシュで exactly-once は保証できない。
+
+モデル一覧はランタイム・提供元ごとに取得元、取得時刻、能力、認証・利用権の未確認を付ける。手動 ID とキャッシュを許し、一覧にあることを実行可能性の証明にしない。Codex の `model/list` は provider 次第で同梱 catalog を返し得る（[OpenAI app-server の説明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)）。Claude の CLI に安定した汎用モデル一覧 API があるかは未検証。OpenRouter の catalog と runtime の対応範囲を混同しない。
+
+## Claude Code
+
+### 統合方式とプロセス
+
+CLI は `claude -p --input-format stream-json --output-format stream-json --verbose` を候補とし、部分出力、初期化イベントの session ID、result の usage、終了状態を読み取る。CLI の `--resume <session>` は明示 ID で使い、`--continue` の「最近のもの」に依存しない（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[非対話モード](https://code.claude.com/docs/en/headless)）。stdin を開いたままの複数入力、実行中の介入の適用時点、承認往復、JSON framing と graceful interrupt は実機未検証。非公開 control protocol に固定依存せず、保証できなければ入力を次 turn にキューするか SDK に切り替える。
+
+Agent SDK は公式の TypeScript/Python API にセッション、streaming input、interrupt、承認、MCP があり、Claude Code を使う（[Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[ホスティング](https://platform.claude.com/cookbook/claude-agent-sdk-07-hosting-the-agent)）。Rust 本体からはバージョン固定した小さなサイドカーと明示プロトコルが必要で、言語ランタイム、配布、アップデート、障害監視、Windows の負担が増える。SDK の安定 API を優先する根拠にはなるが、CLI と同等の実測は別途必要である。
+
+toryo は同時ジョブごとに process tree を所有し、終了と孤児回収を待つ。受付の Codex は複数 thread を resident server に載せられるが、Claude を同じ多重化モデルと仮定しない。まず有効な受付会話ごとに 1 process、アイドル時は安全に閉じて後で ID と同じ保存領域から resume する。プロセス数・RSS・起動遅延・同時数上限・再開時間を実測し、長期 resident と都度再開を比較する。session ID だけでは復元できず、CLI/SDK の transcript と作業ディレクトリ、バージョン、アクセス権の保持が必要。会話履歴、Claude の自動 memory、プロジェクト指示、skills は別物であり、読み込み範囲と保持期限を明示する。
+
+### 権限、MCP、skills
+
+Claude の permission mode と Codex sandbox/approval は同等ではない。Linux は bubblewrap 等の前提、ファイル・ネットワークの範囲、失敗時の unsandboxed retry を確認し、必要な保護を構成できない場合は fail closed。Claude の sandbox は Bash 用で、ファイルツール・MCP・hooks は外側で動く。native Windows は Bash sandbox 非対応でコマンドは unsandboxed、必須 sandbox の設定なら起動失敗する。WSL2 は別の動作環境として扱う（[sandbox 公式](https://code.claude.com/docs/en/sandboxing)、[permission modes](https://code.claude.com/docs/en/permission-modes)）。toryo の現在のアクセス境界を保てないモードは対応不可とし、承認を自動許可に置き換えない。Windows は保護なしの明示 opt-in または WSL2 に限るかを決める必要がある。
+
+ジョブごとにホストが発行する限定 MCP を渡す。CLI の `--strict-mcp-config --mcp-config <JSON>` は通常の user/project/plugin MCP を除外する公式手段で、ユーザー設定を編集しない。managed MCP は別途優先規則があり、実際に一覧を検証して余分なサーバーや必須サーバー欠落時に停止する（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[MCP](https://code.claude.com/docs/en/mcp)）。接続情報を引数やジョブ可視ファイルに秘密のまま渡せるかは未検証。できなければ既存の安全な接続経路を使えるまで提供しない。MCP 自体の tool allowlist と承認はサーバー側でも強制する。
+
+skills はホストが選んだ本文・参照ファイルを明示的に提供し、runtime が理解する形式と探索パスに変換する。Codex の指示と Claude の skill 自動探索は同一視せず、ユーザー/プロジェクトの既存 skills・hooks・memory の混入と、必要な標準機能を止めない設定を検証する（[Claude skills](https://code.claude.com/docs/en/skills)、[SDK skills](https://code.claude.com/docs/en/agent-sdk/skills)）。読み込み専用配置はジョブ可視でよいが秘密は置かない。設定ソース抑止や bare mode は実効範囲を試験し、厳密 MCP と同一視しない。
+
+## OpenRouter の三経路
+
+1. **Codex provider**: OpenRouter の `https://openrouter.ai/api/v1` と `wire_api = "responses"` を使う。インストール済み 0.173.0 の生成 `v2/ThreadStartParams.json` には `model` と `modelProvider` がそれぞれ nullable string として存在する。これは thread 単位の指定を受け付ける schema の証拠であり、同一 resident process で複数 provider の認証・catalog・実行が正しく分離される証拠ではない。resume 時の provider と model の維持も実測する。CLI `-c` はプロセス単位の設定 override を提供するため、provider 定義を起動引数で渡しユーザー設定を変更せずに済む可能性がある。鍵は引数にしない。複数 provider の秘密や catalog が混ざる場合、受付は provider/credential 単位に app-server を分ける。OpenRouter の案内では `env_key` と command auth で catalog 更新が異なり得る（[Codex integration](https://openrouter.ai/blog/tutorials/codex-cli-openrouter/)、[Responses endpoint](https://openrouter.ai/docs/api/api-reference/responses/create-responses)）。0.173.0 の実動作・プロセス override と command auth の併用は未検証。
+2. **Claude Code base URL**: 子プロセスだけに `ANTHROPIC_BASE_URL=https://openrouter.ai/api`、`ANTHROPIC_AUTH_TOKEN`、空の `ANTHROPIC_API_KEY` と明示モデルを設定する。OpenRouter は Anthropic Messages 互換を提供するが、Claude Code は Anthropic first-party provider のみ動作保証、他モデルは非保証とする（[公式統合案内](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)）。同案内は既存 Claude login との競合と logout を記す。ユーザーのログイン状態を勝手に消さず、分離した設定領域が実際に認証競合を避け、resume と必要な skills を保つか検証する。未確認なら明示的に利用不可。
+3. **直接 API**: Responses または Chat Completions を HTTP で呼べるが、それは Codex/Claude Code の実行系ではない。tool loop、履歴、コンテキスト圧縮、MCP、ファイル・シェル実行、承認、sandbox、resume、再試行を自前実装する第三の runtime になる。先行実装しない。
+
+いずれも「API 互換」だけではツール呼び出しの意味互換を保証しない。Codex の custom/function tool、patch、並列呼び出し、stream の分割、tool result、reasoning とコンテキスト長をモデル・上流 provider 別に検証する。Claude 経由は tool use と thinking、subagent 用モデル、キャッシュ・beta headers を検証する。直接 API は引数 schema 検証、重複・部分 JSON、並列実行、失敗の再送、権限境界を自前で担う。OpenRouter の server-side tools とローカル実行 tool を混同しない（[server tools](https://openrouter.ai/docs/guides/features/server-tools/overview)）。失敗時に他モデルへ黙って切り替えず、実際の上流・使用量と変更を表示する。
+
+## 鍵と設定
+
+例は提案であり既存構文ではない。サーバー起動環境の変数名を参照し、値は TOML、CLI 引数、DB、イベント、ログ、作業ツリー、一時ファイルに入れない。所有者が OS の既存手段でサーバープロセスに供給し、tebunko/toryo が選択した runtime の spawn 時のみ値を環境に渡す。他 runtime には渡さず、ログ・エラー・デバッグ出力を redact する。サーバー自身と runtime が値を保持することは避けられない。ランタイム配下のシェル、MCP、hooks、subagent への環境継承と同一ユーザーのプロセス観測を防げることは未確認であり、単なる `env_remove` を親で行うだけでは不十分。秘密値を渡す前に各 runtime/OS で検証し、失敗時はその経路を有効化しない。管理された認証やユーザーのログインファイルを隔離する場合も、ジョブから見えないことを検証する。新たな鍵保管庫や認証プロキシは本提案に含めない。
+
+```toml
+# server 側設定の案。値ではなく環境変数名を指定
+[providers.openai]
+kind = "openai"
+credential_env = "OPENAI_API_KEY"
+
+[providers.anthropic]
+kind = "anthropic"
+credential_env = "ANTHROPIC_API_KEY"
+
+[providers.openrouter]
+kind = "openrouter"
+credential_env = "OPENROUTER_API_KEY"
+
+[models.desk]
+runtime = "codex"
+provider = "openai"
+model = "configured-openai-model"
+
+[toryo.models.review]
+runtime = "claude_code"
+provider = "anthropic"
+model = "configured-anthropic-model"
+
+[toryo.models.router_experiment]
+runtime = "codex"
+provider = "openrouter"
+model = "vendor/model-id"
+```
+
+名前付き選択肢は受付とジョブで共有可能、デフォルトは別に設定する。ジョブ作成時に解決した runtime/provider/model と native policy を固定・永続化し、既存の model だけの要求は従来 Codex/OpenAI に移行する。変更は既存会話を勝手に別 provider に移さず、新規会話または明示的な引継ぎにする。入力の上書き優先順位、許可組、認証未設定や未知モデルのエラーを仕様化する。
+
+## 中断と復旧
+
+停止要求・runtime の確認・終了確認・永続化を区別し、確認不能なら成功としない。Codex は interrupt 後の完了と process tree 終了を待ち、保存 thread ID と同じ provider/model/設定で resume する。toryo の既存 resume 失敗時の新規会話への fallback は回復方法と履歴欠落をイベントに明示し、自動で前の副作用を再実行しない。
+
+Claude は session ID と transcript が保全されている場合のみ `--resume`。SIGTERM は進行中 turn に result を記録しないため、可能なら SIGINT または SDK `interrupt()` を先に使い、タイムアウト後に停止する（[headless](https://code.claude.com/docs/en/headless)）。Windows の信号・プロセスツリー処理は未検証。クラッシュ中の tool 実行や MCP の外部副作用は結果不明として表示し、利用者が状態を見て再開する。session 消失・破損・別 runtime/provider への変更は新規会話に履歴を渡す明示的な引継ぎとし、完全な resume と呼ばない。受付とジョブの復旧はいずれも実行前後の配送状態、重複抑止、保留承認の失効を永続化して検証する。
+
+## 利用条件
+
+Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-compliance) は製品・サービスへの組込みに条件を設け、第三者開発者が Claude.ai ログインやプラン資格情報を自社アプリで仲介することを制限する一方、改変のない Claude Code に利用者が自分でログインする場合を区別する。Agent SDK の案内は第三者製品に API key を使うよう求める。OpenRouter 経由の本製品の配布形態・資格情報が具体的に許容されるかは未確認であり、利用条件と契約を実装・配布前に確認する。OpenRouter 側の routing、データ保持、課金、各上流の条件は組ごとに異なるため、ユーザーが選択できるようにする。
+
+## 実装順と受け入れ条件
+
+1. **契約と互換性**: runtime/provider/model と能力表、共通イベント・エラーを導入。旧要求が従来どおり動き、MCP/tebunko 両入口で入力・停止・イベント順序・承認が一致し、未知能力は拒否される。
+2. **Codex の境界抽出と受付**: 現行 Codex を同じ契約に移し、resident 受付も会話ごとに保存・復元。mock で複数 thread、同時イベント、割り込み、再接続、既存 DB を検証し、動作を変えない。
+3. **Claude 実現性と安全境界**: CLI stream-json の試作と SDK 比較。session 再開、明示 ID、承認、途中入力の配送時点、停止、MCP 排他、skill、Linux と Windows、秘密の非露出を確認。条件を満たせない機能は能力表に非対応として示し、SDK への切替判定を記録する。
+4. **Claude toryo・受付**: 選んだ方式でジョブと受付に接続。複数会話の隔離、再起動、中断、承認、MCP、負荷上限を検証し、native Windows の実効保護を画面と API に正しく示す。
+5. **OpenRouter Codex 実験**: プロセス override と provider/model の thread ごとの選択、catalog、認証分離、tool loop、usage、resume を検証。実証した組のみ opt-in 対応し、失敗時に既定 OpenAI に落とさない。
+6. **Claude/OpenRouter 限定実験**: first-party Anthropic routing、認証競合、tool と resume を検証し、条件と鍵分離が成立した場合のみ opt-in。直接 API は別の設計と issue として後回し。
+
+## 実モデル呼び出し・OpenRouter 鍵が必要な実験
+
+- 同一 Codex app-server の二 thread に異なる provider/model を指定し、実際の送信先、使用鍵、catalog、usage、切断後 resume を検証。プロセス別 override と同一 process 方式を比較する。
+- OpenRouter の代表モデル・上流を固定して複数ターン、MCP、patch、並列 tool、失敗・再試行、stream と context 上限、課金・ルーティングを検証する。非 Anthropic モデルの Claude Code 利用は保証外として別枠にする。
+- Claude の CLI/SDK で途中入力、承認、SIGINT、強制終了、session 復旧、memory と skills、MCP 排他、process 数/RSS を測る。Linux と native Windows、必要なら WSL2 で再現する。ダミー秘密を使い shell/MCP/hook からの可視性とログ漏出を検査する。
+- 実験は明示的な費用・送信範囲の合意の下、個人情報を含まない専用 workspace と制限付き鍵で行う。今回の調査では実施していない。
+
+## 利用者が決める事項
+
+- 最初に正式対応する runtime/provider/model の組と、OpenRouter の上流固定・fallback・コスト上限。
+- native Windows の Claude を保護なしの明示 opt-in とするか、WSL2 必須にするか。
+- 受付会話の provider 変更時の新規会話・履歴引継ぎ、memory/skills と transcript の保存範囲・期間。
+- 鍵が子ツールから隔離できない runtime を対応対象外とするか、将来別途認証・分離方式を設計するか。
+- Claude の配布形態と認証について、適用される条件の確認先と利用するアカウント形態。
