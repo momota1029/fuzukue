@@ -501,6 +501,17 @@ impl Runner {
             })
         }).await?;
         self.capture(cx, "sidebar-open-tabs.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
+            view.sidebar_search.visible = true;
+            cx.notify();
+        })?;
+        self.capture(cx, "sidebar-open-tabs-ja.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            view.sidebar_search.visible = false;
+            cx.notify();
+        })?;
         self.click(cx, &format!("close-tab-{memo_index}"))?;
         self.wait(cx, "memo closed", |view| !view.tab_busy && view.tabs.len() == count).await?;
         self.search(cx, "fragment to find").await?;
