@@ -50,6 +50,7 @@ fn setup_with_runner(
         mcp_auto_approve: Vec::new(),
         plan: false,
         codex_approval: None,
+        claude_prompts: false,
         fast: false,
         permissions: AgentPermissions {
             mode: Mode::Writable,
@@ -99,6 +100,64 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46b
         .unwrap();
     assert_eq!(core.agent_model(&owner(), &job.id).unwrap(), model);
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+}
+
+#[tokio::test]
+async fn claude_uses_native_question_and_permission_replies() {
+    let root = tempfile::tempdir().unwrap();
+    let adapter = fixture(root.path(), r#"#!/usr/bin/env python3
+import json, sys
+
+def send(**frame):
+    print(json.dumps(frame), flush=True)
+
+def request(id, tool, data):
+    send(type="control_request", request_id=id,
+         request={"subtype":"can_use_tool","tool_name":tool,"input":data})
+    frame = json.loads(sys.stdin.readline())
+    assert frame["type"] == "control_response"
+    assert frame["response"]["request_id"] == id
+    return frame["response"]["response"]
+
+assert sys.argv[sys.argv.index("--permission-prompt-tool")+1] == "stdio"
+assert "--permission-prompts" not in sys.argv
+sys.stdin.readline()
+send(type="system", subtype="init", session_id="eeb6b97c-dd30-46be-8ac4-cd22f4075768",
+     model="fixture-haiku", permissionMode="acceptEdits")
+answer = request("q", "AskUserQuestion", {"questions":[{"question":"Which color?"}]})
+assert answer["updatedInput"]["answers"] == {"Which color?":"green"}
+assert request("a", "Bash", {"command":"printf fixture"})["behavior"] == "allow"
+assert request("d", "Bash", {"command":"printf rejected"})["behavior"] == "deny"
+send(type="result", subtype="success", is_error=False, result="Native replies received")
+"#);
+    let (core, mut input) = setup(root.path(), adapter);
+    input.claude_prompts = true;
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("interactive".into(), input).await.unwrap().accepted.id;
+    let mut events = session.agent_events(job.clone(), None);
+    for decision in [None, Some(true), Some(false)] {
+        let question = loop {
+            let progress = tokio::time::timeout(WAIT, events.next()).await.unwrap().unwrap().unwrap();
+            if let AgentEvent::Question { question } = progress.event {
+                break question;
+            }
+        };
+        let input = if let Some(approve) = decision {
+            assert_eq!(question.method, "claude/requestApproval");
+            AgentInput::Approval { question: question.id, approve }
+        } else {
+            assert_eq!(question.method, "claude/requestUserInput");
+            AgentInput::Answer {
+                question: question.id,
+                answers: [("Which color?".to_owned(), vec!["green".to_owned()])].into(),
+            }
+        };
+        let request = RequestId(format!("answer-{}", question.id.0));
+        session.send_agent_input(request, job.clone(), input).await.unwrap();
+    }
+    let result = tokio::time::timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    core.shutdown().unwrap();
 }
 
 async fn next_common(events: &mut AgentSubscription) -> CommonAgentEvent {
@@ -413,6 +472,7 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
         .unwrap()
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert!(result.configured_test.as_ref().is_some_and(|report| report.passed));
     let published = core.agent_git_result(&owner(), &job).unwrap();
     git(&root.path().join("workspace"), &["branch", "trial"]);
     let item = core.enqueue(&owner(), &job, "trial".into(), test).unwrap();
@@ -426,6 +486,14 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
     let item = integration.await.unwrap().unwrap().unwrap();
     assert_eq!(item.status, QueueStatus::Promoted);
     assert!(item.attempts[0].test.as_ref().unwrap().passed);
+    drop(session);
+
+    // The registered clone retains both the publication and the integration
+    // commit after the job's managed copy and build artifacts are removed.
+    fs::remove_dir_all(root.path().join("management")).unwrap();
+    let repo = root.path().join("workspace");
+    git(&repo, &["merge-base", "--is-ancestor", &published.commit.0, "trial"]);
+    git(&repo, &["cat-file", "-e", &published.reference]);
 }
 
 #[tokio::test]

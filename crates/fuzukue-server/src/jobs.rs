@@ -145,13 +145,17 @@ impl TestOutcome {
         let report = item["result"]["content"][0]["text"]
             .as_str()
             .and_then(|text| serde_json::from_str::<toryo_core::BuildReport>(text).ok());
-        Some(match report {
-            Some(report) if !report.passed => Self::Failed(report.outcome),
-            Some(report) if report.outcome == "Exit(0)" && item["status"] == "completed" => {
-                Self::Passed
-            }
-            _ => Self::Unverified,
-        })
+        Some(report.map_or(Self::Unverified, |report| Self::from_report(report, item["status"] == "completed")))
+    }
+
+    fn from_report(report: toryo_core::BuildReport, completed: bool) -> Self {
+        if !report.passed {
+            Self::Failed(report.outcome)
+        } else if completed && report.outcome == "Exit(0)" {
+            Self::Passed
+        } else {
+            Self::Unverified
+        }
     }
 
     fn failure_reply(outcome: Option<&Self>) -> Option<String> {
@@ -332,7 +336,14 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let remote = work.remote.take().expect("submitted");
+    let mut remote = work.remote.take().expect("submitted");
+    if remote.test.is_some() {
+        if let Some(report) = result.get("configured_test").filter(|report| !report.is_null()) {
+            remote.test_outcome = serde_json::from_value::<toryo_core::BuildReport>(report.clone())
+                .ok()
+                .map(|report| TestOutcome::from_report(report, true));
+        }
+    }
     let mut events = Vec::new();
     if matches!(work.phase, Phase::Project { .. }) {
         // Toryo job IDs belong to their host. This ID belongs to the conversation.
@@ -667,11 +678,14 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     let model = model.as_deref().unwrap_or(&route.project_model);
     let effort = effort.as_ref().or(route.project_effort.as_ref());
     let writable = route.writable;
+    let adapter = route.project_adapter.unwrap_or(toryo_core::AgentAdapter::Codex);
+    let codex = adapter == toryo_core::AgentAdapter::Codex;
     let snapshot = observe(route, workspace).await?;
     let input = json!({
-        "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
+        "workspace":workspace, "snapshot":snapshot, "adapter":adapter,
         "model":model, "effort":effort, "instruction":message.to_string(), "developer_instructions":developer,
-        "codex_approval":if writable {"on_request"} else {"elicitation_only"},
+        "codex_approval":codex.then_some(if writable {"on_request"} else {"elicitation_only"}),
+        "claude_prompts":!codex,
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":route.allow_network},
     });
     ensure!(
@@ -824,6 +838,12 @@ fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Result<Vec<
             return Ok(events);
         }
         Some("native") => match event["method"].as_str() {
+            Some("claude/stream") if details["type"] == "text" => {
+                if let Some(text) = details["text"].as_str() {
+                    remote.output.push_str(text);
+                }
+                None
+            }
             Some("item/agentMessage/delta") => {
                 let item = details["itemId"].as_str();
                 if remote.draft_id.as_deref() != item {

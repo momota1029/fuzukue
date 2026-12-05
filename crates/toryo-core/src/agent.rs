@@ -57,6 +57,9 @@ pub struct AgentRequest {
     /// Native approval policy. An omitted policy keeps the adapter default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_approval: Option<CodexApproval>,
+    /// Forward Claude Code's native permission and question requests to the caller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_prompts: bool,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
@@ -148,7 +151,7 @@ pub struct AgentQuestion {
 impl AgentQuestion {
     fn validate(&self, input: &AgentInput) -> Result<(), Error> {
         match (self.method.as_str(), input) {
-            ("item/tool/requestUserInput", AgentInput::Answer { answers, .. }) => {
+            ("item/tool/requestUserInput" | "claude/requestUserInput", AgentInput::Answer { answers, .. }) => {
                 let questions = self.details["questions"]
                     .as_array()
                     .ok_or(Error::InvalidInput)?;
@@ -165,7 +168,7 @@ impl AgentQuestion {
             }
             ("item/commandExecution/requestApproval", AgentInput::Approval { approve, .. })
                 if codex::allows_command_approval(&self.details, *approve) => {}
-            ("item/fileChange/requestApproval", AgentInput::Approval { .. }) => {}
+            ("item/fileChange/requestApproval" | "claude/requestApproval", AgentInput::Approval { .. }) => {}
             _ => return Err(Error::InvalidInput),
         }
         Ok(())
@@ -255,12 +258,17 @@ pub struct AgentResult {
     /// The accepted request, including its requested speed for every command.
     pub requested: AgentRequest,
     pub commands: Vec<AgentCommandResult>,
+    /// Actual outcome from the job's configured test endpoint.
+    #[serde(default)]
+    pub configured_test: Option<Box<BuildReport>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AgentEntry {
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
+    #[serde(default)]
+    configured_test: Option<Box<BuildReport>>,
     pub(crate) request: AgentRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selection: Option<AgentModel>,
@@ -293,6 +301,7 @@ impl AgentEntry {
             codex_thread_id: None,
             claude_session_id: None,
             shared_test: None,
+            configured_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
             questions: BTreeMap::new(),
@@ -498,7 +507,8 @@ impl ToryoCore {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
             adapter: AgentAdapter::Codex, model, instruction: String::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
-            plan: false, codex_approval: None, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
+            plan: false, codex_approval: None, claude_prompts: false, fast,
+            permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
         self.inner.codex.validate(&self.inner.store.root, &input, ModelProvider::Openai)
@@ -949,7 +959,17 @@ impl ToryoCore {
             job: result.clone(),
             requested: saved.request.clone(),
             commands: saved.commands.clone(),
+            configured_test: saved.configured_test.clone(),
         })
+    }
+}
+
+impl Inner {
+    pub(crate) fn record_configured_test(&self, job: &JobId, report: Option<BuildReport>) -> Result<(), Error> {
+        let mut runtime = self.lock()?;
+        let mut state = runtime.state.clone();
+        agent_mut(&mut state, job).configured_test = report.map(Box::new);
+        self.commit(&mut runtime, state)
     }
 }
 
@@ -1156,7 +1176,7 @@ impl AgentRun<'_> {
         self.update(|saved| {
             let reason = delivered
                 .is_none()
-                .then(|| "Codex closed the request before accepting an answer".to_owned());
+                .then(|| "The agent closed the request before accepting an answer".to_owned());
             if let Some(id) = delivered {
                 saved.delivery(id, InputDelivery::Delivered);
             } else if let Some(id) = saved.answer_for(question) {

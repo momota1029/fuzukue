@@ -100,14 +100,29 @@ async fn handle(
             "description":"Run the owner-selected tests on a copy of this job's current files in the shared build environment.",
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]}),
         Some("tools/call") if input["params"]["name"] == "run_tests" => {
+            let inner = tool.inner.clone();
+            let job = tool.entry.job.id.clone();
             let report = tokio::task::spawn_blocking(move || {
                 let dir = tool.inner.store.job(&tool.entry);
                 tool.inner.test_tree(&tool.entry, &dir.join("work"), &dir.join("tests"), &tool.test, &tool.stop, tool.allow_network)
             }).await;
             let (failed, message) = match report {
-                Ok(Ok(r)) => (!r.passed, json!(r).to_string()),
-                Ok(Err(e)) => (true, e.to_string()),
-                Err(e) => (true, e.to_string()),
+                Ok(Ok(report)) => {
+                    let result = (!report.passed, json!(report).to_string());
+                    match inner.record_configured_test(&job, Some(report)) {
+                        Ok(()) => result,
+                        Err(error) => (true, error.to_string()),
+                    }
+                }
+                error => {
+                    let _ = inner.record_configured_test(&job, None);
+                    let message = match error {
+                        Ok(Err(error)) => error.to_string(),
+                        Err(error) => error.to_string(),
+                        Ok(Ok(_)) => unreachable!("build report handled above"),
+                    };
+                    (true, message)
+                }
             };
             json!({"content":[{"type":"text","text":message}],"isError":failed})
         }

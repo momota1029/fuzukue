@@ -80,6 +80,7 @@ pub struct Toryo {
     _desk_snapshot: Option<String>,
     pub project_workspace: String,
     pub project_model: String,
+    pub project_adapter: Option<toryo_core::AgentAdapter>,
     pub project_effort: Option<String>,
     pub project_skills: Option<PathBuf>,
     #[serde(default)]

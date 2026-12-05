@@ -46,6 +46,8 @@ pub struct ClaudeLaunch {
     pub restricted: bool,
     /// Deny tool requests that require an interactive approval.
     pub unattended: bool,
+    /// Request native tool permission decisions over the CLI's JSON stream.
+    pub prompt_on_stdio: bool,
     pub effort: Option<String>,
     pub no_session_persistence: bool,
     pub mcp: Option<AgentMcpConnection>,
@@ -97,6 +99,8 @@ impl ClaudeLaunch {
         }
         if self.unattended {
             command.args(["--permission-prompts", "none"]);
+        } else if self.prompt_on_stdio {
+            command.args(["--permission-prompt-tool", "stdio"]);
         }
         if self.restricted {
             command.arg("--restricted");

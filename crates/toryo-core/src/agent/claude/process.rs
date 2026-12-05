@@ -81,9 +81,13 @@ impl ClaudeProcess {
     }
 
     pub(crate) async fn send_content(&mut self, content: &Value) -> Result<(), String> {
-        let mut frame = serde_json::to_vec(&json!({
+        self.write_frame(&json!({
             "type":"user", "message":{"role":"user","content":content}, "parent_tool_use_id":null
-        })).map_err(|error| error.to_string())?;
+        })).await
+    }
+
+    pub(crate) async fn write_frame(&mut self, frame: &Value) -> Result<(), String> {
+        let mut frame = serde_json::to_vec(frame).map_err(|error| error.to_string())?;
         frame.push(b'\n');
         let stdin = self.stdin.as_mut().ok_or("Claude stdin is closed")?;
         timeout(Duration::from_secs(15), stdin.write_all(&frame)).await

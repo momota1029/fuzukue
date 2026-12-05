@@ -34,7 +34,7 @@ impl NativePrompt {
             .context("Toryo omitted the prompt ID")?;
         let details = &question["details"];
         let kind = match text_field(question, "method")? {
-            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "claude/requestApproval" => {
                 let command = details["command"]
                     .as_str()
                     .unwrap_or("Approve the proposed file changes");
@@ -47,7 +47,7 @@ impl NativePrompt {
                 }
                 Kind::Approval(text)
             }
-            "item/tool/requestUserInput" => {
+            "item/tool/requestUserInput" | "claude/requestUserInput" => {
                 let fields: Vec<_> = details["questions"]
                     .as_array()
                     .context("Toryo omitted the question fields")?

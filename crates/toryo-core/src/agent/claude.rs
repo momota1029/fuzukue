@@ -5,6 +5,8 @@ mod launch;
 pub use adapter::ClaudeAdapter;
 #[cfg(any(unix, windows))]
 mod process;
+#[cfg(any(unix, windows))]
+mod prompts;
 pub use launch::{ClaudeLaunch, ClaudePermissionMode};
 #[cfg(any(unix, windows))]
 pub use process::ClaudeProcess;

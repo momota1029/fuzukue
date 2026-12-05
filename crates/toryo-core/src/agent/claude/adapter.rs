@@ -277,7 +277,8 @@ impl ClaudeAdapter {
                 Mode::Writable => ClaudePermissionMode::AcceptEdits,
             }),
             restricted: !grant.allow_network,
-            unattended: true,
+            unattended: !request.claude_prompts,
+            prompt_on_stdio: request.claude_prompts,
             effort: request.effort.clone(),
             mcp,
             allowed_mcp_tools: approved
@@ -347,6 +348,7 @@ impl Turn<'_> {
         tools: &[String],
     ) -> Result<JobEnd, (JobEnd, String)> {
         let mut decoder = ClaudeStreamDecoder::default();
+        let mut prompts = super::prompts::Prompts::default();
         let mut stopping = None;
         loop {
             if stopping.is_none() && run.stop.reason().is_some() {
@@ -357,6 +359,9 @@ impl Turn<'_> {
             }
             if stopping.is_some_and(|until| tokio::time::Instant::now() >= until) {
                 return Ok(JobEnd::Interrupted);
+            }
+            if launch.prompt_on_stdio && stopping.is_none() {
+                prompts.deliver(run, process).await?;
             }
             let Ok(frame) = tokio::time::timeout(Duration::from_millis(100), process.next()).await
             else {
@@ -375,6 +380,15 @@ impl Turn<'_> {
                 }
                 Err(reason) => return Err((JobEnd::Exit(1), reason)),
             };
+            if launch.prompt_on_stdio && prompts.receive(
+                run,
+                self.result.command,
+                process,
+                &frame,
+                stopping.is_none() && launch.permission_mode == Some(ClaudePermissionMode::AcceptEdits),
+            ).await? {
+                continue;
+            }
             if !self.delivered
                 && self.session.is_none()
                 && launch.resume.is_some()

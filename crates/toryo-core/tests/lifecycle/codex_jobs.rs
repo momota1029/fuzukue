@@ -36,6 +36,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         mcp_auto_approve: Vec::new(),
         plan: false,
         codex_approval: None,
+        claude_prompts: false,
         fast: false,
         permissions: grant(Mode::Writable),
     };

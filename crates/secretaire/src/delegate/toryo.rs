@@ -122,6 +122,7 @@ mod tests {
                 mcp_auto_approve: Vec::new(),
                 plan: false,
                 codex_approval: None,
+                claude_prompts: false,
                 fast: false,
                 permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
             },
@@ -272,6 +273,7 @@ async fn prepare(
             .map(|(name, _)| name.clone()).collect(),
         plan: true,
         codex_approval: Some(approval),
+        claude_prompts: false,
         fast: false,
         permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
     };

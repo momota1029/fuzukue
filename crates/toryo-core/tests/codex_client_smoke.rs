@@ -205,6 +205,7 @@ async fn standalone_codex_client_interactive_smoke() {
         mcp_auto_approve: Vec::new(),
         plan: false,
         codex_approval: None,
+        claude_prompts: false,
         fast: false,
         permissions: AgentPermissions {
             mode: Mode::ReadOnly,
