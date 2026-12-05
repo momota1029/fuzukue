@@ -10,12 +10,11 @@
 
 .toolbar{display:flex;height:48px;align-items:center;gap:4px}
 .tab{height:44px;display:flex;align-items:center}
-.tab .icon,.toolbar img{width:16px;height:16px;display:block}
+.tab .icon,.toolbar img{width:20px;height:20px;display:block}
 .tab .name{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 12px}
 .tab .name span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tab .name img{flex:none;opacity:.7}
-.tab.selected .name{font-weight:600}
-.tab.selected .name img{opacity:1}
+.tab.selected{background:#d9d9d8;border-radius:6px}
 .toolbar button,.tab button{width:44px;height:44px;flex:none;display:grid;place-items:center;padding:0;border:0;background:transparent;cursor:pointer}
 .toolbar button img,.tab button img{opacity:.8}
 .toolbar button:hover img,.tab button:hover img{opacity:1}

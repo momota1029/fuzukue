@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, FontWeight, Window,
+    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
 };
 
 const CHAT: &[u8] = include_bytes!("../../assets/icons/message-square.svg");
-const PAPER: &[u8] = include_bytes!("../../assets/icons/sidebar-paper.svg");
+const PAPER: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
 const FILE: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
 const NEW_CHAT: &[u8] = include_bytes!("../../assets/icons/sidebar-chat-plus.svg");
 const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.svg");
@@ -102,7 +102,7 @@ fn icon_button(
         .text_color(foreground.opacity(0.8))
         .hover(move |style| style.text_color(foreground))
         .focus_visible(move |style| style.text_color(foreground))
-        .child(icon(data).with_size(px(16.)))
+        .child(icon(data).with_size(px(20.)))
         .accessibility_label(name.to_owned())
 }
 
@@ -472,6 +472,7 @@ impl Client {
         let foreground = cx.theme().sidebar_foreground;
         h_flex()
             .flex_none()
+            .when(active, |row| row.rounded_md().bg(cx.theme().muted))
             .child(
                 Button::new(format!("tab-{index}"))
                     .custom(ButtonCustomVariant::new(cx).foreground(foreground))
@@ -488,15 +489,14 @@ impl Client {
                             .gap_2()
                             .child(
                                 icon(icon_for(&target))
-                                    .with_size(px(16.))
+                                    .with_size(px(20.))
                                     .flex_none()
-                                    .text_color(if active { foreground } else { foreground.opacity(0.7) }),
+                                    .text_color(foreground.opacity(0.7)),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_left()
-                                    .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
                                     .child(label),
                             ),
                     )
