@@ -9,17 +9,29 @@
 </style>
 </head>
 <body>
-<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。送信先表示や配置の細部は未確認の提案。</p></header>
+<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。軽い編集の範囲、各ビューの開き方、送信先表示や配置の細部は未確認の提案。</p></header>
 <main class="wrap">
-<h2>1. 文書と資料</h2>
+<h2>1. 軽い編集ビューと資料</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　notes.md</div><div class="tree">　　reference.pdf</div></aside>
 <section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div><p>2. Perspective</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
-</div></div></div><p class="note">左に文書、右に資料。会話タブを閉じても文書から親会話へ指示する。送信先と対象の表示は提案。</p>
-<h2>2. 指示欄にフォーカスした状態</h2>
+</div></div></div><p class="note">左は軽い編集の画面例、右は読むための資料。編集できる範囲は未決定。会話タブを閉じても文書から親会話へ指示する。</p>
+<h2>2. ソース表示と資料</h2>
+<div class="scroll"><div class="window">
+<div class="top"><span>☰</span><span>⌕　⚙</span></div>
+<div class="workspace">
+<aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　reference.pdf</div></aside>
+<section class="editor"><div class="bar"><span>introduction.md — ソース</span><span>ソース表示</span></div><pre style="padding:24px;white-space:pre-wrap;overflow:auto;font:13px/1.9 ui-monospace,monospace"># 序論
+
+この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。
+
+まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</pre></section>
+<section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
+</div></div></div><p class="note">ソースそのものを表示する独立した画面例。軽い編集とは別のビューであり、それぞれを開く導線は未決定。</p>
+<h2>3. 軽い編集ビューで指示欄にフォーカスした状態</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
@@ -27,7 +39,7 @@
 <section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article></section>
 <section class="reference"><div class="bar"><span>序論の下書き</span><span>reference.pdf に戻る</span></div><div class="console"><p><b>利用者</b><br>序論の下書きを作って。</p><p><b>会話</b><br>introduction.md を作成した。</p><p><b>利用者</b><br>先行研究との関係を明確にして。</p><p><b>会話</b><br>該当箇所を確認する。</p></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small>第2段落を短くして<span class="arrow">↑</span></div></section>
 </div></div></div><p class="note">小文字のコンソール風表示は通常の会話と同じスレッド。資料への戻り方は提案。</p>
-<h2>3. 通常の会話</h2>
+<h2>4. 通常の会話</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace chat-workspace">
