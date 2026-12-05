@@ -1,12 +1,13 @@
-use super::{error, missing_document, Server};
-use crate::bridge::RemoteError;
+use super::{error, missing_document, valid_request_id, Server};
+use crate::{bridge::RemoteError, settings::Toryo};
 use fuzukue_server_protocol::{
-    preview_document_edit, valid_document_text, DocumentSnapshot, Request, Response,
+    preview_document_edit, valid_document_text, DocumentLocator, DocumentSnapshot,
+    DocumentWriteOutcome, Request, Response,
 };
 use serde_json::json;
 
 impl Server {
-    pub(super) async fn document_read_request(&self, request: Request) -> Response {
+    pub(super) async fn document_request(&self, request: Request) -> Response {
         match request {
             Request::ReadDocument { document_id } => match self.read_document(&document_id).await {
                 Ok(snapshot) => Response::DocumentRead {
@@ -44,11 +45,32 @@ impl Server {
                     ),
                 }
             }
-            _ => unreachable!("document reads only"),
+            Request::WriteDocument {
+                document_id,
+                operation_id,
+                expected_revision,
+                text,
+            } => {
+                if !valid_request_id(&operation_id) || !valid_document_text(&text) {
+                    return error("invalid_document_edit", "Invalid document save ID or text");
+                }
+                match self
+                    .write_document(&document_id, expected_revision, text)
+                    .await
+                {
+                    Ok(outcome) => Response::DocumentWrite {
+                        document_id,
+                        operation_id,
+                        outcome,
+                    },
+                    Err(response) => response,
+                }
+            }
+            _ => unreachable!("document content requests only"),
         }
     }
 
-    async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
+    fn document_route(&self, id: &str) -> Result<(DocumentLocator, &Toryo), Response> {
         let document = self
             .store
             .document(id)
@@ -59,6 +81,11 @@ impl Server {
             .settings
             .host(&locator.toryo_id)
             .ok_or_else(|| error("toryo_unavailable", "The document's Toryo is unavailable"))?;
+        Ok((locator, route))
+    }
+
+    async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
+        let (locator, route) = self.document_route(id)?;
         let snapshot = route
             .agent(
                 json!({
@@ -94,4 +121,48 @@ impl Server {
                 )
             })
     }
+
+    async fn write_document(
+        &self,
+        id: &str,
+        expected_revision: String,
+        text: String,
+    ) -> Result<DocumentWriteOutcome, Response> {
+        let (locator, route) = self.document_route(id)?;
+        let outcome = route
+            .command(
+                json!({
+                    "op": "write_document",
+                    "workspace": locator.root_id,
+                    "relative_path": locator.relative_path,
+                    "expected_revision": expected_revision,
+                    "text": text,
+                }),
+                "document_write",
+            )
+            .await
+            .map_err(
+                |cause| match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                    Some("NotFound") => {
+                        error("not_found", "The document or its Toryo root is missing")
+                    }
+                    Some("Forbidden" | "OutsideWorkspace") => {
+                        error("forbidden", "Toryo denied access to the document")
+                    }
+                    Some("DocumentWriteUnavailable" | "InvalidInput") => error(
+                        "document_write_unavailable",
+                        "Toryo does not support recoverable saves for this document",
+                    ),
+                    _ => save_unconfirmed(),
+                },
+            )?;
+        serde_json::from_value(outcome).map_err(|_| save_unconfirmed())
+    }
+}
+
+fn save_unconfirmed() -> Response {
+    error(
+        "toryo_unavailable",
+        "Toryo could not confirm the save. Reload the document and check for a .fuzukue-recovery- directory beside it before retrying.",
+    )
 }

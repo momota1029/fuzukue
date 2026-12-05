@@ -96,6 +96,12 @@ pub enum Request {
         artifact: ArtifactId,
         bytes: u64,
     },
+    WriteDocument {
+        workspace: WorkspaceId,
+        relative_path: String,
+        expected_revision: String,
+        text: String,
+    },
     ReadSavedFile {
         snapshot: SnapshotId,
         #[serde(with = "crate::paths")]
@@ -128,6 +134,7 @@ pub enum Response {
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),
     DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
+    DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),
@@ -273,8 +280,9 @@ async fn serve_request(
         {
             *command
         }
-        // Saved snapshots can include agent output from a previous owner-key session.
-        request if owner.is_none() && !matches!(request, Request::ReadSavedFile { .. }) => request,
+        // Saved snapshots and changes to live documents require an owner key.
+        request if owner.is_none() && !matches!(request, Request::ReadSavedFile { .. }
+            | Request::WriteDocument { .. }) => request,
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
@@ -337,6 +345,15 @@ async fn serve_request(
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
         }
+        #[cfg(any(target_os = "linux", windows))]
+        Request::WriteDocument { workspace, relative_path, expected_revision, text } => session
+            .call(move |core, actor| {
+                core.write_document(actor, &workspace, &relative_path, &expected_revision, text)
+            })
+            .await
+            .map(Response::DocumentWrite),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Request::WriteDocument { .. } => Err(Error::DocumentWriteUnavailable),
         Request::ReadSavedFile { snapshot, path, offset, bytes } => session
             .read_saved_file(snapshot, path, offset, bytes)
             .await

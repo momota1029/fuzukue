@@ -327,7 +327,7 @@ fn failed_document_admission_rolls_back_the_first_parent_and_turn() -> Result<()
 }
 
 #[tokio::test]
-async fn edit_context_and_proposal_survive_retry_and_reopen_with_writes_gated() -> Result<()> {
+async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
     use fuzukue_server_protocol::DocumentSnapshot;
 
     let home = tempfile::tempdir()?;
@@ -378,7 +378,7 @@ async fn edit_context_and_proposal_survive_retry_and_reopen_with_writes_gated() 
     let stored = rpc(&server, lookup)?;
     assert_eq!(stored["edit"], edit);
     assert_eq!(stored["proposal"], proposal);
-    let read = server.document_read_request(Request::ReadDocument {
+    let read = server.document_request(Request::ReadDocument {
         document_id: document.as_str().unwrap().into(),
     }).await;
     assert_eq!(serde_json::to_value(read)?["code"], "toryo_unavailable");
@@ -386,22 +386,25 @@ async fn edit_context_and_proposal_survive_retry_and_reopen_with_writes_gated() 
         "op": "write_document", "document_id": document,
         "operation_id": "save-one", "expected_revision": base.revision, "text": "changed",
     });
-    assert_eq!(rpc(&server, write.clone())?["code"], "document_write_unavailable");
-    assert_eq!(rpc(&server, write)?["code"], "document_write_unavailable");
+    let response = server.document_request(serde_json::from_value(write.clone())?).await;
+    assert_eq!(serde_json::to_value(response)?["code"], "toryo_unavailable");
+    let mut invalid = write;
+    invalid["text"] = "\0".into();
+    let response = server.document_request(serde_json::from_value(invalid)?).await;
+    assert_eq!(serde_json::to_value(response)?["code"], "invalid_document_edit");
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-#[ignore = "requires FUZUKUE_EDIT_TEST_BRIDGE pointing to the built toryo-server binary"]
-async fn document_edit_preview_crosses_the_real_toryo_bridge() -> Result<()> {
-    use fuzukue_server_protocol::DocumentEditProposal;
+#[ignore = "on Linux, requires FUZUKUE_EDIT_TEST_BRIDGE pointing to the built toryo-server binary"]
+async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> {
+    use fuzukue_server_protocol::{DocumentEditProposal, DocumentSnapshot, DocumentWriteOutcome};
     use std::{fs, process::Command};
     use toryo_core::{local::LocalServer, ActorId, CopyBackend, ProcessRunner, ToryoCore};
 
-    let bridge = PathBuf::from(std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE")
-        .context("Set FUZUKUE_EDIT_TEST_BRIDGE to the built toryo-server executable")?);
     let home = tempfile::tempdir()?;
+    let management = home.path().join("toryo");
     let root = home.path().join("fixture-root");
     fs::create_dir(&root)?;
     ensure!(Command::new("git").args(["init", "--quiet", "--template="])
@@ -409,7 +412,7 @@ async fn document_edit_preview_crosses_the_real_toryo_bridge() -> Result<()> {
     let path = root.join("fixture.md");
     fs::write(&path, "opening\nshared\nclosing\n")?;
     let core = ToryoCore::with_components(
-        home.path().join("toryo"), Arc::new(CopyBackend), Arc::new(ProcessRunner),
+        management.clone(), Arc::new(CopyBackend), Arc::new(ProcessRunner),
         toryo_core::Retention::default(),
     )?;
     let actor = ActorId("fixture".into());
@@ -420,10 +423,22 @@ async fn document_edit_preview_crosses_the_real_toryo_bridge() -> Result<()> {
     let mut toryo = LocalServer::bind(core, actor)?;
     let key_file = home.path().join("owner-key");
     fs::write(&key_file, toryo.enable_agent_access()?)?;
+    #[cfg(windows)]
+    let transport = {
+        toryo.publish_endpoint(&management)?;
+        format!("management_directory = {:?}\n", management)
+    };
+    #[cfg(target_os = "linux")]
+    let transport = {
+        let bridge = PathBuf::from(std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE")
+            .context("Set FUZUKUE_EDIT_TEST_BRIDGE to the built toryo-server executable")?);
+        format!("distro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = {:?}\n",
+            bridge, toryo.socket_path())
+    };
     let mut server = fixture(home.path())?;
     server.settings = toml::from_str(&format!(
-        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\n         host = 'fixture-pc'\ndistro = 'fixture'\nuser = 'fixture'\n         bridge = {:?}\nsocket = {:?}\nowner_key_file = {:?}\n         project_workspace = {:?}\nproject_model = 'fixture'\n",
-        bridge, toryo.socket_path(), key_file, workspace.id.0,
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n",
+        key_file, workspace.id.0,
     ))?;
     let serving = tokio::spawn(toryo.serve());
     let registered = rpc(&server, json!({
@@ -431,27 +446,53 @@ async fn document_edit_preview_crosses_the_real_toryo_bridge() -> Result<()> {
         "locator": {"toryo_id": "fixture-pc", "root_id": workspace.id, "relative_path": "fixture.md"},
     }))?;
     let id = registered["document"]["id"].as_str().context("Missing document ID")?.to_owned();
-    let read = server.document_read_request(Request::ReadDocument { document_id: id.clone() }).await;
+    let read = server.document_request(Request::ReadDocument { document_id: id.clone() }).await;
     let Response::DocumentRead { snapshot: base, .. } = read else {
         anyhow::bail!("The server could not read the Toryo fixture");
     };
 
     fs::write(&path, "opening\nhuman save\nclosing\n")?;
-    let proposed = server.document_read_request(Request::PreviewDocumentEdit {
+    let proposed = server.document_request(Request::PreviewDocumentEdit {
         document_id: id.clone(),
         proposal: DocumentEditProposal {
             base_revision: base.revision.clone(),
             text: "agent opening\nagent shared\nclosing\n".into(),
         },
-        base,
+        base: base.clone(),
     }).await;
     let Response::DocumentEditPreview { preview, .. } = proposed else {
         anyhow::bail!("The server could not merge against the Toryo fixture");
     };
     assert_eq!(preview.text, "agent opening\nhuman save\nclosing\n");
     assert_eq!(preview.conflicts.len(), 1);
+
+    let write = |operation_id: &str, revision: String| Request::WriteDocument {
+        document_id: id.clone(),
+        operation_id: operation_id.into(),
+        expected_revision: revision,
+        text: preview.text.clone(),
+    };
+    let stale = server.document_request(write("save-stale", base.revision)).await;
+    assert!(matches!(stale, Response::DocumentWrite {
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+    } if current_revision == preview.current_revision));
+    assert_eq!(fs::read_to_string(&path)?, "opening\nhuman save\nclosing\n");
+
+    let request = write("save-fixture", preview.current_revision.clone());
+    let saved = server.document_request(request.clone()).await;
+    let revision = DocumentSnapshot::new(preview.text.clone()).revision;
+    assert!(matches!(saved, Response::DocumentWrite {
+        document_id,
+        operation_id,
+        outcome: DocumentWriteOutcome::Saved { revision: written, concurrent_save: None },
+    } if document_id == id && operation_id == "save-fixture" && written == revision));
+    assert_eq!(fs::read_to_string(&path)?, preview.text);
+    assert!(matches!(server.document_request(request).await, Response::DocumentWrite {
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+    } if current_revision == revision));
+
     fs::remove_file(&path)?;
-    let missing = server.document_read_request(Request::ReadDocument { document_id: id }).await;
+    let missing = server.document_request(Request::ReadDocument { document_id: id }).await;
     assert_eq!(serde_json::to_value(missing)?["code"], "not_found");
     serving.abort();
     Ok(())

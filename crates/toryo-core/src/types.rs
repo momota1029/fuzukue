@@ -419,6 +419,8 @@ pub enum Error {
     NotFound,
     #[error("core or storage unavailable")]
     Unavailable,
+    #[error("recoverable document writes are unavailable")]
+    DocumentWriteUnavailable,
     #[error("management directory already in use")]
     AlreadyInUse,
     #[error("request ID was accepted with different arguments")]

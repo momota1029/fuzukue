@@ -284,8 +284,9 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
-                Ok(request @ (Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. })) => {
-                    send(&mut output, self.document_read_request(request).await).await?;
+                Ok(request @ (Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                    | Request::WriteDocument { .. })) => {
+                    send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request) => {
                     let response = match self.dispatch(request) {
@@ -406,10 +407,6 @@ impl Server {
                     |(edit, proposal)| Response::DocumentEditProposal { document_id, edit, proposal },
                 )
             }
-            Request::WriteDocument { .. } => error(
-                "document_write_unavailable",
-                "Toryo cannot yet preserve saves by external writers during document replacement",
-            ),
             Request::ReconnectDocument { document_id, client_request_id, expected_parent, thread_id } => {
                 if !valid_request_id(&client_request_id) {
                     return Ok(error("invalid_request", "A client-generated request ID is required"));
@@ -471,7 +468,7 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
-            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {

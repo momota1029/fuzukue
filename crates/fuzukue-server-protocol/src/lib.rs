@@ -152,7 +152,7 @@ pub enum Request {
         base: DocumentSnapshot,
         proposal: DocumentEditProposal,
     },
-    /// Save is unavailable until Toryo can uphold the external-writer contract.
+    /// Save the confirmed text at the expected revision on a supported Toryo host.
     WriteDocument {
         document_id: DocumentId,
         operation_id: String,
@@ -354,6 +354,11 @@ pub enum Response {
     DocumentEditPreview {
         document_id: DocumentId,
         preview: DocumentEditPreview,
+    },
+    DocumentWrite {
+        document_id: DocumentId,
+        operation_id: String,
+        outcome: DocumentWriteOutcome,
     },
     DocumentEditProposal {
         document_id: DocumentId,

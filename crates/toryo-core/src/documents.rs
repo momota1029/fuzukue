@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "linux", windows))]
+mod write;
+
 impl ToryoCore {
     /// Read a UTF-8 file from the owning actor's registered workspace.
     pub fn read_document(
@@ -14,13 +17,18 @@ impl ToryoCore {
         workspace: &WorkspaceId,
         relative_path: &str,
     ) -> Result<DocumentSnapshot, Error> {
+        let root = self.document_root(actor, workspace)?;
+        read_snapshot(&document_path(&root, relative_path)?)
+    }
+
+    fn document_root(&self, actor: &ActorId, workspace: &WorkspaceId) -> Result<PathBuf, Error> {
         let (root, identity) = {
             let runtime = self.inner.lock()?;
             let entry = runtime.state.workspace(actor, workspace)?;
             (entry.workspace.root.clone(), entry.identity.clone())
         };
         git::verify(&root, &identity)?;
-        read_snapshot(&document_path(&root, relative_path)?)
+        Ok(root)
     }
 }
 
@@ -52,7 +60,7 @@ fn document_path(root: &Path, relative_path: &str) -> Result<PathBuf, Error> {
 }
 
 fn read_snapshot(path: &Path) -> Result<DocumentSnapshot, Error> {
-    if !fs::metadata(path).map_err(read_error)?.is_file() {
+    if !fs::symlink_metadata(path).map_err(read_error)?.is_file() {
         return Err(Error::InvalidInput);
     }
     let mut text = String::new();

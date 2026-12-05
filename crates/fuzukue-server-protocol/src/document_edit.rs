@@ -75,3 +75,28 @@ pub struct DocumentEditPreview {
     pub text: String,
     pub conflicts: Vec<DocumentEditConflict>,
 }
+
+/// How to recover the file displaced by a document save on its Toryo host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentRecoveryNotice {
+    /// Path relative to the registered workspace root.
+    pub recovery_path: String,
+    pub message: String,
+}
+
+/// The outcome of a conditional document write.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DocumentWriteOutcome {
+    Saved {
+        revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        concurrent_save: Option<DocumentRecoveryNotice>,
+    },
+    RevisionChanged {
+        current_revision: String,
+    },
+    RecoveryNeeded {
+        notice: DocumentRecoveryNotice,
+    },
+}
