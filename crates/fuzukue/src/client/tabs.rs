@@ -380,11 +380,13 @@ impl Client {
             .map(|index| self.tabs[index].opening.clone());
         let mut old = std::mem::take(&mut self.tabs);
         for (opening, pinned, content) in snapshot {
+            let mut reopened = false;
             let mut tab = if let Some(index) = old
                 .iter()
                 .position(|tab| tab.opening.target == opening.target)
             {
                 let mut tab = old.remove(index);
+                reopened = tab.opening != opening;
                 tab.opening = opening;
                 tab
             } else {
@@ -410,10 +412,12 @@ impl Client {
                             .and_then(|path| Viewer::open_canonical(path, px(SIDEBAR_WIDTH)));
                         match viewer {
                             Ok(mut viewer) => {
-                                tab.viewer = Some(cx.new(|cx| {
+                                let viewer = cx.new(|cx| {
                                     viewer.start_workspace(window, self.locale, cx);
                                     viewer
-                                }));
+                                });
+                                cx.observe(&viewer, |this, _, _| this.report_tab_drafts()).detach();
+                                tab.viewer = Some(viewer);
                                 tab.error = None;
                             }
                             Err(err) => tab.error = Some(format!("{err:#}")),
@@ -430,7 +434,11 @@ impl Client {
                     Err(err) => tab.error = Some(err.to_string()),
                 }
             }
+            let target = reopened.then(|| tab.opening.target.clone());
             self.tabs.push(tab);
+            if let Some(target) = target {
+                self.resume_memo_save(&target, window, cx);
+            }
         }
 
         for tab in old {

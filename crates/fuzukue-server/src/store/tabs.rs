@@ -1,6 +1,6 @@
 use super::{Store, title};
 use anyhow::Result;
-use fuzukue_server_protocol::{EditorTab, EditorTabTarget, Memo};
+use fuzukue_server_protocol::{EditorTab, EditorTabProtection, EditorTabTarget, Memo};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
@@ -13,6 +13,12 @@ pub(crate) enum TabChange {
     SetPinned(EditorTab, bool),
     Expire(EditorTab, i64),
     Restore,
+}
+
+pub(crate) enum MemoSave {
+    Saved(Memo),
+    Conflict,
+    Closed,
 }
 
 pub(crate) enum TabOutcome {
@@ -113,12 +119,52 @@ pub(super) fn init_inactivity(tx: &Transaction<'_>) -> Result<()> {
         )?;
     }
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS editor_draft_windows (id TEXT PRIMARY KEY);",
+        "CREATE TABLE IF NOT EXISTS editor_draft_windows (id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS editor_tab_protection (
+             window_id TEXT NOT NULL REFERENCES editor_draft_windows(id) ON DELETE CASCADE,
+             tab_position INTEGER NOT NULL REFERENCES editor_tabs(position) ON DELETE CASCADE,
+             generation INTEGER NOT NULL,
+             draft INTEGER NOT NULL,
+             pending_save INTEGER NOT NULL,
+             PRIMARY KEY (window_id, tab_position)
+         );
+         CREATE INDEX IF NOT EXISTS editor_tab_protection_opening
+             ON editor_tab_protection(tab_position, generation);",
     )?;
+    let has_revision: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_draft_windows') WHERE name = 'revision')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_revision {
+        tx.execute_batch(
+            "ALTER TABLE editor_draft_windows ADD COLUMN revision INTEGER NOT NULL DEFAULT -1;",
+        )?;
+    }
+    let has_close_history: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_tabs') WHERE name = 'last_explicit_close')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_close_history {
+        tx.execute_batch(
+            "ALTER TABLE editor_tabs ADD COLUMN last_explicit_close INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE editor_tabs ADD COLUMN recovered_from INTEGER;
+             UPDATE editor_tabs SET last_explicit_close = generation
+             WHERE closed_sequence IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM editor_tab_requests
+                 WHERE sequence = closed_sequence AND json_type(action, '$.expire') IS NOT NULL
+             );",
+        )?;
+    }
     Ok(())
 }
 
-const INACTIVITY_SECONDS: i64 = 7 * 24 * 60 * 60;
+pub(crate) const INACTIVITY_SECONDS: i64 = 7 * 24 * 60 * 60;
+const TAB_HAS_PROTECTION: &str = "EXISTS (
+    SELECT 1 FROM editor_tab_protection AS protection
+    WHERE protection.tab_position = tab.position AND protection.generation = tab.generation
+)";
 const TAB_HAS_WORK: &str = "EXISTS (
     SELECT 1 FROM (
         SELECT COALESCE(tab.thread_id, (SELECT parent_thread_id
@@ -164,9 +210,9 @@ impl Store {
         tab: &EditorTab,
         expected: i64,
         text: &str,
-    ) -> Result<Option<Memo>> {
+    ) -> Result<MemoSave> {
         let EditorTabTarget::Memo { memo_id } = &tab.target else {
-            return Ok(None);
+            return Ok(MemoSave::Closed);
         };
         self.write(|tx| {
             let memo = tx
@@ -181,14 +227,21 @@ impl Store {
                     memo_row,
                 )
                 .optional()?;
-            if memo.is_some() {
+            if let Some(memo) = memo {
                 tx.execute(
                     "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
                      WHERE memo_id = ?1 AND generation = ?2 AND closed_sequence IS NULL",
                     params![memo_id, tab.generation],
                 )?;
+                return Ok(MemoSave::Saved(memo));
             }
-            Ok(memo)
+            let open: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM editor_tabs
+                 WHERE memo_id = ?1 AND generation = ?2 AND closed_sequence IS NULL)",
+                params![memo_id, tab.generation],
+                |row| row.get(0),
+            )?;
+            Ok(if open { MemoSave::Conflict } else { MemoSave::Closed })
         })
     }
 
@@ -218,7 +271,7 @@ impl Store {
 
     pub(crate) fn register_editor_draft_window(&self, id: &str) -> Result<()> {
         self.write(|tx| {
-            tx.execute("INSERT OR IGNORE INTO editor_draft_windows VALUES (?1)", [id])?;
+            tx.execute("INSERT OR IGNORE INTO editor_draft_windows(id) VALUES (?1)", [id])?;
             Ok(())
         })
     }
@@ -230,10 +283,64 @@ impl Store {
         })
     }
 
-    pub(crate) fn editor_draft_window_count(&self) -> Result<usize> {
-        self.read(|conn| {
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM editor_draft_windows", [], |row| row.get(0))?;
-            Ok(usize::try_from(count)?)
+    pub(crate) fn sync_editor_tab_drafts(
+        &self,
+        window: &str,
+        revision: i64,
+        protected: &[EditorTabProtection],
+    ) -> Result<bool> {
+        self.write(|tx| {
+            // A timed-out request can arrive after the window has reconnected.
+            if tx.execute(
+                "UPDATE editor_draft_windows SET revision = ?2 WHERE id = ?1 AND revision < ?2",
+                params![window, revision],
+            )? == 0 {
+                return Ok(false);
+            }
+
+            tx.execute("DELETE FROM editor_tab_protection WHERE window_id = ?1", [window])?;
+            let mut reopened = false;
+            for protection in protected.iter().filter(|state| state.draft || state.pending_save) {
+                let opening = &protection.tab;
+                let (thread, document, memo) = ids(&opening.target);
+                let Some((position, mut generation, closed)) = tx.query_row(
+                    "SELECT position, generation, closed_sequence IS NOT NULL FROM editor_tabs
+                     WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3
+                           AND generation >= ?4 AND last_explicit_close < ?4",
+                    params![thread, document, memo, opening.generation],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?)),
+                ).optional()? else {
+                    continue;
+                };
+
+                if closed {
+                    // A pending operation alone does not reopen an editor.
+                    if !protection.draft {
+                        continue;
+                    }
+                    generation = tx.query_row(
+                        "UPDATE editor_tabs SET closed_sequence = NULL, generation = generation + 1,
+                             recovered_from = COALESCE(recovered_from, generation),
+                             last_used_at = MAX(last_used_at, unixepoch())
+                         WHERE position = ?1 RETURNING generation",
+                        [position],
+                        |row| row.get(0),
+                    )?;
+                    if let Some(thread) = thread {
+                        unarchive(tx, thread)?;
+                    }
+                    reopened = true;
+                }
+
+                tx.execute(
+                    "INSERT INTO editor_tab_protection VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(window_id, tab_position) DO UPDATE SET
+                         draft = MAX(draft, excluded.draft),
+                         pending_save = MAX(pending_save, excluded.pending_save)",
+                    params![window, position, generation, protection.draft, protection.pending_save],
+                )?;
+            }
+            Ok(reopened)
         })
     }
 
@@ -242,7 +349,7 @@ impl Store {
             let mut stmt = conn.prepare(&format!(
                 "SELECT thread_id, document_id, memo_id, generation FROM editor_tabs AS tab
                  WHERE closed_sequence IS NULL AND pinned = 0 AND last_used_at <= ?1
-                       AND NOT {TAB_HAS_WORK}
+                       AND NOT {TAB_HAS_WORK} AND NOT {TAB_HAS_PROTECTION}
                  ORDER BY position",
             ))?;
             let rows = stmt.query_map([now - INACTIVITY_SECONDS], tab_row)?;
@@ -328,6 +435,8 @@ impl Store {
                          VALUES (?1, ?2, ?3, 1, unixepoch())
                          ON CONFLICT DO UPDATE SET
                              generation = editor_tabs.generation + (editor_tabs.closed_sequence IS NOT NULL),
+                             recovered_from = CASE WHEN editor_tabs.closed_sequence IS NULL
+                                 THEN editor_tabs.recovered_from END,
                              closed_sequence = NULL,
                              last_used_at = MAX(editor_tabs.last_used_at, excluded.last_used_at)
                          RETURNING generation",
@@ -354,16 +463,42 @@ impl Store {
                 }
                 TabChange::Close(tab) | TabChange::Expire(tab, _) => {
                     let (thread, document, memo) = ids(&tab.target);
-                    let changed = tx.execute(
+                    let position = tx.query_row(
                         &format!(
-                            "UPDATE editor_tabs AS tab SET closed_sequence = ?5
+                            "UPDATE editor_tabs AS tab SET closed_sequence = ?5,
+                                 last_explicit_close = CASE WHEN ?6 IS NULL THEN generation ELSE last_explicit_close END,
+                                 recovered_from = CASE WHEN ?6 IS NOT NULL THEN recovered_from END
                              WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3
-                                   AND generation = ?4 AND closed_sequence IS NULL
-                                   AND (?6 IS NULL OR (pinned = 0 AND last_used_at <= ?6 AND NOT {TAB_HAS_WORK}))",
+                               AND (
+                                   (?6 IS NULL AND (generation = ?4 OR recovered_from <= ?4 AND ?4 < generation)
+                                       AND (closed_sequence IS NULL OR last_explicit_close < generation))
+                                   OR (?6 IS NOT NULL AND generation = ?4 AND closed_sequence IS NULL
+                                       AND pinned = 0 AND last_used_at <= ?6
+                                       AND NOT {TAB_HAS_WORK} AND NOT {TAB_HAS_PROTECTION})
+                               )
+                             RETURNING position",
                         ),
                         params![thread, document, memo, tab.generation, sequence, expiry_cutoff],
-                    )?;
-                    if changed == 0 {
+                        |row| row.get::<_, i64>(0),
+                    ).optional()?;
+                    if let Some(position) = position {
+                        if expiry_cutoff.is_none() {
+                            tx.execute("DELETE FROM editor_tab_protection WHERE tab_position = ?1", [position])?;
+                        }
+                        if let Some(thread) = thread {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO thread_archives(thread_id) VALUES (?1)",
+                                [thread],
+                            )?;
+                        } else if let (None, Some(memo)) = (expiry_cutoff, memo) {
+                            // An automatic close must retain even an empty memo's identity.
+                            let text: String = tx.query_row("SELECT text FROM memos WHERE id = ?1", [memo], |row| row.get(0))?;
+                            if text.trim().is_empty() {
+                                tx.execute("DELETE FROM editor_tabs WHERE memo_id = ?1", [memo])?;
+                                tx.execute("DELETE FROM memos WHERE id = ?1", [memo])?;
+                            }
+                        }
+                    } else {
                         if expiry_cutoff.is_some() {
                             return Ok(TabOutcome::Deferred);
                         }
@@ -376,24 +511,13 @@ impl Store {
                         if !same_opening {
                             return Ok(TabOutcome::Stale);
                         }
-                    } else if let Some(thread) = thread {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO thread_archives(thread_id) VALUES (?1)",
-                            [thread],
-                        )?;
-                    } else if let Some(memo) = memo {
-                        let text: String = tx.query_row("SELECT text FROM memos WHERE id = ?1", [memo], |row| row.get(0))?;
-                        if text.trim().is_empty() {
-                            tx.execute("DELETE FROM editor_tabs WHERE memo_id = ?1", [memo])?;
-                            tx.execute("DELETE FROM memos WHERE id = ?1", [memo])?;
-                        }
                     }
                     Some(tab)
                 }
                 TabChange::Restore => {
                     let tab = tx.query_row(
                         "UPDATE editor_tabs SET closed_sequence = NULL, generation = generation + 1,
-                            last_used_at = MAX(last_used_at, unixepoch())
+                            recovered_from = NULL, last_used_at = MAX(last_used_at, unixepoch())
                          WHERE position = (
                              SELECT position FROM editor_tabs WHERE closed_sequence IS NOT NULL
                              ORDER BY closed_sequence DESC LIMIT 1

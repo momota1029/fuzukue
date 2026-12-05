@@ -9,7 +9,7 @@ use fuzukue_server_protocol::{EditorTab, Request, Response};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite},
     sync::{mpsc, oneshot, watch},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 use super::{MAX_REQUEST, Server, send};
@@ -53,7 +53,6 @@ impl Drop for Session<'_> {
             .is_some_and(|window| window.connection == self.connection)
         {
             sessions.clients.remove(&self.id);
-            sessions.revision += 1;
         }
     }
 }
@@ -101,8 +100,7 @@ impl Server {
                 .is_none_or(|id| !id.is_empty() && id.len() <= 64),
             "Invalid editor draft window ID"
         );
-        // A disconnected window can still contain local drafts. Keep its registration
-        // until it reconnects or explicitly retires, including across a server restart.
+        // The registration and reported protection survive a broken connection.
         let id = window_id.unwrap_or_else(|| format!("legacy-{:032x}", rand::random::<u128>()));
         let (_session, mut checks) = self.register_editor_draft_window(id)?;
         send(output, Response::EditorTabDraftSession).await?;
@@ -175,11 +173,6 @@ impl Server {
         let (finished, _) = watch::channel(false);
         let (revision, replies) = {
             let sessions = self.draft_sessions.0.lock().unwrap();
-            if sessions.clients.is_empty()
-                || sessions.clients.len() != self.store.editor_draft_window_count()?
-            {
-                return Ok(());
-            }
             let mut replies = Vec::with_capacity(sessions.clients.len());
             for client in sessions.clients.values() {
                 let (reply, receiver) = oneshot::channel();
@@ -190,43 +183,36 @@ impl Server {
                         reply,
                         finished: finished.subscribe(),
                     })
-                    .is_err()
+                    .is_ok()
                 {
-                    return Ok(());
+                    replies.push(receiver);
                 }
-                replies.push(receiver);
             }
             (sessions.revision, replies)
         };
 
-        let clean = timeout(CHECK_TIMEOUT, async {
-            let mut clean = (*tabs).clone();
-            for reply in replies {
-                let approved = reply.await?;
+        let deadline = Instant::now() + CHECK_TIMEOUT;
+        let mut clean = (*tabs).clone();
+        for reply in replies {
+            if let Ok(Ok(approved)) = timeout_at(deadline, reply).await {
                 clean.retain(|tab| approved.contains(tab));
             }
-            Ok::<_, oneshot::error::RecvError>(clean)
-        })
-        .await;
+        }
 
         let mut changed = false;
         let result = (|| {
-            if let Ok(Ok(clean)) = clean {
-                // Keep membership stable until the generation, last use and work
-                // checks have committed in the normal tab-close transaction.
-                let sessions = self.draft_sessions.0.lock().unwrap();
-                if sessions.revision == revision {
-                    for tab in clean {
-                        let request = format!("inactive:{:032x}", rand::random::<u128>());
-                        if matches!(
-                            self.store.change_editor_tab(
-                                &request,
-                                TabChange::Expire(tab, checked_at.min(unix_seconds()?))
-                            )?,
-                            TabOutcome::Applied(_)
-                        ) {
-                            changed = true;
-                        }
+            // A newly connected window has not had time to answer this check.
+            // Disconnected windows are covered by their persisted protection.
+            let sessions = self.draft_sessions.0.lock().unwrap();
+            if sessions.revision == revision {
+                let now = checked_at.min(unix_seconds()?);
+                for tab in clean {
+                    let request = format!("inactive:{:032x}", rand::random::<u128>());
+                    if matches!(
+                        self.store.change_editor_tab(&request, TabChange::Expire(tab, now))?,
+                        TabOutcome::Applied(_)
+                    ) {
+                        changed = true;
                     }
                 }
             }
@@ -240,7 +226,7 @@ impl Server {
     }
 }
 
-fn unix_seconds() -> Result<i64> {
+pub(super) fn unix_seconds() -> Result<i64> {
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)

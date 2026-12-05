@@ -13,6 +13,12 @@ use fuzukue_server_protocol::{
     Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
 };
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CaptureRequest {
+    FixtureExpireEditorTab { tab: fuzukue_server_protocol::EditorTab },
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     next_id: u64,
@@ -55,7 +61,7 @@ fn handle(s: &mut State, q: Q) -> R {
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
         | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts { .. }
         | Q::CloseEditorTabDraftSession { .. } | Q::SetEditorTabPinned { .. }
-        | Q::EditorTabDraftCheck { .. } | Q::RecordEditorTabUse { .. } =>
+        | Q::EditorTabDraftCheck { .. } | Q::SyncEditorTabDrafts { .. } | Q::RecordEditorTabUse { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
         Q::ListThreads => R::Threads {
             threads: s
@@ -371,6 +377,11 @@ fn client(
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
+        if let Ok(CaptureRequest::FixtureExpireEditorTab { tab }) = serde_json::from_str(&line) {
+            send(&mut stream, &tabs.expire_for_capture(tab).map_err(io::Error::other)?)?;
+            line.clear();
+            continue;
+        }
         let q: Q = match serde_json::from_str(&line) {
             Ok(q) => q,
             Err(e) => {
@@ -384,12 +395,16 @@ fn client(
             line.clear();
             continue;
         }
-        if matches!(q, Q::WatchEditorTabDrafts { .. }) {
+        if let Q::WatchEditorTabDrafts { window_id } = &q {
+            if let Some(id) = window_id {
+                tabs.register_draft_window(id).map_err(io::Error::other)?;
+            }
             send(&mut stream, &R::EditorTabDraftSession)?;
             while !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
             return Ok(());
         }
-        if matches!(q, Q::CloseEditorTabDraftSession { .. }) {
+        if let Q::CloseEditorTabDraftSession { window_id } = &q {
+            tabs.close_draft_window(window_id).map_err(io::Error::other)?;
             return send(&mut stream, &R::EditorTabDraftSessionClosed);
         }
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {

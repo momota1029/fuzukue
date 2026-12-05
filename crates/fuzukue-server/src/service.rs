@@ -5,7 +5,7 @@ use crate::{
     settings::{self, Settings},
     store::{
         documents::DocumentOutcome,
-        tabs::{TabChange, TabOutcome},
+        tabs::{MemoSave, TabChange, TabOutcome},
         Action, Admission, ExternalEventAdmission, Store, Turn,
     },
 };
@@ -349,7 +349,10 @@ impl Server {
 
     fn dispatch(&self, request: Request) -> Result<Response> {
         if let Some(response) = editor_request(&self.store, &request)? {
-            if matches!(response, Response::EditorTabChanged { .. }) {
+            if matches!(
+                response,
+                Response::EditorTabChanged { .. } | Response::EditorTabDraftsSynced { reopened: true }
+            ) {
                 self.announce_changes();
             }
             return Ok(response);
@@ -486,7 +489,7 @@ impl Server {
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::RecordEditorTabUse { .. }
-            | Request::SetEditorTabPinned { .. }
+            | Request::SetEditorTabPinned { .. } | Request::SyncEditorTabDrafts { .. }
             | Request::RegisterDocument { .. } | Request::GetDocument { .. }
             | Request::ListSidebarItems | Request::CreateMemo { .. } | Request::GetMemo { .. }
             | Request::SaveMemo { .. } => {
@@ -630,6 +633,10 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
             let (tabs, pinned) = store.editor_tab_snapshot()?;
             Response::EditorTabs { tabs, pinned }
         }
+        Request::SyncEditorTabDrafts { window_id, revision, protected } => {
+            let reopened = store.sync_editor_tab_drafts(window_id, *revision, protected)?;
+            Response::EditorTabDraftsSynced { reopened }
+        }
         Request::RecordEditorTabUse { tab } => {
             if store.record_editor_tab_use(tab)? {
                 Response::EditorTabUseRecorded
@@ -651,12 +658,13 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
             || error("not_found", "Memo not found"),
             |memo| Response::Memo { memo },
         ),
-        Request::SaveMemo { tab, expected_revision, text } => store
-            .save_memo(tab, *expected_revision, text)?
-            .map_or_else(
-                || error("conflict", "The memo changed or its tab was closed"),
-                |memo| Response::Memo { memo },
-            ),
+        Request::SaveMemo { tab, expected_revision, text } => {
+            match store.save_memo(tab, *expected_revision, text)? {
+                MemoSave::Saved(memo) => Response::Memo { memo },
+                MemoSave::Conflict => error("conflict", "The memo changed"),
+                MemoSave::Closed => error("tab_closed", "The memo tab opening has expired"),
+            }
+        }
         Request::OpenEditorTab {
             target,
             client_request_id,
@@ -734,6 +742,23 @@ impl FixtureEditorTabs {
 
     pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
         editor_request(&self.0, request)
+    }
+
+    pub fn expire_for_capture(&self, tab: EditorTab) -> Result<Response> {
+        let now = tab_inactivity::unix_seconds()? + crate::store::tabs::INACTIVITY_SECONDS;
+        let request = format!("fixture-expire:{:032x}", rand::random::<u128>());
+        match self.0.change_editor_tab(&request, TabChange::Expire(tab, now))? {
+            TabOutcome::Applied(tab) => Ok(Response::EditorTabChanged { tab }),
+            _ => Ok(error("not_eligible", "The fixture tab cannot expire")),
+        }
+    }
+
+    pub fn register_draft_window(&self, id: &str) -> Result<()> {
+        self.0.register_editor_draft_window(id)
+    }
+
+    pub fn close_draft_window(&self, id: &str) -> Result<()> {
+        self.0.close_editor_draft_window(id)
     }
 
     pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {

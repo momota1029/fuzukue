@@ -573,9 +573,6 @@ async fn editor_tab_inactivity_boundary_drafts_restart_and_restore() -> Result<(
     let boundary = age_tab(&server, &thread)?;
     assert!(server.store.inactive_editor_tabs(boundary - 1)?.is_empty());
     assert_eq!(serde_json::to_value(server.store.inactive_editor_tabs(boundary)?)?, json!([tab]));
-    server.close_inactive_editor_tabs().await?;
-    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
-
     let mut first = draft_session(&server, "first").await?;
     let mut second = draft_session(&server, "second").await?;
     let ((), held) = tokio::try_join!(server.close_inactive_editor_tabs(), async {
@@ -614,13 +611,6 @@ async fn editor_tab_inactivity_boundary_drafts_restart_and_restore() -> Result<(
 
     age_tab(&server, &thread)?;
     let mut client = draft_session(&server, "first").await?;
-    // The second window could still have drafts from before the server restarted.
-    assert_eq!(server.store.editor_draft_window_count()?, 2);
-    server.close_inactive_editor_tabs().await?;
-    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
-    assert_eq!(rpc(&server, json!({
-        "op": "close_editor_tab_draft_session", "window_id": "second",
-    })).await?["type"], "editor_tab_draft_session_closed");
     tokio::try_join!(server.close_inactive_editor_tabs(), async {
         assert_eq!(draft_candidates(&mut client).await?, json!([reopened]));
         reply_to_check(&mut client, std::slice::from_ref(&reopened)).await?;
@@ -666,10 +656,11 @@ async fn editor_tab_inactivity_revalidates_use_generation_work_and_session_owner
         draft_candidates(&mut second).await?;
         reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
         drop(second);
-        check_finished(&mut first, false).await
+        check_finished(&mut first, true).await
     })?;
-    server.close_inactive_editor_tabs().await?;
-    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    let tab = open(&server, &target, "after-disconnect").await?;
+    age_tab(&server, &thread)?;
     let mut second = draft_session(&server, "second").await?;
 
     let ((), mut third) = tokio::try_join!(server.close_inactive_editor_tabs(), async {
@@ -816,5 +807,137 @@ async fn editor_tab_inactivity_checks_drafts_across_clients_and_revalidates_memo
         check_finished(&mut second, true).await
     })?;
     assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tabs[1], memo]));
+    Ok(())
+}
+
+fn protection(tab: &Value, draft: bool, pending_save: bool) -> Value {
+    json!({"tab": tab, "draft": draft, "pending_save": pending_save})
+}
+
+async fn sync_drafts(
+    server: &Arc<Server>,
+    window: &str,
+    revision: i64,
+    protected: Vec<Value>,
+) -> Result<bool> {
+    let response = rpc(server, json!({
+        "op": "sync_editor_tab_drafts", "window_id": window, "revision": revision,
+        "protected": protected,
+    })).await?;
+    assert_eq!(response["type"], "editor_tab_drafts_synced");
+    Ok(response["reopened"].as_bool().unwrap())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_persists_independent_window_protection() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread_a = server.store.create("Window A draft")?.id;
+    let thread_b = server.store.create("Window B save")?.id;
+    let free = server.store.create("Unprotected")?.id;
+    let tab_a = open(&server, &json!({"type":"conversation", "thread_id":thread_a}), "open-a").await?;
+    let tab_b = open(&server, &json!({"type":"conversation", "thread_id":thread_b}), "open-b").await?;
+    let free_tab = open(&server, &json!({"type":"conversation", "thread_id":free}), "open-free").await?;
+    let first = draft_session(&server, "a").await?;
+    let second = draft_session(&server, "b").await?;
+    sync_drafts(&server, "a", 1, vec![protection(&tab_a, true, false)]).await?;
+    sync_drafts(&server, "b", 1, vec![
+        protection(&tab_a, true, false), protection(&tab_b, false, true),
+    ]).await?;
+    for id in [&thread_a, &thread_b, &free] {
+        age_tab(&server, id)?;
+    }
+    drop((first, second));
+
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    let free_reopened = open(&server, &free_tab["target"], "open-free-again").await?;
+    assert_ne!(free_reopened["generation"], free_tab["generation"]);
+    age_tab(&server, &free)?;
+    drop(server);
+
+    let server = Arc::new(fixture(home.path())?);
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    let first = draft_session(&server, "a").await?;
+    sync_drafts(&server, "a", 2, vec![]).await?;
+    drop(first);
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+
+    let mut second = draft_session(&server, "b").await?;
+    sync_drafts(&server, "b", 2, vec![protection(&tab_a, true, false)]).await?;
+    sync_drafts(&server, "b", 1, vec![protection(&tab_b, false, true)]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_b]));
+        // A new pending save during a check wins even when the response says clean.
+        sync_drafts(&server, "b", 3, vec![
+            protection(&tab_a, true, false), protection(&tab_b, false, true),
+        ]).await?;
+        reply_to_check(&mut second, std::slice::from_ref(&tab_b)).await?;
+        check_finished(&mut second, false).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    sync_drafts(&server, "b", 4, vec![protection(&tab_a, true, false)]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_b]));
+        reply_to_check(&mut second, std::slice::from_ref(&tab_b)).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a]));
+    sync_drafts(&server, "b", 5, vec![]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_a]));
+        reply_to_check(&mut second, std::slice::from_ref(&tab_a)).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_recovers_first_offline_draft_once() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let first = draft_session(&server, "a").await?;
+    let second = draft_session(&server, "b").await?;
+    let memo = rpc(&server, json!({"op": "create_memo", "client_request_id": "make-memo"})).await?["tab"].clone();
+    let memo_id = memo["target"]["memo_id"].as_str().unwrap();
+    let explicit_thread = server.store.create("Explicitly closed")?.id;
+    let explicit = open(&server, &json!({"type":"conversation", "thread_id":explicit_thread}), "open-explicit").await?;
+    close(&server, &explicit, "close-explicit").await?;
+    server.store.write(|tx| {
+        tx.execute("UPDATE editor_tabs SET last_used_at = unixepoch() - 7 * 86400 WHERE memo_id = ?1", [memo_id])?;
+        Ok(())
+    })?;
+    drop((first, second, server));
+
+    let server = Arc::new(fixture(home.path())?);
+    server.close_inactive_editor_tabs().await?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    assert_eq!(server.store.memo(memo_id)?.unwrap().text, "");
+    let _first = draft_session(&server, "a").await?;
+    let _second = draft_session(&server, "b").await?;
+    assert!(!sync_drafts(&server, "a", 1, vec![protection(&memo, false, true)]).await?);
+    let (a, b) = tokio::try_join!(
+        sync_drafts(&server, "a", 2, vec![protection(&memo, true, true), protection(&explicit, true, false)]),
+        sync_drafts(&server, "b", 1, vec![protection(&memo, true, false)]),
+    )?;
+    assert_ne!(a, b);
+    assert!(!sync_drafts(&server, "a", 2, vec![protection(&memo, true, true)]).await?);
+    let tabs = serde_json::to_value(server.store.open_editor_tabs()?)?;
+    assert_eq!(tabs.as_array().unwrap().len(), 1);
+    let restored = &tabs[0];
+    assert_eq!(restored["target"], memo["target"]);
+    assert_eq!(restored["generation"], 2);
+    assert_eq!(rpc(&server, json!({
+        "op": "save_memo", "tab": restored, "expected_revision": 0,
+        "text": "A draft first typed offline",
+    })).await?["memo"]["text"], "A draft first typed offline");
+
+    // An explicit close already in flight can still win against recovery.
+    assert_eq!(close(&server, &memo, "close-recovered").await?["tab"], memo);
+    assert!(!sync_drafts(&server, "b", 2, vec![protection(&memo, true, false)]).await?);
+    assert!(server.store.open_editor_tabs()?.is_empty());
     Ok(())
 }

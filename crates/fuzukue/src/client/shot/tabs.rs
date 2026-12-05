@@ -3,6 +3,8 @@ use std::{
     net::SocketAddr,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
+    time::Duration,
 };
 
 use anyhow::{ensure, Context as _, Result};
@@ -10,12 +12,21 @@ use fuzukue_server_protocol::{EditorTab, Request, Response};
 use gpui_kit::{component::WindowExt as _, AsyncApp, ClipboardItem};
 use smol::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 use crate::{unexpected, window_options, wire, Client};
 
 use super::{rows_match, seed, Role, Runner};
+
+pub(super) const MEMO_RESTART_FIXTURE: &str = "FUZUKUE_SHOT_MEMO_RESTART";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct MemoRestartFixture {
+    saved: EditorTab,
+    unsaved: EditorTab,
+    text: String,
+}
 
 impl Runner {
     pub(super) async fn verify_tabs(
@@ -438,7 +449,126 @@ impl Runner {
                     })
             })
             .await?;
-        restarted.verify_sidebar(cx, &before[0].target).await
+        restarted.verify_sidebar(cx, &before[0].target).await?;
+        restarted.verify_offline_memo_recovery(address, cx).await
+    }
+
+    async fn verify_offline_memo_recovery(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
+        const CONTENT: &str = "Draft first typed offline";
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client_address = listener.local_addr()?;
+        let connection_epoch = Arc::new(AtomicUsize::new(0));
+        let _relay = smol::spawn(relay_tabs(listener, address, connection_epoch.clone()));
+
+        let opening = create_memo(address, "capture-offline-memo").await?;
+        let offline = self.open_client_window(client_address, cx)?;
+        offline.select_memo(&opening, cx).await?;
+        connection_epoch.fetch_add(1, Ordering::SeqCst);
+        expire_for_capture(address, &opening).await?;
+        offline.edit_memo(CONTENT, cx)?;
+        ensure!(offline.update(cx, |view, _, cx| {
+            let editor = view.tabs[view.active_tab.unwrap()].memo.as_ref().unwrap();
+            editor.dirty(cx) && editor.saving
+        })?, "Offline edit did not produce a local draft and pending save");
+        ensure!(!open_tabs(address).await?.iter().any(|tab| tab.target == opening.target));
+
+        connection_epoch.fetch_add(1, Ordering::SeqCst);
+        offline.wait(cx, "offline memo reopened and saved", |view| {
+            view.active_tab.is_some_and(|index| {
+                let tab = &view.tabs[index];
+                tab.opening.target == opening.target
+                    && tab.opening.generation == opening.generation + 1
+                    && tab.memo.as_ref().is_some_and(|memo| memo.saved_text() == CONTENT && !memo.saving)
+            })
+        }).await?;
+        let mut matches = open_tabs(address).await?.into_iter().filter(|tab| tab.target == opening.target);
+        let recovered = matches.next().context("Recovered memo is missing")?;
+        ensure!(matches.next().is_none(), "Recovery duplicated the memo");
+        offline.capture(cx, "memo-recovered-after-offline-edit.png")?;
+
+        // The save must clear the window's durable protection too.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match expire_for_capture(address, &recovered).await {
+                Ok(()) => break,
+                Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => smol::Timer::after(Duration::from_millis(20)).await,
+            };
+        }
+        match wire::command(address, &Request::OpenEditorTab {
+            target: recovered.target,
+            client_request_id: "capture-open-saved-memo".into(),
+        }).await? {
+            Response::EditorTabChanged { tab: Some(_) } => {}
+            response => return Err(unexpected(response)),
+        }
+
+        let unsaved = create_memo(address, "capture-restart-memo").await?;
+        let old_client = self.open_client_window(client_address, cx)?;
+        old_client.select_memo(&unsaved, cx).await?;
+        connection_epoch.fetch_add(1, Ordering::SeqCst);
+        expire_for_capture(address, &unsaved).await?;
+        old_client.edit_memo("Unsaved text in the old window", cx)?;
+        old_client.update(cx, |_, window, _| window.remove_window())?;
+        drop(old_client);
+        offline.update(cx, |_, window, _| window.remove_window())?;
+        drop(offline);
+
+        let fixture = serde_json::to_string(&MemoRestartFixture {
+            saved: opening,
+            unsaved,
+            text: CONTENT.into(),
+        })?;
+        let executable = std::env::current_exe()?;
+        let output = self.output.clone();
+        let result = smol::unblock(move || {
+            std::process::Command::new(executable)
+                .arg("--headless-shot")
+                .arg(output)
+                .arg(address.to_string())
+                .env(MEMO_RESTART_FIXTURE, fixture)
+                .status()
+        }).await?;
+        ensure!(result.success(), "Memo restart capture exited with {result}");
+        Ok(())
+    }
+
+    pub(super) async fn verify_memo_restart(
+        &self,
+        fixture: MemoRestartFixture,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.select_memo(&fixture.saved, cx).await?;
+        ensure!(self.update(cx, |view, _, _| {
+            view.tab_index(&fixture.unsaved.target).is_none()
+                && view.tabs[view.active_tab.unwrap()].memo.as_ref()
+                    .is_some_and(|memo| memo.saved_text() == fixture.text)
+        })?, "A new process must load the saved memo and leave the unsaved tab closed");
+        self.capture(cx, "memo-after-client-restart.png")
+    }
+
+    fn open_client_window(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<Self> {
+        let (handle, view) = cx.update(|cx| {
+            use gpui_kit::AppContext as _;
+            gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                cx.new(|cx| Client::new(address, None, window, cx))
+            })
+        })?;
+        Ok(Self { handle: handle.into(), view, output: self.output.clone() })
+    }
+
+    async fn select_memo(&self, opening: &EditorTab, cx: &mut AsyncApp) -> Result<()> {
+        self.wait(cx, "memo available in this window", |view| {
+            !view.tab_busy && view.tab_index(&opening.target).is_some()
+        }).await?;
+        let index = self.update(cx, |view, _, _| view.tab_index(&opening.target).unwrap())?;
+        self.click(cx, &format!("tab-{index}"))?;
+        self.wait(cx, "memo selected", |view| !view.tab_busy && view.active_tab == Some(index)).await
+    }
+
+    fn edit_memo(&self, text: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.into())))?;
+        self.key(cx, "ctrl-v")
     }
 
     async fn verify_sidebar(
@@ -832,4 +962,55 @@ async fn replay_close(
     response.push(b'\n');
     fallback.get_mut().write_all(&response).await?;
     Ok(())
+}
+
+async fn create_memo(address: SocketAddr, key: &str) -> Result<EditorTab> {
+    match wire::command(address, &Request::CreateMemo { client_request_id: key.into() }).await? {
+        Response::EditorTabChanged { tab: Some(tab) } => Ok(tab),
+        response => Err(unexpected(response)),
+    }
+}
+
+async fn expire_for_capture(address: SocketAddr, tab: &EditorTab) -> Result<()> {
+    let mut connection = BufReader::new(TcpStream::connect(address).await?);
+    let mut request = serde_json::to_vec(&serde_json::json!({
+        "op": "fixture_expire_editor_tab", "tab": tab,
+    }))?;
+    request.push(b'\n');
+    connection.get_mut().write_all(&request).await?;
+    let mut line = String::new();
+    connection.read_line(&mut line).await?;
+    match serde_json::from_str(&line)? {
+        Response::EditorTabChanged { tab: Some(expired) } if expired == *tab => Ok(()),
+        response => Err(unexpected(response)),
+    }
+}
+
+async fn relay_tabs(listener: TcpListener, address: SocketAddr, connection_epoch: Arc<AtomicUsize>) {
+    while let Ok((client, _)) = listener.accept().await {
+        // Odd epochs reject connections. Every new epoch also drops existing streams.
+        let epoch = connection_epoch.load(Ordering::SeqCst);
+        if epoch % 2 != 0 {
+            continue;
+        }
+        let connection_epoch = connection_epoch.clone();
+        smol::spawn(async move {
+            let Ok(server) = TcpStream::connect(address).await else { return };
+            let client_writer = client.clone();
+            let server_writer = server.clone();
+            smol::future::race(
+                async {
+                    smol::future::race(
+                        smol::io::copy(client, server_writer),
+                        smol::io::copy(server, client_writer),
+                    ).await.ok();
+                },
+                async {
+                    while connection_epoch.load(Ordering::SeqCst) == epoch {
+                        smol::Timer::after(Duration::from_millis(10)).await;
+                    }
+                },
+            ).await;
+        }).detach();
+    }
 }

@@ -16,6 +16,7 @@ pub(super) struct MemoEditor {
     pub(super) input: Entity<TextareaState>,
     saved: Memo,
     pub(super) saving: bool,
+    retry_after_reopen: bool,
     error: Option<String>,
     _subscription: Subscription,
 }
@@ -44,6 +45,7 @@ impl MemoEditor {
             input,
             saved,
             saving: false,
+            retry_after_reopen: false,
             error: None,
             _subscription: subscription,
         }
@@ -92,6 +94,16 @@ impl Client {
         cx.notify();
     }
 
+    pub(super) fn resume_memo_save(&mut self, target: &EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.tab_index(target).and_then(|index| self.tabs[index].memo.as_mut()) else {
+            return;
+        };
+        if std::mem::take(&mut editor.retry_after_reopen) {
+            editor.error = None;
+            self.save_memo(target, window, cx);
+        }
+    }
+
     fn save_memo(&mut self, target: &EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tab_index(target) else {
             return;
@@ -118,6 +130,7 @@ impl Client {
                 let Some(index) = this.tab_index(&opening.target) else {
                     return;
                 };
+                let reopened = this.tabs[index].opening != opening;
                 let Some(editor) = this.tabs[index].memo.as_mut() else {
                     return;
                 };
@@ -131,7 +144,13 @@ impl Client {
                         // The user may have typed more while this write was in flight.
                         this.save_memo(&opening.target, window, cx);
                     }
-                    response => editor.error = Some(unexpected(response).to_string()),
+                    response => {
+                        editor.retry_after_reopen = matches!(&response, Response::Error { code, .. } if code == "tab_closed");
+                        editor.error = Some(unexpected(response).to_string());
+                        if reopened {
+                            this.resume_memo_save(&opening.target, window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });

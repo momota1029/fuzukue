@@ -33,6 +33,10 @@ pub(super) fn run(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
+    let memo_restart = std::env::var(tabs::MEMO_RESTART_FIXTURE)
+        .ok()
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
     let editor_fixture = editor.then(tempfile::tempdir).transpose()?;
     let document = match &editor_fixture {
         Some(fixture) => Some(editor::prepare_fixture(fixture.path())?),
@@ -56,7 +60,9 @@ pub(super) fn run(
                     view,
                     output,
                 };
-                let result = if let Some(document) = document {
+                let result = if let Some(fixture) = memo_restart {
+                    runner.verify_memo_restart(fixture, cx).await
+                } else if let Some(document) = document {
                     if editor {
                         runner.verify_editor_workspace(&document, cx).await
                     } else {
