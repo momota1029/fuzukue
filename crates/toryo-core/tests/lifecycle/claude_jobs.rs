@@ -41,7 +41,10 @@ fn setup(root: &Path, claude: ClaudeAdapter) -> (ToryoCore, AgentRequest) {
         plan: false,
         codex_approval: None,
         fast: false,
-        permissions: AgentPermissions { mode: Mode::Writable, allow_network: false },
+        permissions: AgentPermissions {
+            mode: Mode::Writable,
+            allow_network: false,
+        },
     };
     (core, input)
 }
@@ -49,26 +52,221 @@ fn setup(root: &Path, claude: ClaudeAdapter) -> (ToryoCore, AgentRequest) {
 #[tokio::test]
 async fn claude_named_submission_dispatches_without_codex() {
     let root = tempfile::tempdir().unwrap();
-    let adapter = fixture(root.path(), r#"#!/bin/sh
+    let adapter = fixture(
+        root.path(),
+        r#"#!/bin/sh
 case "$*" in *"--model fixture-haiku"*) ;; *) exit 42 ;; esac
 IFS= read -r prompt
 case "$prompt" in *"test dispatch"*) ;; *) exit 43 ;; esac
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
-"#);
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku"}' '{"type":"result","subtype":"success","is_error":false}'
+"#,
+    );
     let (core, input) = setup(root.path(), adapter);
     let model = AgentModel {
         runtime: AgentRuntime::ClaudeCode,
         provider: ModelProvider::Anthropic,
         model: input.model.clone(),
     };
-    core.configure_agent_models(AgentModels { models: [("review".into(), model.clone())].into() })
-        .unwrap();
-    let job = core.submit_named_agent(
-        &owner(), &"dispatch".into(), input, "review", SkillSnapshot::default(), None,
-    ).unwrap().accepted;
+    core.configure_agent_models(AgentModels {
+        models: [("review".into(), model.clone())].into(),
+    })
+    .unwrap();
+    let job = core
+        .submit_named_agent(
+            &owner(),
+            &"dispatch".into(),
+            input,
+            "review",
+            SkillSnapshot::default(),
+            None,
+        )
+        .unwrap()
+        .accepted;
     let session = CommandSession::new(core.clone(), owner());
     let result = tokio::time::timeout(WAIT, session.agent_result(job.id.clone()))
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(core.agent_model(&owner(), &job.id).unwrap(), model);
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+}
+
+async fn next_common(events: &mut AgentSubscription) -> CommonAgentEvent {
+    let progress = tokio::time::timeout(WAIT, events.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("next Claude event");
+    CommonAgentEvent::from_agent(progress.event)
+}
+
+#[tokio::test]
+async fn claude_streams_and_resumes_queued_input_at_the_next_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let gate = root.path().join("first-turn-gate");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&gate)
+        .status()
+        .unwrap()
+        .success());
+    let adapter = fixture(
+        root.path(),
+        r#"#!/bin/sh
+set -eu
+session=eeb6b97c-dd30-46be-8ac4-cd22f4075768
+case "$*" in *--continue*) exit 41 ;; esac
+IFS= read -r prompt
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku"}'
+case "$prompt" in
+    *"test dispatch"*)
+        case "$*" in *--resume*) exit 42 ;; esac
+        printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"first"}}}'
+        IFS= read -r gate < "$(dirname "$0")/first-turn-gate"
+        printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"first"},{"type":"tool_use","id":"tool1","name":"Read"}]}}'
+        printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool1"}]}}'
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":5,"output_tokens":2},"total_cost_usd":0.001}'
+        ;;
+    *"second instruction"*)
+        case "$*" in *"--resume $session"*) ;; *) exit 43 ;; esac
+        printf '%s\n' '{"type":"user","isReplay":true}'
+        printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        ;;
+    *) exit 44 ;;
+esac
+"#,
+    );
+    let (core, input) = setup(root.path(), adapter);
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session
+        .submit_agent("submit".into(), input)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    while !matches!(next_common(&mut events).await,
+        CommonAgentEvent::TextDelta { text, .. } if text == "first")
+    {}
+    let input = session
+        .send_agent_input(
+            "follow-up".into(),
+            job.clone(),
+            AgentInput::Instruction {
+                text: "second instruction".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .accepted
+        .input;
+    let status = session.agent_status(job.clone()).await.unwrap();
+    assert_eq!(status.inputs[&input], InputDelivery::Accepted);
+    assert_ne!(status.running_command, Some(input));
+    fs::write(&gate, b"go\n").unwrap();
+    let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(1));
+    assert_eq!(result.commands.len(), 2);
+    assert_eq!(
+        result.commands[0].effective.model.as_deref(),
+        Some("fixture-haiku")
+    );
+    assert_eq!(result.commands[0].end, JobEnd::Exit(0));
+    assert_eq!(result.commands[1].command, input);
+    assert_eq!(
+        result.commands[1].reason.as_deref(),
+        Some("Claude turn failed (error_during_execution)")
+    );
+    let mut usage = false;
+    let mut tool_calls = 0;
+    while let Some(progress) = tokio::time::timeout(WAIT, events.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        match CommonAgentEvent::from_agent(progress.event) {
+            CommonAgentEvent::Usage {
+                input_tokens: Some(5),
+                output_tokens: Some(2),
+                total_cost_usd: Some(_),
+                ..
+            } => usage = true,
+            CommonAgentEvent::ToolStarted { .. } | CommonAgentEvent::ToolCompleted { .. } => {
+                tool_calls += 1
+            }
+            CommonAgentEvent::TextDelta { text, .. } => panic!("duplicate text: {text}"),
+            _ => {}
+        }
+    }
+    assert!(usage);
+    assert_eq!(tool_calls, 2);
+    assert_eq!(
+        session.agent_status(job).await.unwrap().inputs[&input],
+        InputDelivery::Delivered
+    );
+}
+
+#[tokio::test]
+async fn claude_cancel_interrupts_the_process_and_closes_queued_input() {
+    let root = tempfile::tempdir().unwrap();
+    let adapter = fixture(
+        root.path(),
+        r#"#!/usr/bin/env python3
+import json
+import signal
+import sys
+
+def send(**fields):
+    print(json.dumps(fields), flush=True)
+
+def stop(*_):
+    send(type='result', subtype='error_during_execution', is_error=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGINT, stop)
+sys.stdin.readline()
+send(type='system', subtype='init', session_id='eeb6b97c-dd30-46be-8ac4-cd22f4075768')
+send(type='assistant', message={'content':[{'type':'text','text':'ready'}]})
+signal.pause()
+"#,
+    );
+    let (core, input) = setup(root.path(), adapter);
+    let session = CommandSession::new(core, owner());
+    let job = session
+        .submit_agent("submit".into(), input)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let mut events = session.agent_events(job.clone(), None);
+    while !matches!(
+        next_common(&mut events).await,
+        CommonAgentEvent::TextDelta { .. }
+    ) {}
+    let input = session
+        .send_agent_input(
+            "follow-up".into(),
+            job.clone(),
+            AgentInput::Instruction {
+                text: "queued at cancel".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .accepted
+        .input;
+    session.cancel("cancel".into(), job.clone()).await.unwrap();
+    let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Cancelled);
+    assert_eq!(result.commands.len(), 1);
+    assert_eq!(result.commands[0].end, JobEnd::Cancelled);
+    assert!(matches!(
+        session.agent_status(job).await.unwrap().inputs[&input],
+        InputDelivery::Undelivered { .. }
+    ));
 }

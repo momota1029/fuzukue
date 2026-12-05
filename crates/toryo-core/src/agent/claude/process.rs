@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
-/// A single Claude CLI process. This transport is not yet wired to the job scheduler.
+/// A single supervised Claude CLI process.
 pub struct ClaudeProcess {
     #[cfg(unix)]
     child: tokio::process::Child,
@@ -120,6 +120,15 @@ impl ClaudeProcess {
     #[cfg(windows)]
     pub fn interrupt(&mut self) -> Result<(), String> {
         Err("Claude graceful interrupt is not yet verified on Windows".into())
+    }
+
+    /// Close the input and let the CLI flush its session before reaping its process tree.
+    pub(crate) async fn finish(mut self) -> Result<(), String> {
+        drop(self.stdin.take());
+        let _ = timeout(Duration::from_secs(3), async {
+            while let Ok(Some(_)) = self.next().await {}
+        }).await;
+        self.shutdown().await
     }
 
     /// Stop the owned process tree and wait for cleanup.

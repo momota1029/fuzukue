@@ -811,9 +811,6 @@ impl ToryoCore {
             return Err(Error::AgentInputClosed);
         }
         match &input {
-            AgentInput::Instruction { .. } if current.request.adapter == AgentAdapter::Claude => {
-                return Err(Error::AgentSettings("Claude follow-up input is unavailable".into()));
-            }
             AgentInput::Instruction { text } if text.trim().is_empty() => {
                 return Err(Error::InvalidInput)
             }

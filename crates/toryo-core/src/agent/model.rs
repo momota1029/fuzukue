@@ -89,18 +89,24 @@ pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> Age
         runtime,
         provider,
         availability,
-        streaming: codex,
-        interrupt: codex,
+        streaming: availability,
+        interrupt: if runtime == AgentRuntime::ClaudeCode && cfg!(windows) {
+            CapabilityStatus::Unavailable
+        } else {
+            availability
+        },
         approvals: codex,
-        resume: codex,
-        usage: if availability == CapabilityStatus::Available {
+        resume: availability,
+        usage: if runtime == AgentRuntime::ClaudeCode {
+            availability
+        } else if availability == CapabilityStatus::Available {
             CapabilityStatus::Unknown
         } else {
             CapabilityStatus::Unavailable
         },
         // Catalog lookup currently validates one model; it is not a public list API.
         model_list: CapabilityStatus::Unavailable,
-        input_queued: codex,
+        input_queued: availability,
         model_execution: CapabilityStatus::Unknown,
         command_sandbox: if cfg!(windows) && runtime == AgentRuntime::ClaudeCode {
             Some(false)

@@ -64,13 +64,13 @@ impl ClaudeLaunch {
     /// The caller supplies input through stdin and must supervise the process tree.
     pub fn apply(&self, command: &mut Command) -> Result<(), crate::Error> {
         if self.model.trim().is_empty() || self.model.contains('\0')
-            || self.resume.as_ref().is_some_and(|id| id.is_empty() || id.contains('\0'))
+            || self.resume.as_deref().is_some_and(|id| !valid_session_id(id))
         {
             return Err(crate::Error::InvalidInput);
         }
         command.args([
             "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--strict-mcp-config",
+            "--verbose", "--include-partial-messages", "--replay-user-messages", "--strict-mcp-config",
             "--model", &self.model,
         ]);
         if self.no_session_persistence {
@@ -94,6 +94,12 @@ impl ClaudeLaunch {
     }
 }
 
+pub(super) fn valid_session_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +108,7 @@ mod tests {
     fn connection_and_auth_are_not_in_the_command_arguments() {
         let launch = ClaudeLaunch {
             model: "haiku".into(),
-            resume: Some("session-id".into()),
+            resume: Some("eeb6b97c-dd30-46be-8ac4-cd22f4075768".into()),
             permission_mode: None,
             no_session_persistence: false,
             mcp: Some(AgentMcpConnection {

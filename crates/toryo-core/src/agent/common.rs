@@ -40,9 +40,16 @@ pub struct CommonAgentProgress {
 }
 
 impl CommonAgentEvent {
-    /// Translate supported Codex observations, retaining other events unchanged.
+    /// Translate supported native observations, retaining other events unchanged.
     pub fn from_agent(event: AgentEvent) -> Self {
         if let AgentEvent::Native { command, method, details } = &event {
+            if method == "claude/stream" {
+                if let Ok(observation) = serde_json::from_value(details.clone()) {
+                    if let Some(common) = Self::from_claude(*command, observation) {
+                        return common;
+                    }
+                }
+            }
             if method == "item/agentMessage/delta" {
                 if let Some(text) = details["delta"].as_str() {
                     return Self::TextDelta { command: *command, text: text.to_owned() };
