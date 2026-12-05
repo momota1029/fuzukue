@@ -168,6 +168,63 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires signed-in Claude Code and makes one model request"]
+    async fn cli_transport_live_mcp_environment_smoke() {
+        use axum::{extract::State, http::{HeaderMap, StatusCode}, response::IntoResponse,
+            routing::post, Json, Router};
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        async fn mcp(State(seen): State<Arc<AtomicBool>>, headers: HeaderMap, Json(input): Json<Value>)
+            -> axum::response::Response {
+            if headers.get("authorization").and_then(|value| value.to_str().ok())
+                != Some("Bearer synthetic-mcp-value") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            seen.store(true, Ordering::SeqCst);
+            let Some(id) = input.get("id") else { return StatusCode::ACCEPTED.into_response(); };
+            let result = match input["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion":input["params"]["protocolVersion"],
+                    "capabilities":{"tools":{}}, "serverInfo":{"name":"fixture","version":"1"}
+                }),
+                Some("tools/list") => json!({"tools":[]}),
+                Some("ping") => json!({}),
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        }
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicBool::new(false));
+        let app = Router::new().route("/mcp", post(mcp)).with_state(seen.clone());
+        let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        let temp = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"])
+            .current_dir(temp.path()).status().unwrap().success());
+        let launch = ClaudeLaunch {
+            model: "haiku".into(), no_session_persistence: true,
+            mcp: Some(crate::AgentMcpConnection {
+                url: format!("http://{address}/mcp"), bearer: "synthetic-mcp-value".into(),
+            }),
+            ..Default::default()
+        };
+        let mut process = ClaudeProcess::start(OsStr::new("claude"), temp.path(), &launch).unwrap();
+        process.send("Reply with exactly READY. Do not use tools.").await.unwrap();
+        let connected = tokio::time::timeout(Duration::from_secs(45), async {
+            while let Some(frame) = process.next().await.unwrap() {
+                if frame["type"] == "system" && frame["subtype"] == "init" {
+                    return frame["mcp_servers"].as_array().is_some_and(|servers|
+                        servers.iter().any(|server| server["name"] == "toryo" && server["status"] == "connected"));
+                }
+            }
+            false
+        }).await.unwrap();
+        process.shutdown().await.unwrap();
+        server.abort();
+        assert!(seen.load(Ordering::SeqCst));
+        assert!(connected);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires signed-in Claude Code and makes one model request"]
     async fn cli_transport_live_stream_input_smoke() {
         let temp = tempfile::tempdir().unwrap();
         assert!(std::process::Command::new("git").args(["init", "-q"])

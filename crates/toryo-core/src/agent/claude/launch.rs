@@ -35,7 +35,7 @@ impl ClaudePermissionMode {
 }
 
 /// Options for one CLI process. Connection credentials are transient.
-/// Inline MCP environment expansion has not yet been verified against the CLI;
+/// Inline MCP environment expansion has been checked on WSL but not Windows;
 /// this builder is not connected to Toryo job execution.
 #[derive(Clone, Default)]
 pub struct ClaudeLaunch {
