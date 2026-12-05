@@ -16,7 +16,8 @@ use tokio::time::{interval, timeout};
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
-pub(super) struct Server {
+/// Supervised stdio transport for a native Codex app-server.
+pub struct Server {
     #[cfg(unix)]
     child: Child,
     #[cfg(windows)]
@@ -34,7 +35,21 @@ impl Server {
         cwd: &Path,
         stderr: Option<File>,
     ) -> Result<Self, String> {
-        let args = [
+        Self::spawn(&adapter.executable, cwd, stderr, false)
+    }
+
+    /// Start the transport for a resident read-only desk.
+    pub fn start_resident(executable: &std::ffi::OsStr, cwd: &Path) -> Result<Self, String> {
+        Self::spawn(executable, cwd, None, true)
+    }
+
+    fn spawn(
+        executable: &std::ffi::OsStr,
+        cwd: &Path,
+        stderr: Option<File>,
+        resident: bool,
+    ) -> Result<Self, String> {
+        let mut args = vec![
             "app-server",
             "--stdio",
             "-c",
@@ -46,6 +61,32 @@ impl Server {
             "-c",
             "shell_environment_policy.inherit=\"none\"",
         ];
+        if resident {
+            args.extend([
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.unified_exec=false",
+                "-c",
+                "features.code_mode=false",
+                "-c",
+                "features.code_mode_only=false",
+                "-c",
+                "features.codex_hooks=false",
+                "-c",
+                "features.computer_use=false",
+                "-c",
+                "features.shell_snapshot=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "features.multi_agent_v2=false",
+                "-c",
+                "features.skill_mcp_dependency_install=false",
+                "-c",
+                "web_search=\"disabled\"",
+            ]);
+        }
         // The trusted native harness needs account, provider and TLS configuration.
         // Job owner credentials and service-specific environment are kept in Toryo.
         let variables = [
@@ -86,8 +127,13 @@ impl Server {
         let launch_error = |error| format!("could not launch Codex app-server: {error}");
         #[cfg(unix)]
         let (child, stdin, stdout) = {
-            let mut child = Command::new(&adapter.executable)
-                .args(args)
+            let mut command = Command::new(executable);
+            #[cfg(target_os = "linux")]
+            if resident {
+                supervise_parent(&mut command);
+            }
+            let mut child = command
+                .args(&args)
                 .current_dir(cwd)
                 .env_clear()
                 .envs(variables)
@@ -106,7 +152,13 @@ impl Server {
         let (job, stdin, stdout) = {
             let job = crate::windows::Job::create().map_err(launch_error)?;
             let (stdin, stdout) = job
-                .spawn_stdio(&adapter.executable, &args, cwd, &variables.collect::<Vec<_>>(), stderr)
+                .spawn_stdio(
+                    executable,
+                    &args,
+                    cwd,
+                    &variables.collect::<Vec<_>>(),
+                    stderr,
+                )
                 .map_err(launch_error)?;
             let stdin = ChildStdin::from_std(stdin).map_err(launch_error)?;
             let stdout = ChildStdout::from_std(stdout).map_err(launch_error)?;
@@ -126,10 +178,14 @@ impl Server {
     }
 
     pub(super) async fn initialize(&mut self) -> Result<(), String> {
+        self.initialize_as("toryo").await
+    }
+
+    pub async fn initialize_as(&mut self, client: &str) -> Result<(), String> {
         self.call(
             "initialize",
             json!({
-                "clientInfo":{"name":"toryo","version":env!("CARGO_PKG_VERSION")},
+                "clientInfo":{"name":client,"version":env!("CARGO_PKG_VERSION")},
                 "capabilities":{"experimentalApi":true}
             }),
             None,
@@ -138,7 +194,8 @@ impl Server {
         self.send(json!({"method":"initialized"})).await
     }
 
-    pub(super) async fn call(
+    /// Make a request before handing off the transport to a multiplexed caller.
+    pub async fn call(
         &mut self,
         method: &str,
         params: Value,
@@ -187,7 +244,8 @@ impl Server {
         }
     }
 
-    async fn read(&mut self) -> Result<Value, String> {
+    /// Read one frame, retaining any partial line if the caller cancels the read.
+    pub async fn read(&mut self) -> Result<Value, String> {
         let remaining = MAX_FRAME.saturating_sub(self.frame.len());
         let count = (&mut self.stdout)
             .take(remaining as u64)
@@ -228,7 +286,7 @@ impl Server {
         self.sequence
     }
 
-    async fn send(&mut self, value: Value) -> Result<(), String> {
+    pub async fn send(&mut self, value: Value) -> Result<(), String> {
         let mut frame = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
         frame.push(b'\n');
         let stdin = self.stdin.as_mut().ok_or("Codex stdin is closed")?;
@@ -238,7 +296,7 @@ impl Server {
             .map_err(|error| format!("Codex stdin: {error}"))
     }
 
-    pub(super) async fn shutdown(mut self) -> Result<(), String> {
+    pub async fn shutdown(mut self) -> Result<(), String> {
         // Give the native server time to flush the rollout before stopping its tree.
         drop(self.stdin.take());
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -252,6 +310,16 @@ impl Server {
 
     #[cfg(unix)]
     async fn stop_group(&mut self) -> Result<(), String> {
+        self.signal_group()?;
+        timeout(Duration::from_secs(3), self.child.wait())
+            .await
+            .map_err(|_| "Codex did not stop".to_owned())?
+            .map_err(|error| format!("could not reap Codex: {error}"))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn signal_group(&mut self) -> Result<(), String> {
         // Keep the PID unreaped until the group has been signalled.
         if let Some(pid) = self.child.id() {
             // SAFETY: this PID is owned by the un-reaped child and is its process group ID.
@@ -262,10 +330,31 @@ impl Server {
                 }
             }
         }
-        timeout(Duration::from_secs(3), self.child.wait())
-            .await
-            .map_err(|_| "Codex did not stop".to_owned())?
-            .map_err(|error| format!("could not reap Codex: {error}"))?;
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.signal_group();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn supervise_parent(command: &mut Command) {
+    // The child can be orphaned before pre_exec runs. Check both sides of prctl.
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: only async-signal-safe system calls run between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+            }
+            Ok(())
+        });
     }
 }

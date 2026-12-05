@@ -25,6 +25,7 @@ fn default_port() -> u16 {
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub front: String,
+    pub front_effort: Option<String>,
     pub command: String,
 }
 
@@ -44,8 +45,11 @@ pub struct Toryo {
     pub owner_key_file: PathBuf,
     #[serde(skip)]
     pub stdin_owner_key: Option<String>,
-    pub desk_workspace: String,
-    pub desk_snapshot: Option<String>,
+    // Accepted for existing homes created before the desk moved into tebunko.
+    #[serde(rename = "desk_workspace")]
+    _desk_workspace: Option<String>,
+    #[serde(rename = "desk_snapshot")]
+    _desk_snapshot: Option<String>,
     pub project_workspace: String,
     pub project_model: String,
     pub project_skills: Option<PathBuf>,
@@ -79,7 +83,6 @@ impl Settings {
         let route = &mut settings.toryo;
         for value in [
             &route.host,
-            &route.desk_workspace,
             &route.project_workspace,
             &route.project_model,
             &settings.models.front,
@@ -109,10 +112,6 @@ impl Settings {
                 "Specify a WSL distro, user and absolute bridge and socket paths"
             );
         }
-        ensure!(
-            route.desk_workspace != route.project_workspace,
-            "Use a separate Toryo workspace for the desk roles"
-        );
         if let Some(test) = &route.test {
             ensure!(
                 route.writable,

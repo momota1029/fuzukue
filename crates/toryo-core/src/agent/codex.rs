@@ -13,6 +13,8 @@ use std::path::Path;
 
 #[cfg(any(unix, windows))]
 mod transport;
+#[cfg(any(unix, windows))]
+pub use transport::Server as CodexTransport;
 
 #[derive(Clone, Debug)]
 pub struct CodexAdapter {

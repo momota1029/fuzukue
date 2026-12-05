@@ -4,6 +4,8 @@ mod codex;
 mod session;
 
 pub use codex::CodexAdapter;
+#[cfg(any(unix, windows))]
+pub use codex::CodexTransport;
 
 pub use session::AgentSubscription;
 

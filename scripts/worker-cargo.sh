@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# All workers in linked fuzukue worktrees share the primary checkout's target.
+# Linked worktrees share the primary checkout's target by default.
 git_dir=$(git rev-parse --path-format=absolute --git-common-dir)
 if [[ ${git_dir##*/} != .git ]]; then
     echo "worker-cargo needs a non-bare fuzukue checkout" >&2
     exit 2
 fi
 repo=${git_dir%/.git}
-target=$repo/target/worker-shared
-if [[ -L $repo/target || -L $target ]]; then
+target=${FUZUKUE_WORKER_TARGET_DIR:-$repo/target/worker-shared}
+if [[ -L $target || ( -z ${FUZUKUE_WORKER_TARGET_DIR:-} && -L $repo/target ) ]]; then
     echo "worker-cargo needs a local target directory, without symlinks" >&2
     exit 2
 fi
 mkdir -p -- "$target"
-exec 9>"$repo/target/worker-shared.lock"
+exec 9>"$target.lock"
 flock 9
 
 export CARGO_TARGET_DIR=$target

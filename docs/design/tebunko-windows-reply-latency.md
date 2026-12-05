@@ -54,20 +54,57 @@ The job's empty working directory remained and Toryo quarantined its slot.
 Windows regression test held a file open without delete sharing and verified
 that cleanup succeeded after the handle was released.
 
-## What remains on the reply path
+## Resident desk
 
-The Windows launcher observes the read-only desk workspace once and seeds
-tebunko's cache. Toryo still verifies and pins that desk input at job submission.
-Tebunko replaces a stale or expired observation when Toryo rejects it. A
-project workspace observation occurs only after the desk's acknowledgment and
-the project command's decision to start a worker.
+The same two messages, `テストです`, were sent through native Windows mini
+fuzukue with `gpt-6.2-sol`. The loopback subscriber measured from the GUI send
+action. These are individual runs, in milliseconds.
 
-Toryo checks the native Codex model catalog at submission and starts an app
-server for the isolated job. Its conversation recovery applies to interrupted
-jobs. A successful desk job ends with its turn, so tebunko supplies the recent
-conversation events to each new desk job.
+| Event | Reply-first turn 1 | Resident turn 1 | Reply-first turn 2 | Resident turn 2 |
+| --- | ---: | ---: | ---: | ---: |
+| First reply | 10,534 | 4,239 | 8,928 | 1,794 |
+| Turn finished | 10,534 | 4,239 | 8,928 | 1,794 |
 
-## Writable project request
+The two resident turns reused the same app-server process and Codex
+conversation. The disposable Toryo store contained zero job directories
+after both turns. The first turn included starting Codex. Two earlier
+resident runs measured 4,710/1,462 ms and 4,471/1,717 ms and also recorded
+zero Toryo jobs.
+
+| Completed conversations | Codex working set (MiB) | Codex private bytes (MiB) |
+| --- | ---: | ---: |
+| One | 97.0 | 34.0 |
+| Three | 105.5 | 42.8 |
+
+The two added conversations ran concurrently in the same process and returned
+their respective unique markers.
+
+Tebunko starts a single native Codex app-server on the first desk turn and
+shares it across conversations. Each tebunko thread has its own persisted
+Codex ID, model provider, model, and reasoning effort. A restarted app-server
+resumes each conversation when it is needed. If Codex rejects the resume,
+tebunko opens a replacement and supplies recent conversation events.
+
+The front desk and project planner use the tebunko home as their read-only
+working directory. The planner uses temporary conversations. The front desk
+publishes the acknowledgment before planning. Toryo observes the project and
+prepares an isolated work copy when the planner dispatches a project worker.
+
+On native Windows, Codex CLI 0.173.0 acknowledged two conversations with
+different working directories in a single process. One used `gpt-6.2-sol` with
+`low` effort, and the other used `gpt-6.2-astra` with `medium` effort. Both
+confirmed read-only sandboxing, approval policy `never`, and network access
+disabled for tools. The signed-in profile had one registered MCP server.
+Thread startup verified that the desk had zero available MCP servers. The
+executable, signed-in profile, and CLI feature overrides are process-wide.
+
+Tebunko unsubscribes from a desk conversation after five minutes of inactivity,
+and from a temporary planner conversation after use. A standalone Windows
+probe with `thread_unload_delay_secs = 0` confirmed that unsubscribing reduced
+the loaded count from two to zero. The native process took 316 ms to respond to
+`initialize` in that probe. [Codex 0.173.0 configuration schema](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/config.schema.json#L9371)
+
+## Reply-first writable project request
 
 In a separate native Windows session, mini fuzukue asked the worker to add
 `probe.txt` with the line `REPLY_FIRST_MCP_PASS` and call Toryo's configured
@@ -85,3 +122,49 @@ the worker's current tree.
 The native agent event recorded `toryo.run_tests`. The independently retrieved
 Toryo report contained `Exit(0)` and `TORYO_MCP_TEST_PASSED`. The linked result
 and the final front desk reply appeared in mini fuzukue.
+
+## Resident writable project request
+
+The native Windows mini client sent the writable request after the two plain
+messages. The acknowledgment arrived before the server began routing the work.
+
+| Event | Reply-first build (ms) | Resident build (ms) |
+| --- | ---: | ---: |
+| Acknowledgment | 5,247 | 2,011 |
+| Project result linked | 68,674 | 88,000 |
+| Final reply and turn finished | 119,440 | 95,217 |
+
+Toryo recorded one project job and saved a `run_tests` report with `Exit(0)`
+and `TORYO_MCP_TEST_PASSED`. The output snapshot contained the exact 20
+requested bytes. Both the registered project and the pinned job input lacked
+`probe.txt`, so the passing test exercised the worker's current files.
+Mini fuzukue displayed the final reply with the successful test outcome.
+After a forced app-server exit, tebunko started a new process and resumed
+the same Codex ID. Restarting tebunko resumed that ID again, and Windows
+confirmed that the old app-server exited with its parent.
+
+## Windows test fixture and failure reporting
+
+The initial resident work run called `toryo.run_tests` and received
+`Exit(1)` with empty test output. The worker had written the requested
+20 ASCII bytes without a line ending. A standalone native Windows check
+reproduced `findstr /x` exiting 1 for those bytes with no terminator or with
+LF, and exiting 0 with CRLF. A PowerShell-based correction returned
+`Exit(9009)` because the Windows shared-build environment sets `PATH` to
+System32. The final fixture uses `cmd.exe` built-ins to check the exact
+20 bytes requested in the prompt. A direct check using the same restricted
+PATH passed the exact-content, wrong-content, and missing-file controls.
+
+The Windows preparation change in `bf6d5d5` speeds up pinning and copying.
+When the worker calls `run_tests`, Toryo copies the worker's current `work`
+tree into a fresh shared-build test directory. The native runner stages
+that copy into its AppContainer workspace. See
+[`build_mcp.rs`](../../crates/toryo-core/src/build_mcp.rs#L101) and
+[`shared_build.rs`](../../crates/toryo-core/src/shared_build.rs#L82).
+
+Tebunko records the configured tool outcome with its progress cursor. When
+the worker finishes with a failed or unverified test result, the server emits
+a fixed final reply and marks the turn failed. The linked Toryo job remains
+available through **Get result**. A native Windows negative control saved
+`Exit(1)`, emitted “Toryo's configured run_tests failed (Exit(1))”, and
+finished the conversation turn as failed.

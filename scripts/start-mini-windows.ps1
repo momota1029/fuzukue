@@ -15,7 +15,6 @@ foreach ($name in 'toryo-server.exe', 'toryo.exe', 'tebunko.exe', 'mini-fuzukue.
 $run = Join-Path $env:LOCALAPPDATA ('Fuzukue-Stage3\runs\' + [guid]::NewGuid().ToString('N'))
 $state = Join-Path $run 'toryo'
 $key = Join-Path $run 'bootstrap.key'
-$desk = Join-Path $run 'desk'
 $serverHome = Join-Path $run 'tebunko'
 $utf8 = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = $utf8
@@ -49,7 +48,6 @@ if ($DisposableProject) { $project = (Resolve-Path -LiteralPath $DisposableProje
     $project = Join-Path $run 'project'
     New-Repository $project
 }
-New-Repository $desk
 if ($Model -notmatch '^[A-Za-z0-9._-]+$') { throw 'Expected a model ID' }
 # Check the requested loopback port before launching a client on it.
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
@@ -66,9 +64,6 @@ try {
         if ($toryo.HasExited -or $i -ge 150) { throw 'Toryo did not publish its endpoint' }
         Start-Sleep -Milliseconds 100
     }
-    $deskId = Open-Workspace $desk 'desk' 'ReadOnly'
-    $deskSnapshot = (Invoke-Owner @{op='observe_workspace'; workspace=$deskId}).id
-    if (!$deskSnapshot) { throw 'Toryo did not return a desk snapshot' }
     $projectId = Open-Workspace $project 'project' 'Writable'
     $config = @"
 port = $Port
@@ -79,8 +74,6 @@ command = "$Model"
 host = "native-$(Split-Path $run -Leaf)"
 management_directory = '../toryo'
 owner_key_file = '-'
-desk_workspace = "$deskId"
-desk_snapshot = "$deskSnapshot"
 project_workspace = "$projectId"
 project_model = "$Model"
 writable = true
@@ -109,11 +102,11 @@ writable = true
     }
     $client = Start-Process (Join-Path $binDir 'mini-fuzukue.exe') -ArgumentList "127.0.0.1:$Port" -WorkingDirectory $run -PassThru
     Write-Host "Session $run on 127.0.0.1:$Port (client $($client.Id), tebunko $($server.Id), Toryo $($toryo.Id))"
-    Write-Host 'To stop, close mini fuzukue, then press Ctrl+C in the Toryo console.'
+    Write-Host 'To stop this session, close mini fuzukue.'
     while (!$client.HasExited -and !$server.HasExited -and !$toryo.HasExited) { Start-Sleep -Milliseconds 500 }
 } finally {
     if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }
     if ($client -and !$client.HasExited) { $null = $client.CloseMainWindow() }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-    if (!$client -and !$toryo.HasExited) { $toryo.Kill(); $toryo.WaitForExit() }
+    if (!$toryo.HasExited) { $toryo.Kill(); $toryo.WaitForExit() }
 }
