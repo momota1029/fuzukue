@@ -1,3 +1,4 @@
+mod editor;
 mod tabs;
 
 use std::{
@@ -24,6 +25,7 @@ pub(super) fn run(
     output: PathBuf,
     address: SocketAddr,
     attachments: bool,
+    editor: bool,
     document: Option<PathBuf>,
 ) -> Result<()> {
     use std::net::IpAddr;
@@ -31,6 +33,11 @@ pub(super) fn run(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
+    let editor_fixture = editor.then(tempfile::tempdir).transpose()?;
+    let document = match &editor_fixture {
+        Some(fixture) => Some(editor::prepare_fixture(fixture.path())?),
+        None => document,
+    };
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
     gpui_kit::platform::linux(WindowingModes::X11)
@@ -50,7 +57,11 @@ pub(super) fn run(
                     output,
                 };
                 let result = if let Some(document) = document {
-                    runner.verify_tabs(address, &document, cx).await
+                    if editor {
+                        runner.verify_editor_workspace(&document, cx).await
+                    } else {
+                        runner.verify_tabs(address, &document, cx).await
+                    }
                 } else if attachments {
                     runner.verify_attachments(address, cx).await
                 } else {

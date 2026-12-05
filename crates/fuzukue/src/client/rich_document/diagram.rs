@@ -150,7 +150,7 @@ impl Viewer {
                 .inset_0(),
             )
             .children(nodes.iter().zip(&positions).map(|(node, position)| {
-                let id = self.block_id(node);
+                let id = self.block_id(node).filter(|_| !self.read_only);
                 let label = attr(node, "label")
                     .or(node.id())
                     .unwrap_or("Node")

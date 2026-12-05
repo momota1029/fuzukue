@@ -10,6 +10,8 @@
 
 文書と会話の縦タブは `bash scripts/shot.sh --fuzukue-client-tabs <出力先>` で確認できます。隔離した文書と会話を使い、`--document` での起動、ファイル選択、同じファイルの再オープン、未保存時の確認、Ctrl+Shift+T での復元を検証します。ファイル選択は Xvfb 上で選択結果を渡して検証します。
 
+文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。架空の文書と PDF を使い、文書を切り替えたときの表示や、タブを閉じて開き直したときの復元を検証します。
+
 Debian / Ubuntu では、通常の Rust・C ビルド環境に加えて次のパッケージが必要です。
 
 ```sh

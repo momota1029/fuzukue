@@ -141,13 +141,17 @@ impl Client {
             if let Some(index) = self.tab_index(&key) {
                 return Ok(index);
             }
-            let viewer = Viewer::open_canonical(path, px(SIDEBAR_WIDTH))?;
+            let mut viewer = Viewer::open_canonical(path, px(SIDEBAR_WIDTH))?;
+            let viewer = cx.new(|cx| {
+                viewer.start_workspace(window, cx);
+                viewer
+            });
             let index = index.min(self.tabs.len());
             self.tabs.insert(
                 index,
                 Tab {
                     key,
-                    viewer: Some(cx.new(|_| viewer)),
+                    viewer: Some(viewer),
                 },
             );
             Ok::<_, anyhow::Error>(index)
@@ -248,6 +252,9 @@ impl Client {
 
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.tabs.remove(index);
+        if let Some(viewer) = tab.viewer {
+            viewer.update(cx, |viewer, cx| viewer.release_reference(window, cx));
+        }
         self.closed_tabs.record_close(tab.key, index);
         if let Some(active) = self.active_tab {
             if active == index && self.tabs.is_empty() {
@@ -441,7 +448,7 @@ impl Client {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()

@@ -1173,8 +1173,9 @@ fn main() -> Result<()> {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     if let Some((output, address)) = capture {
         let attachments = args.next_if(|arg| arg == "--attachments").is_some();
+        let editor = args.next_if(|arg| arg == "--document-workspace").is_some();
         let (address, document) = launch_args(std::iter::once(address).chain(args))?;
-        return shot::run(output, address, attachments, document);
+        return shot::run(output, address, attachments, editor, document);
     }
 
     let (address, document) = launch_args(args)?;

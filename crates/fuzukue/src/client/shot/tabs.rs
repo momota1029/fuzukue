@@ -204,7 +204,7 @@ impl Runner {
         Ok(())
     }
 
-    fn pick_file(&self, cx: &mut AsyncApp, path: Option<PathBuf>) -> Result<()> {
+    pub(super) fn pick_file(&self, cx: &mut AsyncApp, path: Option<PathBuf>) -> Result<()> {
         // Xvfb does not run a desktop portal. Reply to GPUI's file selection
         // channel and exercise the same callback as the native dialog.
         let (reply, selection) = futures::channel::oneshot::channel();

@@ -7,6 +7,7 @@ usage() {
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
@@ -18,6 +19,7 @@ second_project=
 mode=fixture
 attachment_address=
 tabs_fixture=false
+editor_fixture=false
 git_fixture=false
 auto_review=0
 review_shot=
@@ -29,6 +31,13 @@ while [[ $# -gt 0 ]]; do
             mode=fuzukue-client
             attachment_address=$2
             shift 2
+            break
+            ;;
+        --fuzukue-client-editor)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            editor_fixture=true
+            shift
             break
             ;;
         --fuzukue-client-tabs)
@@ -67,6 +76,7 @@ if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     [[ $# -le 1 ]] || usage
     stem=$mode
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
+    if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -361,6 +371,7 @@ fi
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
+        if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
         if [[ $tabs_fixture == true ]]; then
             copy_fixture "$root/examples/rich-document" "$run/document"
             capture+=(--document "$run/document/drug-a.md")
