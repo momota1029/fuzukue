@@ -213,8 +213,16 @@ fn git_init(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A harness request, with the request in the error when the server stalls.
+async fn send_request(address: SocketAddr, request: &Request) -> Result<Response> {
+    let start = Instant::now();
+    wire::command(address, request)
+        .await
+        .with_context(|| format!("{request:?} failed after {:?}", start.elapsed()))
+}
+
 async fn expect_tab(address: SocketAddr, request: Request) -> Result<EditorTab> {
-    match wire::command(address, &request).await? {
+    match send_request(address, &request).await? {
         Response::EditorTabChanged { tab: Some(tab) } => Ok(tab),
         response => Err(unexpected(response)),
     }
@@ -235,7 +243,7 @@ async fn memo_text(address: SocketAddr, tab: &EditorTab) -> Result<(String, i64)
     let EditorTabTarget::Memo { memo_id } = &tab.target else {
         bail!("Expected a memo")
     };
-    match wire::command(
+    match send_request(
         address,
         &Request::GetMemo {
             memo_id: memo_id.clone(),
@@ -255,14 +263,16 @@ async fn save_memo(address: SocketAddr, tab: &EditorTab, text: &str) -> Result<(
         expected_revision,
         text: text.into(),
     };
-    match wire::command(address, &request).await? {
+    match send_request(address, &request).await? {
         Response::Memo { .. } => Ok(()),
         response => Err(unexpected(response)),
     }
 }
 
 async fn new_memo(address: SocketAddr, key: &str, text: &str) -> Result<EditorTab> {
-    let tab = create_memo(address, key).await?;
+    let tab = create_memo(address, key)
+        .await
+        .with_context(|| format!("Creating memo {key}"))?;
     save_memo(address, &tab, text).await?;
     Ok(tab)
 }
@@ -282,7 +292,7 @@ async fn new_document(
         display_name: name.into(),
         origin_thread_id: None,
     };
-    let document_id = match wire::command(address, &request).await? {
+    let document_id = match send_request(address, &request).await? {
         Response::Document { document } => document.id,
         response => return Err(unexpected(response)),
     };
@@ -311,7 +321,7 @@ async fn wait_open(address: SocketAddr, expected: &[&EditorTab], description: &s
     let expected = ids(expected.iter().copied());
     let start = Instant::now();
     loop {
-        let open = ids(&open_tabs(address).await?);
+        let open = ids(&open_tabs(address).await.context(description.to_owned())?);
         if open == expected {
             println!("{description}: {} open", open.len());
             return Ok(());
@@ -802,7 +812,7 @@ impl Runner {
         let clean_document = new_document(address, "fixture-toryo", &workspace, "clean.md").await?;
         let offline_document =
             new_document(address, "fixture-toryo", &workspace, "offline.md").await?;
-        let thread = match wire::command(
+        let thread = match send_request(
             address,
             &Request::CreateThread {
                 title: "Unsent reply".into(),
