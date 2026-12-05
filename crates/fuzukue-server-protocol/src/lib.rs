@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+mod document_edit;
+mod document_merge;
+pub use document_edit::*;
+pub use document_merge::preview_document_edit;
+
 /// Maximum raw bytes in one attachment transfer frame.
 pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
 pub const MAX_ATTACHMENT_SIZE: u64 = 50 * 1024 * 1024;
@@ -125,6 +130,33 @@ pub enum Request {
         document_id: DocumentId,
         client_request_id: String,
         route: DocumentRoute,
+        text: String,
+    },
+    /// Propose an edit using the frozen context. Older servers reject this operation.
+    PostDocumentEdit {
+        document_id: DocumentId,
+        client_request_id: String,
+        route: DocumentRoute,
+        text: String,
+        edit: DocumentEditContext,
+    },
+    ReadDocument {
+        document_id: DocumentId,
+    },
+    GetDocumentEditProposal {
+        document_id: DocumentId,
+        client_request_id: String,
+    },
+    PreviewDocumentEdit {
+        document_id: DocumentId,
+        base: DocumentSnapshot,
+        proposal: DocumentEditProposal,
+    },
+    /// Save is unavailable until Toryo can uphold the external-writer contract.
+    WriteDocument {
+        document_id: DocumentId,
+        operation_id: String,
+        expected_revision: String,
         text: String,
     },
     ReconnectDocument {
@@ -315,6 +347,19 @@ pub enum Response {
     AttachmentRemoved,
     Thread { thread: Thread },
     Document { document: Document },
+    DocumentRead {
+        document_id: DocumentId,
+        snapshot: DocumentSnapshot,
+    },
+    DocumentEditPreview {
+        document_id: DocumentId,
+        preview: DocumentEditPreview,
+    },
+    DocumentEditProposal {
+        document_id: DocumentId,
+        edit: DocumentEditContext,
+        proposal: DocumentEditProposal,
+    },
     /// A retry returns the original result. GetDocument reads the current association.
     DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },

@@ -24,6 +24,10 @@ pub enum AgentCall {
         effort: Option<String>,
         fast: bool,
     },
+    ReadDocument {
+        workspace: crate::WorkspaceId,
+        relative_path: String,
+    },
     StageAttachment {
         id: String,
         size: u64,
@@ -157,6 +161,10 @@ pub(super) async fn serve(
             .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
             .await
             .map(Response::Accepted),
+        AgentCall::ReadDocument { workspace, relative_path } => session
+            .call(move |core, actor| core.read_document(actor, &workspace, &relative_path))
+            .await
+            .map(Response::DocumentSnapshot),
         AgentCall::StageAttachment { id, size, offset, data } => session
             .call(move |core, _| core.stage_agent_attachment(&id, size, offset, &data))
             .await

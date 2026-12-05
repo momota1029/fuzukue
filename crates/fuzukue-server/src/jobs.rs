@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::time::{MissedTickBehavior, interval};
 
+mod document_edits;
 mod native;
 pub(crate) mod tools;
 mod transfer;
@@ -46,6 +47,9 @@ pub async fn run_desk(server: &Server, turn: Turn) -> Result<()> {
     }
     if turn.cancel {
         return finish_desk(server, &turn, "cancelled", Vec::new());
+    }
+    if let Some((document, edit)) = server.store.turn_document_edit(&turn)? {
+        return document_edits::run(server, &turn, &document, &edit).await;
     }
     let result = desk_reply(server, &turn).await;
     if server.store.cancel_requested(&turn)? {

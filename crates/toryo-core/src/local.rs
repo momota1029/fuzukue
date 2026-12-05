@@ -127,6 +127,7 @@ pub enum Response {
     AgentModel(String),
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),
+    DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),

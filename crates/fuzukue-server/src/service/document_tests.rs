@@ -325,3 +325,134 @@ fn failed_document_admission_rolls_back_the_first_parent_and_turn() -> Result<()
     assert_eq!(server.store.list()?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn edit_context_and_proposal_survive_retry_and_reopen_with_writes_gated() -> Result<()> {
+    use fuzukue_server_protocol::DocumentSnapshot;
+
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let document = register(&server, "edit.md", None)?["document"]["id"].clone();
+    let base = DocumentSnapshot::new("猫 in the heading\n".into());
+    let edit = json!({"base": base, "selection": {"start": 0, "end": 3}});
+    let proposal = json!({"base_revision": base.revision, "text": "猫 in the title\n"});
+    let mut request = instruction(&document, "edit-one", parent(unassigned()));
+    request["op"] = "post_document_edit".into();
+    request["edit"] = edit.clone();
+
+    let mut bad_selection = request.clone();
+    bad_selection["edit"]["selection"]["end"] = 1.into();
+    assert_eq!(rpc(&server, bad_selection)?["code"], "invalid_document_edit");
+    let mut bad_hash = request.clone();
+    bad_hash["edit"]["base"]["revision"] = "stale".into();
+    assert_eq!(rpc(&server, bad_hash)?["code"], "invalid_document_edit");
+
+    let accepted = rpc(&server, request.clone())?;
+    assert_eq!(accepted["type"], "accepted");
+    let turn = server.store.active_turns()?.pop().unwrap();
+    let (target, context) = server.store.turn_document_edit(&turn)?.unwrap();
+    assert_eq!(target.id, document.as_str().unwrap());
+    assert_eq!(serde_json::to_value(context)?, edit);
+
+    let lookup = json!({
+        "op": "get_document_edit_proposal",
+        "document_id": document, "client_request_id": "edit-one",
+    });
+    assert_eq!(rpc(&server, lookup.clone())?["code"], "not_found");
+    server.checkpoint(
+        &turn,
+        Some(&json!({"document_edit_proposal": proposal})),
+        None,
+        &[
+            EventBody::ReplyDelta { text: "Proposed title".into() },
+            EventBody::TurnFinished { outcome: "completed".into() },
+        ],
+    )?;
+    drop(server);
+
+    let server = fixture(home.path())?;
+    assert_eq!(rpc(&server, request.clone())?, accepted);
+    assert!(server.store.active_turns()?.is_empty());
+    request["edit"]["selection"]["end"] = 4.into();
+    assert_eq!(rpc(&server, request)?["code"], "conflict");
+    let stored = rpc(&server, lookup)?;
+    assert_eq!(stored["edit"], edit);
+    assert_eq!(stored["proposal"], proposal);
+    let read = server.document_read_request(Request::ReadDocument {
+        document_id: document.as_str().unwrap().into(),
+    }).await;
+    assert_eq!(serde_json::to_value(read)?["code"], "toryo_unavailable");
+    let write = json!({
+        "op": "write_document", "document_id": document,
+        "operation_id": "save-one", "expected_revision": base.revision, "text": "changed",
+    });
+    assert_eq!(rpc(&server, write.clone())?["code"], "document_write_unavailable");
+    assert_eq!(rpc(&server, write)?["code"], "document_write_unavailable");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires FUZUKUE_EDIT_TEST_BRIDGE pointing to the built toryo-server binary"]
+async fn document_edit_preview_crosses_the_real_toryo_bridge() -> Result<()> {
+    use fuzukue_server_protocol::DocumentEditProposal;
+    use std::{fs, process::Command};
+    use toryo_core::{local::LocalServer, ActorId, CopyBackend, ProcessRunner, ToryoCore};
+
+    let bridge = PathBuf::from(std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE")
+        .context("Set FUZUKUE_EDIT_TEST_BRIDGE to the built toryo-server executable")?);
+    let home = tempfile::tempdir()?;
+    let root = home.path().join("fixture-root");
+    fs::create_dir(&root)?;
+    ensure!(Command::new("git").args(["init", "--quiet", "--template="])
+        .current_dir(&root).status()?.success(), "Could not initialize the fixture");
+    let path = root.join("fixture.md");
+    fs::write(&path, "opening\nshared\nclosing\n")?;
+    let core = ToryoCore::with_components(
+        home.path().join("toryo"), Arc::new(CopyBackend), Arc::new(ProcessRunner),
+        toryo_core::Retention::default(),
+    )?;
+    let actor = ActorId("fixture".into());
+    let workspace = core.register_workspace(
+        &actor, &toryo_core::RequestId("register".into()), &root, toryo_core::RunSettings::default(),
+    )?.accepted;
+
+    let mut toryo = LocalServer::bind(core, actor)?;
+    let key_file = home.path().join("owner-key");
+    fs::write(&key_file, toryo.enable_agent_access()?)?;
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&format!(
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\n         host = 'fixture-pc'\ndistro = 'fixture'\nuser = 'fixture'\n         bridge = {:?}\nsocket = {:?}\nowner_key_file = {:?}\n         project_workspace = {:?}\nproject_model = 'fixture'\n",
+        bridge, toryo.socket_path(), key_file, workspace.id.0,
+    ))?;
+    let serving = tokio::spawn(toryo.serve());
+    let registered = rpc(&server, json!({
+        "op": "register_document", "display_name": "fixture.md",
+        "locator": {"toryo_id": "fixture-pc", "root_id": workspace.id, "relative_path": "fixture.md"},
+    }))?;
+    let id = registered["document"]["id"].as_str().context("Missing document ID")?.to_owned();
+    let read = server.document_read_request(Request::ReadDocument { document_id: id.clone() }).await;
+    let Response::DocumentRead { snapshot: base, .. } = read else {
+        anyhow::bail!("The server could not read the Toryo fixture");
+    };
+
+    fs::write(&path, "opening\nhuman save\nclosing\n")?;
+    let proposed = server.document_read_request(Request::PreviewDocumentEdit {
+        document_id: id.clone(),
+        proposal: DocumentEditProposal {
+            base_revision: base.revision.clone(),
+            text: "agent opening\nagent shared\nclosing\n".into(),
+        },
+        base,
+    }).await;
+    let Response::DocumentEditPreview { preview, .. } = proposed else {
+        anyhow::bail!("The server could not merge against the Toryo fixture");
+    };
+    assert_eq!(preview.text, "agent opening\nhuman save\nclosing\n");
+    assert_eq!(preview.conflicts.len(), 1);
+    fs::remove_file(&path)?;
+    let missing = server.document_read_request(Request::ReadDocument { document_id: id }).await;
+    assert_eq!(serde_json::to_value(missing)?["code"], "not_found");
+    serving.abort();
+    Ok(())
+}

@@ -6,7 +6,9 @@ use crate::{
     store::{documents::DocumentOutcome, Action, Admission, ExternalEventAdmission, Store, Turn},
 };
 use anyhow::{ensure, Context, Result};
-use fuzukue_server_protocol::{DocumentLocator, EventBody, Request, Response};
+use fuzukue_server_protocol::{
+    DocumentEditContext, DocumentLocator, DocumentRoute, EventBody, Request, Response,
+};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -24,6 +26,8 @@ use tokio::{
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
+
+mod document_edits;
 
 #[cfg(test)]
 mod document_tests;
@@ -280,6 +284,9 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(request @ (Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. })) => {
+                    send(&mut output, self.document_read_request(request).await).await?;
+                }
                 Ok(request) => {
                     let response = match self.dispatch(request) {
                         Ok(response) => response,
@@ -299,6 +306,26 @@ impl Server {
                 }
             }
         }
+    }
+
+    fn post_document_instruction(
+        &self,
+        document_id: &str,
+        client_request_id: &str,
+        route: &DocumentRoute,
+        text: &str,
+        edit: Option<&DocumentEditContext>,
+    ) -> Result<Response> {
+        if !valid_request_id(client_request_id) || text.trim().is_empty() {
+            return Ok(error("invalid_request", "A client request ID and instruction are required"));
+        }
+        if edit.is_some_and(|context| !context.is_valid()) {
+            return Ok(error("invalid_document_edit", "Invalid base revision, text, or selection"));
+        }
+        Ok(document_response(
+            self.store.post_document_instruction(document_id, client_request_id, route, text, edit)?,
+            |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
+        ))
     }
 
     fn dispatch(&self, request: Request) -> Result<Response> {
@@ -368,14 +395,21 @@ impl Server {
                 )
             }
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
-                if !valid_request_id(&client_request_id) || text.trim().is_empty() {
-                    return Ok(error("invalid_request", "A client request ID and instruction are required"));
-                }
-                document_response(
-                    self.store.post_document_instruction(&document_id, &client_request_id, &route, &text)?,
-                    |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
+                self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
+            }
+            Request::PostDocumentEdit { document_id, client_request_id, route, text, edit } => {
+                self.post_document_instruction(&document_id, &client_request_id, &route, &text, Some(&edit))?
+            }
+            Request::GetDocumentEditProposal { document_id, client_request_id } => {
+                self.store.document_edit_proposal(&document_id, &client_request_id)?.map_or_else(
+                    || error("not_found", "No completed document edit proposal for this request"),
+                    |(edit, proposal)| Response::DocumentEditProposal { document_id, edit, proposal },
                 )
             }
+            Request::WriteDocument { .. } => error(
+                "document_write_unavailable",
+                "Toryo cannot yet preserve saves by external writers during document replacement",
+            ),
             Request::ReconnectDocument { document_id, client_request_id, expected_parent, thread_id } => {
                 if !valid_request_id(&client_request_id) {
                     return Ok(error("invalid_request", "A client-generated request ID is required"));
@@ -437,6 +471,7 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {

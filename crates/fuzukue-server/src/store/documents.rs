@@ -1,7 +1,8 @@
 use super::{active, create, create_turn, last_cursor, title, Action, Store, Turn};
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
-    Document, DocumentLocator, DocumentParent, DocumentParentExpectation, DocumentRoute,
+    Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
+    DocumentParentExpectation, DocumentRoute,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -121,15 +122,68 @@ impl Store {
         })
     }
 
+    pub(crate) fn turn_document_edit(
+        &self,
+        turn: &Turn,
+    ) -> Result<Option<(Document, DocumentEditContext)>> {
+        self.read(|conn| {
+            let request = conn.query_row(
+                "SELECT document_id, operation FROM document_requests WHERE thread_id = ?1 AND cursor = ?2",
+                params![turn.thread_id, turn.cursor],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            ).optional()?;
+            let Some((id, operation)) = request else {
+                return Ok(None);
+            };
+            let Some(edit) = decode_edit(&operation)? else {
+                return Ok(None);
+            };
+            let document = get_document(conn, &id)?.context("Read document for edit")?;
+            Ok(Some((document, edit)))
+        })
+    }
+
+    pub(crate) fn document_edit_proposal(
+        &self,
+        id: &str,
+        request: &str,
+    ) -> Result<Option<(DocumentEditContext, DocumentEditProposal)>> {
+        self.read(|conn| {
+            let result = conn.query_row(
+                "SELECT r.operation, t.work FROM document_requests r
+                 JOIN turns t USING (thread_id, cursor)
+                 WHERE r.document_id = ?1 AND r.request_id = ?2 AND t.finished = 1",
+                params![id, request],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            ).optional()?;
+            let Some((operation, Some(work))) = result else {
+                return Ok(None);
+            };
+            let Some(edit) = decode_edit(&operation)? else {
+                return Ok(None);
+            };
+            let work: serde_json::Value = serde_json::from_str(&work)?;
+            let Some(proposal) = work.get("document_edit_proposal") else {
+                return Ok(None);
+            };
+            Ok(Some((edit, serde_json::from_value(proposal.clone())?)))
+        })
+    }
+
     pub(crate) fn post_document_instruction(
         &self,
         id: &str,
         request: &str,
         route: &DocumentRoute,
         text: &str,
+        edit: Option<&DocumentEditContext>,
     ) -> Result<DocumentOutcome<(String, u64)>> {
         self.write(|tx| {
-            let operation = serde_json::to_string(&json!({ "instruction": route }))?;
+            let mut operation = json!({ "instruction": route });
+            if let Some(edit) = edit {
+                operation["edit"] = serde_json::to_value(edit)?;
+            }
+            let operation = serde_json::to_string(&operation)?;
             // Check the receipt first. A successful request keeps its original destination
             // even if the parent changed while the acknowledgement was in flight.
             if let Some(previous) = receipt(tx, id, request)? {
@@ -300,6 +354,14 @@ fn new_parent(tx: &Transaction<'_>, document: &str, display_name: &str) -> Resul
     let thread = create(tx, display_name)?;
     set_parent(tx, document, &thread.id)?;
     Ok(thread.id)
+}
+
+fn decode_edit(operation: &str) -> Result<Option<DocumentEditContext>> {
+    #[derive(serde::Deserialize)]
+    struct Context {
+        edit: Option<DocumentEditContext>,
+    }
+    Ok(serde_json::from_str::<Context>(operation)?.edit)
 }
 
 struct Receipt {
