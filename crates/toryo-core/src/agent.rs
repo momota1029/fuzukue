@@ -267,6 +267,8 @@ pub(crate) struct AgentEntry {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_session_id: Option<String>,
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
@@ -289,6 +291,7 @@ impl AgentEntry {
             selection: None,
             model,
             codex_thread_id: None,
+            claude_session_id: None,
             shared_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
@@ -415,6 +418,20 @@ impl AgentEntry {
                 }
                 _ => None,
             })
+    }
+
+    pub(crate) fn model_selection(&self) -> AgentModel {
+        self.selection.clone().unwrap_or_else(|| AgentModel {
+            runtime: match self.request.adapter {
+                AgentAdapter::Codex => AgentRuntime::Codex,
+                AgentAdapter::Claude => AgentRuntime::ClaudeCode,
+            },
+            provider: match self.request.adapter {
+                AgentAdapter::Codex => ModelProvider::Openai,
+                AgentAdapter::Claude => ModelProvider::Anthropic,
+            },
+            model: self.request.model.clone(),
+        })
     }
 
     pub(crate) fn mode(&self) -> Mode {
@@ -917,17 +934,7 @@ impl ToryoCore {
     pub fn agent_model(&self, actor: &ActorId, job: &JobId) -> Result<AgentModel, Error> {
         let runtime = self.inner.lock()?;
         let saved = agent(runtime.state.job(actor, job)?)?;
-        Ok(saved.selection.clone().unwrap_or_else(|| AgentModel {
-            runtime: match saved.request.adapter {
-                AgentAdapter::Codex => AgentRuntime::Codex,
-                AgentAdapter::Claude => AgentRuntime::ClaudeCode,
-            },
-            provider: match saved.request.adapter {
-                AgentAdapter::Codex => ModelProvider::Openai,
-                AgentAdapter::Claude => ModelProvider::Anthropic,
-            },
-            model: saved.request.model.clone(),
-        }))
+        Ok(saved.model_selection())
     }
 
     pub fn agent_result(&self, actor: &ActorId, job: &JobId) -> Result<AgentResult, Error> {
@@ -1081,6 +1088,29 @@ impl AgentRun<'_> {
     #[cfg(any(unix, windows))]
     pub(crate) fn record_codex_thread(&self, id: &str) -> Result<(), Error> {
         self.update(|saved| saved.codex_thread_id = Some(id.to_owned()))
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn record_claude_session(&self, id: &str) -> Result<(), Error> {
+        self.update(|saved| saved.claude_session_id = Some(id.to_owned()))
+    }
+
+    #[cfg(any(unix, windows))]
+    fn record_conversation_recovery(
+        &self,
+        command: AgentInputId,
+        source: &JobId,
+        fallback_reason: Option<&str>,
+    ) -> Result<(), Error> {
+        self.native(AgentEvent::Native {
+            command,
+            method: "toryo/conversation_recovery".into(),
+            details: serde_json::json!({
+                "interruptedJob": source,
+                "outcome": if fallback_reason.is_some() { "fresh" } else { "resumed" },
+                "reason": fallback_reason,
+            }),
+        })
     }
 
     pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {

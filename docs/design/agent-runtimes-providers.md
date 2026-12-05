@@ -99,9 +99,21 @@ Claude は session ID と transcript が保全されている場合のみ `--res
 
 Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-compliance) は製品・サービスへの組込みに条件を設け、第三者開発者が Claude.ai ログインやプラン資格情報を自社アプリで仲介することを制限する一方、改変のない Claude Code に利用者が自分でログインする場合を区別する。Agent SDK の案内は第三者製品に API key を使うよう求める。OpenRouter 経由の本製品の配布形態・資格情報が具体的に許容されるかは未確認であり、利用条件と契約を実装・配布前に確認する。OpenRouter 側の routing、データ保持、課金、各上流の条件は組ごとに異なるため、ユーザーが選択できるようにする。
 
-## Claude ジョブ接続の現状
+## Claude Code のジョブ実行
 
-現時点では Claude Code の通信処理は独立した部品であり、toryo のジョブ実行には接続されていない。`agent_capabilities` は Claude を unavailable とし、モデル指定による投入を拒否する。従来の投入経路も Codex 以外を拒否し、スケジューラは Codex adapter を呼ぶ。そのため、通信部品の mock テストや CLI の実験は、ジョブの開始・再開、イベント、使用量、停止、入力配送、権限、MCP、skills、テスト、Git 結果統合、復旧の動作を実証しない。Windows の sandbox 不在は能力表に示されるが、Claude ジョブの実行そのものは未対応である。
+`claude_code` と `anthropic` の組を指定すると、Toryo は固定した入力から作業コピーを用意し、Claude Code CLI を起動する。CLI は自身のログインまたは環境変数の API キーを使う。進行中に受け付けた指示は、完了時に同じセッション ID を `--resume` に渡して次のターンへ配送する。テキスト、ツール、使用量と終了を共通イベントで取得できる。中断後は同じ runtime・provider・model の保存済みセッションを指定し、CLI がモデルを呼ぶ前にセッション不在を返した場合は、保持した作業コピーとログの案内を付けて新規セッションを開始する。
+
+| Toryo のアクセス | Claude Code CLI |
+| --- | --- |
+| 読み取り | `--permission-mode plan` |
+| 編集 | `--permission-mode acceptEdits` |
+| ネットワークを許可しないジョブ | 上のモードに加え `--restricted` で組み込みのシェルや WebFetch を無効化 |
+
+Toryo のコマンド用 sandbox と Claude の権限は別に適用される。`command_sandbox` はネイティブ Windows で `false` を返し、ジョブ自体は Job Object で起動・停止できる。Windows の CLI には、このアダプターが Unix で使う SIGINT 相当の停止経路がないため、`interrupt` は unavailable とし、キャンセル時は Job Object を終了する。
+
+ジョブ MCP は `--strict-mcp-config` を用い、接続情報を CLI の環境変数で一時的に渡す。開発ジョブでは `mcp__toryo__run_tests` が所有者指定のコマンドを Toryo の共有ビルド環境で実行する。固定したスキル本文はターンの入力に含める。成功した編集ジョブは Codex と同じ結果コミット・統合キューを使う。
+
+CLI は `--permission-prompts none` で起動し、承認や回答を必要とする操作は CLI が拒否する。`approvals` は unavailable で、途中入力は `input_queued` で示す。対話承認、構造化された質問と回答、進行中の入力制御が必要な場合は、公開 API の `canUseTool`、ストリーミング入力、`interrupt()` を備えた [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) を推奨する。
 
 ## 実装順と受け入れ条件
 

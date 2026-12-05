@@ -115,10 +115,11 @@ impl ClaudeAdapter {
                 session: None,
                 delivered: false,
                 started: false,
+                resume_missing: false,
                 stdout,
             };
             let execution = self
-                .execute(run, &command, cwd, session.as_deref(), &mut turn)
+                .execute_with_recovery(run, &command, cwd, session.as_deref(), &mut turn)
                 .await;
             let (end, reason) = match execution {
                 Ok(end) => (end, None),
@@ -151,6 +152,45 @@ impl ClaudeAdapter {
             };
             previous = Some(turn.result);
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    async fn execute_with_recovery(
+        &self,
+        run: &AgentRun<'_>,
+        command: &AgentCommand,
+        cwd: &Path,
+        session: Option<&str>,
+        turn: &mut Turn<'_>,
+    ) -> Result<JobEnd, (JobEnd, String)> {
+        let Some(source) = run.conversation.filter(|_| session.is_none()) else {
+            return self.execute(run, command, cwd, session, turn).await;
+        };
+        let selection = run
+            .entry
+            .agent
+            .as_ref()
+            .expect("agent job")
+            .model_selection();
+        let resume = source.thread_id.as_deref().filter(|id| {
+            source.selection.as_ref() == Some(&selection) && super::launch::valid_session_id(id)
+        });
+        let reason = if let Some(id) = resume {
+            let result = self.execute(run, command, cwd, Some(id), turn).await;
+            if turn.session.as_deref() == Some(id) {
+                run.record_conversation_recovery(command.id, &source.source, None)
+                    .map_err(state_failure)?;
+            }
+            if !turn.resume_missing || run.stop.reason().is_some() {
+                return result;
+            }
+            "Claude Code could not find the recorded session."
+        } else {
+            "No saved Claude Code session matched this job's runtime, provider and model."
+        };
+        run.record_conversation_recovery(command.id, &source.source, Some(reason))
+            .map_err(state_failure)?;
+        self.execute(run, command, cwd, None, turn).await
     }
 
     #[cfg(any(unix, windows))]
@@ -275,10 +315,14 @@ impl ClaudeAdapter {
             turn.follow(run, &mut process, &launch, tools).await
         }
         .await;
-        process
-            .finish()
-            .await
-            .map_err(|reason| (JobEnd::Unknown, reason))?;
+        let cleanup = if matches!(result, Err((JobEnd::StartFailed | JobEnd::Unknown, _)))
+            || (cfg!(windows) && run.stop.reason().is_some())
+        {
+            process.shutdown().await
+        } else {
+            process.finish().await
+        };
+        cleanup.map_err(|reason| (JobEnd::Unknown, reason))?;
         result
     }
 }
@@ -289,6 +333,7 @@ struct Turn<'a> {
     session: Option<String>,
     delivered: bool,
     started: bool,
+    resume_missing: bool,
     stdout: &'a mut File,
 }
 
@@ -331,6 +376,19 @@ impl Turn<'_> {
                 Err(reason) => return Err((JobEnd::Exit(1), reason)),
             };
             if !self.delivered
+                && self.session.is_none()
+                && launch.resume.is_some()
+                && frame["type"] == "result"
+                && frame["is_error"] == true
+                && frame["startup_failure_reason"] == "resume_target_not_found"
+                && frame["num_turns"].as_u64() == Some(0)
+            {
+                self.resume_missing = true;
+                return Err(start_failure(
+                    "Claude Code could not find the recorded session.".into(),
+                ));
+            }
+            if !self.delivered
                 && (matches!(frame["type"].as_str(), Some("assistant" | "stream_event"))
                     || (frame["type"] == "user" && frame["isReplay"] == true)
                     || (frame["type"] == "result" && frame["is_error"] == false))
@@ -354,6 +412,7 @@ impl Turn<'_> {
                             ));
                         }
                         verify_launch(&frame, launch, tools).map_err(start_failure)?;
+                        run.record_claude_session(&id).map_err(state_failure)?;
                         self.result.effective.model = frame["model"].as_str().map(str::to_owned);
                         self.session = Some(id);
                     }

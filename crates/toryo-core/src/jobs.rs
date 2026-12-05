@@ -648,16 +648,19 @@ impl Inner {
                     if matches!(work.job.input.source, Source::IntegrationTrial(_)) {
                         investigation = None;
                     }
-                    if let Some(note) = investigation.as_mut().filter(|_| work.agent.is_some()) {
+                    if let (Some(note), Some(agent)) = (investigation.as_mut(), &work.agent) {
+                        let adapter = agent.request.adapter;
                         if let Some(thread) = note.conversation.thread_id.take() {
                             // Only one active job may use a recovered conversation.
-                            if !runtime
-                                .resuming_codex
-                                .values()
-                                .any(|active| *active == thread)
+                            let key = (adapter, thread);
+                            let matching_model = adapter == AgentAdapter::Codex
+                                || note.conversation.selection.as_ref() == Some(&agent.model_selection());
+                            if note.conversation.adapter == Some(adapter)
+                                && matching_model
+                                && !runtime.resuming_conversations.values().any(|active| *active == key)
                             {
-                                runtime.resuming_codex.insert(id.clone(), thread.clone());
-                                note.conversation.thread_id = Some(thread);
+                                note.conversation.thread_id = Some(key.1.clone());
+                                runtime.resuming_conversations.insert(id.clone(), key);
                             }
                         }
                     }
@@ -669,7 +672,7 @@ impl Inner {
                     {
                         runtime.active.remove(&id);
                         runtime.agent_mcp.remove(&id);
-                        runtime.resuming_codex.remove(&id);
+                        runtime.resuming_conversations.remove(&id);
                         let mut state = runtime.state.clone();
                         let job = state.jobs[&id].job.clone();
                         terminal(
@@ -879,7 +882,7 @@ impl Inner {
         }
         runtime.active.remove(&entry.job.id);
         runtime.agent_mcp.remove(&entry.job.id);
-        runtime.resuming_codex.remove(&entry.job.id);
+        runtime.resuming_conversations.remove(&entry.job.id);
         if self.commit_or_fault(&mut runtime, state) {
             if interrupted_copy && !quarantine {
                 interrupted::prune(&runtime.state, &self.store, &entry.job.ws);

@@ -201,7 +201,7 @@ impl CodexAdapter {
         }
         let recovery = run.conversation.filter(|_| thread.is_none());
         let mut resume = recovery.and_then(|source| {
-            (source.provider == Some(run.provider()))
+            (source.selection.as_ref().is_some_and(|model| model.provider == run.provider()))
                 .then_some(source.thread_id.as_deref())
                 .flatten()
                 .map(|id| (&source.source, id))
@@ -211,7 +211,7 @@ impl CodexAdapter {
                 run,
                 command,
                 &source.source,
-                Some(if source.thread_id.is_some() && source.provider != Some(run.provider()) {
+                Some(if source.thread_id.is_some() && source.selection.as_ref().is_some_and(|model| model.provider != run.provider()) {
                     "The saved conversation used a different provider; starting a new conversation."
                 } else {
                     "No saved Codex conversation was available."
@@ -347,15 +347,7 @@ fn record_conversation_recovery(
     source: &crate::JobId,
     fallback_reason: Option<&str>,
 ) -> Result<(), Failure> {
-    run.native(AgentEvent::Native {
-        command: command.id,
-        method: "toryo/conversation_recovery".into(),
-        details: json!({
-            "interruptedJob": source,
-            "outcome": if fallback_reason.is_some() { "fresh" } else { "resumed" },
-            "reason": fallback_reason,
-        }),
-    })
+    run.record_conversation_recovery(command.id, source, fallback_reason)
     .map_err(|error| Failure::Changed(error.to_string()))
 }
 

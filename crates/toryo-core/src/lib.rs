@@ -114,7 +114,7 @@ struct Runtime {
     integrating: BTreeMap<(WorkspaceId, String), StopToken>,
     agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
     agent_models: AgentModels,
-    resuming_codex: BTreeMap<JobId, String>,
+    resuming_conversations: BTreeMap<JobId, (AgentAdapter, String)>,
     storage_fault: bool,
     shutting_down: bool,
 }
@@ -204,7 +204,7 @@ impl ToryoCore {
                 integrating: BTreeMap::new(),
                 agent_mcp: BTreeMap::new(),
                 agent_models: AgentModels::default(),
-                resuming_codex: BTreeMap::new(),
+                resuming_conversations: BTreeMap::new(),
                 storage_fault: false,
                 shutting_down: false,
             }),

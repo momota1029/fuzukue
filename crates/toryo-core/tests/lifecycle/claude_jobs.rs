@@ -1,4 +1,4 @@
-use super::{open, owner, register, repo, Controlled, WAIT};
+use super::{git, job_dir, open, owner, register, repo, Controlled, WAIT};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -395,28 +395,37 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
         content_sha256: PinnedSkill::hash_content(content),
     }])
     .unwrap();
-    let job = local_develop(
-        &core,
-        input,
-        TestSpec {
-            argv: vec!["owner-test".into()],
-            timeout: 5_000,
-        },
-        skills,
-    )
-    .await;
+    let workspace = input.workspace.clone();
+    let test = TestSpec {
+        argv: vec!["owner-test".into()],
+        timeout: 5_000,
+    };
+    let job = local_develop(&core, input, test.clone(), skills).await;
     let build = receive
         .recv_timeout(WAIT)
         .expect("run_tests reached the shared runner");
     assert_eq!(build.job, job);
     assert_eq!(build.input, "edited by Claude");
     build.finish.send(RunOutcome::Exit(0)).unwrap();
-    let session = CommandSession::new(core, owner());
-    let result = tokio::time::timeout(WAIT, session.agent_result(job))
+    let session = CommandSession::new(core.clone(), owner());
+    let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    let published = core.agent_git_result(&owner(), &job).unwrap();
+    git(&root.path().join("workspace"), &["branch", "trial"]);
+    let item = core.enqueue(&owner(), &job, "trial".into(), test).unwrap();
+    assert_eq!(item.candidate, published.commit);
+    assert_eq!(item.status, QueueStatus::Pending);
+    let integration =
+        tokio::task::spawn_blocking(move || core.integrate_next(&owner(), &workspace, "trial"));
+    let build = receive.recv_timeout(WAIT).expect("queue reran the tests");
+    assert_eq!(build.input, "edited by Claude");
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let item = integration.await.unwrap().unwrap().unwrap();
+    assert_eq!(item.status, QueueStatus::Promoted);
+    assert!(item.attempts[0].test.as_ref().unwrap().passed);
 }
 
 #[tokio::test]
@@ -464,4 +473,265 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46b
     );
     let state = fs::read_to_string(root.path().join("management/state.json")).unwrap();
     assert!(!state.contains("synthetic-connection-secret"));
+}
+
+#[tokio::test]
+async fn claude_recovers_saved_sessions_and_falls_back_only_when_they_are_missing() {
+    for missing in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let adapter = fixture(
+            root.path(),
+            r#"#!/usr/bin/env python3
+import json
+from pathlib import Path
+import re
+import signal
+import sys
+
+args = sys.argv[1:]
+original = 'eeb6b97c-dd30-46be-8ac4-cd22f4075768'
+fresh = '1c7fb381-1f5a-4abd-a8df-38399d366071'
+fixture = Path(sys.argv[0]).parent
+prompt = json.loads(sys.stdin.readline())['message']['content']
+
+def send(**fields):
+    print(json.dumps(fields), flush=True)
+
+def stop(*_):
+    send(type='result', subtype='error_during_execution', is_error=True)
+    sys.exit(0)
+
+if prompt == 'test dispatch':
+    assert '--resume' not in args
+    signal.signal(signal.SIGINT, stop)
+    Path('source.txt').write_text('interrupted edit')
+    send(type='system', subtype='init', session_id=original)
+    send(type='assistant', message={'content':[{'type':'text','text':'ready'}]})
+    signal.pause()
+else:
+    assert prompt == 'new task after close'
+    instructions = Path(args[args.index('--append-system-prompt-file') + 1]).read_text()
+    path = re.search(r'Retained changed copy from agent-\d+ at (.+)', instructions)[1]
+    assert Path(path, 'source.txt').read_text() == 'interrupted edit'
+    assert args[args.index('--permission-mode') + 1] == 'plan'
+    if '--resume' in args:
+        assert args[args.index('--resume') + 1] == original
+        if (fixture / 'missing-transcript').exists():
+            (fixture / 'resume-attempted').touch()
+            send(type='result', subtype='error_during_execution', is_error=True,
+                session_id=original, num_turns=0, startup_failure_reason='resume_target_not_found')
+            sys.exit(1)
+        session = original
+    else:
+        assert (fixture / 'resume-attempted').exists()
+        session = fresh
+    send(type='system', subtype='init', session_id=session)
+    send(type='result', subtype='success', is_error=False)
+"#,
+        );
+        let (core, mut input) = setup(root.path(), adapter.clone());
+        let session = CommandSession::new(core.clone(), owner());
+        let previous = session
+            .submit_agent("previous".into(), input.clone())
+            .await
+            .unwrap()
+            .accepted
+            .id;
+        let mut events = session.agent_events(previous.clone(), None);
+        while !matches!(
+            next_common(&mut events).await,
+            CommonAgentEvent::TextDelta { .. }
+        ) {}
+        core.shutdown().unwrap();
+        assert_eq!(
+            session
+                .agent_result(previous.clone())
+                .await
+                .unwrap()
+                .job
+                .end,
+            JobEnd::Interrupted
+        );
+        drop(events);
+        drop(session);
+        drop(core);
+        if missing {
+            fs::write(root.path().join("missing-transcript"), "").unwrap();
+        }
+        let (sender, _receiver) = mpsc::channel();
+        let management = root.path().join("management");
+        let core = ToryoCore::with_agent_adapters(
+            &management,
+            Arc::new(CopyBackend),
+            Arc::new(Controlled(sender)),
+            Retention::default(),
+            CodexAdapter::new(root.path().join("no-codex")),
+            adapter,
+        )
+        .unwrap();
+        open(&core, &input.workspace, "reopen");
+        input.snapshot = core
+            .observe_workspace(&owner(), &input.workspace)
+            .unwrap()
+            .id;
+        input.instruction = "new task after close".into();
+        input.permissions.mode = Mode::ReadOnly;
+        let session = CommandSession::new(core.clone(), owner());
+        let job = session
+            .submit_agent("recovery".into(), input)
+            .await
+            .unwrap()
+            .accepted
+            .id;
+        let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+        assert_eq!(result.commands.len(), 1);
+        let mut events = session.agent_events(job.clone(), None);
+        let mut recovery = Vec::new();
+        while let Some(event) = tokio::time::timeout(WAIT, events.next())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            if let AgentEvent::Native {
+                method, details, ..
+            } = event.event
+            {
+                if method == "toryo/conversation_recovery" {
+                    recovery.push(details);
+                }
+            }
+        }
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(recovery[0]["interruptedJob"], previous.0);
+        assert_eq!(
+            recovery[0]["outcome"],
+            if missing { "fresh" } else { "resumed" }
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(management.join("state.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved["jobs"][&job.0]["agent"]["claude_session_id"],
+            if missing {
+                "1c7fb381-1f5a-4abd-a8df-38399d366071"
+            } else {
+                "eeb6b97c-dd30-46be-8ac4-cd22f4075768"
+            }
+        );
+        core.shutdown().unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "uses signed-in Claude Code and sends a synthetic test job to Anthropic"]
+async fn claude_job_live_mcp_and_integration_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let runner = LinuxSandboxRunner::default();
+    assert_eq!(
+        runner.unavailable(),
+        None,
+        "the shared test runner must be available"
+    );
+    let (core, mut input) =
+        setup_with_runner(root.path(), ClaudeAdapter::default(), Arc::new(runner));
+    input.model = "claude-haiku-5-5".into();
+    input.instruction = "Overwrite source.txt with exactly the 6 bytes edited (no newline), then call mcp__toryo__run_tests exactly once and report the result briefly.".into();
+    let workspace = input.workspace.clone();
+    let test = TestSpec {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "test \"$(cat source.txt)\" = edited".into(),
+        ],
+        timeout: 5_000,
+    };
+    let job = local_develop(&core, input, test.clone(), SkillSnapshot::default()).await;
+    let session = CommandSession::new(core.clone(), owner());
+    let result = match tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        session.agent_result(job.clone()),
+    )
+    .await
+    {
+        Ok(result) => result.unwrap(),
+        Err(_) => {
+            session
+                .cancel("live-timeout".into(), job.clone())
+                .await
+                .unwrap();
+            core.shutdown().unwrap();
+            panic!("Claude live job timed out");
+        }
+    };
+    let mut events = session.agent_events(job.clone(), None);
+    let mut model_turns = None;
+    let mut called_tests = 0;
+    while let Some(event) = tokio::time::timeout(WAIT, events.next())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        if let AgentEvent::Native {
+            method, details, ..
+        } = event.event
+        {
+            if method == "claude/stream" {
+                match details["type"].as_str() {
+                    Some("usage") => {
+                        model_turns = details["num_turns"].as_u64();
+                        println!("Claude reported usage: {}", details);
+                    }
+                    Some("tool_started") if details["name"] == "mcp__toryo__run_tests" => {
+                        called_tests += 1
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert_eq!(result.commands.len(), 1);
+    assert_eq!(
+        result.commands[0].effective.model.as_deref(),
+        Some("claude-haiku-5-5")
+    );
+    assert_eq!(called_tests, 1);
+    let tests = job_dir(&root.path().join("management"), &job).join("tests");
+    let reports: Vec<_> = fs::read_dir(tests)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    let report: BuildReport =
+        serde_json::from_slice(&fs::read(reports[0].path().join("result.json")).unwrap()).unwrap();
+    assert!(report.passed, "{report:?}");
+    let published = core.agent_git_result(&owner(), &job).unwrap();
+    let repo = root.path().join("workspace");
+    git(&repo, &["branch", "live-trial"]);
+    let queued = core
+        .enqueue(&owner(), &job, "live-trial".into(), test)
+        .unwrap();
+    assert_eq!(queued.candidate, published.commit);
+    let merged = core
+        .integrate_next(&owner(), &workspace, "live-trial")
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged.status, QueueStatus::Promoted, "{merged:?}");
+    assert!(merged.attempts[0].test.as_ref().unwrap().passed);
+    let file = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["show", "live-trial:source.txt"])
+        .output()
+        .unwrap();
+    assert!(file.status.success());
+    assert_eq!(file.stdout, b"edited");
+    assert_eq!(fs::read(repo.join("source.txt")).unwrap(), b"original");
+    println!("One Claude CLI turn, {} reported model iterations, one MCP run_tests call and one integration test.",
+        model_turns.expect("Claude result must report num_turns"));
+    core.shutdown().unwrap();
 }
