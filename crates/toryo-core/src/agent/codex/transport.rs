@@ -29,18 +29,51 @@ pub struct Server {
     sequence: u64,
 }
 
+fn launch_args(provider: crate::ModelProvider) -> Vec<&'static str> {
+    let mut args = vec![
+        "app-server",
+        "--stdio",
+        "-c",
+        "mcp_servers={}",
+        "-c",
+        "features.apps=false",
+        "-c",
+        "features.plugins=false",
+        "-c",
+        "shell_environment_policy.inherit=\"none\"",
+    ];
+    if provider == crate::ModelProvider::Openrouter {
+        args.extend([
+            "-c",
+            "model_provider=\"openrouter\"",
+            "-c",
+            "model_providers.openrouter.name=\"OpenRouter\"",
+            "-c",
+            "model_providers.openrouter.base_url=\"https://openrouter.ai/api/v1\"",
+            "-c",
+            "model_providers.openrouter.wire_api=\"responses\"",
+            "-c",
+            "model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\"",
+            "-c",
+            "model_providers.openrouter.requires_openai_auth=false",
+        ]);
+    }
+    args
+}
+
 impl Server {
     pub(super) fn start(
         adapter: &CodexAdapter,
         cwd: &Path,
         stderr: Option<File>,
+        provider: crate::ModelProvider,
     ) -> Result<Self, String> {
-        Self::spawn(&adapter.executable, cwd, stderr, false)
+        Self::spawn(&adapter.executable, cwd, stderr, false, provider)
     }
 
     /// Start the transport for a resident read-only desk.
     pub fn start_resident(executable: &std::ffi::OsStr, cwd: &Path) -> Result<Self, String> {
-        Self::spawn(executable, cwd, None, true)
+        Self::spawn(executable, cwd, None, true, crate::ModelProvider::Openai)
     }
 
     fn spawn(
@@ -48,19 +81,9 @@ impl Server {
         cwd: &Path,
         stderr: Option<File>,
         resident: bool,
+        provider: crate::ModelProvider,
     ) -> Result<Self, String> {
-        let mut args = vec![
-            "app-server",
-            "--stdio",
-            "-c",
-            "mcp_servers={}",
-            "-c",
-            "features.apps=false",
-            "-c",
-            "features.plugins=false",
-            "-c",
-            "shell_environment_policy.inherit=\"none\"",
-        ];
+        let mut args = launch_args(provider);
         if resident {
             args.extend([
                 "-c",
@@ -89,7 +112,7 @@ impl Server {
         }
         // The trusted native harness needs account, provider and TLS configuration.
         // Job owner credentials and service-specific environment are kept in Toryo.
-        let variables = [
+        let mut variables: Vec<_> = [
             "HOME",
             "CODEX_HOME",
             "PATH",
@@ -123,7 +146,14 @@ impl Server {
             "ProgramData",
         ]
         .into_iter()
-        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+        .collect();
+        if provider == crate::ModelProvider::Openrouter {
+            variables.retain(|(name, _)| *name != "OPENAI_API_KEY" && *name != "CODEX_API_KEY");
+            if let Some(key) = std::env::var_os("OPENROUTER_API_KEY") {
+                variables.push(("OPENROUTER_API_KEY", key));
+            }
+        }
         let launch_error = |error| format!("could not launch Codex app-server: {error}");
         #[cfg(unix)]
         let (child, stdin, stdout) = {
@@ -152,13 +182,7 @@ impl Server {
         let (job, stdin, stdout) = {
             let job = crate::windows::Job::create().map_err(launch_error)?;
             let (stdin, stdout) = job
-                .spawn_stdio(
-                    executable,
-                    &args,
-                    cwd,
-                    &variables.collect::<Vec<_>>(),
-                    stderr,
-                )
+                .spawn_stdio(executable, &args, cwd, &variables, stderr)
                 .map_err(launch_error)?;
             let stdin = ChildStdin::from_std(stdin).map_err(launch_error)?;
             let stdout = ChildStdout::from_std(stdout).map_err(launch_error)?;
@@ -334,6 +358,23 @@ impl Server {
     }
 }
 
+#[cfg(test)]
+mod provider_tests {
+    use super::launch_args;
+    use crate::ModelProvider;
+
+    #[test]
+    fn openrouter_overrides_are_per_process_and_reference_only_an_env_name() {
+        let normal = launch_args(ModelProvider::Openai);
+        let router = launch_args(ModelProvider::Openrouter);
+        assert_eq!(&router[..normal.len()], normal);
+        assert!(router.contains(&"model_provider=\"openrouter\""));
+        assert!(router.contains(&"model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\""));
+        assert!(router.contains(&"model_providers.openrouter.wire_api=\"responses\""));
+        assert!(!normal.iter().any(|arg| arg.contains("openrouter")));
+    }
+}
+
 #[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
@@ -355,6 +396,47 @@ fn supervise_parent(command: &mut Command) {
                 return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
             }
             Ok(())
+        });
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_provider_tests {
+    use super::*;
+
+    #[test]
+    fn openrouter_process_receives_the_environment_not_a_key_argument() {
+        if std::env::var_os("TORYO_ROUTER_WINDOWS_MOCK").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent::codex::transport::windows_provider_tests::openrouter_process_receives_the_environment_not_a_key_argument"])
+                .env("TORYO_ROUTER_WINDOWS_MOCK", "1")
+                .env("OPENROUTER_API_KEY", "synthetic-value")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("mock.rs");
+        let executable = temp.path().join("mock-codex.exe");
+        std::fs::write(&source, r##"
+            fn main() {
+                let args: Vec<_> = std::env::args().collect();
+                if std::env::var("OPENROUTER_API_KEY").ok().as_deref() != Some("synthetic-value")
+                    || !args.iter().any(|arg| arg == "model_provider=\"openrouter\"")
+                    || args.iter().any(|arg| arg.contains("synthetic-value")) {
+                    std::process::exit(3);
+                }
+                println!("{}", r#"{"ready":true}"#);
+            }
+        "##).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&source).arg("-o")
+            .arg(&executable).status().unwrap().success());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let adapter = super::super::CodexAdapter::new(executable);
+            let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openrouter).unwrap();
+            assert_eq!(server.next().await.unwrap()["ready"], true);
+            server.shutdown().await.unwrap();
         });
     }
 }

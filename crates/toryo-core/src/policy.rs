@@ -13,6 +13,20 @@ impl Inner {
         )
     }
 
+    pub(crate) fn agent_execution(
+        &self,
+        workspace: &WorkspaceEntry,
+        adapter: AgentAdapter,
+        mode: Mode,
+    ) -> Result<(), Error> {
+        // The command runner's policy does not establish a sandbox for Claude Code.
+        // Claude's native permission mode applies within its own process.
+        if adapter == AgentAdapter::Codex && !self.workspace_execution(workspace, mode).allows() {
+            return Err(self.sandbox_unavailable());
+        }
+        Ok(())
+    }
+
     pub(crate) fn workspace_execution(
         &self,
         entry: &WorkspaceEntry,

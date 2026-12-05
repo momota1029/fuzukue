@@ -1104,6 +1104,17 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
         panic!("missing event");
     };
     drop(events);
+    let mut common = connect(
+        &socket,
+        call(AgentCall::CommonEvents { job: job.clone(), after: None }),
+    ).await;
+    let Response::CommonAgentProgress(normalized) = response(&mut common).await else {
+        panic!("missing common event");
+    };
+    assert_eq!(normalized.cursor, progress.cursor);
+    assert_eq!(normalized.event, CommonAgentEvent::from_agent(progress.event.clone()));
+    assert_eq!(normalized.original, progress.event);
+    drop(common);
     let mut events = connect(
         &socket,
         call(AgentCall::Events {
@@ -1281,5 +1292,110 @@ async fn codex_job_live_app_server_start_and_resume() {
         }
     }
     assert_eq!(replies, ["FIRST", "SECOND"]);
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn explicit_model_is_persisted_and_part_of_replay_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let selection = AgentModel::legacy("ordinary");
+    let request = RequestId("explicit-model".into());
+    let submit = |selection| {
+        core.submit_agent_model(
+            &owner(), &request, input.clone(), selection,
+            SkillSnapshot::default(), None,
+        )
+    };
+    let accepted = submit(selection.clone()).unwrap();
+    assert_eq!(accepted, submit(selection.clone()).unwrap());
+    assert_eq!(
+        submit(AgentModel::legacy("different")),
+        Err(Error::RequestConflict)
+    );
+    let job = accepted.accepted.id;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        let state: serde_json::Value = serde_json::from_reader(
+            fs::File::open(temp.path().join("management/state.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(
+            state["jobs"][&job.0]["agent"]["selection"],
+            serde_json::to_value(selection).unwrap()
+        );
+        session.cancel("cancel-explicit".into(), job).await.unwrap();
+    });
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn openrouter_launch_uses_process_override_and_environment() {
+    if std::env::var_os("TORYO_ROUTER_MOCK_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("codex_jobs::openrouter_launch_uses_process_override_and_environment")
+            .env("TORYO_ROUTER_MOCK_CHILD", "1")
+            .env("OPENROUTER_API_KEY", "synthetic-test-value")
+            .env("OPENAI_API_KEY", "synthetic-test-value")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let selection = AgentModel {
+        runtime: AgentRuntime::Codex,
+        provider: ModelProvider::Openrouter,
+        model: "vendor/mock-model".into(),
+    };
+    let accepted = core.submit_agent_model(
+        &owner(), &RequestId("router".into()), input, selection,
+        SkillSnapshot::default(), None,
+    ).unwrap();
+    let job = accepted.accepted.id;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        session.cancel("cancel-router".into(), job).await.unwrap();
+    });
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn named_model_is_resolved_and_pinned_at_submission() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let models = AgentModels { models: BTreeMap::from([
+        ("review".into(), AgentModel::legacy("ordinary")),
+    ]) };
+    core.configure_agent_models(models).unwrap();
+    let request = RequestId("named-model".into());
+    let accepted = core.submit_named_agent(
+        &owner(), &request, input.clone(), "review", SkillSnapshot::default(), None,
+    ).unwrap();
+    core.configure_agent_models(AgentModels { models: BTreeMap::from([
+        ("review".into(), AgentModel::legacy("other")),
+    ]) }).unwrap();
+    assert_eq!(core.submit_named_agent(
+        &owner(), &request, input, "review", SkillSnapshot::default(), None,
+    ), Err(Error::RequestConflict));
+    let job = accepted.accepted.id;
+    assert_eq!(core.agent_model(&owner(), &job).unwrap(), AgentModel::legacy("ordinary"));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        let state: serde_json::Value = serde_json::from_reader(
+            fs::File::open(temp.path().join("management/state.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(state["jobs"][&job.0]["agent"]["selection"]["model"], "ordinary");
+        session.cancel("cancel-named".into(), job).await.unwrap();
+    });
     core.shutdown().unwrap();
 }

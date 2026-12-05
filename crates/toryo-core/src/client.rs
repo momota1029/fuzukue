@@ -131,7 +131,7 @@ impl Endpoint {
         use crate::local::AgentCall;
         let timeout = match call {
             AgentCall::IntegrateNext { .. } => None,
-            AgentCall::Result { .. } | AgentCall::Events { .. } => Some(RESULT_TIMEOUT),
+            AgentCall::Result { .. } | AgentCall::Events { .. } | AgentCall::CommonEvents { .. } => Some(RESULT_TIMEOUT),
             _ => Some(CALL_TIMEOUT),
         };
         let request = serde_json::to_value(Request::Agent {

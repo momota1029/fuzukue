@@ -1,11 +1,22 @@
-//! Durable agent jobs. Native harness integration lives in the Codex adapter.
+//! Durable agent jobs and native runtime adapters.
 
+mod claude;
 mod codex;
+mod common;
+mod model;
 mod session;
 
+pub use claude::{ClaudeAdapter, ClaudeLaunch, ClaudePermissionMode, ClaudeStreamDecoder, ClaudeStreamEvent};
+#[cfg(any(unix, windows))]
+pub use claude::ClaudeProcess;
 pub use codex::CodexAdapter;
+pub use common::{CommonAgentEvent, CommonAgentProgress};
 #[cfg(any(unix, windows))]
 pub use codex::CodexTransport;
+pub use model::{
+    agent_capabilities, AgentCapabilities, AgentModel, AgentModels, AgentRuntime, CapabilityStatus,
+    ModelProvider,
+};
 
 pub use session::AgentSubscription;
 
@@ -251,9 +262,13 @@ pub(crate) struct AgentEntry {
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
     pub(crate) request: AgentRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selection: Option<AgentModel>,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_session_id: Option<String>,
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
@@ -273,8 +288,10 @@ impl AgentEntry {
                 permissions: request.permissions,
             },
             request,
+            selection: None,
             model,
             codex_thread_id: None,
+            claude_session_id: None,
             shared_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
@@ -403,6 +420,20 @@ impl AgentEntry {
             })
     }
 
+    pub(crate) fn model_selection(&self) -> AgentModel {
+        self.selection.clone().unwrap_or_else(|| AgentModel {
+            runtime: match self.request.adapter {
+                AgentAdapter::Codex => AgentRuntime::Codex,
+                AgentAdapter::Claude => AgentRuntime::ClaudeCode,
+            },
+            provider: match self.request.adapter {
+                AgentAdapter::Codex => ModelProvider::Openai,
+                AgentAdapter::Claude => ModelProvider::Anthropic,
+            },
+            model: self.request.model.clone(),
+        })
+    }
+
     pub(crate) fn mode(&self) -> Mode {
         self.permissions.permissions.mode
     }
@@ -470,10 +501,10 @@ impl ToryoCore {
             plan: false, codex_approval: None, fast, permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
-        self.inner.codex.validate(&self.inner.store.root, &input)
+        self.inner.codex.validate(&self.inner.store.root, &input, ModelProvider::Openai)
     }
 
-    /// Accept a Codex job on a pinned workspace version. The actor comes from the
+    /// Accept an agent job on a pinned workspace version. The actor comes from the
     /// embedding host's authenticated user session.
     pub fn submit_agent(
         &self,
@@ -504,7 +535,55 @@ impl ToryoCore {
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
-        self.submit_configured_agent(actor, request, input, skills, connection, None, None)
+        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None)
+    }
+
+    /// Replace the embedding host's named model configuration.
+    pub fn configure_agent_models(&self, models: AgentModels) -> Result<(), Error> {
+        models.validate()?;
+        self.inner.lock()?.agent_models = models;
+        Ok(())
+    }
+
+    /// Resolve a configured name once and persist its resulting model choice.
+    pub fn submit_named_agent(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        input: AgentRequest,
+        name: &str,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        let selection = self.inner.lock()?.agent_models.resolve(name)?;
+        self.submit_agent_model(actor, request, input, selection, skills, connection)
+    }
+
+    /// Submit a job with an explicit runtime, provider and model.
+    pub fn submit_agent_model(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        mut input: AgentRequest,
+        mut selection: AgentModel,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        selection.validate()?;
+        selection.model = selection.model.trim().to_owned();
+        if agent_capabilities(selection.runtime, selection.provider).availability
+            != CapabilityStatus::Available
+        {
+            return Err(Error::AgentSettings("runtime/provider is not implemented".into()));
+        }
+        input.adapter = match selection.runtime {
+            AgentRuntime::Codex => AgentAdapter::Codex,
+            AgentRuntime::ClaudeCode => AgentAdapter::Claude,
+        };
+        input.model = selection.model.clone();
+        self.submit_configured_agent(
+            actor, request, input, skills, connection, None, None, Some(selection),
+        )
     }
 
     pub(crate) fn submit_configured_agent(
@@ -516,6 +595,7 @@ impl ToryoCore {
         connection: Option<AgentMcpConnection>,
         test: Option<TestSpec>,
         repair: Option<(&str, &CommitId)>,
+        selection: Option<AgentModel>,
     ) -> Result<Receipt<Job>, Error> {
         if let Some(test) = &test {
             test.validate()?;
@@ -531,7 +611,9 @@ impl ToryoCore {
             return Err(Error::InvalidInput);
         }
         input.model = input.model.trim().to_owned();
-        let operation = if let Some((id, commit)) = repair {
+        let operation = if let Some(selection) = &selection {
+            Operation::SubmitAgentModel(input.clone(), selection.clone(), skills.clone())
+        } else if let Some((id, commit)) = repair {
             Operation::Repair(id.to_owned(), commit.clone())
         } else if let Some(test) = &test {
             if skills.skills().is_empty() {
@@ -559,14 +641,15 @@ impl ToryoCore {
             || input.plan && (input.permissions.mode != Mode::ReadOnly || input.permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        if input.adapter != AgentAdapter::Codex {
-            return Err(Error::AgentSettings(
-                "the Claude adapter is unavailable".into(),
-            ));
-        }
         // Catalog lookup runs outside the core lock. A concurrent submission can
         // commit during lookup, so the receipt and workspace are checked again.
-        let model = self.inner.codex.validate(&self.inner.store.root, &input)?;
+        let model = match input.adapter {
+            AgentAdapter::Codex => {
+                let provider = selection.as_ref().map_or(ModelProvider::Openai, |choice| choice.provider);
+                self.inner.codex.validate(&self.inner.store.root, &input, provider)?
+            }
+            AgentAdapter::Claude => self.inner.claude.validate(&input)?,
+        };
         let mut runtime = self.inner.lock()?;
         let workspace = runtime.state.workspace(actor, &input.workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
@@ -586,17 +669,13 @@ impl ToryoCore {
         }
         allowed(&workspace.workspace, input.permissions)?;
         if !self.inner.backend.separate_working_tree() {
-            return Err(Error::AgentSettings(
-                "Codex jobs require a separate working tree".into(),
-            ));
+            let runtime = match input.adapter {
+                AgentAdapter::Codex => "Codex",
+                AgentAdapter::Claude => "Claude Code",
+            };
+            return Err(Error::AgentSettings(format!("{runtime} jobs require a separate working tree")));
         }
-        if !self
-            .inner
-            .workspace_execution(workspace, input.permissions.mode)
-            .allows()
-        {
-            return Err(self.inner.sandbox_unavailable());
-        }
+        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode)?;
         let (staging, directory, version) = if let Some((id, commit)) = repair {
             let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
             if item.workspace != input.workspace
@@ -650,7 +729,7 @@ impl ToryoCore {
                 },
                 skills,
                 mcp: Default::default(),
-                agent: Some(AgentEntry { shared_test: test, ..AgentEntry::new(input, model) }),
+                agent: Some(AgentEntry { shared_test: test, selection, ..AgentEntry::new(input, model) }),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -809,13 +888,7 @@ impl ToryoCore {
         if current.request.plan && (permissions.mode != Mode::ReadOnly || permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        if !self
-            .inner
-            .workspace_execution(workspace, permissions.mode)
-            .allows()
-        {
-            return Err(self.inner.sandbox_unavailable());
-        }
+        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode)?;
         let updated = AgentPermissionRevision {
             revision: current.permissions.revision + 1,
             permissions,
@@ -855,6 +928,13 @@ impl ToryoCore {
                 .map(|(id, (_, delivery))| (*id, delivery.clone()))
                 .collect(),
         })
+    }
+
+    /// Return the model selection pinned when this job was accepted.
+    pub fn agent_model(&self, actor: &ActorId, job: &JobId) -> Result<AgentModel, Error> {
+        let runtime = self.inner.lock()?;
+        let saved = agent(runtime.state.job(actor, job)?)?;
+        Ok(saved.model_selection())
     }
 
     pub fn agent_result(&self, actor: &ActorId, job: &JobId) -> Result<AgentResult, Error> {
@@ -940,6 +1020,11 @@ pub(crate) struct AgentCommand {
 }
 
 impl AgentRun<'_> {
+    fn provider(&self) -> ModelProvider {
+        self.entry.agent.as_ref().and_then(|agent| agent.selection.as_ref())
+            .map_or(ModelProvider::Openai, |selection| selection.provider)
+    }
+
     fn settings(&self) -> (&AgentRequest, &str) {
         let entry = self.entry.agent.as_ref().expect("agent job");
         (&entry.request, &entry.model)
@@ -972,17 +1057,9 @@ impl AgentRun<'_> {
         let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
             let grant = saved.permissions;
             let denied = allowed(&workspace.workspace, grant.permissions)
-                .and_then(|()| {
-                    if self
-                        .inner
-                        .workspace_execution(&workspace, grant.permissions.mode)
-                        .allows()
-                    {
-                        Ok(())
-                    } else {
-                        Err(self.inner.sandbox_unavailable())
-                    }
-                })
+                .and_then(|()| self.inner.agent_execution(
+                    &workspace, saved.request.adapter, grant.permissions.mode,
+                ))
                 .err()
                 .map(|error| error.to_string());
             saved.active = Some((id, grant));
@@ -1011,6 +1088,29 @@ impl AgentRun<'_> {
     #[cfg(any(unix, windows))]
     pub(crate) fn record_codex_thread(&self, id: &str) -> Result<(), Error> {
         self.update(|saved| saved.codex_thread_id = Some(id.to_owned()))
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn record_claude_session(&self, id: &str) -> Result<(), Error> {
+        self.update(|saved| saved.claude_session_id = Some(id.to_owned()))
+    }
+
+    #[cfg(any(unix, windows))]
+    fn record_conversation_recovery(
+        &self,
+        command: AgentInputId,
+        source: &JobId,
+        fallback_reason: Option<&str>,
+    ) -> Result<(), Error> {
+        self.native(AgentEvent::Native {
+            command,
+            method: "toryo/conversation_recovery".into(),
+            details: serde_json::json!({
+                "interruptedJob": source,
+                "outcome": if fallback_reason.is_some() { "fresh" } else { "resumed" },
+                "reason": fallback_reason,
+            }),
+        })
     }
 
     pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {

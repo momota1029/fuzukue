@@ -10,6 +10,10 @@ use tokio::io::AsyncWrite;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
+    Capabilities {
+        runtime: crate::AgentRuntime,
+        provider: crate::ModelProvider,
+    },
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
@@ -23,6 +27,22 @@ pub enum AgentCall {
     Submit {
         request: RequestId,
         input: AgentRequest,
+    },
+    SubmitNamed {
+        request: RequestId,
+        input: AgentRequest,
+        name: String,
+        #[serde(default)]
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    },
+    SubmitModel {
+        request: RequestId,
+        input: AgentRequest,
+        selection: crate::AgentModel,
+        #[serde(default)]
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
     },
     Develop {
         request: RequestId,
@@ -65,10 +85,17 @@ pub enum AgentCall {
         job: JobId,
         permissions: AgentPermissions,
     },
+    Selection {
+        job: JobId,
+    },
     Status {
         job: JobId,
     },
     Events {
+        job: JobId,
+        after: Option<EventCursor>,
+    },
+    CommonEvents {
         job: JobId,
         after: Option<EventCursor>,
     },
@@ -87,6 +114,13 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
+            crate::agent_capabilities(runtime, provider),
+        )),
+        AgentCall::Selection { job } => session
+            .call(move |core, actor| core.agent_model(actor, &job))
+            .await
+            .map(Response::AgentSelection),
         AgentCall::GitResult { job } => session
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await
@@ -109,12 +143,20 @@ pub(super) async fn serve(
             .map(|item| Response::Queue(item.into_iter().collect())),
         AgentCall::CheckSettings { model, effort, fast } => session
             .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
+        AgentCall::SubmitNamed { request, input, name, skills, connection } => session
+            .call(move |core, actor| core.submit_named_agent(actor, &request, input, &name, skills, connection))
+            .await
+            .map(Response::Accepted),
+        AgentCall::SubmitModel { request, input, selection, skills, connection } => session
+            .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
+            .await
+            .map(Response::Accepted),
         AgentCall::Submit { request, input } => session
             .submit_agent(request, input)
             .await
             .map(Response::Accepted),
         AgentCall::Develop { request, input, test, skills } => session.call(move |core, actor| {
-            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None)
+            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None, None)
         }).await.map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)
@@ -161,6 +203,22 @@ pub(super) async fn serve(
             session.cancel(request, job).await.map(Response::Accepted)
         }
         AgentCall::Cancel { .. } => Err(Error::NotFound),
+        AgentCall::CommonEvents { job, after } => {
+            let mut events = session.agent_events(job, after);
+            loop {
+                match events.next().await {
+                    Ok(Some(progress)) => send(writer, Response::CommonAgentProgress(
+                        crate::CommonAgentProgress {
+                            cursor: progress.cursor,
+                            event: crate::CommonAgentEvent::from_agent(progress.event.clone()),
+                            original: progress.event,
+                        }
+                    )).await?,
+                    Ok(None) => break Ok(Response::End),
+                    Err(error) => break Err(error),
+                }
+            }
+        }
         AgentCall::Events { job, after } => {
             let mut events = session.agent_events(job, after);
             loop {

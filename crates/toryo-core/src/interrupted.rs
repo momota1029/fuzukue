@@ -167,6 +167,8 @@ fn readable(path: &Path) -> bool {
 pub(crate) struct Conversation {
     pub(crate) source: JobId,
     pub(crate) thread_id: Option<String>,
+    pub(crate) selection: Option<crate::AgentModel>,
+    pub(crate) adapter: Option<crate::AgentAdapter>,
 }
 
 pub(crate) struct Investigation {
@@ -226,14 +228,15 @@ impl Investigation {
                 (agent, sequence(id))
             })
             .expect("pending interruptions");
-        let thread_id = state
-            .jobs
-            .get(source)
-            .and_then(|entry| entry.agent.as_ref())
-            .and_then(|agent| agent.codex_thread_id.clone());
+        let agent = state.jobs.get(source).and_then(|entry| entry.agent.as_ref());
         let conversation = Conversation {
             source: source.clone(),
-            thread_id,
+            thread_id: agent.and_then(|agent| match agent.request.adapter {
+                crate::AgentAdapter::Codex => agent.codex_thread_id.clone(),
+                crate::AgentAdapter::Claude => agent.claude_session_id.clone(),
+            }),
+            selection: agent.map(crate::agent::AgentEntry::model_selection),
+            adapter: agent.map(|agent| agent.request.adapter),
         };
         Some(Self {
             jobs,

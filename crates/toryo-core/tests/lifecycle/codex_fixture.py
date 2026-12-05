@@ -2,6 +2,7 @@
 """A deterministic Codex app-server fixture for the agent lifecycle tests."""
 
 import json
+import os
 import pathlib
 import sys
 
@@ -49,6 +50,13 @@ for line in sys.stdin:
                     {"id": "fast-bad-echo", "model": "fast-bad-echo", "serviceTiers": [{"id": "priority"}]},
                 ], nextCursor=None)
         case "thread/start" | "thread/resume":
+            if params.get("modelProvider") == "openrouter":
+                assert "model_provider=\"openrouter\"" in sys.argv
+                assert "model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\"" in sys.argv
+                assert "model_providers.openrouter.base_url=\"https://openrouter.ai/api/v1\"" in sys.argv
+                assert os.environ.get("OPENROUTER_API_KEY")
+                assert "OPENAI_API_KEY" not in os.environ
+                assert "CODEX_API_KEY" not in os.environ
             assert pathlib.Path("source.txt").read_text() == "original"
             assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
             approval = "on-request"
@@ -103,6 +111,7 @@ for line in sys.stdin:
             result(request, thread={"id": thread_id}, cwd=params["cwd"],
                    runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                    model="fallback" if params["model"] == "bad-echo" else params["model"],
+                   modelProvider=params.get("modelProvider", "openai"),
                    serviceTier=acknowledged_tier, approvalPolicy=approval,
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":

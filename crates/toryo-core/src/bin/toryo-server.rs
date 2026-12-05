@@ -25,24 +25,28 @@ async fn serve(
     use toryo_core::{local::LocalServer, ActorId, ToryoCore};
     let management = args.next().map(PathBuf::from);
     let actor = args.next().and_then(|arg| arg.into_string().ok());
-    let owner_flag = args.next();
-    let owner_file = match args.next() {
-        Some(flag) if flag == "--owner-key-file" => Some(PathBuf::from(args.next().ok_or("missing owner key file")?)),
-        Some(_) => return Err("expected --owner-key-file".into()),
-        None => None,
+    let (Some(management), Some(actor)) = (management, actor) else {
+        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner --owner-key-file <path>] [--models-file <path>]".into());
     };
-    let (Some(management), Some(actor), None) = (management, actor, args.next()) else {
-        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner --owner-key-file <path>]".into());
-    };
-
-    if owner_flag
-        .as_deref()
-        .is_some_and(|flag| flag != "--agent-owner")
-    {
-        return Err("expected --agent-owner".into());
+    let mut owner_flag = false;
+    let mut owner_file = None;
+    let mut models_file = None;
+    while let Some(flag) = args.next() {
+        if flag == "--agent-owner" && !owner_flag {
+            owner_flag = true;
+        } else if flag == "--owner-key-file" && owner_file.is_none() {
+            owner_file = Some(PathBuf::from(args.next().ok_or("missing owner key file")?));
+        } else if flag == "--models-file" && models_file.is_none() {
+            models_file = Some(PathBuf::from(args.next().ok_or("missing models file")?));
+        } else {
+            return Err("unknown or repeated toryo-server option".into());
+        }
     }
-    if owner_flag.is_some() && owner_file.is_none() {
+    if owner_flag && owner_file.is_none() {
         return Err("--agent-owner requires --owner-key-file".into());
+    }
+    if !owner_flag && owner_file.is_some() {
+        return Err("--owner-key-file requires --agent-owner".into());
     }
     #[cfg(target_os = "linux")]
     if owner_file.is_some() {
@@ -54,12 +58,24 @@ async fn serve(
     if actor.is_empty() {
         return Err("actor ID must be nonempty".into());
     }
+    let models = if let Some(path) = models_file {
+        let source = std::fs::read_to_string(path)?;
+        let models: toryo_core::AgentModels = toml::from_str(&source)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid models file"))?;
+        models.validate()?;
+        Some(models)
+    } else {
+        None
+    };
     let core = ToryoCore::open(&management).map_err(|error| {
         io::Error::other(format!(
             "cannot open management directory {}: {error}",
             management.display()
         ))
     })?;
+    if let Some(models) = models {
+        core.configure_agent_models(models)?;
+    }
     let mut server = LocalServer::bind(core.clone(), ActorId(actor))?;
     #[cfg(unix)]
     if let Some(path) = owner_file {
