@@ -7,7 +7,7 @@ use smol::{
     net::TcpStream,
     Timer,
 };
-use tebunko_protocol::{Request, Response};
+use fuzukue_server_protocol::{Request, Response};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -28,9 +28,9 @@ impl Connection {
     pub(crate) async fn receive(&mut self) -> Result<Response> {
         let mut line = String::new();
         if self.0.read_line(&mut line).await? == 0 {
-            bail!("Tebunko closed the connection");
+            bail!("fuzukue-server closed the connection");
         }
-        serde_json::from_str(&line).context("Reading a Tebunko response")
+        serde_json::from_str(&line).context("Reading a fuzukue-server response")
     }
 }
 
@@ -42,7 +42,7 @@ pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Re
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {
     race(async { Ok(future.await) }, async {
         Timer::after(COMMAND_TIMEOUT).await;
-        bail!("Tebunko did not respond in time")
+        bail!("fuzukue-server did not respond in time")
     })
     .await
 }

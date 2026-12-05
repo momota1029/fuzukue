@@ -45,7 +45,7 @@ pub struct Toryo {
     pub owner_key_file: PathBuf,
     #[serde(skip)]
     pub stdin_owner_key: Option<String>,
-    // Accepted for existing homes created before the desk moved into tebunko.
+    // Accepted for existing homes created before the server ran its own desk.
     #[serde(rename = "desk_workspace")]
     _desk_workspace: Option<String>,
     #[serde(rename = "desk_snapshot")]
@@ -79,7 +79,7 @@ impl Settings {
         let mut settings: Self = toml::from_str(
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
-        .context("Invalid tebunko configuration")?;
+        .context("Invalid fuzukue-server configuration")?;
         let route = &mut settings.toryo;
         for value in [
             &route.host,
@@ -157,13 +157,29 @@ pub fn home_from_args() -> Result<PathBuf> {
     match (args.next(), args.next(), args.next()) {
         (None, None, None) => {
             let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            Ok(
-                PathBuf::from(env::var_os(variable).context("Cannot locate the home directory")?)
-                    .join(".tebunko"),
-            )
+            let user_home =
+                PathBuf::from(env::var_os(variable).context("Cannot locate the home directory")?);
+            default_home(&user_home)
         }
         (Some(flag), Some(path), None) if flag == "--home" => Ok(PathBuf::from(path)),
-        _ => bail!("usage: tebunko serve [--home <directory>]"),
+        _ => bail!("usage: fuzukue-server serve [--home <directory>]"),
+    }
+}
+
+fn default_home(user_home: &Path) -> Result<PathBuf> {
+    let home = user_home.join(".fuzukue-server");
+    match fs::symlink_metadata(&home) {
+        Ok(_) => return Ok(home),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("Inspect {}", home.display())),
+    }
+
+    let legacy_home = user_home.join(".tebunko");
+    match fs::metadata(&legacy_home) {
+        Ok(metadata) if metadata.is_dir() => Ok(legacy_home),
+        Ok(_) => Ok(home),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(home),
+        Err(error) => Err(error).with_context(|| format!("Inspect {}", legacy_home.display())),
     }
 }
 
@@ -295,4 +311,40 @@ fn snapshot_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_home_reuses_existing_legacy_directory_in_place() -> Result<()> {
+        let user = tempfile::tempdir()?;
+        let legacy = user.path().join(".tebunko");
+        let renamed = user.path().join(".fuzukue-server");
+        fs::create_dir(&legacy)?;
+        fs::write(legacy.join("config.toml"), "port = 7878\n")?;
+
+        assert_eq!(default_home(user.path())?, legacy);
+        assert_eq!(
+            fs::read_to_string(legacy.join("config.toml"))?,
+            "port = 7878\n"
+        );
+        assert!(!renamed.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn default_home_prefers_renamed_directory() -> Result<()> {
+        let user = tempfile::tempdir()?;
+        let renamed = user.path().join(".fuzukue-server");
+
+        assert_eq!(default_home(user.path())?, renamed);
+        assert!(!renamed.exists());
+
+        fs::create_dir(&renamed)?;
+        fs::create_dir(user.path().join(".tebunko"))?;
+        assert_eq!(default_home(user.path())?, renamed);
+        Ok(())
+    }
 }

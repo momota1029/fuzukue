@@ -1,17 +1,17 @@
-# tebunko protocol and first fixture
+# fuzukue-server protocol and first fixture
 
-2026-12-04. The user decided that tebunko owns thread IDs and runs on Windows,
-mini fuzukue is its first GUI, the first execution route is Codex in WSL, and a
+2026-12-04. The user decided that fuzukue-server owns thread IDs and runs on Windows,
+fuzukue-client is its first GUI, the first execution route is Codex in WSL, and a
 real interactive console comes later. Toryo remains a separate service. This
 slice starts independently of pilot fixes. The protocol and fixture are a
 starting contract, not a Toryo integration or a finished production server.
 
-The Windows server uses the same wire contract. See [Windows tebunko server](tebunko-server.md)
+The Windows server uses the same wire contract. See [fuzukue-server on Windows](fuzukue-server.md)
 for configuration and restart verification.
 
 ## Wire contract
 
-`tebunko-protocol` defines UTF-8 JSON objects, one per line. Connect to the
+`fuzukue-server-protocol` defines UTF-8 JSON objects, one per line. Connect to the
 fixture at TCP 127.0.0.1:7878. Requests and responses use `op` and `type`
 tags respectively; types in the shared crate are authoritative. A connection
 may issue sequential requests. `subscribe` dedicates its connection to event
@@ -45,7 +45,8 @@ cross-process atomicity. Relative filesystem paths are not durable identities.
 
 ## Fixture
 
-Run `bash scripts/worker-cargo.sh run -p tebunko -- /path/to/fixture-state.json`.
+Run `bash scripts/worker-cargo.sh run -p fuzukue-server -- /path/to/fixture-state.json`.
+Without an explicit path the fixture uses `fuzukue-server-fixture.json`.
 The state path must be writable. This unauthenticated loopback fixture is for
 local development only. It saves a JSON snapshot before responding; it is not
 a production database, power-loss guarantee, or concurrent multi-process
@@ -66,20 +67,20 @@ Example request lines, each followed by Enter:
 On a second connection send `{"op":"subscribe","thread_id":"thread-1","after":0}`.
 The protocol also carries progress, prompts, job links, and turn completion.
 
-## Run mini fuzukue
+## Run fuzukue-client
 
 From the checkout root, start a fixture in one terminal and the client in another.
 Both commands use loopback TCP. Choose an available port and a writable state path.
 
 ```sh
-state_dir=$(mktemp -d "${TMPDIR:-/tmp}/tebunko-mini.XXXXXXXX")
-TEBUNKO_FIXTURE_ADDRESS=127.0.0.1:17878 TEBUNKO_FIXTURE_EVENT_INTERVAL_MS=400 \
-  cargo run --locked -p tebunko -- "$state_dir/state.json"
+state_dir=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-client.XXXXXXXX")
+FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:17878 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+  cargo run --locked -p fuzukue-server -- "$state_dir/state.json"
 ```
 
 ```sh
 RUST_FONTCONFIG_DLOPEN=1 cargo run --locked --manifest-path crates/fuzukue/Cargo.toml \
-  --features mini-fuzukue --bin mini-fuzukue -- 127.0.0.1:17878
+  --features fuzukue-client --bin fuzukue-client -- 127.0.0.1:17878
 ```
 
 On Debian and Ubuntu, direct client builds need the linker files from
@@ -109,12 +110,12 @@ marked-text handling, partial and completed replies, pending prompts, decisions,
 cancellation, and replay of job and conversation events after disconnect.
 
 ```sh
-bash scripts/shot.sh --mini "${TMPDIR:-/tmp}/mini-fuzukue-shots"
+bash scripts/shot.sh --fuzukue-client "${TMPDIR:-/tmp}/fuzukue-client-shots"
 ```
 
 ## Windows to WSL channel and probe
 
-Proposed minimal first connection: Windows tebunko starts a fixed WSL bridge
+Proposed minimal first connection: Windows fuzukue-server starts a fixed WSL bridge
 with `wsl.exe --exec`, using inherited stdin/stdout pipes to exchange framed
 requests. The Windows process selects the distribution and WSL user explicitly;
 the WSL service must expose its real job operations to that bridge under the
@@ -127,10 +128,10 @@ process or compromised WSL account is outside this minimal boundary. The
 bridge-to-service peer identity and reconnect mechanism still need design;
 a successful probe is not evidence that Toryo is authenticated or reachable.
 
-Run `py scripts/tebunko-wsl-probe.py` on Windows with WSL and Python 3
+Run `py scripts/fuzukue-server-wsl-probe.py` on Windows with WSL and Python 3
 installed in the selected default distribution. It starts a WSL child, sends
 a random secret and challenge only through stdin, and verifies its HMAC on
-stdout. Run `python3 scripts/tebunko-wsl-probe.py --local` to exercise the
+stdout. Run `python3 scripts/fuzukue-server-wsl-probe.py --local` to exercise the
 same handshake entirely in the current environment. The probe does not change
 accounts or settings and does not contact the running server. Windows launch,
 distribution/user selection, real Toryo handshake, service restart, and
@@ -141,7 +142,7 @@ the local-only command passed in Linux/WSL; the Windows command was not run.
 
 - Provider: implement the Codex-in-WSL adapter, streaming, failure and job
   recovery, and explicit model/role configuration. The fixture has no model.
-- Skills: Windows tebunko selects project/user skill folders (project wins),
+- Skills: Windows fuzukue-server selects project/user skill folders (project wins),
   sends complete OS-labelled skill snapshots with the job, and Toryo pins
   them for retries and deletes them with the job. None is wired here; tone
   instructions stay outside those snapshots.

@@ -7,7 +7,7 @@ use anyhow::{ensure, Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
 use std::path::Path;
-use tebunko_protocol::{Event, EventBody};
+use fuzukue_server_protocol::{Event, EventBody};
 
 #[derive(Default)]
 pub struct Desk {

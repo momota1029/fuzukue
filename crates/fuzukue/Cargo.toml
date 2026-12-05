@@ -6,16 +6,16 @@ license = "MIT OR Apache-2.0"
 default-run = "fuzukue"
 
 [[bin]]
-name = "mini-fuzukue"
-path = "src/mini/main.rs"
-required-features = ["mini-fuzukue"]
+name = "fuzukue-client"
+path = "src/client/main.rs"
+required-features = ["fuzukue-client"]
 
 # Windows デスクトップクライアントと、Linux の任意の画面キャプチャ。
 [workspace]
 
 [features]
 headless-shot = ["dep:gpui-shot"]
-mini-fuzukue = ["dep:smol", "dep:tebunko-protocol"]
+fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
@@ -96,7 +96,7 @@ base64 = "0.23.1"
 tungstenite = "0.26"
 futures = "0.3"
 smol = { version = "2", optional = true }
-tebunko-protocol = { path = "../tebunko-protocol", optional = true }
+fuzukue-server-protocol = { path = "../fuzukue-server-protocol", optional = true }
 dirs = "6"
 sys-locale = "=0.3.2"
 chrono = "0.4"

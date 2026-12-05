@@ -1,46 +1,58 @@
-# Windows tebunko server
+# fuzukue-server on Windows
 
 The Windows server runs its desk through a resident native Codex app-server.
 It calls the Toryo agent API on Windows or in WSL for project work.
-Build `tebunko` from the workspace with the Windows Rust toolchain.
-Start it with `tebunko.exe serve` or point it at an isolated directory with
-`tebunko.exe serve --home DIRECTORY`. The positional JSON fixture invocation
-documented in [the protocol contract](tebunko-protocol.md) is still available.
+Build `fuzukue-server` from the workspace with the Windows Rust toolchain.
+Start it with `fuzukue-server.exe serve` or point it at an isolated directory with
+`fuzukue-server.exe serve --home DIRECTORY`. The positional JSON fixture invocation
+documented in [the protocol contract](fuzukue-server-protocol.md) is still available.
 
-The server listens on IPv4 loopback. It creates `conversations.sqlite3` in the
-configured home, which defaults to `%USERPROFILE%\.tebunko`. It opens only a
-fresh database or one it recognizes as its own. Thread IDs are assigned by
-tebunko. Reuse the same home to recover threads, subscriptions, pending
-conversation questions, and in-flight jobs after restarting tebunko. The desk
+The server listens on IPv4 loopback. An explicit `--home` takes precedence.
+Otherwise the server uses `~/.fuzukue-server` on Unix or
+`%USERPROFILE%\.fuzukue-server` on Windows. If that path is absent and
+`.tebunko` exists as a directory under the same user home, the server opens the
+existing directory in place. The conversation database is
+`conversations.sqlite3`. Reuse the same home to recover threads, subscriptions,
+pending conversation questions, and in-flight jobs after restart. The desk
 also keeps the conversation ID, agent runtime, model provider, model, and
 reasoning effort in the database for each thread. New conversations use the
 current configuration.
+
+## Stored records
+
+- SQLite recognizes application ID `0x5445424b` (`TEBK`) and existing
+  conversation schemas and event tags. The config loader still accepts
+  `toryo.desk_workspace` and `toryo.desk_snapshot` in older homes.
+- Saved Toryo request IDs beginning with `tebunko-` are replayed verbatim.
+  New requests use `fuzukue-server-`.
+
+Set `FUZUKUE_SERVER_CODEX` to override the Codex executable.
 
 ## Native Windows route
 
 Set `toryo.management_directory` to the directory passed to the native
 `toryo-server.exe`. Omit the four WSL fields (`distro`, `user`, `bridge`,
-and `socket`). Tebunko reads the published endpoint on each connection and
+and `socket`). fuzukue-server reads the published endpoint on each connection and
 checks the local pipe owner using the same client code as `toryo.exe`.
 Both routes require an owner key. Set `owner_key_file` to a file path, or to
-`'-'` to supply one line on standard input when starting tebunko. Relative
-paths resolve from the configured tebunko home.
+`'-'` to supply one line on standard input when starting fuzukue-server. Relative
+paths resolve from the configured fuzukue-server home.
 
-### Try the mini client
+### Try fuzukue-client
 
-Put `toryo-server.exe`, `toryo.exe`, `tebunko.exe`, and `mini-fuzukue.exe`
-in one directory. The mini client is the `mini-fuzukue` binary and feature
-in `crates/fuzukue/Cargo.toml`. From Windows PowerShell, run the launcher
-with the path to that directory.
+Put `toryo-server.exe`, `toryo.exe`, `fuzukue-server.exe`, and `fuzukue-client.exe`
+in one directory. The client binary and its Cargo feature are both named
+`fuzukue-client` in `crates/fuzukue/Cargo.toml`. From Windows PowerShell, run
+the launcher with the path to that directory.
 
 ```powershell
-.\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin
+.\scripts\start-fuzukue-client-windows.ps1 -Bin C:\path\to\bin
 ```
 
 Each launch creates a Git project, conversation home, and Toryo management
 directory under `%LOCALAPPDATA%\Fuzukue-Stage3\runs`. The launcher accepts the
 native runner's weak-isolation policy for the disposable project and
-removes the temporary owner key before starting tebunko. It uses the Windows
+removes the temporary owner key before starting fuzukue-server. It uses the Windows
 user's signed-in Codex session. Use `-DisposableProject` to work on an existing
 disposable Git clone. Use `-Port` or `-Model` to override the defaults
 (`127.0.0.1:49943`, `gpt-6.2-sol`).
@@ -49,7 +61,7 @@ Set the disposable project's test command with `-TestArgv` and optionally
 `-TestTimeoutMs`. This launcher command uses a checked-in `verify.cmd`.
 
 ```powershell
-.\scripts\start-mini-windows.ps1 -Bin C:\path\to\bin -DisposableProject C:\path\to\disposable-clone `
+.\scripts\start-fuzukue-client-windows.ps1 -Bin C:\path\to\bin -DisposableProject C:\path\to\disposable-clone `
     -TestArgv @('cmd.exe', '/d', '/c', 'verify.cmd') -TestTimeoutMs 120000
 ```
 
@@ -83,7 +95,7 @@ smoke test, configure `argv` with the absolute executable, `"test"`, and
 
 Enter a thread title, press Enter, type a message, and click **Send**. **Get
 result** opens the project job's saved result. Edits are saved in Toryo's output
-snapshot. Closing the mini client stops the session's tebunko and Toryo
+snapshot. Closing the fuzukue-client stops the session's fuzukue-server and Toryo
 processes.
 
 ## WSL route
@@ -92,20 +104,20 @@ Use the `toryo-server` binary from candidate `65b3b77` on
 `integration/secretaire-toryo` in WSL. Start Toryo as the selected WSL user.
 
 ```sh
-toryo-server /path/to/management tebunko --agent-owner --owner-key-file /path/to/owner-key
+toryo-server /path/to/management fuzukue-server --agent-owner --owner-key-file /path/to/owner-key
 ```
 
 Register and open a WSL workspace under that actor for the project worker.
-Use model IDs supported by each host's Codex installation. Tebunko starts
+Use model IDs supported by each host's Codex installation. fuzukue-server starts
 the candidate's `--bridge` child with
 `wsl.exe --distribution DISTRO --user USER --exec` and authenticates to the
 Toryo instance using its existing owner API.
 
-Save `config.toml` in the tebunko home. The bridge receives requests on stdin and
+Save `config.toml` in the fuzukue-server home. The bridge receives requests on stdin and
 writes responses on stdout. Use the socket printed by the WSL Toryo instance or
 a stable WSL path that resolves to that socket. The owner key file is read on
 each connection, so a new key at the same file path can be picked up without
-restarting tebunko.
+restarting fuzukue-server.
 
 ```toml
 port = 7878
@@ -141,13 +153,13 @@ working copy as an output snapshot.
 Each `[[recurring]]` entry gets a persistent thread named after the entry.
 Its first occurrence is due on startup. Each subsequent occurrence is due one
 interval after the previous admission. An active turn delays the next
-occurrence. After downtime, tebunko admits one overdue occurrence and resumes
+occurrence. After downtime, fuzukue-server admits one overdue occurrence and resumes
 the cadence from there.
 
 ## Roles and skills
 
 - Put shared desk instructions in `AGENTS.md` and role instructions in
-  `front/AGENTS.md` and `command/AGENTS.md` inside the tebunko home. The front
+  `front/AGENTS.md` and `command/AGENTS.md` inside the fuzukue-server home. The front
   desk answers ordinary messages in its Codex conversation. When it decides a
   request needs project work, it sends a short acknowledgment before the
   project command role starts. That role chooses one unit of work and its
@@ -158,13 +170,13 @@ the cadence from there.
   conversations. The installed Codex profile supplies the default effort.
 - Put user skills in `skills/NAME/SKILL.md` and their supporting files alongside
   it. The configured project directory takes precedence for matching names.
-  Include `target_os: linux` in the skill front matter for WSL scripts. Tebunko
+  Include `target_os: linux` in the skill front matter for WSL scripts. fuzukue-server
   includes the selected folder contents, relative paths, and OS labels in the
   worker's pinned Toryo request. Binary files are encoded as base64. This
   candidate carries snapshots as developer-instruction data. Installing them
   into Codex's native skill directory is follow-up work.
 - Toryo owns the project's execution policy. With `writable = true` and a
-  `[toryo.test]` table, tebunko submits project work using Toryo's `develop`
+  `[toryo.test]` table, fuzukue-server submits project work using Toryo's `develop`
   operation. The project worker can call `run_tests` on its current edits
   during the request. The table contains `argv` (an array of strings) and
   `timeout` (milliseconds) as shown here.
@@ -193,10 +205,10 @@ An unknown link returns `not_found`; an unavailable Toryo returns
 `toryo_unavailable`. A new subscription can resume after the last applied cursor.
 
 On Linux, run
-`python3 crates/tebunko/tests/resident_desk.py /path/to/tebunko` with a
+`python3 crates/fuzukue-server/tests/resident_desk.py /path/to/fuzukue-server` with a
 disposable `TMPDIR`. The fixture exercises simultaneous desk turns,
 cancellation, app-server death, conversation resumption, replay of recent
-events when resumption is rejected, and process cleanup after tebunko exits.
+events when resumption is rejected, and process cleanup after fuzukue-server exits.
 The [native Windows latency measurements](tebunko-windows-reply-latency.md)
 cover mini fuzukue and a writable Toryo job.
 

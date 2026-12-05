@@ -2321,6 +2321,7 @@ dependencies = [
  "fuzukue-cards",
  "fuzukue-i18n",
  "fuzukue-proto",
+ "fuzukue-server-protocol",
  "fuzukue-view",
  "gpui-kit",
  "gpui-pdf",
@@ -2349,7 +2350,6 @@ dependencies = [
  "smol",
  "sudare-math",
  "sys-locale",
- "tebunko-protocol",
  "tempfile",
  "toml 0.8.23",
  "tree-sitter",
@@ -2404,6 +2404,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "fuzukue-server-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7568,14 +7576,6 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-version",
-]
-
-[[package]]
-name = "tebunko-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

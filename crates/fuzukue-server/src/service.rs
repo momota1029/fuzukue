@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tebunko_protocol::{EventBody, Request, Response};
+use fuzukue_server_protocol::{EventBody, Request, Response};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -77,7 +77,7 @@ impl Server {
     async fn serve(self: Arc<Self>) -> Result<()> {
         let listener =
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, self.settings.port)).await?;
-        eprintln!("tebunko listening on {}", listener.local_addr()?);
+        eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
@@ -94,7 +94,7 @@ impl Server {
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 done = jobs.join_next(), if !jobs.is_empty() => {
-                    let thread = done.context("Missing tebunko job")??;
+                    let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
                     self.wake_jobs.notify_one();
                 }
@@ -104,7 +104,7 @@ impl Server {
                         match self.store.schedule(&schedule.name, &schedule.text, schedule.interval_seconds, now) {
                             Ok(true) => { self.changed.send_replace(()); }
                             Ok(false) => {}
-                            Err(error) => eprintln!("tebunko schedule {}: {error:#}", schedule.name),
+                            Err(error) => eprintln!("fuzukue-server schedule {}: {error:#}", schedule.name),
                         }
                     }
                     self.wake_jobs.notify_one();
@@ -119,7 +119,7 @@ impl Server {
                             let thread = turn.thread_id.clone();
                             jobs.spawn(async move {
                                 if let Err(error) = jobs::run(&server, turn).await {
-                                    eprintln!("tebunko turn in {thread}: {error:#}");
+                                    eprintln!("fuzukue-server turn in {thread}: {error:#}");
                                     sleep(Duration::from_secs(3)).await;
                                 }
                                 thread
@@ -207,7 +207,7 @@ impl Server {
                     let response = match self.dispatch(request) {
                         Ok(response) => response,
                         Err(error) => {
-                            eprintln!("tebunko conversation database: {error:#}");
+                            eprintln!("fuzukue-server conversation database: {error:#}");
                             self::error("storage", "Conversation storage is unavailable")
                         }
                     };
@@ -316,7 +316,7 @@ impl Server {
             let events = self.store.events_after(&id, after)?;
             if events.is_empty() {
                 tokio::select! {
-                    changed = changed.changed() => ensure!(changed.is_ok(), "tebunko is stopping"),
+                    changed = changed.changed() => ensure!(changed.is_ok(), "fuzukue-server is stopping"),
                     _ = reader.fill_buf() => return Ok(()),
                 }
             }

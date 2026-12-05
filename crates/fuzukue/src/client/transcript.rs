@@ -1,4 +1,4 @@
-use tebunko_protocol::{Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_server_protocol::{Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
