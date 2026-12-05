@@ -241,7 +241,7 @@ mod tests {
                 for event in decoder.decode(&frame) {
                     match event {
                         crate::ClaudeStreamEvent::Text { text: part } => text.push_str(&part),
-                        crate::ClaudeStreamEvent::Completed { success } => return success,
+                        crate::ClaudeStreamEvent::Completed { success, .. } => return success,
                         _ => {}
                     }
                 }

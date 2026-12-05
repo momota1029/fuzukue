@@ -21,7 +21,7 @@
 
 `open(start | resume, runtime, provider, model, cwd, policy, context)`、`start_turn(input)`、`send_during_turn(input)`、`interrupt(turn)`、`respond_approval(id, decision)`、`close`、`list_models(provider)` とイベント購読を持つ。能力表には streaming、実行中入力の即時反映か次境界キューか、割り込み、承認、resume、usage、画像、モデル一覧を明記する。未対応は明示エラーとし、送信成功と実際の配送を区別する。ランタイム固有 policy は型付きで保持し、共通名への変換で強い保護を偽装しない。
 
-共通イベントは会話・ターン ID と順序、text delta、tool 開始/結果、承認、usage（入力・出力・cache・費用は存在する場合のみ）、完了/失敗/中断を表す。未知の native event はサイズ制限・秘密の除去後に名前空間付きで残す。delta と最終テキストの重複、途中切断、重複イベント、遅れて届く終了通知、同一 ID の再送を扱う。受付も同じ変換を UI に流し、会話ごとに直列化する。MCP と tebunko の両経路からの重複操作は永続 input ID と配送状態で判定する。保存前のクラッシュで exactly-once は保証できない。
+ローカル API の `common_events` は既存 cursor と元イベントを保ち、対応する text delta、tool 開始/結果、完了を共通形式に変換する。Claude の stream decoder にも共通形式への変換があるが、Claude ジョブへの接続は未実装である。共通イベントは会話・ターン ID と順序、text delta、tool 開始/結果、承認、usage（入力・出力・cache・費用は存在する場合のみ）、完了/失敗/中断を表す。未知の native event はサイズ制限・秘密の除去後に名前空間付きで残す。delta と最終テキストの重複、途中切断、重複イベント、遅れて届く終了通知、同一 ID の再送を扱う。受付も同じ変換を UI に流し、会話ごとに直列化する。MCP と tebunko の両経路からの重複操作は永続 input ID と配送状態で判定する。保存前のクラッシュで exactly-once は保証できない。
 
 モデル一覧はランタイム・提供元ごとに取得元、取得時刻、能力、認証・利用権の未確認を付ける。手動 ID とキャッシュを許し、一覧にあることを実行可能性の証明にしない。Codex の `model/list` は provider 次第で同梱 catalog を返し得る（[OpenAI app-server の説明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)）。Claude の CLI に安定した汎用モデル一覧 API があるかは未検証。OpenRouter の catalog と runtime の対応範囲を混同しない。
 

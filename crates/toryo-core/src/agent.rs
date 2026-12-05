@@ -2,6 +2,7 @@
 
 mod claude;
 mod codex;
+mod common;
 mod model;
 mod session;
 
@@ -9,6 +10,7 @@ pub use claude::{ClaudeLaunch, ClaudePermissionMode, ClaudeStreamDecoder, Claude
 #[cfg(any(unix, windows))]
 pub use claude::ClaudeProcess;
 pub use codex::CodexAdapter;
+pub use common::{CommonAgentEvent, CommonAgentProgress};
 #[cfg(any(unix, windows))]
 pub use codex::CodexTransport;
 pub use model::{

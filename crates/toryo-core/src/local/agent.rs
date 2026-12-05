@@ -95,6 +95,10 @@ pub enum AgentCall {
         job: JobId,
         after: Option<EventCursor>,
     },
+    CommonEvents {
+        job: JobId,
+        after: Option<EventCursor>,
+    },
     Result {
         job: JobId,
     },
@@ -199,6 +203,22 @@ pub(super) async fn serve(
             session.cancel(request, job).await.map(Response::Accepted)
         }
         AgentCall::Cancel { .. } => Err(Error::NotFound),
+        AgentCall::CommonEvents { job, after } => {
+            let mut events = session.agent_events(job, after);
+            loop {
+                match events.next().await {
+                    Ok(Some(progress)) => send(writer, Response::CommonAgentProgress(
+                        crate::CommonAgentProgress {
+                            cursor: progress.cursor,
+                            event: crate::CommonAgentEvent::from_agent(progress.event.clone()),
+                            original: progress.event,
+                        }
+                    )).await?,
+                    Ok(None) => break Ok(Response::End),
+                    Err(error) => break Err(error),
+                }
+            }
+        }
         AgentCall::Events { job, after } => {
             let mut events = session.agent_events(job, after);
             loop {

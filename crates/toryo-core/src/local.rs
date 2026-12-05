@@ -132,6 +132,7 @@ pub enum Response {
     AgentInput(Receipt<AgentInputReceipt>),
     AgentPermissions(Receipt<AgentPermissionRevision>),
     AgentProgress(AgentProgress),
+    CommonAgentProgress(crate::CommonAgentProgress),
     AgentStatus(AgentStatus),
     AgentResult(AgentResult),
     End,

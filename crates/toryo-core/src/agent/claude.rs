@@ -25,7 +25,7 @@ pub enum ClaudeStreamEvent {
         cache_creation_input_tokens: Option<u64>,
         total_cost_usd: Option<f64>,
     },
-    Completed { success: bool },
+    Completed { success: bool, subtype: Option<String> },
 }
 
 /// Tracks partial text so the final message does not duplicate streamed deltas.
@@ -126,6 +126,7 @@ impl ClaudeStreamDecoder {
                 }
                 events.push(ClaudeStreamEvent::Completed {
                     success: frame["subtype"] == "success" && frame["is_error"] == false,
+                    subtype: frame["subtype"].as_str().map(str::to_owned),
                 });
                 self.streamed_text = false;
                 self.emitted_text = false;
@@ -159,7 +160,7 @@ mod tests {
                 input_tokens:Some(2), output_tokens:Some(3),
                 cache_read_input_tokens:Some(4), cache_creation_input_tokens:Some(5), total_cost_usd:Some(0.5),
             },
-            ClaudeStreamEvent::Completed {success:true},
+            ClaudeStreamEvent::Completed {success:true,subtype:Some("success".into())},
         ]);
     }
 
@@ -189,6 +190,6 @@ mod tests {
         assert!(decoder.decode(&json!({"type":"system","subtype":"informational",
             "unrelated":"discarded"})).is_empty());
         assert_eq!(decoder.decode(&json!({"type":"result","subtype":"error","is_error":true})),
-            vec![ClaudeStreamEvent::Completed {success:false}]);
+            vec![ClaudeStreamEvent::Completed {success:false,subtype:Some("error".into())}]);
     }
 }

@@ -1104,6 +1104,17 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
         panic!("missing event");
     };
     drop(events);
+    let mut common = connect(
+        &socket,
+        call(AgentCall::CommonEvents { job: job.clone(), after: None }),
+    ).await;
+    let Response::CommonAgentProgress(normalized) = response(&mut common).await else {
+        panic!("missing common event");
+    };
+    assert_eq!(normalized.cursor, progress.cursor);
+    assert_eq!(normalized.event, CommonAgentEvent::from_agent(progress.event.clone()));
+    assert_eq!(normalized.original, progress.event);
+    drop(common);
     let mut events = connect(
         &socket,
         call(AgentCall::Events {
