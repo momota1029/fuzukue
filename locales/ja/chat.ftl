@@ -148,7 +148,6 @@ chat-usage-cost = 費用: ${ $cost }
 chat-unknown-model = モデル不明
 chat-unspecified = 指定なし
 chat-up-to-attachments-per-message = 添付は 1 メッセージ { $max_attachments } 件までです
-chat-unsupported-clipboard-image = クリップボードの画像形式に対応していない
 chat-usage-turns = 思考 { $effort }{ STATUS_SEPARATOR() }{ $turns ->
    *[other] { $turn_count } ターン
     }

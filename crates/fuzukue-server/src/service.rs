@@ -357,30 +357,18 @@ impl Server {
     }
 
     fn dispatch(&self, request: Request) -> Result<Response> {
+        if let Some(response) = editor_request(&self.store, &request)? {
+            if matches!(response, Response::EditorTabChanged { .. }) {
+                self.announce_changes();
+            }
+            return Ok(response);
+        }
         let action_response = |thread_id, action| match action {
             Action::Accepted(cursor) => Response::Accepted { thread_id, cursor },
             Action::Missing => missing(),
             Action::Conflict => error("conflict", "The thread has no matching pending action"),
         };
         let response = match request {
-            Request::ListEditorTabs => Response::EditorTabs {
-                tabs: self.store.open_editor_tabs()?,
-            },
-            Request::OpenEditorTab {
-                target,
-                client_request_id,
-            } => {
-                return self.change_tab(&client_request_id, TabChange::Open(target));
-            }
-            Request::CloseEditorTab {
-                tab,
-                client_request_id,
-            } => {
-                return self.change_tab(&client_request_id, TabChange::Close(tab));
-            }
-            Request::RestoreEditorTab { client_request_id } => {
-                return self.change_tab(&client_request_id, TabChange::Restore);
-            }
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
@@ -424,21 +412,6 @@ impl Server {
                     Admission::Missing => missing(),
                     Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
                 }
-            }
-            Request::RegisterDocument { locator, display_name, origin_thread_id } => {
-                if !valid_locator(&locator) || display_name.trim().is_empty() || display_name.contains('\0') {
-                    return Ok(error("invalid_request", "A canonical file locator and display name are required"));
-                }
-                document_response(
-                    self.store.register_document(&locator, &display_name, origin_thread_id.as_deref())?,
-                    |document| Response::Document { document },
-                )
-            }
-            Request::GetDocument { document_id } => {
-                self.store.document(&document_id)?.map_or_else(
-                    missing_document,
-                    |document| Response::Document { document },
-                )
             }
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
                 self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
@@ -512,6 +485,10 @@ impl Server {
                 let action = self.store.approve(&thread_id, &prompt_id, approved)?;
                 action_response(thread_id, action)
             }
+            Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
+            | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. } | Request::GetDocument { .. } => {
+                unreachable!("handled by editor_request")
+            }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
@@ -528,28 +505,6 @@ impl Server {
         ) {
             self.announce_changes();
         }
-        Ok(response)
-    }
-
-    fn change_tab(&self, request_id: &str, change: TabChange) -> Result<Response> {
-        if !valid_request_id(request_id) {
-            return Ok(error(
-                "invalid_request",
-                "A client-generated request ID is required",
-            ));
-        }
-        let response = match self.store.change_editor_tab(request_id, change)? {
-            TabOutcome::Applied(tab) => {
-                self.announce_changes();
-                Response::EditorTabChanged { tab }
-            }
-            TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
-            TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
-            TabOutcome::RequestConflict => error(
-                "conflict",
-                "The request ID was already used for a different editor tab action",
-            ),
-        };
         Ok(response)
     }
 
@@ -691,6 +646,94 @@ async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Res
     frame.push(b'\n');
     output.write_all(&frame).await?;
     Ok(())
+}
+
+fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> {
+    let response = match request {
+        Request::ListEditorTabs => Response::EditorTabs {
+            tabs: store.open_editor_tabs()?,
+        },
+        Request::OpenEditorTab {
+            target,
+            client_request_id,
+        } => {
+            change_tab(store, client_request_id, TabChange::Open(target.clone()))?
+        }
+        Request::CloseEditorTab {
+            tab,
+            client_request_id,
+        } => {
+            change_tab(store, client_request_id, TabChange::Close(tab.clone()))?
+        }
+        Request::RestoreEditorTab { client_request_id } => {
+            change_tab(store, client_request_id, TabChange::Restore)?
+        }
+        Request::RegisterDocument { locator, display_name, origin_thread_id } => {
+            if !valid_locator(locator) || display_name.trim().is_empty() || display_name.contains('\0') {
+                return Ok(Some(error("invalid_request", "A canonical file locator and display name are required")));
+            }
+            document_response(
+                store.register_document(locator, display_name, origin_thread_id.as_deref())?,
+                |document| Response::Document { document },
+            )
+        }
+        Request::GetDocument { document_id } => {
+            store.document(document_id)?.map_or_else(
+                missing_document,
+                |document| Response::Document { document },
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(response))
+}
+
+fn change_tab(store: &Store, request_id: &str, change: TabChange) -> Result<Response> {
+    if !valid_request_id(request_id) {
+        return Ok(error(
+            "invalid_request",
+            "A client-generated request ID is required",
+        ));
+    }
+    let response = match store.change_editor_tab(request_id, change)? {
+        TabOutcome::Applied(tab) => Response::EditorTabChanged { tab },
+        TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
+        TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
+        TabOutcome::RequestConflict => error(
+            "conflict",
+            "The request ID was already used for a different editor tab action",
+        ),
+    };
+    Ok(response)
+}
+
+// The positional headless fixture supplies deterministic conversation events.
+// Use the regular editor handlers and SQLite storage for its tab lifecycle.
+#[doc(hidden)]
+pub struct FixtureEditorTabs(Store);
+
+impl FixtureEditorTabs {
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        Ok(Self(Store::open(&path.with_extension("tabs.sqlite3"))?))
+    }
+
+    pub fn sync_thread(&self, thread: &fuzukue_server_protocol::Thread) -> Result<()> {
+        self.0.write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO threads (id, title) VALUES (?1, ?2)",
+                [&thread.id, &thread.title],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
+        editor_request(&self.0, request)
+    }
+
+    pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {
+        self.0.editor_tab_has_thread(tab, thread_id)
+    }
 }
 
 fn valid_request_id(id: &str) -> bool {
