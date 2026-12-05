@@ -2,7 +2,7 @@ use super::{active, create, create_turn, document_renames, last_cursor, title, A
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
-    DocumentParentExpectation, DocumentRoute,
+    DocumentParentExpectation, DocumentRoute, DocumentSummary,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -104,6 +104,27 @@ impl Store {
             };
             let document = get_document(tx, &id)?.context("Read registered document")?;
             Ok(DocumentOutcome::Accepted(document))
+        })
+    }
+
+    pub(crate) fn list_documents(&self) -> Result<Vec<DocumentSummary>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, display_name, toryo_id, root_id, relative_path
+                 FROM documents ORDER BY display_name, id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(DocumentSummary {
+                    id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    locator: DocumentLocator {
+                        toryo_id: row.get(2)?,
+                        root_id: row.get(3)?,
+                        relative_path: row.get(4)?,
+                    },
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

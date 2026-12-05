@@ -490,7 +490,8 @@ impl Server {
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. }
-            | Request::GetDocument { .. } | Request::ListLegacyTabDocuments { .. } => {
+            | Request::GetDocument { .. } | Request::ListDocuments
+            | Request::ListLegacyTabDocuments { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
@@ -688,6 +689,7 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
                 |document| Response::Document { document },
             )
         }
+        Request::ListDocuments => Response::Documents { documents: store.list_documents()? },
         Request::GetDocument { document_id } => {
             store.document(document_id)?.map_or_else(
                 missing_document,
