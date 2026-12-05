@@ -60,6 +60,15 @@ impl Desk {
         let conversation = opened.conversation;
 
         let result = async {
+            if !turn.attachments.is_empty() {
+                request.input["attachments"] = serde_json::Value::Array(
+                    turn.attachments.iter().map(|file| serde_json::json!({
+                        "name": file.name,
+                        "media_type": file.media_type,
+                        "path": crate::attachments::path(home, file),
+                    })).collect()
+                );
+            }
             if request.persist && saved.as_ref() != Some(&conversation) {
                 store.set_conversation(&turn.thread_id, &conversation)?;
             }

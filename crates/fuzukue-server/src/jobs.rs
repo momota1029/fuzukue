@@ -13,6 +13,7 @@ use std::{collections::{BTreeMap, VecDeque}, time::Duration};
 
 mod native;
 mod parallel;
+mod transfer;
 use native::NativePrompt;
 use tokio::time::{interval, MissedTickBehavior};
 
@@ -29,6 +30,7 @@ For two explicitly requested independent units, use {"action":"parallel","jobs":
 const FRONT: &str = r#"You are fuzukue-server's front desk, the sole voice the user sees.
 You work in the fuzukue-server desk home. Keep the desk read-only and leave project work to the project worker.
 Respond in the user's language. Use the conversation and any supplied history.
+The attachments field describes files uploaded with this message. Images may also appear as image inputs. Use the supplied absolute paths to read files when needed.
 If the input has a handoff field, use the project command handoff and project result to answer.
 Preserve the result and any caveats. Keep conversational style out of artifacts.
 If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
@@ -263,7 +265,11 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
             }
             receipt
         } else {
-            match route.agent(remote.submission(false), "accepted").await {
+            let submission = async {
+                transfer::stage(server, &turn, route, &remote.input).await?;
+                route.agent(remote.submission(false), "accepted").await
+            }.await;
+            match submission {
                 Ok(receipt) => receipt,
                 Err(error)
                     if work.phase.uses_desk()
@@ -664,13 +670,16 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     let adapter = route.project_adapter.unwrap_or(toryo_core::AgentAdapter::Codex);
     let codex = adapter == toryo_core::AgentAdapter::Codex;
     let snapshot = observe(route, workspace).await?;
-    let input = json!({
+    let mut input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":adapter,
         "model":model, "effort":effort, "instruction":message.to_string(), "developer_instructions":developer,
         "codex_approval":codex.then_some(if writable {"on_request"} else {"elicitation_only"}),
         "claude_prompts":!codex,
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":route.allow_network},
     });
+    if !turn.attachments.is_empty() {
+        input["attachments"] = serde_json::to_value(transfer::describe(server, turn)?)?;
+    }
     ensure!(
         serde_json::to_vec(&input)?.len() < 1024 * 1024 - 4096,
         "The prepared job exceeds Toryo's 1 MiB request limit"

@@ -73,6 +73,10 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
+        Q::ListAttachments { .. } => R::Attachments { attachments: Vec::new() },
+        Q::BeginAttachment { .. } | Q::AppendAttachment { .. } | Q::FinishAttachment
+        | Q::ReadAttachment { .. } | Q::RemoveAttachment { .. } =>
+            error("unsupported", "Attachments require the regular server"),
         Q::Subscribe { .. } => error(
             "invalid_request",
             "subscribe requires a dedicated connection",
@@ -111,6 +115,7 @@ fn handle(s: &mut State, q: Q) -> R {
                         E::UserMessage {
                             client_request_id,
                             text: text.clone(),
+                            attachments: Vec::new(),
                         },
                     );
                     t.active = true;
@@ -425,6 +430,7 @@ mod tests {
             Q::PostMessage {
                 thread_id: id.into(),
                 client_request_id: key.into(),
+                attachment_ids: Vec::new(),
                 text: text.into(),
             },
         )
@@ -475,6 +481,7 @@ mod tests {
             &Q::PostMessage {
                 thread_id: id.clone(),
                 client_request_id: "wire-1".into(),
+                attachment_ids: Vec::new(),
                 text: "[question]".into(),
             },
         );

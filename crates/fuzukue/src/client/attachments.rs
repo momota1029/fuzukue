@@ -1,0 +1,759 @@
+use crate::{unexpected, wire, Client};
+use anyhow::{ensure, Context as _, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use fuzukue_server_protocol::{
+    Attachment, Request, Response, ATTACHMENT_CHUNK_SIZE, MAX_ATTACHMENT_SIZE,
+    MAX_MESSAGE_ATTACHMENTS,
+};
+use gpui_kit::{
+    base::Disableable as _,
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+    },
+    div, img,
+    prelude::*,
+    px, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, ObjectFit, PathPromptOptions,
+};
+use smol::io::{AsyncRead, AsyncReadExt as _};
+use std::{
+    io::{BufRead, BufReader, Cursor, Seek},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub(super) struct Attachments {
+    pub(super) pending: Vec<PendingFile>,
+    inbox_visible: bool,
+    pub(super) inbox: Vec<Attachment>,
+    inbox_request: u64,
+}
+
+pub(super) struct PendingFile {
+    token: u128,
+    name: String,
+    pub(super) stored: Option<Attachment>,
+    thumbnail: Option<Arc<Image>>,
+}
+
+enum Source {
+    Path(PathBuf),
+    Clipboard(Image),
+}
+
+impl Source {
+    fn name(&self) -> String {
+        match self {
+            Self::Path(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            Self::Clipboard(_) => format!(
+                "clipboard-{}.png",
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            ),
+        }
+    }
+}
+
+impl Client {
+    pub(super) fn paste_files(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.selected.clone() else {
+            return false;
+        };
+        let mut paths = Vec::new();
+        let mut image = None;
+        let mut text = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(entry) => paths.extend_from_slice(entry.paths()),
+                ClipboardEntry::Image(entry) => {
+                    image.get_or_insert(entry);
+                }
+                ClipboardEntry::String(entry) => text |= !entry.text.is_empty(),
+            }
+        }
+        // Match the original composer: file lists take precedence, then ordinary text.
+        if !paths.is_empty() {
+            self.queue_paths(thread, paths, cx);
+            true
+        } else if let Some(image) = image.filter(|_| !text) {
+            self.queue_files(thread, [Source::Clipboard(image.clone())], cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn choose_files(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = self.selected.clone() else {
+            return;
+        };
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(self.locale.text("fuzukue-client-attach").into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(selection) = selection.await else {
+                return;
+            };
+            let _ = view.update(cx, |this, cx| match selection {
+                Ok(Some(paths)) => this.queue_paths(thread, paths, cx),
+                Ok(None) => {}
+                Err(error) => this.attachment_error(&thread, error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn queue_paths(
+        &mut self,
+        thread: String,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_files(thread, paths.into_iter().map(Source::Path), cx);
+    }
+
+    fn queue_files(
+        &mut self,
+        thread: String,
+        sources: impl IntoIterator<Item = Source>,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.drafts.get_mut(&thread).expect("attachment draft");
+        if draft.post.as_ref().is_some_and(|post| post.sending) {
+            return;
+        }
+        draft.error = None;
+        let room = MAX_MESSAGE_ATTACHMENTS - draft.attachments.pending.len();
+        let mut sources = sources.into_iter();
+        let queued = sources
+            .by_ref()
+            .take(room)
+            .map(|source| {
+                let name = source.name();
+                let token = rand::random();
+                draft.attachments.pending.push(PendingFile {
+                    token,
+                    name: name.clone(),
+                    stored: None,
+                    thumbnail: None,
+                });
+                (token, name, source)
+            })
+            .collect::<Vec<_>>();
+        if sources.next().is_some() {
+            draft.error = Some(self.locale.text("fuzukue-client-attachment-count").into());
+        }
+        if queued.is_empty() {
+            cx.notify();
+            return;
+        }
+        let address = self.address;
+        cx.spawn(async move |view, cx| {
+            for (token, name, source) in queued {
+                let result = send_file(address, &thread, name, source).await;
+                let _ = view.update(cx, |this, cx| {
+                    let draft = this.drafts.get_mut(&thread).expect("attachment draft");
+                    let pending = &mut draft.attachments.pending;
+                    match result {
+                        Ok((stored, thumbnail)) => {
+                            if let Some(image) = &thumbnail {
+                                this.attachment_images
+                                    .insert(stored.id.clone(), Some(Arc::clone(image)));
+                            }
+                            if let Some(file) = pending.iter_mut().find(|file| file.token == token)
+                            {
+                                file.stored = Some(stored);
+                                file.thumbnail = thumbnail;
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(index) = pending.iter().position(|file| file.token == token)
+                            {
+                                let file = pending.remove(index);
+                                draft.error = Some(format!("{} · {error}", file.name));
+                            }
+                        }
+                    }
+                    if draft.attachments.inbox_visible {
+                        this.refresh_inbox(&thread, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn attachment_error(&mut self, thread: &str, error: String, cx: &mut Context<Self>) {
+        if let Some(draft) = self.drafts.get_mut(thread) {
+            draft.error = Some(error);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = self.selected.clone() else {
+            return;
+        };
+        let inbox = &mut self
+            .drafts
+            .get_mut(&thread)
+            .expect("inbox draft")
+            .attachments;
+        inbox.inbox_visible = !inbox.inbox_visible;
+        if inbox.inbox_visible {
+            self.refresh_inbox(&thread, cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_inbox(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let inbox = &mut self
+            .drafts
+            .get_mut(thread)
+            .expect("inbox draft")
+            .attachments;
+        inbox.inbox_request += 1;
+        let request_id = inbox.inbox_request;
+        let address = self.address;
+        let thread_id = thread.to_owned();
+        cx.spawn(async move |view, cx| {
+            let response = wire::command(
+                address,
+                &Request::ListAttachments {
+                    thread_id: thread_id.clone(),
+                },
+            )
+            .await;
+            let _ = view.update(cx, |this, cx| {
+                let draft = this.drafts.get_mut(&thread_id).expect("inbox draft");
+                if draft.attachments.inbox_request != request_id {
+                    return;
+                }
+                match response {
+                    Ok(Response::Attachments { attachments }) => {
+                        draft.attachments.inbox = attachments
+                    }
+                    Ok(response) => draft.error = Some(unexpected(response).to_string()),
+                    Err(error) => draft.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_inbox_file(&mut self, file: Attachment, cx: &mut Context<Self>) {
+        let address = self.address;
+        cx.spawn(async move |view, cx| {
+            let Attachment { id, thread_id, .. } = file;
+            let response = wire::command(
+                address,
+                &Request::RemoveAttachment {
+                    thread_id: thread_id.clone(),
+                    attachment_id: id.clone(),
+                },
+            )
+            .await;
+            let _ = view.update(cx, |this, cx| match response {
+                Ok(Response::AttachmentRemoved) => {
+                    let attachments = &mut this
+                        .drafts
+                        .get_mut(&thread_id)
+                        .expect("inbox draft")
+                        .attachments;
+                    attachments
+                        .pending
+                        .retain(|entry| entry.stored.as_ref().is_none_or(|stored| stored.id != id));
+                    this.refresh_inbox(&thread_id, cx);
+                }
+                Ok(response) => {
+                    this.attachment_error(&thread_id, unexpected(response).to_string(), cx)
+                }
+                Err(error) => this.attachment_error(&thread_id, error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_transcript_images(&mut self, cx: &mut Context<Self>) {
+        let files = self
+            .transcript
+            .iter()
+            .flat_map(|transcript| &transcript.lines)
+            .flat_map(|line| &line.attachments)
+            .filter(|file| file.is_image())
+            .filter_map(|file| {
+                use std::collections::hash_map::Entry;
+                if let Entry::Vacant(entry) = self.attachment_images.entry(file.id.clone()) {
+                    entry.insert(None);
+                    Some(file.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if files.is_empty() {
+            return;
+        }
+        let address = self.address;
+        cx.spawn(async move |view, cx| {
+            for file in files {
+                let mut data = Vec::new();
+                let preview = match receive_file(address, &file, |chunk| {
+                    data.extend_from_slice(chunk);
+                    Ok(())
+                })
+                .await
+                {
+                    Ok(()) => smol::unblock(move || thumbnail(Cursor::new(data)))
+                        .await
+                        .ok(),
+                    Err(_) => None,
+                };
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(image) = preview {
+                        this.attachment_images.insert(file.id, Some(image));
+                        cx.notify();
+                    } else {
+                        this.attachment_images.remove(&file.id);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_attachment(&mut self, file: Attachment, cx: &mut Context<Self>) {
+        let address = self.address;
+        cx.spawn(async move |view, cx| {
+            let result = open_file(address, &file).await;
+            let _ = view.update(cx, |this, cx| match result {
+                Ok(dir) => this.opened_attachments.push(dir),
+                Err(error) => this.attachment_error(&file.thread_id, error.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn message_files(
+        &self,
+        files: &[Attachment],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open = self.locale.text("fuzukue-client-open-attachment");
+        v_flex().gap_1().children(files.iter().map(|file| {
+            let id = format!("message-attachment-{}", file.id);
+            let image = self
+                .attachment_images
+                .get(&file.id)
+                .and_then(|image| image.clone());
+            let item = file.clone();
+            div()
+                .id(id)
+                .cursor_pointer()
+                .children(image.map(|image| preview(image, 280., 200.)))
+                .child(div().text_sm().child(file.name.clone()))
+                .aria_label(format!("{open} {}", file.name))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(item.clone(), cx)))
+        }))
+    }
+
+    pub(super) fn pending_files(&self, thread: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft = &self.drafts[thread];
+        let locked = draft.post.as_ref().is_some_and(|post| post.sending);
+        let uploading = self.locale.text("fuzukue-client-uploading");
+        let remove = self.locale.text("fuzukue-client-remove-attachment");
+        let border = cx.theme().border;
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .children(draft.attachments.pending.iter().map(|file| {
+                let thread = thread.to_owned();
+                let token = file.token;
+                h_flex()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .children(file.thumbnail.clone().map(|image| preview(image, 40., 34.)))
+                    .child(
+                        div()
+                            .max_w(px(170.))
+                            .truncate()
+                            .text_sm()
+                            .child(file.name.clone()),
+                    )
+                    .when(file.stored.is_none(), |row| {
+                        row.child(div().text_xs().child(uploading))
+                    })
+                    .child(
+                        Button::new(format!("detach-{token}"))
+                            .label("×")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label(remove)
+                            .tooltip(remove)
+                            .disabled(locked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.drafts
+                                    .get_mut(&thread)
+                                    .expect("attachment draft")
+                                    .attachments
+                                    .pending
+                                    .retain(|file| file.token != token);
+                                cx.notify();
+                            })),
+                    )
+            }))
+    }
+
+    pub(super) fn inbox_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let draft = self.drafts.get(self.selected.as_ref()?)?;
+        if !draft.attachments.inbox_visible {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let open = self.locale.text("fuzukue-client-open-attachment");
+        let remove = self.locale.text("fuzukue-client-remove-attachment");
+        Some(
+            v_flex()
+                .id("attachment-inbox")
+                .max_h(px(145.))
+                .overflow_y_scroll()
+                .border_b_1()
+                .border_color(border)
+                .px_6()
+                .py_2()
+                .gap_1()
+                .when(draft.attachments.inbox.is_empty(), |panel| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(self.locale.text("fuzukue-client-inbox-empty")),
+                    )
+                })
+                .children(draft.attachments.inbox.iter().map(|file| {
+                    let to_open = file.clone();
+                    let to_remove = file.clone();
+                    let date = chrono::DateTime::from_timestamp(file.uploaded_at as i64, 0)
+                        .map(|time| {
+                            time.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new(format!("open-{}", file.id))
+                                .label(file.name.clone())
+                                .ghost()
+                                .small()
+                                .accessibility_label(format!("{open} {}", file.name))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_attachment(to_open.clone(), cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!(
+                                    "{} · {} · {date}",
+                                    file.media_type,
+                                    size_label(file.size)
+                                )),
+                        )
+                        .child(
+                            Button::new(format!("remove-{}", file.id))
+                                .label("×")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("{remove} {}", file.name))
+                                .tooltip(remove)
+                                .disabled(draft.post.as_ref().is_some_and(|post| post.sending))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_inbox_file(to_remove.clone(), cx)
+                                })),
+                        )
+                })),
+        )
+    }
+}
+
+fn preview(image: Arc<Image>, width: f32, height: f32) -> impl IntoElement {
+    img(image)
+        .w(px(width))
+        .h(px(height))
+        .object_fit(ObjectFit::Contain)
+        .rounded_sm()
+}
+
+fn size_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024. * 1024.))
+    }
+}
+
+async fn send_file(
+    address: SocketAddr,
+    thread: &str,
+    name: String,
+    source: Source,
+) -> Result<(Attachment, Option<Arc<Image>>)> {
+    match source {
+        Source::Path(path) => {
+            let mut file = smol::fs::File::open(&path).await?;
+            let metadata = file.metadata().await?;
+            ensure!(metadata.is_file(), "Select a file");
+            ensure!(
+                metadata.len() <= MAX_ATTACHMENT_SIZE,
+                "Files must be 50 MiB or smaller"
+            );
+            let mut header = vec![0; metadata.len().min(32) as usize];
+            file.read_exact(&mut header).await?;
+            let media_type = media_type(&name, &header);
+            let file = upload(
+                address,
+                thread,
+                name,
+                media_type,
+                metadata.len(),
+                header.as_slice().chain(file),
+            )
+            .await?;
+            let preview = if file.is_image() {
+                smol::unblock(move || thumbnail(BufReader::new(std::fs::File::open(path)?)))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            Ok((file, preview))
+        }
+        Source::Clipboard(image) => {
+            let png = smol::unblock(move || {
+                let mut out = Cursor::new(Vec::new());
+                crate::chat_ui::write_clipboard_png(image, &mut out)?;
+                Ok::<_, anyhow::Error>(out.into_inner())
+            })
+            .await?;
+            ensure!(
+                png.len() as u64 <= MAX_ATTACHMENT_SIZE,
+                "Files must be 50 MiB or smaller"
+            );
+            let file = upload(
+                address,
+                thread,
+                name,
+                "image/png",
+                png.len() as u64,
+                png.as_slice(),
+            )
+            .await?;
+            let preview = smol::unblock(move || thumbnail(Cursor::new(png)))
+                .await
+                .ok();
+            Ok((file, preview))
+        }
+    }
+}
+
+fn media_type(name: &str, header: &[u8]) -> &'static str {
+    match image::guess_format(header).ok() {
+        Some(image::ImageFormat::Png) => "image/png",
+        Some(image::ImageFormat::Jpeg) => "image/jpeg",
+        Some(image::ImageFormat::Gif) => "image/gif",
+        Some(image::ImageFormat::WebP) => "image/webp",
+        _ => match mime_guess::from_path(name).first_raw() {
+            Some("image/png" | "image/jpeg" | "image/gif" | "image/webp") | None => {
+                "application/octet-stream"
+            }
+            Some(media_type) => media_type,
+        },
+    }
+}
+
+async fn upload(
+    address: SocketAddr,
+    thread: &str,
+    name: String,
+    media_type: &str,
+    size: u64,
+    mut reader: impl AsyncRead + Unpin,
+) -> Result<Attachment> {
+    let mut connection = wire::Connection::open(
+        address,
+        &Request::BeginAttachment {
+            thread_id: thread.to_owned(),
+            name,
+            media_type: media_type.into(),
+            size,
+        },
+    )
+    .await?;
+    match connection.bounded_receive().await? {
+        Response::AttachmentUploadReady => {}
+        response => return Err(unexpected(response)),
+    }
+    let mut bytes = vec![0; ATTACHMENT_CHUNK_SIZE];
+    let mut remaining = size;
+    while remaining > 0 {
+        let chunk = &mut bytes[..remaining.min(ATTACHMENT_CHUNK_SIZE as u64) as usize];
+        reader.read_exact(chunk).await?;
+        match connection
+            .exchange(&Request::AppendAttachment {
+                data: STANDARD.encode(&*chunk),
+            })
+            .await?
+        {
+            Response::AttachmentChunkAccepted => {}
+            response => return Err(unexpected(response)),
+        }
+        remaining -= chunk.len() as u64;
+    }
+    match connection.exchange(&Request::FinishAttachment).await? {
+        Response::AttachmentStored { attachment } => Ok(attachment),
+        response => Err(unexpected(response)),
+    }
+}
+
+async fn receive_file(
+    address: SocketAddr,
+    file: &Attachment,
+    mut write: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut request = Request::ReadAttachment {
+        thread_id: file.thread_id.clone(),
+        attachment_id: file.id.clone(),
+        offset: 0,
+    };
+    let mut connection = wire::Connection::open(address, &request).await?;
+    let mut response = connection.bounded_receive().await?;
+    let mut received = 0;
+    loop {
+        let Response::AttachmentChunk { data, end } = response else {
+            return Err(unexpected(response));
+        };
+        ensure!(
+            data.len() <= 4 * ATTACHMENT_CHUNK_SIZE / 3,
+            "Invalid attachment frame"
+        );
+        let bytes = STANDARD.decode(data)?;
+        received += bytes.len() as u64;
+        ensure!(
+            received <= file.size && (end == (received == file.size)),
+            "Invalid attachment length"
+        );
+        write(&bytes)?;
+        if end {
+            return Ok(());
+        }
+        ensure!(!bytes.is_empty(), "Empty attachment frame");
+        if let Request::ReadAttachment { offset, .. } = &mut request {
+            *offset = received;
+        }
+        response = connection.exchange(&request).await?;
+    }
+}
+
+fn thumbnail(input: impl BufRead + Seek) -> Result<Arc<Image>> {
+    let mut reader = image::ImageReader::new(input).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let image = reader.decode()?.thumbnail(560, 400);
+    let mut out = Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        out.into_inner(),
+    )))
+}
+
+async fn open_file(address: SocketAddr, file: &Attachment) -> Result<tempfile::TempDir> {
+    use std::io::Write as _;
+    let dir = tempfile::Builder::new()
+        .prefix("fuzukue-attachment-")
+        .tempdir()?;
+    let name: String = file
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_end_matches([' ', '.']);
+    let name = if name.is_empty() || name.len() > 240 {
+        "attachment"
+    } else {
+        name
+    };
+    let path = dir.path().join(format!("file-{name}"));
+    let mut output = std::fs::File::create_new(&path)?;
+    receive_file(address, file, |chunk| Ok(output.write_all(chunk)?)).await?;
+    output.flush()?;
+    drop(output);
+    smol::unblock(move || open_local(path))
+        .await
+        .context("Opening attachment")?;
+    Ok(dir)
+}
+
+#[cfg(not(windows))]
+fn open_local(path: PathBuf) -> Result<()> {
+    Ok(open::that_detached(path)?)
+}
+
+#[cfg(windows)]
+fn open_local(path: PathBuf) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::PCWSTR,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // The argument points to a NUL-terminated path for the duration of the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    ensure!(
+        result.0 as isize > 32,
+        "Windows could not open the attachment"
+    );
+    Ok(())
+}

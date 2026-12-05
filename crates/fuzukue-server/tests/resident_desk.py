@@ -2,6 +2,7 @@
 """Exercise the resident desk over fuzukue-server's real socket with a local Codex fixture."""
 
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import json
 import os
 from pathlib import Path
@@ -9,13 +10,15 @@ import shlex
 import signal
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.dont_write_bytecode = True
-from restart_client import replay, request, terminal
+from restart_client import recv, replay, request, send, terminal
 
 
 def codex_fixture():
@@ -104,6 +107,19 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if received.get("attachments"):
+                images = [item for item in params["input"][1:] if item["type"] == "localImage"]
+                expected = [file["path"] for file in received["attachments"]
+                            if file["media_type"] == "image/png"]
+                assert [item["path"] for item in images] == expected
+                for file in received["attachments"]:
+                    assert file["name"]
+                    path = Path(file["path"])
+                    assert path.is_absolute() and path.is_file()
+                    if file["media_type"] == "image/png":
+                        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                answer(thread, turn, json.dumps({"action": "reply", "text": "Attachments received."}))
+                continue
             if original.startswith("mcp-"):
                 assert thread in mcp_threads
                 prompt = f"fixture-{turn}"
@@ -147,7 +163,81 @@ def codex_fixture():
         emit(id=identifier, result=result)
 
 
-def exercise(server_binary):
+def synthetic_png():
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body
+                + struct.pack(">I", zlib.crc32(kind + body)))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\0\x20\x60\xe0")) + chunk(b"IEND", b""))
+
+
+def check_attachments(address, create, finish, stop, start):
+    chunk_size = 384 * 1024
+    thread, other = create("Attachment regression"), create("Other thread")
+    png = synthetic_png()
+    large = bytes(range(256)) * 2000
+
+    def upload(name, media_type, data, finish_upload=True, size=None):
+        with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+            send(conn, op="begin_attachment", thread_id=thread, name=name, media_type=media_type,
+                 size=len(data) if size is None else size)
+            begin = recv(reader)
+            if begin["type"] != "attachment_upload_ready":
+                return begin
+            for offset in range(0, len(data), chunk_size):
+                chunk = base64.b64encode(data[offset:offset + chunk_size]).decode()
+                send(conn, op="append_attachment", data=chunk)
+                assert recv(reader)["type"] == "attachment_chunk_accepted"
+            if finish_upload:
+                send(conn, op="finish_attachment")
+                return recv(reader)
+
+    def inbox():
+        return request(address, op="list_attachments", thread_id=thread)["attachments"]
+
+    def read(file):
+        result = bytearray()
+        while True:
+            response = request(address, op="read_attachment", thread_id=thread,
+                               attachment_id=file["id"], offset=len(result))
+            result.extend(base64.b64decode(response["data"]))
+            if response["end"]:
+                return bytes(result)
+
+    assert upload("oversize.dat", "application/octet-stream", b"", size=50 * 1024 * 1024 + 1)["code"] == "size_limit"
+    assert upload("partial.dat", "application/octet-stream", b"a", size=2)["code"] == "invalid_upload"
+    upload("disconnected.dat", "application/octet-stream", b"a", finish_upload=False, size=2)
+    assert inbox() == []
+    image = upload("screenshot.png", "image/png", png)["attachment"]
+    file = upload("日本語.dat", "application/octet-stream", large)["attachment"]
+    unused = upload("empty.txt", "text/plain", b"")["attachment"]
+    assert image["size"] == len(png) and image["uploaded_at"] > 0
+    assert file["thread_id"] == thread and file["name"] == "日本語.dat"
+    assert read(file) == large and read(unused) == b""
+    body = dict(op="post_message", client_request_id="files", text="",
+                attachment_ids=[image["id"], file["id"]])
+    with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+        send(conn, thread_id=other, **body)
+        assert recv(reader)["code"] == "not_found"
+    cursor = request(address, thread_id=thread, **body)["cursor"]
+    finish(thread, cursor, reply="Attachments received.")
+    for item in (image, unused):
+        assert request(address, op="remove_attachment", thread_id=thread,
+                       attachment_id=item["id"])["type"] == "attachment_removed"
+    assert inbox() == [file]
+    with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+        send(conn, op="read_attachment", thread_id=thread, attachment_id=unused["id"], offset=0)
+        assert recv(reader)["code"] == "not_found"
+    stop()
+    start()
+    assert request(address, thread_id=thread, **body)["cursor"] == cursor
+    user = request(address, op="get_thread", thread_id=thread)["thread"]["events"][cursor - 1]
+    assert user["text"] == "" and user["attachments"] == [image, file]
+    assert inbox() == [file] and read(image) == png and read(file) == large
+
+
+def exercise(server_binary, shots=None):
     with tempfile.TemporaryDirectory(prefix="fuzukue-server-resident-") as directory:
         home = Path(directory)
         with socket.socket() as probe:
@@ -229,6 +319,15 @@ project_model = "fixture-worker"
 
         try:
             start()
+            if shots is not None:
+                root = Path(__file__).resolve().parents[3]
+                subprocess.run(
+                    ["bash", root / "scripts" / "shot.sh", "--fuzukue-client-attachments",
+                     f"127.0.0.1:{port}", Path(shots).resolve()],
+                    cwd=root, check=True,
+                )
+                return
+            check_attachments(address, create, finish, stop, start)
             a, b = create("First"), create("Second")
             finish(a, post(a, "hello"), reply="hello")
             first = saved(a)
@@ -325,11 +424,11 @@ project_model = "fixture-worker"
         finally:
             stop()
 
-    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, external event replay, native MCP decisions and recovery, shutdown passed")
+    print("Resident desk: attachment transfers, native images, inbox, concurrent replies, cancel, crash, restart, history fallback, external event replay, native MCP decisions and recovery, shutdown passed")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--fixture":
         codex_fixture()
     else:
-        exercise(str(Path(sys.argv[1]).resolve()))
+        exercise(str(Path(sys.argv[1]).resolve()), *(sys.argv[2:3]))

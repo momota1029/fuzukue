@@ -317,10 +317,11 @@ impl Connection {
         }
         let thread = &conversation.id;
         let (tx, mut events) = mpsc::channel(256);
-        let mut params = json!({
-            "threadId":thread,
-            "input":[{"type":"text","text":text,"text_elements":[]}]
-        });
+        let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+        input.extend(desk_turn.attachments.iter().filter(|file| file.is_image()).map(|file| {
+            json!({"type":"localImage","path":crate::attachments::path(&server.home, file)})
+        }));
+        let mut params = json!({"threadId":thread,"input":input});
         if let Some(effort) = &conversation.effort {
             params["effort"] = json!(effort);
         }

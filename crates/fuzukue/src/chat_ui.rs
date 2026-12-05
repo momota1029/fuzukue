@@ -44,6 +44,32 @@ pub(crate) fn style_user_bubble<E: Styled>(bubble: E, radius: Rems) -> E {
         .rounded_bl(bottom_left)
 }
 
+pub(crate) fn write_clipboard_png(
+    image: gpui_kit::Image,
+    output: &mut (impl std::io::Write + std::io::Seek),
+) -> anyhow::Result<()> {
+    use gpui_kit::ImageFormat;
+    if image.format == ImageFormat::Png {
+        anyhow::ensure!(
+            image::guess_format(&image.bytes).ok() == Some(image::ImageFormat::Png),
+            "Invalid PNG on the clipboard"
+        );
+        output.write_all(&image.bytes)?;
+        return Ok(());
+    }
+    // On Windows the clipboard may supply a bitmap instead of PNG.
+    let format = image::ImageFormat::from_extension(image.format.extension())
+        .ok_or_else(|| anyhow::anyhow!("Unsupported clipboard image"))?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(image.bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    reader.decode()?.write_to(output, image::ImageFormat::Png)?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[test]
 fn user_bubbles_only_square_the_bottom_right_corner() {

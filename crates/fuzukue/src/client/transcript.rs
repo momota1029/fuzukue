@@ -1,4 +1,4 @@
-use fuzukue_server_protocol::{Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -11,6 +11,7 @@ pub(crate) struct Line {
     pub(crate) role: Role,
     pub(crate) text: String,
     pub(crate) result_id: Option<String>,
+    pub(crate) attachments: Vec<Attachment>,
 }
 
 #[derive(Default)]
@@ -40,11 +41,11 @@ impl Transcript {
         }
         self.cursor = event.cursor;
         match event.body {
-            EventBody::UserMessage { text, .. } => {
+            EventBody::UserMessage { text, attachments, .. } => {
                 self.active = true;
                 self.reply = None;
                 self.progress = None;
-                self.push(Role::User, text);
+                self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
             }
             EventBody::ReplyDelta { text } => {
                 if let Some(index) = self.reply {
@@ -133,6 +134,7 @@ impl Transcript {
                 role: Role::Status,
                 text: "Project result".into(),
                 result_id: Some(result_id),
+                attachments: Vec::new(),
             }),
         }
     }
@@ -142,6 +144,7 @@ impl Transcript {
             role,
             text,
             result_id: None,
+            attachments: Vec::new(),
         });
     }
 }
@@ -171,6 +174,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
             body: EventBody::UserMessage {
                 client_request_id: "request".into(),
                 text: "hello".into(),
+                attachments: Vec::new(),
             },
         },
         Event {

@@ -24,6 +24,12 @@ pub enum AgentCall {
         effort: Option<String>,
         fast: bool,
     },
+    StageAttachment {
+        id: String,
+        size: u64,
+        offset: u64,
+        data: String,
+    },
     Submit {
         request: RequestId,
         input: AgentRequest,
@@ -151,6 +157,10 @@ pub(super) async fn serve(
             .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
             .await
             .map(Response::Accepted),
+        AgentCall::StageAttachment { id, size, offset, data } => session
+            .call(move |core, _| core.stage_agent_attachment(&id, size, offset, &data))
+            .await
+            .map(|()| Response::AttachmentStaged),
         AgentCall::Submit { request, input } => session
             .submit_agent(request, input)
             .await

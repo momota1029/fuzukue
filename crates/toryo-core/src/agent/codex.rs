@@ -576,6 +576,10 @@ async fn execute_turn(
         }));
     }
     input.push(json!({"type":"text","text":command.text,"text_elements":[]}));
+    if command.id.0 == 1 {
+        input.extend(run.attachments().into_iter().filter(|(file, _)| file.is_image())
+            .map(|(_, path)| json!({"type":"localImage","path":path})));
+    }
     let mut params = json!({"threadId":thread_id, "input":input});
     let request = run.settings().0;
     if let Some(effort) = request.effort.as_deref() {

@@ -4,7 +4,9 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{path::Path, sync::Mutex};
-use fuzukue_server_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
+use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
+
+mod attachments;
 
 pub struct Store(Mutex<Connection>);
 
@@ -24,6 +26,7 @@ pub enum Admission {
     Busy,
     Conflict,
     Missing,
+    AttachmentMissing,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ pub struct Turn {
     pub thread_id: String,
     pub cursor: i64,
     pub text: String,
+    pub attachments: Vec<Attachment>,
     pub work: Option<Value>,
     pub pending: bool,
     pub cancel: bool,
@@ -114,7 +118,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=6) => {}
+            (APPLICATION_ID, 2..=7) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -159,6 +163,22 @@ impl Store {
                 "DROP TABLE IF EXISTS git_watch_wakeups;
                  DROP TABLE IF EXISTS git_watches;
                  PRAGMA user_version = 6;",
+            )?;
+        }
+        if version < 7 {
+            tx.execute_batch(
+                "CREATE TABLE attachments (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id),
+                    name TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    uploaded_at INTEGER NOT NULL,
+                    in_inbox INTEGER NOT NULL DEFAULT 1,
+                    sent INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE INDEX attachment_inbox ON attachments(thread_id, in_inbox);
+                 PRAGMA user_version = 7;",
             )?;
         }
         tx.commit()?;
@@ -283,8 +303,15 @@ impl Store {
         self.read(|conn| events_after(conn, id, i64::try_from(after)?, 128))
     }
 
+    #[cfg(test)]
     pub fn admit(&self, id: &str, request: &str, text: &str) -> Result<Admission> {
-        self.write(|tx| admit(tx, id, request, text))
+        self.admit_message(id, request, text, &[])
+    }
+
+    pub fn admit_message(
+        &self, id: &str, request: &str, text: &str, attachment_ids: &[String],
+    ) -> Result<Admission> {
+        self.write(|tx| admit_message(tx, id, request, text, attachment_ids))
     }
 
     pub fn enqueue_external_event(
@@ -391,17 +418,20 @@ impl Store {
     pub fn active_turns(&self) -> Result<Vec<Turn>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT thread_id, cursor, text, work, pending IS NOT NULL, cancel_cursor IS NOT NULL
-                 FROM turns WHERE finished = 0",
+                "SELECT turns.thread_id, turns.cursor, text, work, pending IS NOT NULL,
+                        cancel_cursor IS NOT NULL, COALESCE(json_extract(body, '$.attachments'), '[]')
+                 FROM turns JOIN events USING (thread_id, cursor) WHERE finished = 0",
             )?;
             let rows = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?, row.get(4)?, row.get(5)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?,
+                    row.get(4)?, row.get(5)?, row.get::<_, String>(6)?))
             })?;
             rows.map(|row| {
-                let (thread_id, cursor, text, work, pending, cancel) = row?;
+                let (thread_id, cursor, text, work, pending, cancel, attachments) = row?;
                 Ok(Turn {
                     thread_id, cursor, text, pending, cancel,
                     work: work.map(|work| serde_json::from_str(&work)).transpose()?,
+                    attachments: serde_json::from_str(&attachments)?,
                 })
             }).collect()
         })
@@ -421,9 +451,7 @@ impl Store {
             for (index, (text, work)) in jobs.into_iter().enumerate() {
                 let name = format!("{parent} · Job {}", index + 1);
                 let child = create(tx, &name)?;
-                let Admission::New(cursor) = admit(tx, &child.id, "supervisor", &text)? else {
-                    bail!("Could not admit the delegated work");
-                };
+                let cursor = create_turn(tx, &child.id, "supervisor", &text, turn.attachments.clone())?;
                 tx.execute(
                     "UPDATE turns SET work = ?3 WHERE thread_id = ?1 AND cursor = ?2",
                     params![child.id, cursor as i64, serde_json::to_string(&work)?],
@@ -606,18 +634,28 @@ fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
 }
 
 fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
+    admit_message(tx, id, request, text, &[])
+}
+
+fn admit_message(
+    tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachment_ids: &[String],
+) -> Result<Admission> {
     if title(tx, id)?.is_none() {
         return Ok(Admission::Missing);
     }
     let previous = tx
         .query_row(
-            "SELECT cursor, text FROM turns WHERE thread_id = ?1 AND request_id = ?2",
+            "SELECT turns.cursor, text, COALESCE(json_extract(body, '$.attachments'), '[]')
+             FROM turns JOIN events USING (thread_id, cursor)
+             WHERE thread_id = ?1 AND request_id = ?2",
             params![id, request],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )
         .optional()?;
-    if let Some((cursor, previous)) = previous {
-        return Ok(if previous == text {
+    if let Some((cursor, previous, attachments)) = previous {
+        let attachments: Vec<Attachment> = serde_json::from_str(&attachments)?;
+        let same_attachments = attachments.iter().map(|file| &file.id).eq(attachment_ids);
+        return Ok(if previous == text && same_attachments {
             Admission::Replay(cursor as u64)
         } else {
             Admission::Conflict
@@ -626,19 +664,36 @@ fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Ad
     if active(tx, id)?.is_some() {
         return Ok(Admission::Busy);
     }
+    let mut attachments = Vec::with_capacity(attachment_ids.len());
+    for attachment_id in attachment_ids {
+        let Some(attachment) = attachments::get(tx, id, attachment_id, true)? else {
+            return Ok(Admission::AttachmentMissing);
+        };
+        attachments.push(attachment);
+    }
+    for attachment in &attachments {
+        tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
+    }
+    Ok(Admission::New(create_turn(tx, id, request, text, attachments)?))
+}
+
+fn create_turn(
+    tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachments: Vec<Attachment>,
+) -> Result<u64> {
     let cursor = append(
         tx,
         id,
         &EventBody::UserMessage {
             client_request_id: request.to_owned(),
             text: text.to_owned(),
+            attachments,
         },
     )?;
     tx.execute(
         "INSERT INTO turns(thread_id, cursor, request_id, text) VALUES (?1, ?2, ?3, ?4)",
         params![id, cursor, request, text],
     )?;
-    Ok(Admission::New(cursor as u64))
+    Ok(cursor as u64)
 }
 
 fn prompt_kind(conn: &Connection, id: &str, turn: i64, prompt_id: &str) -> Result<PromptKind> {
@@ -807,6 +862,7 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
+             DROP TABLE attachments;
              PRAGMA user_version = 1;",
         )?;
         drop(conn);
@@ -829,6 +885,7 @@ mod tests {
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
              CREATE TABLE codex_threads (thread_id TEXT PRIMARY KEY, codex_id TEXT NOT NULL);
+             DROP TABLE attachments;
              PRAGMA user_version = 2;",
         )?;
         conn.execute("INSERT INTO codex_threads VALUES (?1, 'resumable')", [&id])?;
@@ -859,6 +916,7 @@ mod tests {
         let conn = Connection::open(&path)?;
         conn.execute_batch(
             "DROP TABLE external_events;
+             DROP TABLE attachments;
              PRAGMA user_version = 3;",
         )?;
         drop(conn);
@@ -882,6 +940,7 @@ mod tests {
             "DROP TABLE external_events;
              CREATE TABLE git_watches (name TEXT PRIMARY KEY);
              CREATE TABLE git_watch_wakeups (id INTEGER PRIMARY KEY, name TEXT REFERENCES git_watches(name));
+             DROP TABLE attachments;
              PRAGMA user_version = 4;",
         )?;
         drop(conn);

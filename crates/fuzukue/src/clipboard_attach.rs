@@ -1,6 +1,6 @@
 //! Clipboard attachments and the shared queue for reading draft attachments.
 
-use std::{fs::File, io::{Cursor, Write}, path::PathBuf, sync::atomic::Ordering};
+use std::{fs::File, io::Write, path::PathBuf, sync::atomic::Ordering};
 
 use fuzukue_proto::{MAX_ATTACHMENTS, MAX_ATTACHMENT_PREVIEW_BYTES};
 use gpui_kit::{ClipboardEntry, ClipboardItem, Context, Image, ImageFormat};
@@ -152,37 +152,14 @@ impl Workbench {
 }
 
 fn write_png(image: Image, output: &mut (impl Write + std::io::Seek)) -> anyhow::Result<()> {
-    match image.format {
-        ImageFormat::Png => {
-            anyhow::ensure!(
-                image::guess_format(&image.bytes).ok() == Some(image::ImageFormat::Png),
-                tr!("chat-cannot-read-clipboard-image")
-            );
-            output.write_all(&image.bytes)?;
-        }
-        ImageFormat::Svg => anyhow::bail!(tr!("chat-unsupported-clipboard-image")),
-        format => {
-            // The clipboard backends can supply BMP (Windows DIB), TIFF and
-            // other raster formats. GPUI enables their image crate codecs.
-            let format = image::ImageFormat::from_extension(format.extension())
-                .ok_or_else(|| anyhow::anyhow!(tr!("chat-unsupported-clipboard-image")))?;
-            let mut reader = image::ImageReader::with_format(Cursor::new(image.bytes), format);
-            let mut limits = image::Limits::default();
-            limits.max_alloc = Some(128 * 1024 * 1024);
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            reader.limits(limits);
-            let bitmap = reader.decode()
-                .map_err(|_| anyhow::anyhow!(tr!("chat-cannot-read-clipboard-image")))?;
-            bitmap.write_to(output, image::ImageFormat::Png)?;
-        }
-    }
-    Ok(())
+    crate::chat_ui::write_clipboard_png(image, output)
+        .map_err(|_| anyhow::anyhow!(tr!("chat-cannot-read-clipboard-image")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
     fn clipboard_paste_decision_table() {

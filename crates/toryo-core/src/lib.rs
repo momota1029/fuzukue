@@ -5,6 +5,8 @@
 //! offers weaker isolation.
 
 mod agent;
+mod attachments;
+pub use attachments::AgentAttachment;
 mod backend;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod client;

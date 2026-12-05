@@ -19,10 +19,24 @@ impl Connection {
             .await?
             .with_context(|| format!("Connecting to {address}"))?;
         let mut connection = Self(BufReader::new(stream));
+        connection.send(request).await?;
+        Ok(connection)
+    }
+
+    pub(crate) async fn exchange(&mut self, request: &Request) -> Result<Response> {
+        self.send(request).await?;
+        bounded(self.receive()).await?
+    }
+
+    pub(crate) async fn bounded_receive(&mut self) -> Result<Response> {
+        bounded(self.receive()).await?
+    }
+
+    async fn send(&mut self, request: &Request) -> Result<()> {
         let mut line = serde_json::to_vec(request)?;
         line.push(b'\n');
-        bounded(connection.0.get_mut().write_all(&line)).await??;
-        Ok(connection)
+        bounded(self.0.get_mut().write_all(&line)).await??;
+        Ok(())
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Response> {
@@ -36,7 +50,7 @@ impl Connection {
 
 pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Response> {
     let mut connection = Connection::open(address, request).await?;
-    bounded(connection.receive()).await?
+    connection.bounded_receive().await
 }
 
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {

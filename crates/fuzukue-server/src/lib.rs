@@ -1,3 +1,4 @@
+mod attachments;
 mod bridge;
 mod desk;
 mod jobs;

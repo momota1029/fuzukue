@@ -15,7 +15,10 @@ required-features = ["fuzukue-client"]
 
 [features]
 headless-shot = ["dep:gpui-shot"]
-fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document"]
+fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open"]
+
+[target.'cfg(not(windows))'.dependencies]
+open = { version = "5", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
@@ -38,6 +41,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dw
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
+mime_guess = { version = "2", optional = true }
 fuzukue-proto = { path = "../fuzukue-proto" }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
 fuzukue-view = { path = "../fuzukue-view" }

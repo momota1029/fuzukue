@@ -30,6 +30,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         adapter: AgentAdapter::Codex,
         model: "ordinary".into(),
         instruction: "ask".into(),
+        attachments: Vec::new(),
         developer_instructions: None,
         effort: None,
         mcp_tools: None,

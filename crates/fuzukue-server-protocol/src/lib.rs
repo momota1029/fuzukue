@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+/// Maximum raw bytes in one attachment transfer frame.
+pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
+pub const MAX_ATTACHMENT_SIZE: u64 = 50 * 1024 * 1024;
+pub const MAX_MESSAGE_ATTACHMENTS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub thread_id: String,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    /// Seconds since the Unix epoch.
+    pub uploaded_at: u64,
+}
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        matches!(
+            self.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        )
+    }
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -19,6 +44,31 @@ pub enum Request {
         thread_id: String,
         client_request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_ids: Vec<String>,
+    },
+    ListAttachments {
+        thread_id: String,
+    },
+    // An upload uses one connection. Closing it discards an unfinished file.
+    BeginAttachment {
+        thread_id: String,
+        name: String,
+        media_type: String,
+        size: u64,
+    },
+    AppendAttachment {
+        data: String,
+    },
+    FinishAttachment,
+    ReadAttachment {
+        thread_id: String,
+        attachment_id: String,
+        offset: u64,
+    },
+    RemoveAttachment {
+        thread_id: String,
+        attachment_id: String,
     },
     /// Queue one turn for a thread. The key is scoped to that thread.
     ExternalEvent {
@@ -80,6 +130,8 @@ pub enum EventBody {
     UserMessage {
         client_request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     ReplyDelta {
         text: String,
@@ -126,6 +178,12 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
+    Attachments { attachments: Vec<Attachment> },
+    AttachmentUploadReady,
+    AttachmentChunkAccepted,
+    AttachmentStored { attachment: Attachment },
+    AttachmentChunk { data: String, end: bool },
+    AttachmentRemoved,
     Thread { thread: Thread },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },

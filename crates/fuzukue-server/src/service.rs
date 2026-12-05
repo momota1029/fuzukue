@@ -1,4 +1,5 @@
 use crate::{
+    attachments,
     desk::Desk,
     jobs,
     settings::{self, Settings},
@@ -165,6 +166,7 @@ impl Server {
     async fn client(&self, stream: TcpStream) -> Result<()> {
         let (input, mut output) = stream.into_split();
         let mut input = BufReader::new(input);
+        let mut upload = None;
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -187,6 +189,14 @@ impl Server {
                 return Ok(());
             }
             match serde_json::from_slice::<Request>(&frame) {
+                Ok(request @ (Request::ListAttachments { .. }
+                    | Request::BeginAttachment { .. }
+                    | Request::AppendAttachment { .. }
+                    | Request::FinishAttachment
+                    | Request::ReadAttachment { .. }
+                    | Request::RemoveAttachment { .. })) => {
+                    send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
+                }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
                         .subscribe(&mut input, &mut output, thread_id, after)
@@ -284,20 +294,27 @@ impl Server {
                 thread_id,
                 client_request_id,
                 text,
+                attachment_ids,
             } => {
                 if client_request_id.is_empty() {
                     return Ok(error("invalid_request", "client_request_id is required"));
                 }
-                match self.store.admit(&thread_id, &client_request_id, &text)? {
+                if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
+                    || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
+                {
+                    return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
+                }
+                match self.store.admit_message(&thread_id, &client_request_id, &text, &attachment_ids)? {
                     Admission::New(cursor) | Admission::Replay(cursor) => {
                         Response::Accepted { thread_id, cursor }
                     }
                     Admission::Busy => error("busy", "The thread already has an active turn"),
                     Admission::Conflict => error(
                         "conflict",
-                        "The request ID was already used for different text",
+                        "The request ID was already used for a different message",
                     ),
                     Admission::Missing => missing(),
+                    Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
                 }
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
@@ -334,7 +351,10 @@ impl Server {
                 let action = self.store.approve(&thread_id, &prompt_id, approved)?;
                 action_response(thread_id, action)
             }
-            Request::Subscribe { .. } | Request::GetResult { .. } => {
+            Request::Subscribe { .. } | Request::GetResult { .. }
+            | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
+            | Request::AppendAttachment { .. } | Request::FinishAttachment
+            | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
                 unreachable!("handled by client")
             }
         };
@@ -396,13 +416,13 @@ async fn send(output: &mut OwnedWriteHalf, response: Response) -> Result<()> {
     Ok(())
 }
 
-fn error(code: &str, text: &str) -> Response {
+pub(crate) fn error(code: &str, text: &str) -> Response {
     Response::Error {
         code: code.into(),
         message: text.into(),
     }
 }
 
-fn missing() -> Response {
+pub(crate) fn missing() -> Response {
     error("not_found", "Unknown thread")
 }

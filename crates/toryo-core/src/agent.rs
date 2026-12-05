@@ -40,6 +40,8 @@ pub struct AgentRequest {
     pub adapter: AgentAdapter,
     pub model: String,
     pub instruction: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::AgentAttachment>,
     /// Trusted host instructions for this job, applied as Codex developer instructions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
@@ -505,7 +507,7 @@ impl ToryoCore {
     pub fn check_codex_settings(&self, model: String, effort: Option<String>, fast: bool) -> Result<String, Error> {
         let input = AgentRequest {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
-            adapter: AgentAdapter::Codex, model, instruction: String::new(),
+            adapter: AgentAdapter::Codex, model, instruction: String::new(), attachments: Vec::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
             plan: false, codex_approval: None, claude_prompts: false, fast,
             permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
@@ -644,6 +646,7 @@ impl ToryoCore {
                 if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
                     return Err(Error::RequestConflict);
                 }
+                crate::attachments::release(&self.inner.store.root, &input.attachments);
                 return Ok(receipt);
             }
         }
@@ -667,6 +670,7 @@ impl ToryoCore {
             if runtime.agent_mcp.get(&receipt.accepted.id).is_some_and(|current| Some(current) != connection.as_ref()) {
                 return Err(Error::RequestConflict);
             }
+            crate::attachments::release(&self.inner.store.root, &input.attachments);
             return Ok(receipt);
         }
         if runtime.shutting_down {
@@ -707,6 +711,8 @@ impl ToryoCore {
         } else {
             self.inner.pin_input(&runtime.state, workspace, &input.snapshot, Path::new("."))?
         };
+        crate::attachments::pin(&self.inner.store.root, staging.path(), &input.attachments)?;
+        let staged_attachments = input.attachments.clone();
         let mut state = runtime.state.clone();
         let job = Job {
             id: JobId(state.allocate("agent")),
@@ -759,6 +765,7 @@ impl ToryoCore {
             Accepted::Submit(job),
         )?;
         let _ = staging.keep();
+        crate::attachments::release(&self.inner.store.root, &staged_attachments);
         if let Some(connection) = connection {
             runtime.agent_mcp.insert(job_id, connection);
         }
@@ -1045,6 +1052,16 @@ impl AgentRun<'_> {
             .map_or(ModelProvider::Openai, |selection| selection.provider)
     }
 
+    fn attachments(&self) -> Vec<(&crate::AgentAttachment, std::path::PathBuf)> {
+        let directory = self.inner.store.job(self.entry);
+        self.settings().0.attachments.iter().enumerate().map(|(index, file)| {
+            let path = file.path(&directory, index);
+            #[cfg(windows)]
+            let path = crate::windows::native_path(&path);
+            (file, path)
+        }).collect()
+    }
+
     fn settings(&self) -> (&AgentRequest, &str) {
         let entry = self.entry.agent.as_ref().expect("agent job");
         (&entry.request, &entry.model)
@@ -1074,7 +1091,14 @@ impl AgentRun<'_> {
             continue_job &= result.end == JobEnd::Exit(0);
             saved.complete(result);
         }
-        let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
+        let command = if let (true, Some((id, mut text))) = (continue_job, saved.next_instruction()) {
+            if id.0 == 1 && !saved.request.attachments.is_empty() {
+                let files: Vec<_> = self.attachments().into_iter().map(|(file, path)| {
+                    serde_json::json!({"name":file.name, "media_type":file.media_type, "path":path})
+                }).collect();
+                text.push_str("\n\nJob input files (paths on this host): ");
+                text.push_str(&serde_json::Value::Array(files).to_string());
+            }
             let grant = saved.permissions;
             let denied = allowed(&workspace.workspace, grant.permissions)
                 .and_then(|()| self.inner.agent_execution(

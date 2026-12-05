@@ -13,6 +13,7 @@ mod i18n;
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
 mod test_app;
+mod attachments;
 mod rich_document;
 mod transcript;
 mod wire;
@@ -47,11 +48,13 @@ struct Draft {
     post: Option<Post>,
     error: Option<String>,
     action_pending: bool,
+    attachments: attachments::Attachments,
 }
 
 struct Post {
     id: String,
     text: String,
+    attachment_ids: Vec<String>,
     sending: bool,
 }
 
@@ -69,6 +72,8 @@ struct Client {
     list_error: Option<String>,
     stream_error: Option<String>,
     results: HashMap<(String, String), String>,
+    attachment_images: HashMap<String, Option<std::sync::Arc<gpui_kit::Image>>>,
+    opened_attachments: Vec<tempfile::TempDir>,
 }
 
 impl Client {
@@ -98,6 +103,8 @@ impl Client {
             list_error: None,
             stream_error: None,
             results: HashMap::new(),
+            attachment_images: HashMap::new(),
+            opened_attachments: Vec::new(),
         };
         client.load_threads(None, window, cx);
         client
@@ -194,6 +201,7 @@ impl Client {
                 post: None,
                 error: None,
                 action_pending: false,
+                attachments: attachments::Attachments::default(),
             }
         });
         draft.input.read(cx).focus_handle(cx).focus(window, cx);
@@ -226,6 +234,7 @@ impl Client {
                                 }
                             }
                             this.transcript = Some(Transcript::from_history(history));
+                            this.load_transcript_images(cx);
                             this.stream_error = None;
                             this.scroll.scroll_to_bottom();
                             cx.notify();
@@ -262,6 +271,7 @@ impl Client {
                                     if let Some(transcript) = &mut this.transcript {
                                         transcript.apply(event);
                                     }
+                                    this.load_transcript_images(cx);
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
                                 })?;
@@ -324,14 +334,17 @@ impl Client {
             return;
         }
         let text = draft.input.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        let Some(attachment_ids) = draft.attachments.pending.iter()
+            .map(|file| file.stored.as_ref().map(|stored| stored.id.clone()))
+            .collect::<Option<Vec<_>>>() else { return };
+        if text.trim().is_empty() && attachment_ids.is_empty() {
             return;
         }
         let draft = self.drafts.get_mut(&id).expect("selected draft");
         let request_id = draft
             .post
             .as_ref()
-            .filter(|post| post.text == text)
+            .filter(|post| post.text == text && post.attachment_ids == attachment_ids)
             .map_or_else(
                 || format!("{:032x}", rand::random::<u128>()),
                 |post| post.id.clone(),
@@ -339,6 +352,7 @@ impl Client {
         draft.post = Some(Post {
             id: request_id.clone(),
             text: text.clone(),
+            attachment_ids: attachment_ids.clone(),
             sending: true,
         });
         draft.error = None;
@@ -351,6 +365,7 @@ impl Client {
                     thread_id: id.clone(),
                     client_request_id: request_id.clone(),
                     text,
+                    attachment_ids,
                 },
             )
             .await;
@@ -494,6 +509,9 @@ impl Client {
             .is_some_and(|post| post.id == request_id)
         {
             let post = draft.post.take().expect("matching post");
+            draft.attachments.pending.retain(|file| {
+                file.stored.as_ref().is_none_or(|stored| !post.attachment_ids.contains(&stored.id))
+            });
             if draft.input.read(cx).value().as_ref() == post.text
                 && !composing(&draft.input, window, cx)
             {
@@ -687,10 +705,13 @@ impl Client {
                                 match line.role {
                                     Role::User => div().flex().justify_end().child(
                                         style_user_bubble(
-                                            div().max_w(relative(0.82)).px_4().py_3().bg(bubble),
+                                            v_flex().gap_2().max_w(relative(0.82)).px_4().py_3().bg(bubble),
                                             rems(0.75),
                                         )
-                                        .child(text),
+                                        .when(!text.is_empty(), |bubble| bubble.child(text))
+                                        .when(!line.attachments.is_empty(), |bubble| {
+                                            bubble.child(self.message_files(&line.attachments, cx))
+                                        }),
                                     ),
                                     Role::Reply => div()
                                         .child(TextView::markdown(format!("reply-{index}"), text)),
@@ -768,8 +789,14 @@ impl Client {
                             .text_sm()
                             .text_color(muted)
                             .child(text.to_owned())
-                    })),
+                    }))
+                    .when(self.selected.is_some(), |header| {
+                        header.child(Button::new("inbox")
+                            .label(self.locale.text("fuzukue-client-inbox")).ghost().small()
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_inbox(cx))))
+                    }),
             )
+            .children(self.inbox_panel(cx))
             .child(transcript)
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
@@ -820,15 +847,20 @@ impl Client {
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
                 let input = draft.input.clone();
-                let enabled = self.can_send(draft) && !input.read(cx).value().trim().is_empty();
+                let answering = self.transcript.as_ref().and_then(|t| t.pending.as_ref())
+                    .is_some_and(|p| p.kind == PromptKind::Question);
+                let has_text = !input.read(cx).value().trim().is_empty();
+                let files = &draft.attachments.pending;
+                let ready = files.iter().all(|file| file.stored.is_some());
+                let enabled = self.can_send(draft) && if answering {
+                    has_text
+                } else {
+                    ready && (has_text || !files.is_empty())
+                };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
                 let label = if sending {
                     "Sending"
-                } else if self
-                    .transcript
-                    .as_ref()
-                    .and_then(|t| t.pending.as_ref())
-                    .is_some_and(|p| p.kind == PromptKind::Question)
+                } else if answering
                 {
                     "Answer"
                 } else {
@@ -841,6 +873,7 @@ impl Client {
                     .gap_2()
                     .px_6()
                     .pb_5()
+                    .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .children(
                         self.stream_error
                             .as_ref()
@@ -856,6 +889,10 @@ impl Client {
                             .border_color(border)
                             .p_2()
                             .pl_3()
+                            .child(Button::new("attach")
+                                .label(self.locale.text("fuzukue-client-attach")).ghost().small()
+                                .disabled(sending || files.len() >= fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS)
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
                             .child(
                                 div()
                                     .flex_1()
@@ -870,7 +907,12 @@ impl Client {
                                             }
                                         },
                                     ))
-                                    .child(composer_textarea(&draft.input, "Message")),
+                                    .child(composer_textarea(&draft.input, "Message").on_paste({
+                                        let client = cx.weak_entity();
+                                        move |item, _, cx| client.update(cx, |this, cx| {
+                                            this.paste_files(item, cx)
+                                        }).unwrap_or(false)
+                                    })),
                             )
                             .child(
                                 Button::new("send")
@@ -893,6 +935,11 @@ impl Render for Client {
         h_flex()
             .size_full()
             .text_color(foreground)
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                if let Some(thread) = this.selected.clone() {
+                    this.queue_paths(thread, paths.paths().to_vec(), cx);
+                }
+            }))
             .child(self.sidebar(cx))
             .child(self.conversation(cx))
     }
@@ -933,7 +980,8 @@ fn main() -> Result<()> {
     };
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     if let Some((output, port)) = capture {
-        return shot::run(output, port);
+        let attachments = args.next_if(|arg| arg == "--attachments").is_some();
+        return shot::run(output, port, attachments);
     }
 
     let address = args

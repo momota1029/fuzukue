@@ -6,6 +6,7 @@ usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
 }
@@ -14,12 +15,20 @@ usage() {
 project=
 second_project=
 mode=fixture
+attachment_address=
 git_fixture=false
 auto_review=0
 review_shot=
 workshop_fixture=false
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --fuzukue-client-attachments)
+            [[ $# -ge 2 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            attachment_address=$2
+            shift 2
+            break
+            ;;
         --fuzukue-client | --rich-document)
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=${1#--}
@@ -289,6 +298,8 @@ if [[ $mode == fixture ]]; then
         "$server_bin" "$run/home/project" >"$run/server.log" 2>&1 &
     server=$!
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
+elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
+    address=$attachment_address
 elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
@@ -339,6 +350,7 @@ fi
         capture+=(--headless-document "$run/document/drug-a.md" "$out")
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")
+        if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
     else
         capture+=(--headless-shot "$scenario" "$out" "$url" "$mode")
     fi

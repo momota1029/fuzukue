@@ -123,6 +123,7 @@ pub enum Response {
     Result(JobResult),
     Log(Vec<u8>),
     SavedFile(Vec<u8>),
+    AttachmentStaged,
     AgentModel(String),
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),

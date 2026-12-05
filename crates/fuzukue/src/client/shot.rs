@@ -19,7 +19,7 @@ use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::{composing, unexpected, window_options, wire, Client, Role};
 
-pub(super) fn run(output: PathBuf, address: OsString) -> Result<()> {
+pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Result<()> {
     use std::net::IpAddr;
 
     let address = address
@@ -48,7 +48,12 @@ pub(super) fn run(output: PathBuf, address: OsString) -> Result<()> {
                     view,
                     output,
                 };
-                *completed.borrow_mut() = Some(runner.verify(address, cx).await);
+                let result = if attachments {
+                    runner.verify_attachments(address, cx).await
+                } else {
+                    runner.verify(address, cx).await
+                };
+                *completed.borrow_mut() = Some(result);
                 cx.update(|cx| cx.quit());
             })
             .detach();
@@ -397,6 +402,69 @@ impl Runner {
         Ok(())
     }
 
+    async fn verify_attachments(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
+        use gpui_kit::{point, px, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat};
+        use std::io::Cursor;
+
+        self.wait(cx, "initial thread list", |view| !view.fetching).await?;
+        let response = wire::command(address, &Request::CreateThread {
+            title: "Attachment preview".into(),
+        }).await?;
+        let Response::Thread { thread } = response else { return Err(unexpected(response)) };
+        let thread = thread.id;
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "attachment thread", |view| {
+            view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
+        }).await?;
+
+        let mut png = Cursor::new(Vec::new());
+        let image = image::RgbImage::from_fn(240, 140, |x, y| {
+            if (x as i32 - 120).pow(2) + (y as i32 - 70).pow(2) <= 44 * 44 {
+                image::Rgb([250, 211, 87])
+            } else {
+                image::Rgb([46, 84, 158])
+            }
+        });
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_image(
+            &Image::from_bytes(ImageFormat::Png, png.into_inner()),
+        )))?;
+        self.key(cx, "ctrl-v")?;
+        self.wait(cx, "pasted clipboard image", |view| {
+            view.drafts[&thread].attachments.pending.first().is_some_and(|file| file.stored.is_some())
+        }).await?;
+        self.capture(cx, "attachments-composer.png")?;
+        self.click(cx, "send")?;
+        self.wait(cx, "image-only message", |view| {
+            view.transcript.as_ref().is_some_and(|transcript| !transcript.active &&
+                transcript.lines.iter().any(|line| line.text.is_empty() && line.attachments.len() == 1)
+                && transcript.lines.iter().any(|line| line.text == "Attachments received."))
+        }).await?;
+        self.capture(cx, "attachments-transcript.png")?;
+
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("synthetic-notes.txt");
+        std::fs::write(&file, b"Synthetic attachment fixture\n")?;
+        self.update(cx, |_, window, cx| {
+            let position = point(px(500.), px(300.));
+            let paths = ExternalPaths([file].into_iter().collect());
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        })?;
+        self.wait(cx, "dropped file upload", |view| {
+            view.drafts[&thread].attachments.pending.first()
+                .and_then(|file| file.stored.as_ref())
+                .is_some_and(|file| file.name == "synthetic-notes.txt")
+        }).await?;
+        self.click(cx, "inbox")?;
+        self.wait(cx, "inbox with both uploads", |view| view.drafts[&thread].attachments.inbox.len() == 2).await?;
+        self.capture(cx, "attachments-inbox.png")?;
+        let file = self.update(cx, |view, _, _| view.drafts[&thread].attachments.inbox[0].id.clone())?;
+        self.click(cx, &format!("remove-{file}"))?;
+        self.wait(cx, "inbox removal", |view| view.drafts[&thread].attachments.inbox.len() == 1).await?;
+        Ok(())
+    }
+
     fn update<R>(
         &self,
         cx: &mut AsyncApp,
@@ -521,6 +589,7 @@ async fn seed(address: SocketAddr, title: &str, text: &str) -> Result<String> {
         thread_id: id.clone(),
         client_request_id: "seed".into(),
         text: text.into(),
+        attachment_ids: Vec::new(),
     };
     match wire::command(address, &request).await? {
         Response::Accepted { thread_id, .. } if thread_id == id => Ok(id),
