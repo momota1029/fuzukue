@@ -33,6 +33,13 @@ pub enum Action {
     Missing,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExternalEventAdmission {
+    Accepted,
+    Conflict,
+    Missing,
+}
+
 pub struct Turn {
     pub thread_id: String,
     pub cursor: i64,
@@ -43,9 +50,14 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub fn had_desk_approval(&self) -> bool {
+        self.work.as_ref().is_some_and(|work| work["desk_approval"] == true)
+    }
+
     pub fn waiting_for_desk_answer(&self) -> bool {
         self.pending
             && !self.cancel
+            && !self.had_desk_approval()
             && self.work.as_ref().is_none_or(|work| work["remote"].is_null())
     }
 }
@@ -102,7 +114,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=4) => {}
+            (APPLICATION_ID, 2..=5) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -143,6 +155,20 @@ impl Store {
                     text TEXT NOT NULL
                  );
                  PRAGMA user_version = 4;",
+            )?;
+        }
+        if version < 5 {
+            tx.execute_batch(
+                "CREATE TABLE external_events (
+                    id INTEGER PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id),
+                    event_key TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    delivered INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (thread_id, event_key)
+                 );
+                 CREATE INDEX pending_external_events ON external_events(id) WHERE delivered = 0;
+                 PRAGMA user_version = 5;",
             )?;
         }
         tx.commit()?;
@@ -269,6 +295,62 @@ impl Store {
 
     pub fn admit(&self, id: &str, request: &str, text: &str) -> Result<Admission> {
         self.write(|tx| admit(tx, id, request, text))
+    }
+
+    pub fn enqueue_external_event(
+        &self,
+        thread: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<ExternalEventAdmission> {
+        self.write(|tx| {
+            if title(tx, thread)?.is_none() {
+                return Ok(ExternalEventAdmission::Missing);
+            }
+            tx.execute(
+                "INSERT INTO external_events (thread_id, event_key, text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(thread_id, event_key) DO NOTHING",
+                params![thread, key, text],
+            )?;
+            let same_text = tx.query_row(
+                "SELECT text = ?3 FROM external_events WHERE thread_id = ?1 AND event_key = ?2",
+                params![thread, key, text],
+                |row| row.get::<_, bool>(0),
+            )?;
+            Ok(if same_text {
+                ExternalEventAdmission::Accepted
+            } else {
+                ExternalEventAdmission::Conflict
+            })
+        })
+    }
+
+    pub fn admit_external_events(&self) -> Result<bool> {
+        self.write(|tx| {
+            let mut admitted = false;
+            loop {
+                let next = tx.query_row(
+                    "SELECT id, thread_id, text FROM external_events AS event
+                     WHERE delivered = 0 AND NOT EXISTS (
+                         SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0
+                     ) ORDER BY id LIMIT 1",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                ).optional()?;
+                let Some((id, thread, text)) = next else {
+                    return Ok(admitted);
+                };
+                let request: String = tx.query_row(
+                    "SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0),
+                )?;
+                anyhow::ensure!(
+                    matches!(admit(tx, &thread, &request, &text)?, Admission::New(_)),
+                    "Could not admit external event"
+                );
+                tx.execute("UPDATE external_events SET delivered = 1 WHERE id = ?1", [id])?;
+                admitted = true;
+            }
+        })
     }
 
     /// A due occurrence is admitted in the same transaction that advances its clock.
@@ -840,7 +922,8 @@ mod tests {
         drop(db);
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "DROP TABLE git_watch_wakeups;
+            "DROP TABLE external_events;
+             DROP TABLE git_watch_wakeups;
              DROP TABLE git_watches;
              DROP TABLE desk_conversations;
              PRAGMA user_version = 1;",
@@ -862,7 +945,8 @@ mod tests {
         drop(db);
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "DROP TABLE git_watch_wakeups;
+            "DROP TABLE external_events;
+             DROP TABLE git_watch_wakeups;
              DROP TABLE git_watches;
              DROP TABLE desk_conversations;
              CREATE TABLE codex_threads (thread_id TEXT PRIMARY KEY, codex_id TEXT NOT NULL);
@@ -895,7 +979,8 @@ mod tests {
 
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "DROP TABLE git_watch_wakeups;
+            "DROP TABLE external_events;
+             DROP TABLE git_watch_wakeups;
              DROP TABLE git_watches;
              PRAGMA user_version = 3;",
         )?;
@@ -905,6 +990,37 @@ mod tests {
         assert_eq!(db.active_turns()?[0].text, "in flight");
         db.configure_watches(&[])?;
         assert!(!db.admit_watch_wakeups()?);
+        Ok(())
+    }
+
+    #[test]
+    fn external_events_wait_in_order_and_are_idempotent_across_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("supervision")?.id;
+        assert_eq!(db.admit(&id, "original", "busy")?, Admission::New(1));
+        assert_eq!(db.enqueue_external_event("missing", "first", "one")?, ExternalEventAdmission::Missing);
+        assert_eq!(db.enqueue_external_event(&id, "first", "one")?, ExternalEventAdmission::Accepted);
+        assert_eq!(db.enqueue_external_event(&id, "second", "two")?, ExternalEventAdmission::Accepted);
+        assert_eq!(db.enqueue_external_event(&id, "first", "changed")?, ExternalEventAdmission::Conflict);
+        assert!(!db.admit_external_events()?);
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.enqueue_external_event(&id, "first", "one")?, ExternalEventAdmission::Accepted);
+        for expected in ["busy", "one", "two"] {
+            let mut turns = db.active_turns()?;
+            assert_eq!(turns.len(), 1);
+            let turn = turns.pop().unwrap();
+            assert_eq!(turn.text, expected);
+            db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+            assert_eq!(db.admit_external_events()?, expected != "two");
+        }
+        drop(db);
+        let db = Store::open(&path)?;
+        assert_eq!(db.enqueue_external_event(&id, "second", "two")?, ExternalEventAdmission::Accepted);
+        assert!(!db.admit_external_events()?);
         Ok(())
     }
 

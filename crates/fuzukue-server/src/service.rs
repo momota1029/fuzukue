@@ -2,7 +2,7 @@ use crate::{
     desk::Desk,
     jobs,
     settings::{self, Settings},
-    store::{Action, Admission, Store, Turn},
+    store::{Action, Admission, ExternalEventAdmission, Store, Turn},
 };
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{EventBody, Request, Response};
@@ -125,6 +125,9 @@ impl Server {
                 }
                 _ = self.wake_jobs.notified() => {
                     if !self.settings.watches.is_empty() && self.store.admit_watch_wakeups()? {
+                        self.changed.send_replace(());
+                    }
+                    if self.store.admit_external_events()? {
                         self.changed.send_replace(());
                     }
                     for turn in self.store.active_turns()? {
@@ -312,6 +315,21 @@ impl Server {
                         "The request ID was already used for different text",
                     ),
                     Admission::Missing => missing(),
+                }
+            }
+            Request::ExternalEvent { thread_id, idempotency_key, text } => {
+                if idempotency_key.trim().is_empty() || text.trim().is_empty() {
+                    return Ok(error("invalid_request", "An idempotency key and event text are required"));
+                }
+                match self.store.enqueue_external_event(&thread_id, &idempotency_key, &text)? {
+                    ExternalEventAdmission::Accepted => {
+                        self.notify_jobs();
+                        Response::ExternalEventAccepted { thread_id }
+                    }
+                    ExternalEventAdmission::Conflict => {
+                        error("conflict", "The idempotency key was already used for different text")
+                    }
+                    ExternalEventAdmission::Missing => missing(),
                 }
             }
             Request::Answer {

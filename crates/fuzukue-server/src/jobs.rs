@@ -39,6 +39,7 @@ For other inputs, return one JSON object with no Markdown:
 {"action":"reply","text":"your answer to the user"}
 {"action":"work","text":"your short acknowledgment before project work begins","workspace":"configured workspace name"}
 Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
+If a configured MCP tool handles the user's request, call it from the front desk and report its result as a reply. Follow its native approval prompts.
 For project work, select a name from workspaces when the user's words specify the workspace or host. Omit workspace to use default_workspace. If the intended workspace is unclear, ask in a reply.
 Acknowledge the specific request briefly without claiming it is done."#;
 
@@ -208,6 +209,9 @@ enum Decision {
 }
 
 pub async fn run(server: &Server, turn: Turn) -> Result<()> {
+    if turn.had_desk_approval() {
+        return failed(server, &turn, "Server restarted during a desk tool approval. Check the tool's outcome before retrying.".into());
+    }
     let mut work: Work = turn
         .work
         .clone()
@@ -490,8 +494,7 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
     server
         .desk
         .reply(
-            &server.home,
-            &server.store,
+            server,
             turn,
             desk::Request {
                 developer: &developer,

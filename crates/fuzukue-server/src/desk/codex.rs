@@ -1,8 +1,8 @@
-use crate::store::Conversation;
+use crate::{service::Server, store::{Conversation, Turn}};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     path::Path,
     sync::{Arc, Mutex as StdMutex},
@@ -11,7 +11,7 @@ use std::{
 use tokio::{
     sync::{mpsc, oneshot, Mutex},
     task::JoinHandle,
-    time::{interval, timeout, MissedTickBehavior},
+    time::{interval, sleep_until, timeout, Instant as TokioInstant, MissedTickBehavior},
 };
 use toryo_core::CodexTransport;
 
@@ -58,6 +58,7 @@ enum Command {
         reply: Reply,
         stream: Option<mpsc::Sender<Value>>,
     },
+    Respond(Value),
     Disconnect(String),
     Shutdown,
 }
@@ -73,6 +74,7 @@ pub struct ThreadSettings<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub ephemeral: bool,
+    pub mcp_servers: Option<&'a BTreeMap<String, toml::Table>>,
 }
 
 impl CodexDesk {
@@ -155,12 +157,20 @@ impl Connection {
             Some(c) => c.effort.as_deref(),
             None => settings.effort,
         };
+        let mut mcp = self.disabled_mcp.as_ref().clone();
+        for (name, config) in settings.mcp_servers.into_iter().flatten() {
+            let mut config = serde_json::to_value(config)?;
+            if config["enabled"].is_null() {
+                config["enabled"] = json!(true);
+            }
+            mcp.insert(name.clone(), config);
+        }
         let mut params = json!({
             "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
             "approvalPolicy":"never", "sandbox":"read-only",
             "developerInstructions":settings.developer,
             "config":{
-                "mcp_servers":self.disabled_mcp.as_ref(),
+                "mcp_servers":mcp,
                 "thread_unload_delay_secs":0,
                 "sandbox_workspace_write":{"network_access":false}
             }
@@ -213,7 +223,7 @@ impl Connection {
                     && (!resumed || saved.is_some_and(|saved| saved.id == id)),
                 "Codex did not confirm the desk conversation settings"
             );
-            self.verify_mcp(id).await
+            self.verify_mcp(id, &mcp).await
         }
         .await;
         if let Err(error) = verified {
@@ -239,7 +249,7 @@ impl Connection {
         self.call("thread/start", params, None).await
     }
 
-    async fn verify_mcp(&self, id: &str) -> Result<()> {
+    async fn verify_mcp(&self, id: &str, configured: &Map<String, Value>) -> Result<()> {
         let status = self
             .call(
                 "mcpServerStatus/list",
@@ -255,16 +265,18 @@ impl Connection {
         ensure!(
             status["nextCursor"].is_null()
                 && rows.iter().all(|row| {
-                    row["name"]
-                        .as_str()
-                        .is_some_and(|name| self.disabled_mcp.contains_key(name))
-                        && row["runtimeStatus"] == "disabled"
-                        && row["pluginId"].is_null()
+                    let Some(config) = row["name"].as_str().and_then(|name| configured.get(name)) else {
+                        return false;
+                    };
+                    row["pluginId"].is_null()
                         && row["environmentId"].is_null()
-                        && row["tools"].as_object().is_some_and(Map::is_empty)
-                        && row["toolsError"].is_null()
+                        && (config["enabled"] == true || (
+                            row["runtimeStatus"] == "disabled"
+                                && row["tools"].as_object().is_some_and(Map::is_empty)
+                                && row["toolsError"].is_null()
+                        ))
                 }),
-            "Codex did not confirm that the desk has no available MCP servers"
+            "Codex did not confirm the desk MCP configuration"
         );
         Ok(())
     }
@@ -284,8 +296,11 @@ impl Connection {
         &self,
         conversation: &Conversation,
         text: String,
-        cancelled: impl Fn() -> Result<bool>,
+        server: &Server,
+        desk_turn: &Turn,
+        mcp_servers: Option<&BTreeMap<String, toml::Table>>,
     ) -> Result<Option<String>> {
+        let cancelled = || server.store.cancel_requested(desk_turn);
         if cancelled()? {
             return Ok(None);
         }
@@ -300,12 +315,10 @@ impl Connection {
         }
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
-        let result = timeout(TURN_TIMEOUT, follow(&mut events, turn, &cancelled)).await;
-        match result {
-            Ok(Ok(Some(output))) => return Ok(Some(output)),
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {}
+        let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
+        let result = follow(&mut events, turn, &cancelled, Some(&approval), TURN_TIMEOUT).await;
+        if let Ok(Some(output)) = result {
+            return Ok(Some(output));
         }
 
         // Drain the terminal event so only this turn is interrupted and the
@@ -323,13 +336,10 @@ impl Connection {
                 return Err(error);
             }
         }
-        timeout(RPC_TIMEOUT, follow(&mut events, turn, &|| Ok(false)))
+        follow(&mut events, turn, &|| Ok(false), None, RPC_TIMEOUT)
             .await
-            .context("Codex did not finish its interrupted desk turn")??;
-        if result.is_err() {
-            bail!("Codex desk turn timed out");
-        }
-        Ok(None)
+            .context("Codex did not finish its interrupted desk turn")?;
+        result
     }
 
     async fn call(
@@ -356,11 +366,56 @@ impl Connection {
     }
 }
 
+struct McpApproval<'a> {
+    connection: &'a Connection,
+    server: &'a Server,
+    turn: &'a Turn,
+    mcp_servers: Option<&'a BTreeMap<String, toml::Table>>,
+}
+
+impl McpApproval<'_> {
+    async fn handle(&self, frame: &Value) -> Result<()> {
+        let id = &frame["id"];
+        let params = &frame["params"];
+        let name = field(params, "serverName")?;
+        let message = field(params, "message")?;
+        let configured = self.mcp_servers.and_then(|servers| servers.get(name));
+        let enabled = configured.is_some_and(|config| {
+            config.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true)
+        });
+        // An empty MCP form asks for consent. Other forms need their own input UI.
+        let action = if enabled
+            && params["mode"] == "form"
+            && params["requestedSchema"]["properties"].as_object().is_some_and(Map::is_empty)
+        {
+            super::ask_approval(
+                self.server,
+                self.turn,
+                &format!("mcp-{}-{id}", self.turn.cursor),
+                format!("{name}\n{message}"),
+            ).await?
+        } else {
+            "decline"
+        };
+        self.connection.commands.send(Command::Respond(json!({
+            "id": id,
+            "result": {
+                "action": action,
+                "content": if action == "accept" { json!({}) } else { Value::Null }
+            }
+        }))).await.map_err(|_| anyhow::anyhow!("Codex stopped awaiting tool approval"))?;
+        Ok(())
+    }
+}
+
 async fn follow(
     events: &mut mpsc::Receiver<Value>,
     turn: &str,
     cancelled: &impl Fn() -> Result<bool>,
+    approval: Option<&McpApproval<'_>>,
+    budget: Duration,
 ) -> Result<Option<String>> {
+    let mut deadline = TokioInstant::now() + budget;
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut final_text = None;
@@ -369,6 +424,7 @@ async fn follow(
     loop {
         let frame = tokio::select! {
             frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
+            _ = sleep_until(deadline) => bail!("Codex desk turn timed out"),
             _ = tick.tick() => {
                 if cancelled()? {
                     return Ok(None);
@@ -378,6 +434,16 @@ async fn follow(
         };
         let params = &frame["params"];
         match frame["method"].as_str() {
+            Some("mcpServer/elicitation/request") if params["turnId"].is_null() || params["turnId"] == turn => {
+                if let Some(approval) = approval {
+                    let started = TokioInstant::now();
+                    tokio::select! {
+                        result = approval.handle(&frame) => result?,
+                        _ = approval.connection.commands.closed() => bail!("Codex stopped awaiting approval"),
+                    }
+                    deadline += started.elapsed();
+                }
+            }
             Some("turn/completed") if params["turn"]["id"] == turn => {
                 return match params["turn"]["status"].as_str() {
                     Some("completed") => Ok(Some(final_text.unwrap_or(draft))),
@@ -451,6 +517,7 @@ async fn dispatch(
                     pending.insert(sequence, (method, reply));
                     send(rpc, json!({"id":sequence,"method":method,"params":params})).await?;
                 }
+                Some(Command::Respond(frame)) => send(rpc, frame).await?,
                 Some(Command::Disconnect(id)) => {
                     streams.remove(&id);
                     unsubscribe(rpc, &mut sequence, id).await?;
@@ -460,18 +527,21 @@ async fn dispatch(
             frame = rpc.read() => {
                 let frame = frame.map_err(|_| anyhow::anyhow!("Codex app-server stream closed"))?;
                 if let Some(method) = frame["method"].as_str() {
-                    if let Some(id) = frame.get("id") {
-                        send(rpc, json!({"id":id,"error":{
-                            "code":-32601,"message":"The read-only desk does not grant native requests"
-                        }})).await?;
-                    } else if matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
+                    let elicitation = method == "mcpServer/elicitation/request" && frame.get("id").is_some();
+                    if elicitation || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
-                                if stream.try_send(frame).is_err() {
-                                    streams.remove(&thread);
+                                if stream.try_send(frame.clone()).is_ok() {
+                                    continue;
                                 }
+                                streams.remove(&thread);
                             }
                         }
+                    }
+                    if let Some(id) = frame.get("id") {
+                        send(rpc, json!({"id":id,"error":{
+                            "code":-32601,"message":"The desk cannot handle this native request"
+                        }})).await?;
                     }
                 } else if let Some((method, reply)) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
                     let value = frame.get("result").cloned().ok_or(Rejected(method));

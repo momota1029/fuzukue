@@ -12,6 +12,8 @@ pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
     pub models: Models,
+    #[serde(default)]
+    pub desk: DeskSettings,
     toryo: ToryoRoutes,
     default_workspace: Option<String>,
     pub(crate) integration: Option<crate::jobs::Integration>,
@@ -23,6 +25,13 @@ pub struct Settings {
 
 fn default_port() -> u16 {
     7878
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskSettings {
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, toml::Table>,
 }
 
 #[derive(Deserialize)]

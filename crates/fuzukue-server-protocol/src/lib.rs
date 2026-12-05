@@ -20,6 +20,12 @@ pub enum Request {
         client_request_id: String,
         text: String,
     },
+    /// Queue one turn for a thread. The key is scoped to that thread.
+    ExternalEvent {
+        thread_id: String,
+        idempotency_key: String,
+        text: String,
+    },
     Subscribe {
         thread_id: String,
         after: u64,
@@ -123,6 +129,7 @@ pub enum Response {
     Thread { thread: Thread },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
+    ExternalEventAccepted { thread_id: String },
     Event { thread_id: String, event: Event },
     Error { code: String, message: String },
 }

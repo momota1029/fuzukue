@@ -2,11 +2,10 @@
 
 mod codex;
 
-use crate::store::{Store, Turn};
+use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{ensure, Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
-use std::path::Path;
 use fuzukue_server_protocol::{Event, EventBody};
 
 #[derive(Default)]
@@ -26,11 +25,13 @@ pub struct Request<'a> {
 impl Desk {
     pub async fn reply(
         &self,
-        home: &Path,
-        store: &Store,
+        server: &Server,
         turn: &Turn,
         mut request: Request<'_>,
     ) -> Result<Option<String>> {
+        let home = &server.home;
+        let store = &server.store;
+        let mcp_servers = request.persist.then_some(&server.settings.desk.mcp_servers);
         let saved = if request.persist {
             store.conversation(&turn.thread_id)?
         } else {
@@ -51,6 +52,7 @@ impl Desk {
                     model: request.model,
                     effort: request.effort,
                     ephemeral: !request.persist,
+                    mcp_servers,
                 },
                 saved.as_ref(),
             )
@@ -65,9 +67,7 @@ impl Desk {
                 request.input["history"] = serde_json::to_value(history(store, turn)?)?;
             }
             connection
-                .turn(&conversation, request.input.to_string(), || {
-                    store.cancel_requested(turn)
-                })
+                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers)
                 .await
         }
         .await;
@@ -81,6 +81,32 @@ impl Desk {
 
     pub async fn shutdown(&self) {
         self.codex.shutdown().await;
+    }
+}
+
+/// Keep the card in conversation history while the native tool waits for a decision.
+async fn ask_approval(server: &Server, turn: &Turn, prompt_id: &str, text: String) -> Result<&'static str> {
+    let mut changed = server.subscribe_changes();
+    let mut work = turn.work.clone().unwrap_or_else(|| serde_json::json!({}));
+    work["desk_approval"] = serde_json::json!(true);
+    server.checkpoint(turn, Some(&work), Some(prompt_id), &[EventBody::Approval {
+        prompt_id: prompt_id.to_owned(),
+        text,
+    }])?;
+    loop {
+        changed.borrow_and_update();
+        if server.store.cancel_requested(turn)? {
+            server.checkpoint(turn, Some(&work), None, &[EventBody::PromptClosed {
+                prompt_id: prompt_id.to_owned(),
+            }])?;
+            return Ok("cancel");
+        }
+        if let Some(EventBody::ApprovalDecided { approved, .. }) =
+            server.store.prompt_decision(turn, prompt_id)?
+        {
+            return Ok(if approved { "accept" } else { "decline" });
+        }
+        changed.changed().await.context("The desk stopped awaiting approval")?;
     }
 }
 
