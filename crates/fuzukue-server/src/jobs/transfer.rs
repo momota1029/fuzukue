@@ -1,13 +1,16 @@
-use super::{Server, Toryo, Turn};
-use anyhow::{ensure, Result};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use fuzukue_server_protocol::ATTACHMENT_CHUNK_SIZE;
-use serde_json::{json, Value};
+use super::{Server, Toryo};
+use anyhow::{Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use fuzukue_server_protocol::{ATTACHMENT_CHUNK_SIZE, Attachment};
+use serde_json::{Value, json};
 use tokio::{fs::File, io::AsyncReadExt as _};
 use toryo_core::AgentAttachment;
 
-pub(super) fn describe(server: &Server, turn: &Turn) -> Result<Vec<AgentAttachment>> {
-    turn.attachments
+pub(super) fn describe(
+    server: &Server,
+    attachments: &[Attachment],
+) -> Result<Vec<AgentAttachment>> {
+    attachments
         .iter()
         .map(|attachment| {
             Ok(AgentAttachment {
@@ -22,7 +25,7 @@ pub(super) fn describe(server: &Server, turn: &Turn) -> Result<Vec<AgentAttachme
 
 pub(super) async fn stage(
     server: &Server,
-    turn: &Turn,
+    attachments: &[Attachment],
     route: &Toryo,
     input: &Value,
 ) -> Result<()> {
@@ -31,11 +34,11 @@ pub(super) async fn stage(
     };
     let files: Vec<AgentAttachment> = serde_json::from_value(files.clone())?;
     ensure!(
-        files.len() == turn.attachments.len(),
+        files.len() == attachments.len(),
         "Incomplete job attachment manifest"
     );
     let mut buffer = vec![0; ATTACHMENT_CHUNK_SIZE];
-    for (source, target) in turn.attachments.iter().zip(files) {
+    for (source, target) in attachments.iter().zip(files) {
         let mut file = File::open(crate::attachments::path(&server.home, source)).await?;
         ensure!(
             file.metadata().await?.len() == target.size,

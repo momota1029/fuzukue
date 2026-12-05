@@ -19,8 +19,6 @@ pub struct Request<'a> {
     pub developer: &'a str,
     pub model: &'a str,
     pub effort: Option<&'a str>,
-    pub persist: bool,
-    pub include_history: bool,
     pub input: Value,
 }
 
@@ -42,21 +40,14 @@ impl Desk {
                 })).collect()
             );
         }
-        let saved = if request.persist {
-            store.conversation(&turn.thread_id)?
-        } else {
-            None
-        };
-        if request.persist && server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
+        let saved = store.conversation(&turn.thread_id)?;
+        if server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
             let saved = saved.as_ref().filter(|c| c.runtime == claude::RUNTIME);
             return claude::reply(server, turn, request, saved).await;
         }
         let saved = saved.filter(|c| c.runtime == codex::RUNTIME);
-        let mcp_servers = request
-            .persist
-            .then(|| memory::codex_servers(server))
-            .transpose()?;
-        let mcp_servers = mcp_servers.as_ref();
+        let servers = memory::codex_servers(server, turn)?;
+        let mcp_servers = Some(&servers);
         let connection = self.codex.connection(home).await?;
         let opened = connection
             .open(
@@ -65,7 +56,7 @@ impl Desk {
                     developer: request.developer,
                     model: request.model,
                     effort: request.effort,
-                    ephemeral: !request.persist,
+                    ephemeral: false,
                     mcp_servers,
                 },
                 saved.as_ref(),
@@ -74,10 +65,10 @@ impl Desk {
         let conversation = opened.conversation;
 
         let result = async {
-            if request.persist && saved.as_ref() != Some(&conversation) {
+            if saved.as_ref() != Some(&conversation) {
                 store.set_conversation(&turn.thread_id, &conversation)?;
             }
-            if !opened.resumed || request.include_history {
+            if !opened.resumed {
                 request.input["history"] = serde_json::to_value(history(store, turn)?)?;
             }
             connection
@@ -85,7 +76,7 @@ impl Desk {
                 .await
         }
         .await;
-        if request.persist && result.is_ok() {
+        if result.is_ok() {
             connection.keep(conversation.id);
         } else {
             connection.disconnect(conversation.id).await;

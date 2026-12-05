@@ -45,6 +45,16 @@ def codex_fixture():
             "threadId": thread, "turn": {"id": turn, "status": status},
         })
 
+    def call_tool(thread, name, **arguments):
+        memory = memory_threads[thread]
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}}
+        headers = {**memory["http_headers"], "Content-Type": "application/json"}
+        with urlopen(Request(memory["url"], json.dumps(body).encode(), headers), timeout=5) as response:
+            result = json.load(response)["result"]
+        assert not result["isError"], result
+        return json.loads(result["content"][0]["text"])
+
     for line in sys.stdin:
         message = json.loads(line)
         method, params = message.get("method"), message.get("params", {})
@@ -56,7 +66,7 @@ def codex_fixture():
             result = message["result"]
             action = result["action"]
             assert result["content"] == ({} if action == "accept" else None)
-            answer(thread, turn, json.dumps({"action": "reply", "text": action}))
+            answer(thread, turn, action)
             continue
         if method == "initialize":
             result = {"userAgent": "fixture"}
@@ -69,7 +79,8 @@ def codex_fixture():
             assert memory["enabled"] is True
             assert memory["url"].startswith("http://127.0.0.1:")
             assert {"memory_save", "memory_list", "memory_read", "memory_update",
-                    "memory_delete", "memory_condense", "memory_restore"} == set(memory["tools"])
+                    "memory_delete", "memory_condense", "memory_restore", "delegate", "list_jobs",
+                    "job_status", "message_worker", "answer_worker", "cancel_job"} == set(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
@@ -109,11 +120,33 @@ def codex_fixture():
         elif method == "turn/start":
             thread = params["threadId"]
             received = json.loads(params["input"][0]["text"])
-            original = received["original_request"]
+            original = received.get("original_request", received.get("event_text", ""))
             assert params["effort"] == state[thread][1]
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if event := received.get("worker_event"):
+                assert received["request_source"] == "worker_event"
+                assert "original_request" not in received
+                answer(thread, turn, "Worker update: " + event["status"] + " " + event["text"])
+                continue
+            if original.startswith("Fixture delegate "):
+                for task in original.removeprefix("Fixture delegate ").split(","):
+                    assert call_tool(thread, "delegate", instruction=task)["job_id"]
+                answer(thread, turn, "Jobs queued")
+                continue
+            if original.startswith("Fixture cancel "):
+                call_tool(thread, "cancel_job", job_id=original.split()[-1])
+                answer(thread, turn, "Cancellation requested")
+                continue
+            if original.startswith("Fixture follow up "):
+                call_tool(thread, "message_worker", job_id=original.split()[-1], text="CHECK_FOLLOW_UP")
+                answer(thread, turn, "Follow-up queued")
+                continue
+            if original.startswith("Fixture answer "):
+                call_tool(thread, "answer_worker", prompt_id=original.split()[-1], text="answer from desk")
+                answer(thread, turn, "Answer forwarded")
+                continue
             if received.get("attachments"):
                 images = [item for item in params["input"][1:] if item["type"] == "localImage"]
                 expected = [file["path"] for file in received["attachments"]
@@ -125,7 +158,7 @@ def codex_fixture():
                     assert path.is_absolute() and path.is_file()
                     if file["media_type"] == "image/png":
                         assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-                answer(thread, turn, json.dumps({"action": "reply", "text": "Attachments received."}))
+                answer(thread, turn, "Attachments received.")
                 continue
             if original == "hello":
                 memory = memory_threads[thread]
@@ -169,14 +202,14 @@ def codex_fixture():
                             if text.startswith("parallel-")]
                 if len(parallel) == 2:
                     for tid, turn_id, text in reversed(parallel):
-                        answer(tid, turn_id, json.dumps({"action": "reply", "text": text}))
+                        answer(tid, turn_id, text)
                         held.pop(tid)
                 continue
             if original == "fallback":
                 assert any(event.get("text") == "hello" for event in received["history"])
             if original.startswith("remember"):
                 assert "history" not in received
-            answer(thread, turn, json.dumps({"action": "reply", "text": original}))
+            answer(thread, turn, original)
             continue
         elif method == "turn/interrupt":
             thread = params["threadId"]
@@ -272,6 +305,7 @@ def exercise(server_binary, shots=None):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
+        assert port not in {49943, 49954, 49964}
         address = ("127.0.0.1", port)
         config = home / "config.toml"
         text = f"""port = {port}
@@ -360,7 +394,7 @@ project_model = "fixture-worker"
             check_attachments(address, create, finish, stop, start)
             a, b = create("First"), create("Second")
             events = finish(a, post(a, "hello"), reply="hello")
-            assert any(event.get("text") == "memory_save · fuzukue memory" for event in events), events
+            assert any(event.get("text") == "memory_save · fuzukue" for event in events), events
             first = saved(a)
             assert first[1:] == ("fixture-front", "low"), first
             pid = int(first[0].split("-")[0])

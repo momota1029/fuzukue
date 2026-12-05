@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub(crate) struct Transcript {
     pub(crate) pending: Option<Pending>,
     pub(crate) progress: Option<String>,
     reply: Option<usize>,
+    worker_jobs: HashMap<String, usize>,
+    pub(crate) worker_prompts: HashMap<usize, Pending>,
 }
 
 impl Transcript {
@@ -70,6 +74,7 @@ impl Transcript {
                 self.push(Role::Status, format!("Approval: {text}"));
             }
             EventBody::Answered { prompt_id, text } => {
+                let worker = self.remove_worker_prompt(&prompt_id);
                 if self
                     .pending
                     .as_ref()
@@ -78,12 +83,15 @@ impl Transcript {
                     self.pending = None;
                 }
                 self.push(Role::User, text);
-                self.reply = None;
+                if !worker {
+                    self.reply = None;
+                }
             }
             EventBody::ApprovalDecided {
                 prompt_id,
                 approved,
             } => {
+                let worker = self.remove_worker_prompt(&prompt_id);
                 if self
                     .pending
                     .as_ref()
@@ -95,12 +103,50 @@ impl Transcript {
                     Role::Status,
                     if approved { "Approved" } else { "Declined" }.into(),
                 );
-                self.reply = None;
+                if !worker {
+                    self.reply = None;
+                }
             }
             EventBody::PromptClosed { prompt_id } => {
+                self.remove_worker_prompt(&prompt_id);
                 if self.pending.as_ref().is_some_and(|pending| pending.id == prompt_id) {
                     self.pending = None;
                 }
+            }
+            EventBody::WorkerStatus { job_id, workspace, status } => {
+                let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
+                let label = match status.as_str() {
+                    "queued" => "Queued",
+                    "running" => "Running",
+                    "completed" => "Completed",
+                    "cancelled" => "Cancelled",
+                    "failed" => "Failed",
+                    _ => &status,
+                };
+                let text = format!("Job {short_id} · {workspace} · {label}");
+                if let Some(&index) = self.worker_jobs.get(&job_id) {
+                    self.lines[index].text = text;
+                } else {
+                    self.worker_jobs.insert(job_id, self.lines.len());
+                    self.push(Role::Status, text);
+                }
+            }
+            EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
+                let heading = match kind {
+                    PromptKind::Question => "Worker question",
+                    PromptKind::Approval => "Worker approval",
+                };
+                self.worker_prompts.insert(self.lines.len(), Pending { id: prompt_id, kind });
+                self.push(Role::Status, format!("{heading}: {text}"));
+            }
+            EventBody::WorkerAnswered { prompt_id, text } => {
+                self.remove_worker_prompt(&prompt_id);
+                self.push(Role::Status, format!("Desk answered: {text}"));
+            }
+            EventBody::WorkerEvent { .. } => {
+                self.active = true;
+                self.reply = None;
+                self.progress = None;
             }
             EventBody::TurnFinished { outcome } => {
                 self.active = false;
@@ -137,6 +183,12 @@ impl Transcript {
                 attachments: Vec::new(),
             }),
         }
+    }
+
+    fn remove_worker_prompt(&mut self, id: &str) -> bool {
+        let before = self.worker_prompts.len();
+        self.worker_prompts.retain(|_, prompt| prompt.id != id);
+        self.worker_prompts.len() != before
     }
 
     fn push(&mut self, role: Role, text: String) {

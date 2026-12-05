@@ -36,12 +36,11 @@ cursor, then follows new events; 0 means from the beginning. On reconnect the
 client supplies its last *applied* cursor and discards duplicate cursors. A
 cursor ahead of history is an error; the fixture retains all events. Production
 retention, paging, and cursor expiration must be specified before pruning.
-A server must atomically bridge replay to live events without gaps. Durable
-`job_linked` and `result_linked` events identify the Toryo host, job and
-result; the job link must be recorded before acknowledging job creation, and
-survive failure and reconnect. Job start needs a stable idempotency key or
-reconciliation across the two stores; this fixture does not solve that
-cross-process atomicity. Relative filesystem paths are not durable identities.
+A server must atomically bridge replay to live events without gaps.
+`worker_status` identifies the server job and workspace before Toryo accepts the
+submission. `result_linked` identifies the result and the Toryo host and job.
+Historical `job_linked` events remain readable. See the production recovery
+contract in [Asynchronous delegation](../stack-async-delegation.md).
 
 ## Fixture
 
@@ -93,10 +92,12 @@ Windows, Command+Enter on macOS). The fixture interval in the example spaces
 out streamed events so individual reply chunks are visible. The client loads
 each selected thread's history and resumes its dedicated subscription from
 the last cursor it applied. It keeps unsent drafts in memory while switching
-threads. Job progress updates a single status in the conversation header.
-Failures and links to saved project results appear in the transcript. Answer a
-question in the composer, approve or decline an approval, or cancel the active
-job. These commands use separate connections from the subscription.
+threads. The conversation header shows the desk turn's progress. Delegated jobs
+have status rows, result links, and optional question or approval cards in the
+transcript. A `worker_event` begins a new desk turn. Answer a worker question
+from its card and use the same composer for the answer. Approve or decline from
+the approval card. Stop reply cancels the desk turn. The desk's `cancel_job`
+tool cancels a delegated job.
 
 The server integration ending at `7c0dd59` adds an additive `get_result`
 request and response. The GUI still needs to send `get_result` with the

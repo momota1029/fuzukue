@@ -88,6 +88,8 @@ impl Server {
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
+        let mut workers = JoinSet::new();
+        let mut running_workers = HashSet::new();
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let shutdown = shutdown_signal();
@@ -103,6 +105,11 @@ impl Server {
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
+                    self.wake_jobs.notify_one();
+                }
+                done = workers.join_next(), if !workers.is_empty() => {
+                    let id = done.context("Missing fuzukue-server worker")??;
+                    running_workers.remove(&id);
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
@@ -121,18 +128,27 @@ impl Server {
                         self.changed.send_replace(());
                     }
                     for turn in self.store.active_turns()? {
-                        if turn.waiting_for_desk_answer() {
-                            continue;
-                        }
                         if running.insert(turn.thread_id.clone()) {
                             let server = Arc::clone(&self);
                             let thread = turn.thread_id.clone();
                             jobs.spawn(async move {
-                                if let Err(error) = jobs::run(&server, turn).await {
+                                if let Err(error) = jobs::run_desk(&server, turn).await {
                                     eprintln!("fuzukue-server turn in {thread}: {error:#}");
                                     sleep(Duration::from_secs(3)).await;
                                 }
                                 thread
+                            });
+                        }
+                    }
+                    for job in self.store.active_workers()? {
+                        if running_workers.insert(job.id.clone()) {
+                            let server = Arc::clone(&self);
+                            workers.spawn(async move {
+                                if let Err(error) = jobs::run_worker(&server, &job).await {
+                                    eprintln!("fuzukue-server worker {}: {error:#}", job.id);
+                                    sleep(Duration::from_secs(3)).await;
+                                }
+                                job.id
                             });
                         }
                     }
@@ -302,8 +318,10 @@ impl Server {
                 text,
                 attachment_ids,
             } => {
-                if client_request_id.is_empty() {
-                    return Ok(error("invalid_request", "client_request_id is required"));
+                if client_request_id.is_empty()
+                    || ["worker:", "external:", "scheduled:"].iter().any(|prefix| client_request_id.starts_with(prefix))
+                {
+                    return Ok(error("invalid_request", "A client-generated request ID is required"));
                 }
                 if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
                     || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
@@ -324,7 +342,7 @@ impl Server {
                 }
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
-                if idempotency_key.trim().is_empty() || text.trim().is_empty() {
+                if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty() {
                     return Ok(error("invalid_request", "An idempotency key and event text are required"));
                 }
                 match self.store.enqueue_external_event(&thread_id, &idempotency_key, &text)? {

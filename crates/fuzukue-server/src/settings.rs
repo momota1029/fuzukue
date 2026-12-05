@@ -18,6 +18,12 @@ pub struct Settings {
     default_workspace: Option<String>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
+    #[serde(default = "default_active_jobs")]
+    pub max_active_jobs_per_thread: u32,
+}
+
+fn default_active_jobs() -> u32 {
+    4
 }
 
 fn default_port() -> u16 {
@@ -37,7 +43,8 @@ pub struct DeskSettings {
 pub struct Models {
     pub front: String,
     pub front_effort: Option<String>,
-    pub command: String,
+    #[serde(rename = "command")]
+    _legacy_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,10 +126,7 @@ impl Settings {
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
         .context("Invalid fuzukue-server configuration")?;
-        ensure!(
-            !settings.models.front.trim().is_empty() && !settings.models.command.trim().is_empty(),
-            "Desk models must be nonempty"
-        );
+        ensure!(!settings.models.front.trim().is_empty(), "The front desk model must be nonempty");
         let mut hosts = HashSet::new();
         let mut workspaces = HashSet::new();
         for route in settings.toryo.as_slice() {

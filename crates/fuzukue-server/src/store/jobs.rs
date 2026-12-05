@@ -1,0 +1,516 @@
+use super::{Action, Store, Turn, active, append};
+use anyhow::{Context, Result, ensure};
+use fuzukue_server_protocol::{EventBody, PromptKind};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
+use serde_json::Value;
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE external_events ADD COLUMN worker INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE worker_jobs (
+             id TEXT PRIMARY KEY,
+             thread_id TEXT NOT NULL,
+             origin INTEGER NOT NULL,
+             workspace TEXT NOT NULL,
+             spec TEXT NOT NULL,
+             remote TEXT,
+             outcome TEXT,
+             cancelled INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (thread_id, origin, workspace, spec),
+             FOREIGN KEY (thread_id, origin) REFERENCES turns(thread_id, cursor)
+         );
+         CREATE INDEX active_worker_jobs ON worker_jobs(thread_id) WHERE outcome IS NULL;
+         CREATE TABLE worker_prompts (
+             id TEXT PRIMARY KEY,
+             job_id TEXT NOT NULL REFERENCES worker_jobs(id),
+             kind TEXT NOT NULL,
+             text TEXT NOT NULL,
+             closed INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX open_worker_prompts ON worker_prompts(job_id) WHERE closed = 0;
+         CREATE TABLE worker_messages (
+             id INTEGER PRIMARY KEY,
+             job_id TEXT NOT NULL REFERENCES worker_jobs(id),
+             origin INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             sent INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (job_id, origin, text)
+         );
+         PRAGMA user_version = 8;",
+    )?;
+    let interrupted = tx
+        .prepare("SELECT thread_id, pending FROM turns WHERE finished = 0")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (thread, pending) in interrupted {
+        if let Some(prompt_id) = pending {
+            append(tx, &thread, &EventBody::PromptClosed { prompt_id })?;
+        }
+        append(tx, &thread, &EventBody::Progress {
+            text: "This turn was interrupted by the delegation upgrade. Check any existing Toryo job before retrying.".into(),
+        })?;
+        append(
+            tx,
+            &thread,
+            &EventBody::TurnFinished {
+                outcome: "failed".into(),
+            },
+        )?;
+    }
+    tx.execute(
+        "UPDATE turns SET finished = 1, pending = NULL WHERE finished = 0",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(crate) struct WorkerJob {
+    pub id: String,
+    pub thread_id: String,
+    pub origin: i64,
+    pub workspace: String,
+    pub spec: String,
+    pub remote: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct JobStatus {
+    job_id: String,
+    workspace: String,
+    instruction: String,
+    status: String,
+    prompts: Vec<WorkerPrompt>,
+}
+
+#[derive(Serialize)]
+struct WorkerPrompt {
+    prompt_id: String,
+    kind: String,
+    text: String,
+}
+
+impl Store {
+    pub(crate) fn delegate(
+        &self,
+        thread: &str,
+        workspace: &str,
+        spec: &Value,
+        limit: u32,
+    ) -> Result<(String, bool)> {
+        self.write(|tx| {
+            let origin = live_origin(tx, thread)?;
+            let spec = serde_json::to_string(spec)?;
+            if let Some(id) = tx.query_row(
+                "SELECT id FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
+                params![thread, origin, workspace, spec], |row| row.get(0),
+            ).optional()? {
+                return Ok((id, false));
+            }
+            let count: u32 = tx.query_row(
+                "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL",
+                [thread], |row| row.get(0),
+            )?;
+            ensure!(count < limit, "This thread has reached its limit of {limit} active jobs");
+            let id: String = tx.query_row(
+                "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
+                 VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
+                params![thread, origin, workspace, spec], |row| row.get(0),
+            )?;
+            append(tx, thread, &EventBody::WorkerStatus {
+                job_id: id.clone(), workspace: workspace.to_owned(), status: "queued".into(),
+            })?;
+            Ok((id, true))
+        })
+    }
+
+    pub(crate) fn worker_status(&self, thread: &str, id: Option<&str>) -> Result<Vec<JobStatus>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, workspace, json_extract(spec, '$.instruction'),
+                        coalesce(outcome, CASE WHEN cancelled THEN 'cancelling'
+                            WHEN json_extract(remote, '$.job') IS NOT NULL THEN 'running' ELSE 'queued' END)
+                 FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
+                 ORDER BY rowid DESC",
+            )?;
+            let mut prompts = conn.prepare(
+                "SELECT id, kind, text FROM worker_prompts WHERE job_id = ?1 AND closed = 0 ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map(params![thread, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.map(|row| {
+                let (job_id, workspace, instruction, status) = row?;
+                let prompts = prompts.query_map([&job_id], |row| {
+                    Ok(WorkerPrompt { prompt_id: row.get(0)?, kind: row.get(1)?, text: row.get(2)? })
+                })?.collect::<rusqlite::Result<_>>()?;
+                Ok(JobStatus { job_id, workspace, instruction, status, prompts })
+            }).collect()
+        })
+    }
+
+    pub(crate) fn active_workers(&self) -> Result<Vec<WorkerJob>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, thread_id, origin, workspace, spec, remote FROM worker_jobs WHERE outcome IS NULL",
+            )?;
+            let rows = stmt.query_map([], |row| Ok(WorkerJob {
+                id: row.get(0)?, thread_id: row.get(1)?, origin: row.get(2)?,
+                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?,
+            }))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn worker_origin(&self, job: &WorkerJob) -> Result<Turn> {
+        self.read(|conn| {
+            let sql = format!(
+                "{} WHERE turns.thread_id = ?1 AND turns.cursor = ?2",
+                super::SELECT_TURN
+            );
+            let value =
+                conn.query_row(&sql, params![job.thread_id, job.origin], super::turn_row)?;
+            super::decode_turn(value)
+        })
+    }
+
+    pub(crate) fn cancel_worker(&self, thread: &str, id: &str) -> Result<()> {
+        self.write(|tx| {
+            live_origin(tx, thread)?;
+            let changed = tx.execute(
+                "UPDATE worker_jobs SET cancelled = 1 WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
+                params![thread, id],
+            )?;
+            if changed == 0 {
+                ensure!(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND cancelled = 1)",
+                    params![thread, id], |row| row.get::<_, bool>(0),
+                )?, "No active job with that ID in this thread");
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn worker_cancelled(&self, id: &str) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT cancelled FROM worker_jobs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    pub(crate) fn message_worker(&self, thread: &str, id: &str, text: &str) -> Result<()> {
+        self.write(|tx| {
+            let origin = live_origin(tx, thread)?;
+            ensure!(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0)",
+                params![thread, id], |row| row.get::<_, bool>(0),
+            )?, "No active job with that ID in this thread");
+            tx.execute(
+                "INSERT INTO worker_messages(job_id, origin, text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(job_id, origin, text) DO NOTHING",
+                params![id, origin, text],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn next_worker_message(&self, id: &str) -> Result<Option<(i64, String)>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT id, text FROM worker_messages WHERE job_id = ?1 AND sent = 0 ORDER BY id LIMIT 1",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?))
+    }
+
+    pub(crate) fn worker_message_sent(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn checkpoint_worker(
+        &self,
+        job: &WorkerJob,
+        remote: Option<&str>,
+        events: &[EventBody],
+    ) -> Result<()> {
+        self.write(|tx| {
+            let changed = tx.execute(
+                "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND outcome IS NULL",
+                params![job.id, remote],
+            )?;
+            ensure!(changed == 1, "Worker job already finished");
+            for event in events {
+                match event {
+                    EventBody::Question { prompt_id, text } | EventBody::Approval { prompt_id, text } => {
+                        let (kind, status) = if matches!(event, EventBody::Question { .. }) {
+                            (PromptKind::Question, "needs_answer")
+                        } else {
+                            (PromptKind::Approval, "needs_approval")
+                        };
+                        let kind_text = prompt_kind_text(&kind);
+                        tx.execute(
+                            "INSERT INTO worker_prompts(id, job_id, kind, text) VALUES (?1, ?2, ?3, ?4)",
+                            params![prompt_id, job.id, kind_text, text],
+                        )?;
+                        append(tx, &job.thread_id, &EventBody::WorkerPrompt {
+                            job_id: job.id.clone(), prompt_id: prompt_id.clone(), kind, text: text.clone(),
+                        })?;
+                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()))?;
+                    }
+                    EventBody::PromptClosed { prompt_id } => {
+                        tx.execute("UPDATE worker_prompts SET closed = 1 WHERE id = ?1", [prompt_id])?;
+                        append(tx, &job.thread_id, event)?;
+                    }
+                    _ => { append(tx, &job.thread_id, event)?; }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn finish_worker(
+        &self,
+        job: &WorkerJob,
+        status: &str,
+        report: &str,
+        result: Option<(&str, &str)>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let changed = tx.execute(
+                "UPDATE worker_jobs SET outcome = ?2, remote = NULL WHERE id = ?1 AND outcome IS NULL",
+                params![job.id, status],
+            )?;
+            if changed == 0 {
+                return Ok(());
+            }
+            let open = tx.prepare(
+                "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
+            )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for prompt_id in open {
+                append(tx, &job.thread_id, &EventBody::PromptClosed { prompt_id })?;
+            }
+            if let Some((host, remote_id)) = result {
+                append(tx, &job.thread_id, &EventBody::ResultLinked {
+                    toryo_host: host.into(), job_id: remote_id.into(), result_id: job.id.clone(),
+                })?;
+            }
+            append(tx, &job.thread_id, &EventBody::WorkerStatus {
+                job_id: job.id.clone(), workspace: job.workspace.clone(), status: status.to_owned(),
+            })?;
+            let unsent: i64 = tx.query_row(
+                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
+                [&job.id], |row| row.get(0),
+            )?;
+            let text = if unsent == 0 {
+                report.to_owned()
+            } else {
+                format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
+            };
+            notify(tx, job, &job.id, status, &text, None)
+        })
+    }
+}
+
+pub(super) fn decide(
+    tx: &Transaction<'_>,
+    thread: &str,
+    prompt: &str,
+    kind: &PromptKind,
+    event: &EventBody,
+) -> Result<Action> {
+    let changed = tx.execute(
+        "UPDATE worker_prompts SET closed = 1 WHERE id = ?1 AND kind = ?2 AND closed = 0
+         AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)",
+        params![prompt, prompt_kind_text(kind), thread],
+    )?;
+    if changed == 0 {
+        return Ok(Action::Conflict);
+    }
+    Ok(Action::Accepted(append(tx, thread, event)? as u64))
+}
+
+fn live_origin(conn: &Connection, thread: &str) -> Result<i64> {
+    let (cursor, _, cancelled) = active(conn, thread)?.context("No active desk turn")?;
+    ensure!(cancelled.is_none(), "The desk turn is cancelling");
+    Ok(cursor)
+}
+
+fn prompt_kind_text(kind: &PromptKind) -> &'static str {
+    match kind {
+        PromptKind::Approval => "approval",
+        PromptKind::Question => "question",
+    }
+}
+
+fn notify(
+    tx: &Transaction<'_>,
+    job: &WorkerJob,
+    key: &str,
+    status: &str,
+    report: &str,
+    prompt_id: Option<String>,
+) -> Result<()> {
+    let text = serde_json::to_string(&EventBody::WorkerEvent {
+        job_id: job.id.clone(),
+        status: status.to_owned(),
+        text: report.to_owned(),
+        prompt_id,
+    })?;
+    tx.execute(
+        "INSERT INTO external_events(thread_id, event_key, text, worker) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT(thread_id, event_key) DO NOTHING",
+        params![job.thread_id, format!("\0worker:{key}"), text],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Admission;
+    use serde_json::json;
+
+    #[test]
+    fn jobs_and_all_notifications_survive_busy_desk_and_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("conversation.sqlite3");
+        let db = Store::open(&path)?;
+        let thread = db.create("Parent")?.id;
+        let unrelated = db.create("Other")?.id;
+        assert_eq!(
+            db.admit(&thread, "go", "Delegate several jobs")?,
+            Admission::New(1)
+        );
+        let first = db.delegate(&thread, "project", &json!({"instruction":"First"}), 3)?;
+        assert_eq!(
+            db.delegate(&thread, "project", &json!({"instruction":"First"}), 3)?,
+            (first.0.clone(), false)
+        );
+        for task in ["Second", "Third"] {
+            assert!(
+                db.delegate(&thread, "project", &json!({"instruction":task}), 3)?
+                    .1
+            );
+        }
+        assert!(
+            db.delegate(&thread, "project", &json!({"instruction":"Fourth"}), 3)
+                .is_err()
+        );
+        assert!(db.worker_status(&unrelated, Some(&first.0))?.is_empty());
+        let turn = db.active_turns()?.pop().unwrap();
+        db.checkpoint(
+            &turn,
+            None,
+            None,
+            &[EventBody::TurnFinished {
+                outcome: "completed".into(),
+            }],
+        )?;
+
+        assert!(matches!(
+            db.admit(&thread, "chat", "Another message")?,
+            Admission::New(_)
+        ));
+        let active = db.active_workers()?;
+        let job = active.iter().find(|job| job.id == first.0).unwrap();
+        db.checkpoint_worker(
+            job,
+            Some(r#"{"after":4}"#),
+            &[EventBody::Question {
+                prompt_id: "worker-question".into(),
+                text: "Which option?".into(),
+            }],
+        )?;
+        assert!(matches!(
+            db.answer(&unrelated, "worker-question", "wrong thread")?,
+            Action::Conflict
+        ));
+        assert!(matches!(
+            db.approve(&thread, "worker-question", true)?,
+            Action::Conflict
+        ));
+        assert!(matches!(
+            db.answer_worker(&thread, "worker-question", "The first")?,
+            Action::Accepted(_)
+        ));
+        assert!(matches!(
+            db.answer_worker(&thread, "worker-question", "again")?,
+            Action::Conflict
+        ));
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.active_workers()?.len(), 3);
+        assert_eq!(
+            db.active_workers()?
+                .into_iter()
+                .find(|job| job.id == first.0)
+                .unwrap()
+                .remote
+                .as_deref(),
+            Some(r#"{"after":4}"#)
+        );
+        for job in &active {
+            db.finish_worker(
+                job,
+                "completed",
+                "synthetic report",
+                Some(("host", &job.id)),
+            )?;
+            db.finish_worker(
+                job,
+                "completed",
+                "synthetic report",
+                Some(("host", &job.id)),
+            )?;
+        }
+        assert!(!db.admit_external_events()?);
+        let turn = db.active_turns()?.pop().unwrap();
+        assert_eq!(turn.text, "Another message");
+        db.checkpoint(
+            &turn,
+            None,
+            None,
+            &[EventBody::TurnFinished {
+                outcome: "completed".into(),
+            }],
+        )?;
+        drop(db);
+
+        let mut ids = std::collections::HashSet::new();
+        for status in ["needs_answer", "completed", "completed", "completed"] {
+            let db = Store::open(&path)?;
+            assert!(db.admit_external_events()?);
+            assert!(!db.admit_external_events()?);
+            let turn = db.active_turns()?.pop().unwrap();
+            assert_eq!(turn.source(), "worker_event");
+            assert!(ids.insert(turn.request_id.clone()));
+            assert_eq!(serde_json::from_str::<Value>(&turn.text)?["status"], status);
+            db.checkpoint(
+                &turn,
+                None,
+                None,
+                &[EventBody::TurnFinished {
+                    outcome: "completed".into(),
+                }],
+            )?;
+        }
+        let db = Store::open(&path)?;
+        assert!(!db.admit_external_events()?);
+        let events = db.get(&thread)?.unwrap().events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.body, EventBody::ResultLinked { .. }))
+                .count(),
+            3
+        );
+        Ok(())
+    }
+}

@@ -119,6 +119,10 @@ fn handle(s: &mut State, q: Q) -> R {
                         },
                     );
                     t.active = true;
+                    if matches!(text.as_str(), "Review the example" | "Any progress?") && t.title == "Delegated review" {
+                        delegation_fixture(t, &text);
+                        return R::Accepted { thread_id: t.id.clone(), cursor };
+                    }
                     emit(
                         t,
                         E::JobLinked {
@@ -234,6 +238,33 @@ fn handle(s: &mut State, q: Q) -> R {
         }
     }
 }
+fn delegation_fixture(thread: &mut Thread, text: &str) {
+    const JOB: &str = "job-a7b1c83d";
+    let starting = text == "Review the example";
+    if starting {
+        emit(thread, E::WorkerStatus {
+            job_id: JOB.into(), workspace: "sample".into(), status: "running".into(),
+        });
+    }
+    let reply = if starting { "I queued the review." } else { "The review is running." };
+    emit(thread, E::ReplyDelta { text: reply.into() });
+    emit(thread, E::TurnFinished { outcome: "completed".into() });
+    if !starting {
+        emit(thread, E::WorkerStatus {
+            job_id: JOB.into(), workspace: "sample".into(), status: "completed".into(),
+        });
+        emit(thread, E::ResultLinked {
+            toryo_host: "fixture".into(), job_id: JOB.into(), result_id: "fixture-result".into(),
+        });
+        emit(thread, E::WorkerEvent {
+            job_id: JOB.into(), status: "completed".into(), text: "Review finished.".into(), prompt_id: None,
+        });
+        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into() });
+        emit(thread, E::TurnFinished { outcome: "completed".into() });
+    }
+    thread.active = false;
+}
+
 fn finish(t: &mut Thread, _cursor: u64, outcome: &str) {
     if outcome == "completed" {
         let job_id = t

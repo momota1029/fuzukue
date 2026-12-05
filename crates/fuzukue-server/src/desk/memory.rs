@@ -1,13 +1,14 @@
-//! The front desk's memory tools, shared by the Codex and Claude MCP clients.
+//! The front desk's MCP endpoint, shared by Codex and Claude Code.
 
 use crate::{
+    jobs,
     service::Server,
     store::{Turn, memory},
 };
 use anyhow::{Result, bail, ensure};
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -41,7 +42,7 @@ pub(crate) async fn bind() -> Result<(TcpListener, AgentMcpConnection)> {
 }
 
 pub(crate) async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<()> {
-    let app = Router::new().route("/mcp", post(handle)).with_state(server);
+    let app = Router::new().route("/mcp/{thread}", post(handle)).with_state(server);
     Ok(axum::serve(listener, app).await?)
 }
 
@@ -68,7 +69,7 @@ pub(super) fn tool_line(server: &Server, turn: &Turn, name: &str) -> Result<()> 
             turn.work.as_ref(),
             None,
             &[EventBody::Progress {
-                text: format!("{name} · fuzukue memory"),
+                text: format!("{name} · fuzukue"),
             }],
         )?;
     }
@@ -103,6 +104,7 @@ fn validate_scope(server: &Server, scope: &str) -> Result<()> {
 
 async fn handle(
     State(server): State<Arc<Server>>,
+    Path(thread): Path<String>,
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Response {
@@ -127,7 +129,11 @@ async fn handle(
         Some("tools/call") => {
             let args = input["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let name = input["params"]["name"].as_str().unwrap_or_default();
-            let (failed, message) = match call(&server, name, args) {
+            let (failed, message) = match if name.starts_with("memory_") {
+                call(&server, name, args)
+            } else {
+                jobs::tools::call(&server, &thread, name, args)
+            } {
                 Ok(result) => (false, result.to_string()),
                 Err(error) => (true, error.to_string()),
             };
@@ -225,7 +231,7 @@ fn tools() -> Vec<Value> {
             "annotations":{"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false}
         })
     };
-    vec![
+    let mut definitions = vec![
         tool(
             "memory_save",
             "Proactively save a durable preference, decision, work or environment fact, correction, or learned procedure as soon as it may help later, even if mentioned in passing. Save only from the user's conversation or your own verified work. Do not ask first. Search and update existing items to avoid duplicates. Worker sharing defaults to false.",
@@ -284,11 +290,20 @@ fn tools() -> Vec<Value> {
             false,
             false,
         ),
-    ]
+    ];
+    definitions.extend(jobs::tools::definitions());
+    definitions
 }
 
-pub(super) fn codex_servers(server: &Server) -> Result<BTreeMap<String, toml::Table>> {
+pub(super) fn connection(server: &Server, turn: &Turn) -> AgentMcpConnection {
+    let mut connection = server.memory_mcp.clone();
+    connection.url.push('/');
+    connection.url.push_str(&turn.thread_id);
+    connection
+}
+
+pub(super) fn codex_servers(server: &Server, turn: &Turn) -> Result<BTreeMap<String, toml::Table>> {
     let mut servers = server.settings.desk.mcp_servers.clone();
-    servers.insert(NAME.to_owned(), codex_config(&server.memory_mcp)?);
+    servers.insert(NAME.to_owned(), codex_config(&connection(server, turn))?);
     Ok(servers)
 }

@@ -7,6 +7,8 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+mod jobs;
+pub(crate) use jobs::WorkerJob;
 
 pub(crate) mod memory;
 
@@ -52,13 +54,14 @@ pub struct Turn {
     pub attachments: Vec<Attachment>,
     pub request_id: String,
     pub work: Option<Value>,
-    pub pending: bool,
     pub cancel: bool,
 }
 
 impl Turn {
     pub fn source(&self) -> &'static str {
-        if self.request_id.starts_with("external:") {
+        if self.request_id.starts_with("worker:") {
+            "worker_event"
+        } else if self.request_id.starts_with("external:") {
             "external_event"
         } else if self.request_id.starts_with("scheduled:") {
             "scheduled"
@@ -71,12 +74,6 @@ impl Turn {
         self.work.as_ref().is_some_and(|work| work["desk_approval"] == true)
     }
 
-    pub fn waiting_for_desk_answer(&self) -> bool {
-        self.pending
-            && !self.cancel
-            && !self.had_desk_approval()
-            && self.work.as_ref().is_none_or(|work| work["remote"].is_null())
-    }
 }
 
 impl Store {
@@ -131,7 +128,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=7) => {}
+            (APPLICATION_ID, 2..=8) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -193,6 +190,9 @@ impl Store {
                  CREATE INDEX attachment_inbox ON attachments(thread_id, in_inbox);
                  PRAGMA user_version = 7;",
             )?;
+        }
+        if version < 8 {
+            jobs::migrate(&tx)?;
         }
         memory::init(&tx)?;
         tx.commit()?;
@@ -335,6 +335,7 @@ impl Store {
         text: &str,
     ) -> Result<ExternalEventAdmission> {
         self.write(|tx| {
+            anyhow::ensure!(!key.contains('\0'), "Invalid external event key");
             if title(tx, thread)?.is_none() {
                 return Ok(ExternalEventAdmission::Missing);
             }
@@ -361,23 +362,32 @@ impl Store {
             let mut admitted = false;
             loop {
                 let next = tx.query_row(
-                    "SELECT id, thread_id, text FROM external_events AS event
+                    "SELECT id, thread_id, text, worker FROM external_events AS event
                      WHERE delivered = 0 AND NOT EXISTS (
                          SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0
                      ) ORDER BY id LIMIT 1",
                     [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)),
                 ).optional()?;
-                let Some((id, thread, text)) = next else {
+                let Some((id, thread, text, worker)) = next else {
                     return Ok(admitted);
                 };
-                let request: String = tx.query_row(
-                    "SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0),
-                )?;
-                anyhow::ensure!(
-                    matches!(admit(tx, &thread, &request, &text)?, Admission::New(_)),
-                    "Could not admit external event"
-                );
+                if worker {
+                    let body: EventBody = serde_json::from_str(&text)?;
+                    let cursor = append(tx, &thread, &body)?;
+                    tx.execute(
+                        "INSERT INTO turns(thread_id, cursor, request_id, text) VALUES (?1, ?2, ?3, ?4)",
+                        params![thread, cursor, format!("worker:{id}"), text],
+                    )?;
+                } else {
+                    let request: String = tx.query_row(
+                        "SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0),
+                    )?;
+                    anyhow::ensure!(
+                        matches!(admit(tx, &thread, &request, &text)?, Admission::New(_)),
+                        "Could not admit external event"
+                    );
+                }
                 tx.execute("UPDATE external_events SET delivered = 1 WHERE id = ?1", [id])?;
                 admitted = true;
             }
@@ -431,65 +441,13 @@ impl Store {
 
     pub fn active_turns(&self) -> Result<Vec<Turn>> {
         self.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT turns.thread_id, turns.cursor, text, work, pending IS NOT NULL,
-                        cancel_cursor IS NOT NULL, request_id,
-                        COALESCE(json_extract(body, '$.attachments'), '[]')
-                 FROM turns JOIN events USING (thread_id, cursor) WHERE finished = 0",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?,
-                    row.get(4)?, row.get(5)?, row.get(6)?, row.get::<_, String>(7)?))
-            })?;
-            rows.map(|row| {
-                let (thread_id, cursor, text, work, pending, cancel, request_id, attachments) = row?;
-                Ok(Turn {
-                    thread_id, cursor, text, pending, cancel, request_id,
-                    work: work.map(|work| serde_json::from_str(&work)).transpose()?,
-                    attachments: serde_json::from_str(&attachments)?,
-                })
-            }).collect()
+            let mut stmt = conn.prepare(&format!("{SELECT_TURN} WHERE finished = 0"))?;
+            let rows = stmt.query_map([], turn_row)?;
+            rows.map(|row| decode_turn(row?)).collect()
         })
     }
 
     /// Update an active turn's checkpoint and publish its events in one transaction.
-    /// Admit both workers and their parent checkpoint in one transaction.
-    pub fn start_parallel(
-        &self,
-        turn: &Turn,
-        jobs: [(String, Value); 2],
-        parent_work: impl FnOnce([String; 2]) -> Result<Value>,
-    ) -> Result<()> {
-        self.write(|tx| {
-            let parent = title(tx, &turn.thread_id)?.context("Missing supervisor thread")?;
-            let mut children = Vec::with_capacity(2);
-            for (index, (text, work)) in jobs.into_iter().enumerate() {
-                let name = format!("{parent} · Job {}", index + 1);
-                let child = create(tx, &name)?;
-                let cursor = create_turn(tx, &child.id, "supervisor", &text, turn.attachments.clone())?;
-                tx.execute(
-                    "UPDATE turns SET work = ?3 WHERE thread_id = ?1 AND cursor = ?2",
-                    params![child.id, cursor as i64, serde_json::to_string(&work)?],
-                )?;
-                children.push(child.id);
-                append(tx, &turn.thread_id, &EventBody::Progress {
-                    text: format!("Delegated to {name}"),
-                })?;
-            }
-            let ids = children.try_into().expect("exactly two delegated threads");
-            let work = serde_json::to_string(&parent_work(ids)?)?;
-            let updated = tx.execute(
-                "UPDATE turns SET work = ?3 WHERE thread_id = ?1 AND cursor = ?2
-                 AND finished = 0 AND cancel_cursor IS NULL",
-                params![turn.thread_id, turn.cursor, work],
-            )?;
-            if updated != 1 {
-                bail!("The supervisor turn can no longer start jobs");
-            }
-            Ok(())
-        })
-    }
-
     pub fn checkpoint(
         &self,
         turn: &Turn,
@@ -523,6 +481,13 @@ impl Store {
         })
     }
 
+    pub(crate) fn answer_worker(&self, id: &str, prompt_id: &str, text: &str) -> Result<Action> {
+        self.write(|tx| jobs::decide(tx, id, prompt_id, &PromptKind::Question, &EventBody::WorkerAnswered {
+            prompt_id: prompt_id.to_owned(),
+            text: text.to_owned(),
+        }))
+    }
+
     pub fn answer(&self, id: &str, prompt_id: &str, text: &str) -> Result<Action> {
         self.decide(id, prompt_id, PromptKind::Question, EventBody::Answered {
             prompt_id: prompt_id.to_owned(),
@@ -543,9 +508,12 @@ impl Store {
                 return Ok(Action::Missing);
             }
             let Some((turn, Some(pending), None)) = active(tx, id)? else {
-                return Ok(Action::Conflict);
+                return jobs::decide(tx, id, prompt_id, &kind, &event);
             };
-            if pending != prompt_id || prompt_kind(tx, id, turn, prompt_id)? != kind {
+            if pending != prompt_id {
+                return jobs::decide(tx, id, prompt_id, &kind, &event);
+            }
+            if prompt_kind(tx, id, turn, prompt_id)? != kind {
                 return Ok(Action::Conflict);
             }
             let cursor = append(tx, id, &event)?;
@@ -562,7 +530,7 @@ impl Store {
             let body: Option<String> = conn.query_row(
                 "SELECT body FROM events WHERE thread_id = ?1 AND cursor > ?2
                    AND json_extract(body, '$.prompt_id') = ?3
-                   AND json_extract(body, '$.type') IN ('answered', 'approval_decided')",
+                   AND json_extract(body, '$.type') IN ('answered', 'worker_answered', 'approval_decided')",
                 params![turn.thread_id, turn.cursor, prompt_id],
                 |row| row.get(0),
             ).optional()?;
@@ -613,6 +581,27 @@ impl Store {
             Ok(Action::Accepted(cursor as u64))
         })
     }
+}
+
+const SELECT_TURN: &str =
+    "SELECT turns.thread_id, turns.cursor, text, work, cancel_cursor IS NOT NULL, request_id,
+            COALESCE(json_extract(body, '$.attachments'), '[]')
+     FROM turns JOIN events USING (thread_id, cursor)";
+
+type TurnRow = (String, i64, String, Option<String>, bool, String, String);
+
+fn turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRow> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
+        row.get(4)?, row.get(5)?, row.get(6)?))
+}
+
+fn decode_turn(row: TurnRow) -> Result<Turn> {
+    let (thread_id, cursor, text, work, cancel, request_id, attachments) = row;
+    Ok(Turn {
+        thread_id, cursor, text, cancel, request_id,
+        work: work.map(|work| serde_json::from_str(&work)).transpose()?,
+        attachments: serde_json::from_str(&attachments)?,
+    })
 }
 
 fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
@@ -866,6 +855,16 @@ mod tests {
         Ok(())
     }
 
+    fn remove_worker_schema(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "DROP TABLE worker_prompts;
+             DROP TABLE worker_messages;
+             DROP TABLE worker_jobs;
+             ALTER TABLE external_events DROP COLUMN worker;",
+        )?;
+        Ok(())
+    }
+
     #[test]
     fn existing_databases_gain_attachments_and_keep_memory() -> Result<()> {
         for had_memory in [false, true] {
@@ -882,6 +881,7 @@ mod tests {
             }
             drop(db);
             let old = Connection::open(&path)?;
+            remove_worker_schema(&old)?;
             old.execute_batch("DROP TABLE attachments; PRAGMA user_version = 6;")?;
             if !had_memory {
                 old.execute_batch("DROP TABLE memory_items;")?;
@@ -889,10 +889,11 @@ mod tests {
             drop(old);
 
             let db = Store::open(&path)?;
-            let turns = db.active_turns()?;
-            assert_eq!(turns[0].thread_id, old_thread);
-            assert_eq!(turns[0].request_id, "existing");
-            assert!(turns[0].attachments.is_empty());
+            let history = db.get(&old_thread)?.unwrap();
+            assert!(!history.active);
+            assert!(matches!(&history.events[0].body,
+                EventBody::UserMessage { client_request_id, attachments, .. }
+                    if client_request_id == "existing" && attachments.is_empty()));
 
             let item = if had_memory {
                 db.memory_read(1)?
@@ -930,6 +931,7 @@ mod tests {
         let id = db.create("existing")?.id;
         drop(db);
         let conn = Connection::open(&path)?;
+        remove_worker_schema(&conn)?;
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
@@ -952,6 +954,7 @@ mod tests {
         let id = db.create("existing")?.id;
         drop(db);
         let conn = Connection::open(&path)?;
+        remove_worker_schema(&conn)?;
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
@@ -976,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn version_three_database_keeps_active_turns() -> Result<()> {
+    fn version_three_database_preserves_interrupted_turns() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("conversations.sqlite3");
         let db = Store::open(&path)?;
@@ -985,6 +988,7 @@ mod tests {
         drop(db);
 
         let conn = Connection::open(&path)?;
+        remove_worker_schema(&conn)?;
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE attachments;
@@ -993,7 +997,11 @@ mod tests {
         drop(conn);
 
         let db = Store::open(&path)?;
-        assert_eq!(db.active_turns()?[0].text, "in flight");
+        let history = db.get(&id)?.unwrap();
+        assert!(!history.active);
+        assert!(matches!(&history.events[0].body, EventBody::UserMessage { text, .. } if text == "in flight"));
+        assert!(matches!(history.events.last().map(|event| &event.body),
+            Some(EventBody::TurnFinished { outcome }) if outcome == "failed"));
         assert!(!db.admit_external_events()?);
         Ok(())
     }
@@ -1007,6 +1015,7 @@ mod tests {
         assert_eq!(db.admit(&id, "request", "in flight")?, Admission::New(1));
         drop(db);
         let conn = Connection::open(&path)?;
+        remove_worker_schema(&conn)?;
         conn.execute_batch(
             "DROP TABLE external_events;
              CREATE TABLE git_watches (name TEXT PRIMARY KEY);
@@ -1017,7 +1026,11 @@ mod tests {
         drop(conn);
 
         let db = Store::open(&path)?;
-        assert_eq!(db.active_turns()?[0].text, "in flight");
+        let history = db.get(&id)?.unwrap();
+        assert!(!history.active);
+        assert!(matches!(&history.events[0].body, EventBody::UserMessage { text, .. } if text == "in flight"));
+        assert!(matches!(history.events.last().map(|event| &event.body),
+            Some(EventBody::TurnFinished { outcome }) if outcome == "failed"));
         let conn = Connection::open(&path)?;
         let tables: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name IN ('git_watches', 'git_watch_wakeups')",

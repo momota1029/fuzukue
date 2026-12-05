@@ -1,0 +1,9 @@
+# Asynchronous delegation in the new stack
+
+Codex and Claude Code use the same front-desk MCP endpoint for delegation and memory. The endpoint associates a tool call with its desk thread. The desk uses `delegate`, `list_jobs`, `job_status`, `message_worker`, `answer_worker`, and `cancel_job`. Delegation records a job in SQLite and returns its ID before contacting Toryo. The server limits active jobs per thread with the top-level `max_active_jobs_per_thread` setting, which defaults to 4. Desk turns produce ordinary replies and finish independently of the workers.
+
+The server runs and resumes each delegated job independently. It persists Toryo's submission key and event cursor, along with the remote job ID when known. It commits prompt and terminal notifications with the job checkpoint to the existing external-event inbox. Stable event IDs and atomic inbox admission give each notification one transcript turn across reconnects and restarts. An interrupted desk response can be retried from that turn. Toryo determines the outcome of interrupted worker commands. The desk receives typed job events with worker text as reference data. A completion can summarize results and surface any decision needed from the user.
+
+The transcript shows queued and finished jobs and retains Toryo result links. Native worker questions and approvals keep their existing cards and can coexist with desk turns. A desk may relay an answer or an explicit user approval to a worker. Follow-ups use the worker conversation after the current run. Attachments, configured test results, and worker-shareable memory follow the existing job preparation paths.
+
+The upgrade preserves threads and historical transcript events. Active turns using the former fixed-format handoff end with an upgrade message so the user can decide whether to resubmit.

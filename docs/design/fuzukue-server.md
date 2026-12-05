@@ -23,8 +23,9 @@ current configuration.
 - SQLite recognizes application ID `0x5445424b` (`TEBK`) and existing
   conversation schemas and event tags. The config loader still accepts
   `toryo.desk_workspace` and `toryo.desk_snapshot` in older homes.
-- Saved Toryo request IDs beginning with `tebunko-` are replayed verbatim.
-  New requests use `fuzukue-server-`.
+- Delegated jobs keep a stable submission ID and replay saved Toryo progress after
+  reconnecting. The upgrade retains older transcripts and result links and marks
+  in-flight turns from the former handoff format failed.
 
 Set `FUZUKUE_SERVER_CODEX` to override the Codex executable.
 
@@ -121,10 +122,10 @@ restarting fuzukue-server.
 
 ```toml
 port = 7878
+max_active_jobs_per_thread = 4
 
 [models]
 front = "FRONT_MODEL_ID"
-command = "COMMAND_MODEL_ID"
 
 [toryo]
 host = "wsl-local"
@@ -158,16 +159,13 @@ the cadence from there.
 
 ## Roles and skills
 
-- Put shared desk instructions in `AGENTS.md` and role instructions in
-  `front/AGENTS.md` and `command/AGENTS.md` inside the fuzukue-server home. The front
-  desk answers ordinary messages in its Codex conversation. When it decides a
-  request needs project work, it sends a short acknowledgment before the
-  project command role starts. That role chooses one unit of work and its
-  skills, then reviews the worker's report before handing it back to the front
-  desk. Project planning uses temporary Codex conversations in the same
-  app-server. A conversation question pauses the turn until an answer arrives.
-  Set `models.front_effort` to select the reasoning effort for new desk
-  conversations. The installed Codex profile supplies the default effort.
+- Put shared desk instructions in `AGENTS.md` and front-desk instructions in
+  `front/AGENTS.md` inside the fuzukue-server home. Codex and Claude Code use the
+  same delegation tools. The desk chooses the workspace and skills when needed.
+  Job notifications get their own desk reply, and native worker questions and
+  approvals appear in the transcript. Set `models.front_effort` to select the
+  reasoning effort for new desk conversations.
+  [Asynchronous delegation](../stack-async-delegation.md)
 - Put user skills in `skills/NAME/SKILL.md` and their supporting files alongside
   it. The configured project directory takes precedence for matching names.
   Include `target_os: linux` in the skill front matter for WSL scripts. fuzukue-server

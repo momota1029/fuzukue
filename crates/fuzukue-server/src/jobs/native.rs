@@ -1,7 +1,7 @@
-use super::{text_field, Event, Server, Toryo, Turn};
-use anyhow::{bail, Context, Result};
+use super::{Event, Server, Toryo, Turn, text_field};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize)]
@@ -34,7 +34,9 @@ impl NativePrompt {
             .context("Toryo omitted the prompt ID")?;
         let details = &question["details"];
         let kind = match text_field(question, "method")? {
-            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "claude/requestApproval" => {
+            "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "claude/requestApproval" => {
                 let command = details["command"]
                     .as_str()
                     .unwrap_or("Approve the proposed file changes");
@@ -121,7 +123,10 @@ impl NativePrompt {
             (Kind::Approval(_), Some(Event::ApprovalDecided { approved, .. })) => {
                 json!({"type":"approval", "question":self.id, "approve":approved})
             }
-            (Kind::Question { fields, answers }, Some(Event::Answered { text, .. })) => {
+            (
+                Kind::Question { fields, answers },
+                Some(Event::Answered { text, .. } | Event::WorkerAnswered { text, .. }),
+            ) => {
                 let accept = answers.len() + 1 == fields.len();
                 let field = &fields[answers.len()];
                 if !accept {
@@ -149,7 +154,9 @@ impl NativePrompt {
             Err(error)
                 if error
                     .downcast_ref::<super::RemoteError>()
-                    .is_some_and(|remote| remote.kind() == "AgentQuestionClosed") => {}
+                    .is_some_and(|remote| {
+                        matches!(remote.kind(), "AgentQuestionClosed" | "AgentInputClosed")
+                    }) => {}
             Err(error) => return Err(error),
         }
         self.sent = true;

@@ -34,7 +34,7 @@ pub(super) async fn reply(
         restricted: true,
         unattended: true,
         effort: effort.map(str::to_owned),
-        mcp: Some(server.memory_mcp.clone()),
+        mcp: Some(memory::connection(server, turn)),
         mcp_name: Some(memory::NAME),
         mcp_only: true,
         allowed_mcp_tools: memory::tool_names(),
@@ -45,7 +45,7 @@ pub(super) async fn reply(
         if server.store.cancel_requested(turn)? {
             return Ok(None);
         }
-        if launch.resume.is_none() || request.include_history {
+        if launch.resume.is_none() {
             request.input["history"] = serde_json::to_value(history(&server.store, turn)?)?;
         }
         let mut process = ClaudeProcess::start(&executable, &server.home, &launch)
@@ -134,7 +134,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
                         .iter()
                         .any(|s| s["name"] == memory::NAME && s["status"] == "connected")
                 });
-                anyhow::ensure!(connected, "Claude Code did not connect to fuzukue memory");
+                anyhow::ensure!(connected, "Claude Code did not connect to the fuzukue MCP endpoint");
             }
             (Some("assistant"), _) => {
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {

@@ -399,6 +399,33 @@ impl Runner {
                 .is_some_and(|t| !t.active && t.pending.is_none())
         })
         .await?;
+        let delegated = seed(address, "Delegated review", "Review the example").await?;
+        self.click(cx, "refresh-threads")?;
+        self.wait(cx, "delegated thread in sidebar", |view| {
+            view.threads.iter().any(|t| t.id == delegated)
+        }).await?;
+        self.click(cx, &format!("thread-{delegated}"))?;
+        self.wait(cx, "idle desk with a running job", |view| {
+            view.selected.as_deref() == Some(&delegated)
+                && view.transcript.as_ref().is_some_and(|t| {
+                    !t.active && t.lines.iter().any(|line| line.text.ends_with(" · Running"))
+                })
+        }).await?;
+        self.capture(cx, "fuzukue-client-job-running.png")?;
+        self.update(cx, |view, window, cx| {
+            view.drafts[&delegated].input.update(cx, |input, cx| {
+                input.set_value("Any progress?", window, cx);
+            });
+        })?;
+        self.click(cx, "send")?;
+        self.wait(cx, "worker completion as a separate desk reply", |view| {
+            view.transcript.as_ref().is_some_and(|t| {
+                !t.active
+                    && t.lines.iter().any(|line| line.text.ends_with(" · Completed"))
+                    && t.lines.last().is_some_and(|line| line.text == "The worker finished reviewing the example.")
+            })
+        }).await?;
+        self.capture(cx, "fuzukue-client-job-completed.png")?;
         Ok(())
     }
 

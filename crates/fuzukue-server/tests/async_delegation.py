@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Exercise async delegation with a deterministic Toryo bridge and a fixture or signed-in desk."""
+
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from restart_client import replay, request, terminal
+
+
+def bridge(root):
+    def emit(kind, value=None):
+        print(json.dumps({"type": kind, "value": value}), flush=True)
+
+    emit("authenticated")
+    frame = json.loads(sys.stdin.readline())
+    if frame["op"] == "owner_command":
+        assert frame["command"]["op"] == "observe_workspace"
+        emit("version", {"id": "synthetic-snapshot"})
+        return
+
+    call = frame["call"]
+    op = call["op"]
+    with closing(sqlite3.connect(root / "bridge.sqlite3", timeout=10)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, task TEXT, cancelled INTEGER DEFAULT 0, response TEXT)")
+        if op in {"submit", "develop", "reconcile_submission", "reconcile_development"}:
+            job = call["request"]
+            command = json.loads(call["input"]["instruction"])["command"]
+            task = re.search(r"WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|TEST_GATE", command).group()
+            previous = db.execute("SELECT task FROM jobs WHERE id = ?", (job,)).fetchone()
+            if op.startswith("reconcile") and previous is None:
+                emit("agent_submission")
+                return
+            db.execute("INSERT OR IGNORE INTO jobs(id, task) VALUES (?, ?)", (job, task))
+            db.commit()
+            (root / task).write_text(job)
+            emit("agent_submission" if op.startswith("reconcile") else "accepted",
+                 {"accepted": {"id": job}})
+            return
+
+        job = call["job"]
+        task = db.execute("SELECT task FROM jobs WHERE id = ?", (job,)).fetchone()[0]
+        if op == "input":
+            value = call["input"]
+            if value["type"] == "instruction":
+                (root / f"{task}-follow-up").write_text(value["text"])
+            elif value["type"] == "answer":
+                db.execute("UPDATE jobs SET response = ? WHERE id = ?", (value["answers"]["option"][0], job))
+                db.commit()
+            else:
+                raise AssertionError("Unexpected worker input")
+            emit("agent_input", {})
+            return
+        if op == "cancel":
+            db.execute("UPDATE jobs SET cancelled = 1 WHERE id = ?", (job,))
+            db.commit()
+            emit("accepted", {})
+            return
+
+        def status():
+            return db.execute("SELECT cancelled, response FROM jobs WHERE id = ?", (job,)).fetchone()
+
+        if op == "result":
+            cancelled, _ = status()
+            emit("agent_result", {"job": {"job": job, "changed": task == "TEST_GATE",
+                                          "end": "Cancelled" if cancelled else {"Exit": 0}}})
+            return
+        if op != "events":
+            raise AssertionError("Unexpected bridge operation")
+
+        cursor = 0
+        after = call["after"] or 0
+
+        def event(**value):
+            nonlocal cursor
+            cursor += 1
+            if cursor > after:
+                emit("agent_progress", {"cursor": cursor, "event": value})
+
+        if task == "NATIVE_FORM":
+            event(type="question", question={"id": 1, "method": "item/tool/requestUserInput",
+                  "details": {"questions": [{"id": "option", "question": "Which option?"}]}})
+        while True:
+            cancelled, response = status()
+            if cancelled or response or (root / f"{task}-release").exists():
+                break
+            # Closing a subscription must detach without stopping the job.
+            if select.select([sys.stdin], [], [], 0.05)[0]:
+                return
+        if response:
+            event(type="question_closed", question=1)
+        if not cancelled:
+            report = f"{task}_COMPLETE" if response is None else f"Selected {response}"
+            event(type="native", method="item/completed",
+                  details={"item": {"type": "agentMessage", "text": report}})
+        emit("end")
+
+
+def wait_for(predicate, description, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError(f"Timed out waiting for {description}")
+
+
+def run(args):
+    home = args.home.resolve()
+    home.mkdir()
+    gate = args.gate.resolve()
+    gate.mkdir(exist_ok=True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert port not in {49943, 49954, 49964}
+    address = "127.0.0.1", port
+    mock_desk = args.adapter == "fixture"
+    env = os.environ.copy()
+    if mock_desk:
+        fixture = home / "desk-fixture"
+        fixture.write_text("#!/bin/sh\nexec " + shlex.join([
+            sys.executable, str(Path(__file__).with_name("resident_desk.py").resolve()), "--fixture",
+        ]) + "\n")
+        fixture.chmod(0o700)
+        env["FUZUKUE_SERVER_CODEX"] = str(fixture)
+        (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
+    if args.bridge is None:
+        executable = Path(__file__).resolve()
+        bridge_path, socket_path = str(executable), str(gate)
+        assert os.name != "nt", "Provide the WSL paths on Windows"
+    else:
+        bridge_path, socket_path = args.bridge, args.socket
+    (home / "config.toml").write_text(f"""port = {port}
+max_active_jobs_per_thread = 3
+[desk]
+adapter = "{'codex' if mock_desk else args.adapter}"
+[models]
+front = "{args.model}"
+front_effort = "low"
+[toryo]
+host = "synthetic"
+distro = "{args.distro}"
+user = "{args.user}"
+bridge = "{bridge_path}"
+socket = "{socket_path}"
+owner_key_file = "-"
+project_workspace = "fixture"
+project_model = "fixture"
+writable = true
+[toryo.test]
+argv = ["synthetic-test"]
+timeout = 10000
+""")
+    process = None
+
+    def start():
+        nonlocal process
+        process = subprocess.Popen([args.server, "serve", "--home", str(home)],
+                                   cwd=home, env=env, stdin=subprocess.PIPE)
+        process.stdin.write(b"synthetic-bridge-placeholder\n")
+        process.stdin.close()
+
+        def listening():
+            assert process.poll() is None, "Server exited before listening"
+            try:
+                return request(address, op="list_threads")
+            except ConnectionError:
+                return None
+
+        wait_for(listening, "server", timeout=15)
+
+    def stop():
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=15)
+
+    def snapshot():
+        return request(address, op="get_thread", thread_id=thread)["thread"]
+
+    def ask(key, fixture, live):
+        posted = request(address, op="post_message", thread_id=thread, client_request_id=key,
+                         text=fixture if mock_desk else live)
+        events = list(replay(address, thread, posted["cursor"] - 1, terminal, timeout=120))
+        assert events[-1]["outcome"] == "completed", events
+        return "".join(value["text"] for value in events if value["type"] == "reply_delta")
+
+    def completed(status, job):
+        history = snapshot()
+        events = history["events"]
+        for index, event in enumerate(events):
+            if (event["type"], event.get("status"), event.get("job_id")) == ("worker_event", status, job):
+                return next((e for e in events[index+1:] if terminal(e)), None)
+        return None
+
+    try:
+        start()
+        thread = request(address, op="create_thread", title="Asynchronous test")["thread"]["id"]
+        ask("delegate", "Fixture delegate WAIT_ALPHA,WAIT_BETA",
+            "Call the delegate tool twice now. Use exactly WAIT_ALPHA as the first instruction "
+            "and exactly WAIT_BETA as the second. These are running-job fixtures. "
+            "Give a short acknowledgment and end your turn.")
+        wait_for(lambda: all((gate / name).exists() for name in ("WAIT_ALPHA", "WAIT_BETA")), "both Toryo jobs")
+        alpha, beta = ((gate / name).read_text() for name in ("WAIT_ALPHA", "WAIT_BETA"))
+        assert alpha != beta
+        wait_for(lambda: sum(e["type"] == "worker_status" and e.get("status") == "running"
+                             for e in snapshot()["events"]) == 2, "two running jobs")
+        assert not snapshot()["active"]
+        reply = ask("chat", "CHAT_DURING_JOBS", "Reply with CHAT_DURING_JOBS and finish. Keep both jobs running.")
+        assert "CHAT_DURING_JOBS" in reply, reply
+        ask("follow", f"Fixture follow up {alpha}",
+            f"Use message_worker to send the exact text CHECK_FOLLOW_UP to {alpha}. Then acknowledge.")
+        wait_for(lambda: (gate / "WAIT_ALPHA-follow-up").exists(), "worker follow-up")
+        assert (gate / "WAIT_ALPHA-follow-up").read_text() == "CHECK_FOLLOW_UP"
+        ask("cancel", f"Fixture cancel {beta}", f"Call cancel_job for exactly {beta}. Leave the other job running.")
+        wait_for(lambda: completed("cancelled", beta), "cancellation event and desk reply", timeout=120)
+
+        stop()
+        start()
+        (gate / "WAIT_ALPHA-release").touch()
+        wait_for(lambda: completed("completed", alpha), "completion after hard restart", timeout=120)
+        stop()
+        start()
+        events = snapshot()["events"]
+        notifications = [e for e in events if e["type"] == "worker_event"]
+        assert [(e["job_id"], e["status"]) for e in notifications] == [(beta, "cancelled"), (alpha, "completed")]
+        event = next(e for e in notifications if e["job_id"] == alpha)
+        assert "WAIT_ALPHA_COMPLETE" in event["text"]
+        assert any(e["type"] == "reply_delta" for e in events[event["cursor"]:])
+        result = request(address, op="get_result", thread_id=thread, result_id=alpha)["result"]
+        assert result["job"]["job"] == alpha
+
+        if mock_desk:
+            ask("prompt", "Fixture delegate NATIVE_FORM", "")
+            job = wait_for(lambda: (gate / "NATIVE_FORM").read_text() if (gate / "NATIVE_FORM").exists() else None,
+                           "job with a native question")
+            wait_for(lambda: completed("needs_answer", job), "native question event and desk reply")
+            prompt = next(e for e in snapshot()["events"] if e["type"] == "worker_prompt")
+            assert prompt["kind"] == "question" and prompt["text"] == "Which option?"
+            assert not snapshot()["active"]
+            ask("answer", f"Fixture answer {prompt['prompt_id']}", "")
+            wait_for(lambda: completed("completed", job), "completion after worker answer")
+            assert any(e.get("text") == "Selected answer from desk" for e in snapshot()["events"])
+            ask("gated", "Fixture delegate TEST_GATE", "")
+            job = wait_for(lambda: (gate / "TEST_GATE").read_text() if (gate / "TEST_GATE").exists() else None,
+                           "configured test job")
+            (gate / "TEST_GATE-release").touch()
+            wait_for(lambda: completed("failed", job), "configured test gating")
+            assert any(e["type"] == "worker_event" and e.get("job_id") == job
+                       and "could not confirm a passing result" in e["text"] for e in snapshot()["events"])
+        print(f"{args.adapter}: concurrent jobs, same-thread chat, follow-up, cancellation, hard restart, single completion and result link passed")
+    finally:
+        stop()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--bridge"]:
+        bridge(Path(sys.argv[2]))
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--server", required=True, type=lambda path: str(Path(path).resolve()))
+        parser.add_argument("--home", required=True, type=Path)
+        parser.add_argument("--gate", required=True, type=Path)
+        parser.add_argument("--adapter", choices=("fixture", "codex", "claude"), default="fixture")
+        parser.add_argument("--model", default="fixture-front")
+        parser.add_argument("--bridge", help="WSL path to this executable script")
+        parser.add_argument("--socket", help="WSL path to the disposable gate directory")
+        parser.add_argument("--distro", default="unused-on-linux")
+        parser.add_argument("--user", default="unused-on-linux")
+        run(parser.parse_args())

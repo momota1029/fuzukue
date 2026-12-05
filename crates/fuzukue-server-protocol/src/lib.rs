@@ -169,6 +169,29 @@ pub enum EventBody {
         job_id: String,
         result_id: String,
     },
+    WorkerStatus {
+        job_id: String,
+        workspace: String,
+        status: String,
+    },
+    WorkerPrompt {
+        job_id: String,
+        prompt_id: String,
+        kind: PromptKind,
+        text: String,
+    },
+    WorkerAnswered {
+        prompt_id: String,
+        text: String,
+    },
+    /// A durable notification that opens a new desk turn.
+    WorkerEvent {
+        job_id: String,
+        status: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+    },
     TurnFinished {
         outcome: String,
     },

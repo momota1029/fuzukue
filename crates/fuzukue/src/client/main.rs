@@ -22,7 +22,7 @@ use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{EventBody, PromptKind, Request, Response, ThreadSummary};
+use fuzukue_server_protocol::{EventBody, Pending, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
     base::{input::Enter, Disableable as _, Selectable as _},
     component::{
@@ -48,6 +48,7 @@ struct Draft {
     post: Option<Post>,
     error: Option<String>,
     action_pending: bool,
+    worker_answer: Option<String>,
     attachments: attachments::Attachments,
 }
 
@@ -201,6 +202,7 @@ impl Client {
                 post: None,
                 error: None,
                 action_pending: false,
+                worker_answer: None,
                 attachments: attachments::Attachments::default(),
             }
         });
@@ -303,14 +305,22 @@ impl Client {
         cx.notify();
     }
 
+    fn worker_answer(&self, draft: &Draft) -> Option<&Pending> {
+        let transcript = self.transcript.as_ref()?;
+        let target = draft.worker_answer.as_ref()?;
+        transcript.worker_prompts.values().find(|pending| &pending.id == target)
+    }
+
+    fn pending_answer(&self, draft: &Draft) -> Option<&Pending> {
+        let transcript = self.transcript.as_ref()?;
+        transcript.pending.as_ref().or_else(|| self.worker_answer(draft))
+            .filter(|pending| pending.kind == PromptKind::Question)
+    }
+
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
             && self.transcript.as_ref().is_some_and(|transcript| {
-                !transcript.active
-                    || transcript
-                        .pending
-                        .as_ref()
-                        .is_some_and(|p| p.kind == PromptKind::Question)
+                !transcript.active || self.pending_answer(draft).is_some()
             })
             && !draft.action_pending
             && draft.post.as_ref().is_none_or(|post| !post.sending)
@@ -324,12 +334,7 @@ impl Client {
         if !self.can_send(draft) || composing(&draft.input, window, cx) {
             return;
         }
-        if self
-            .transcript
-            .as_ref()
-            .and_then(|t| t.pending.as_ref())
-            .is_some_and(|p| p.kind == PromptKind::Question)
-        {
+        if self.pending_answer(draft).is_some() {
             self.answer(window, cx);
             return;
         }
@@ -401,12 +406,9 @@ impl Client {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        let Some(pending) = self.transcript.as_ref().and_then(|t| t.pending.as_ref()) else {
+        let Some(pending) = self.pending_answer(&self.drafts[&id]) else {
             return;
         };
-        if pending.kind != PromptKind::Question {
-            return;
-        }
         let text = self.drafts[&id].input.read(cx).value().to_string();
         if text.trim().is_empty() || composing(&self.drafts[&id].input, window, cx) {
             return;
@@ -429,12 +431,53 @@ impl Client {
         if pending.kind != PromptKind::Approval {
             return;
         }
-        let request = Request::Approve {
-            thread_id: id.clone(),
-            prompt_id: pending.id.clone(),
-            approved,
-        };
-        self.action(id, request, None, window, cx);
+        self.approve_prompt(id, pending.id.clone(), approved, window, cx);
+    }
+
+    fn approve_prompt(
+        &mut self, thread_id: String, prompt_id: String, approved: bool,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.action(thread_id.clone(), Request::Approve {
+            thread_id, prompt_id, approved,
+        }, None, window, cx);
+    }
+
+    fn worker_controls(&self, index: usize, cx: &Context<Self>) -> Vec<Button> {
+        let Some(thread) = self.selected.as_ref() else { return Vec::new() };
+        let Some(prompt) = self.transcript.as_ref()
+            .and_then(|transcript| transcript.worker_prompts.get(&index))
+        else { return Vec::new() };
+        let disabled = self.stream_error.is_some() || self.drafts[thread].action_pending;
+        match prompt.kind {
+            PromptKind::Question => {
+                let prompt_id = prompt.id.clone();
+                vec![Button::new(format!("worker-answer-{index}"))
+                    .label("Answer")
+                    .ghost()
+                    .xsmall()
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(thread) = this.selected.as_ref() else { return };
+                        let draft = this.drafts.get_mut(thread).expect("selected draft");
+                        draft.worker_answer = Some(prompt_id.clone());
+                        draft.input.read(cx).focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    }))]
+            }
+            PromptKind::Approval => [("Approve", true), ("Decline", false)].into_iter().map(|(label, approved)| {
+                let thread = thread.clone();
+                let prompt_id = prompt.id.clone();
+                Button::new(format!("worker-{label}-{index}"))
+                    .label(label)
+                    .ghost()
+                    .xsmall()
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.approve_prompt(thread.clone(), prompt_id.clone(), approved, window, cx)
+                    }))
+            }).collect(),
+        }
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -716,7 +759,8 @@ impl Client {
                                     Role::Reply => div()
                                         .child(TextView::markdown(format!("reply-{index}"), text)),
                                     Role::Status => {
-                                        let mut row = div().text_sm().text_color(muted).child(text);
+                                        let mut row = div().text_sm().text_color(muted).child(text)
+                                            .children(self.worker_controls(index, cx));
                                         if let (Some(thread_id), Some(result_id)) =
                                             (self.selected.clone(), line.result_id.clone())
                                         {
@@ -834,7 +878,7 @@ impl Client {
                         .when(transcript.active, |row| {
                             row.child(
                                 Button::new("cancel")
-                                    .label("Cancel job")
+                                    .label("Stop reply")
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(
@@ -847,8 +891,8 @@ impl Client {
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
                 let input = draft.input.clone();
-                let answering = self.transcript.as_ref().and_then(|t| t.pending.as_ref())
-                    .is_some_and(|p| p.kind == PromptKind::Question);
+                let answering = self.pending_answer(draft).is_some();
+                let answering_worker = self.worker_answer(draft).is_some();
                 let has_text = !input.read(cx).value().trim().is_empty();
                 let files = &draft.attachments.pending;
                 let ready = files.iter().all(|file| file.stored.is_some());
@@ -873,6 +917,17 @@ impl Client {
                     .gap_2()
                     .px_6()
                     .pb_5()
+                    .when(answering_worker, |composer| {
+                        composer.child(h_flex().gap_2().text_sm().text_color(muted)
+                            .child("Answering worker")
+                            .child(Button::new("leave-worker-answer").label("Back to chat").ghost().xsmall()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(thread) = &this.selected {
+                                        this.drafts.get_mut(thread).expect("selected draft").worker_answer = None;
+                                        cx.notify();
+                                    }
+                                }))))
+                    })
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .children(
                         self.stream_error
