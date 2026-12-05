@@ -113,21 +113,25 @@ function Open-NativeWorkspace {
     }
     $workspace = Invoke-Toryo owner @{ op = 'get_workspace'; workspace = $id }
     if ($workspace.state -ne 'Open') {
-        $mode = if ($WindowsReadOnly) { 'ReadOnly' } else { 'Writable' }
-        $execution = Invoke-Toryo owner @{ op = 'workspace_execution'; workspace = $id; mode = $mode }
-        if ($execution.policy.unavailable) {
-            throw "Windows workspace runner unavailable: $($execution.policy.unavailable)"
-        }
-        if ($execution.approval_required -and !$execution.approved) {
-            if (!$approveIsolation) {
-                throw 'Toryo requires owner approval for Windows AppContainer isolation. See the dogfood guide.'
+        # Confirm and plan turns use ReadOnly even on a writable route. Toryo
+        # records separate isolation approvals for each execution mode.
+        $modes = if ($WindowsReadOnly) { @('ReadOnly') } else { @('Writable', 'ReadOnly') }
+        foreach ($mode in $modes) {
+            $execution = Invoke-Toryo owner @{ op = 'workspace_execution'; workspace = $id; mode = $mode }
+            if ($execution.policy.unavailable) {
+                throw "Windows workspace runner unavailable: $($execution.policy.unavailable)"
             }
-            $registeredRoot = -join ($workspace.root | ForEach-Object { [char]$_ })
-            if ($registeredRoot.StartsWith('\\?\')) { $registeredRoot = $registeredRoot.Substring(4) }
-            if ($registeredRoot -ne $repo) { throw "Toryo registered a different Windows clone: $registeredRoot" }
-            $null = Invoke-Toryo owner @{
-                op = 'approve_weak_isolation'; workspace = $id
-                request = "dogfood-approve-$run"; reviewed = $execution.policy
+            if ($execution.approval_required -and !$execution.approved) {
+                if (!$approveIsolation) {
+                    throw 'Toryo requires owner approval for Windows AppContainer isolation. See the dogfood guide.'
+                }
+                $registeredRoot = -join ($workspace.root | ForEach-Object { [char]$_ })
+                if ($registeredRoot.StartsWith('\\?\')) { $registeredRoot = $registeredRoot.Substring(4) }
+                if ($registeredRoot -ne $repo) { throw "Toryo registered a different Windows clone: $registeredRoot" }
+                $null = Invoke-Toryo owner @{
+                    op = 'approve_weak_isolation'; workspace = $id
+                    request = "dogfood-approve-$run-$mode"; reviewed = $execution.policy
+                }
             }
         }
         $null = Invoke-Toryo owner @{
