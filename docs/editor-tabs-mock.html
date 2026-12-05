@@ -16,14 +16,14 @@ p{margin:5px 0;color:#5a5d5f}.wrap{max-width:1200px;margin:auto;padding:0 20px 3
 .sidebar{background:#f0f0ef;border-right:1px solid #bbb;padding:12px 9px;overflow:auto}
 .sidebar-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 10px}
 .group{font-size:12px;color:#666;padding:0 8px}
-.icon-button{width:34px;height:34px;border:1px solid transparent;border-radius:6px;background:transparent;color:#454a4b;display:grid;place-items:center;cursor:pointer}
+.icon-button{width:44px;height:44px;border:1px solid transparent;border-radius:6px;background:transparent;color:#454a4b;display:grid;place-items:center;cursor:pointer}
 .icon-button:hover{background:#fff;border-color:#ccc}.icon-button svg,.type-icon svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .actions{display:flex;align-items:center;gap:2px;padding:0 2px 12px;border-bottom:1px solid #d5d5d3}
-.action-icon svg{width:20px;height:20px;overflow:visible}.action-icon .plus{stroke-width:2.5}
-.tab-list{display:grid;gap:2px;padding-top:10px}.tab{padding:8px;border-radius:6px;display:flex;gap:9px;align-items:center;min-width:0}
+.action-icon svg{width:20px;height:20px}
+.tab-list{display:grid;gap:2px;padding-top:10px}.tab{min-height:44px;padding:0 0 0 8px;border-radius:6px;display:flex;gap:9px;align-items:center;min-width:0}
 .tab.selected{background:#fff;box-shadow:0 1px 2px #0001}.tab .name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .type-icon{width:20px;height:20px;display:grid;place-items:center;flex:none;color:#555c5e}
-.close{color:#777}.editor,.reference{min-width:0;display:flex;flex-direction:column}
+.close{width:44px;height:44px;display:grid;place-items:center;flex:none;color:#777}.editor,.reference{min-width:0;display:flex;flex-direction:column}
 .editor{border-right:1px solid #bbb;background:#fafafa}.bar{height:40px;flex:none;padding:8px 14px;border-bottom:1px solid #d0d0d0;display:flex;justify-content:space-between;align-items:center;background:#f8f8f8}
 .bar span:last-child{color:#777;font-size:12px}.paper{padding:30px 9%;max-width:700px;color:#303234;overflow:hidden}
 .paper h3{font-family:serif;font-size:20px;font-weight:600}.paper p{color:#343638;line-height:1.9}
@@ -54,7 +54,7 @@ p{margin:5px 0;color:#5a5d5f}.wrap{max-width:1200px;margin:auto;padding:0 20px 3
 <div class="workspace">
 <aside class="sidebar">
 <div class="sidebar-head"><span class="group">開いている項目</span></div>
-<div class="actions"><button class="icon-button action-icon" type="button" title="新しいチャット" aria-label="新しいチャット"><svg viewBox="0 0 24 24"><path d="M2.5 5.5A2.5 2.5 0 0 1 5 3h10a2.5 2.5 0 0 1 2.5 2.5v6A2.5 2.5 0 0 1 15 14H9l-4 3v-3.3a2.5 2.5 0 0 1-2.5-2.2z"></path><path d="M6 7h7M6 10h5"></path><path class="plus" d="M19 16v6M16 19h6"></path></svg></button><button class="icon-button action-icon" type="button" title="新しいメモ" aria-label="新しいメモ"><svg viewBox="0 0 24 24"><path d="M3.5 2.5h12v17h-12z"></path><path d="M6.5 7h6M6.5 10h6M6.5 13h5"></path><path class="plus" d="M19 16v6M16 19h6"></path></svg></button><button class="icon-button" type="button" title="検索" aria-label="検索"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div>
+<div class="actions"><button class="icon-button action-icon" type="button" title="新しいチャット" aria-label="新しいチャット"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M12 6.5v6M9 9.5h6"></path></svg></button><button class="icon-button action-icon" type="button" title="新しいメモ" aria-label="新しいメモ"><svg viewBox="0 0 24 24"><path d="M5 2.5h14v19H5z"></path><path d="M12 8v8M8 12h8"></path></svg></button><button class="icon-button" type="button" title="検索" aria-label="検索"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div>
 <div class="tab-list">
 <div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8M8 11h6"></path></svg></span><span class="name">序論の下書き</span><span class="close">×</span></div>
 <div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 3.5h12v17H6z"></path><path d="M9 8h6M9 11h6M9 14h5"></path></svg></span><span class="name">研究メモ</span><span class="close">×</span></div>
@@ -70,7 +70,7 @@ p{margin:5px 0;color:#5a5d5f}.wrap{max-width:1200px;margin:auto;padding:0 20px 3
 <div class="scroll"><div class="window">
 <div class="top"><span>☰　検索</span><span>⚙</span></div>
 <div class="workspace chat-workspace">
-<aside class="sidebar"><div class="sidebar-head"><span class="group">開いている項目</span><button class="icon-button" type="button" title="検索・閉じた項目" aria-label="検索・閉じた項目"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div><div class="actions"><div class="action">＋ <strong>新しいチャット</strong></div><div class="action">＋ <strong>新しいメモ</strong></div></div><div class="tab-list"><div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8"></path></svg></span><span class="name">序論の下書き</span></div></div></aside>
+<aside class="sidebar"><div class="sidebar-head"><span class="group">開いている項目</span></div><div class="actions"><button class="icon-button action-icon" type="button" title="新しいチャット" aria-label="新しいチャット"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M12 6.5v6M9 9.5h6"></path></svg></button><button class="icon-button action-icon" type="button" title="新しいメモ" aria-label="新しいメモ"><svg viewBox="0 0 24 24"><path d="M5 2.5h14v19H5z"></path><path d="M12 8v8M8 12h8"></path></svg></button><button class="icon-button" type="button" title="検索" aria-label="検索"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button></div><div class="tab-list"><div class="tab"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8"></path></svg></span><span class="name">序論の下書き</span></div></div></aside>
 <section class="closed-list"><h3>検索または最近閉じた項目</h3><div class="searchbox">会話・文書・メモを検索</div>
 <div class="closed-item"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-5 4v-4.8A2.5 2.5 0 0 1 4 13z"></path><path d="M8 8h8"></path></svg></span><div>序論の下書き<small>会話 · アーカイブ済み</small></div></div>
 <div class="closed-item"><span class="type-icon"><svg viewBox="0 0 24 24"><path d="M6 3.5h12v17H6z"></path><path d="M9 8h6M9 11h6M9 14h5"></path></svg></span><div>研究メモ<small>メモ · 保存済み</small></div></div>
