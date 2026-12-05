@@ -91,6 +91,9 @@ TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp" \
 cp "$state/build-linux/debug/"{toryo,toryo-server} "$state/bin/"
 ```
 
-Windows では対象のソースを Windows ローカルドライブへ展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` は専用ターゲットでサーバー、クライアント、Toryo の順にビルドし、4 本の実行ファイルを `bin` にコピーします。実行中に用意する場合は `-Destination "$root\bin-next"` を指定します。更新した `dogfood-windows.ps1`、`Start-Dogfood.cmd`、`Stop-Dogfood.cmd` を起動フォルダーに置くと、次の停止と起動で `bin-next` が `bin` になり、旧バイナリは `bin-previous-*` に残ります。
+Windows では対象のソースを Windows ローカルドライブへ展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` は専用ターゲットでサーバーと Git watcher、クライアント、Toryo の順にビルドし、5 本の実行ファイルを `bin` にコピーします。実行中に用意する場合は `-Destination "$root\bin-next"` を指定します。更新した `dogfood-windows.ps1`、`Start-Dogfood.cmd`、`Stop-Dogfood.cmd` を起動フォルダーに置くと、次の停止と起動で `bin-next` が `bin` になり、旧バイナリは `bin-previous-*` に残ります。
+
+Git 監視を使う起動では `dogfood-windows.ps1 -EnableGitWatch` を指定します。監視の設定と
+永続状態については [dot 監督の運用](dot-supervision.md#git-監視の設定) を参照してください。
 
 デバッグビルドでは GPUI が起動時にシェーダーをコンパイルします。ビルド時のソースディレクトリにある `vendor/gpui-pre-windows/src/shaders.hlsl` と `alpha_correction.hlsl` は元のパスに残します。クライアントの起動エラーは `client.err` に記録されます。

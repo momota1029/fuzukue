@@ -2,6 +2,7 @@ param(
     [ValidateSet('Start', 'Stop', 'Promote')]
     [string]$Action = 'Start',
     [switch]$NoClient,
+    [switch]$EnableGitWatch,
     [switch]$WindowsReadOnly,
     [switch]$ApproveWindowsIsolation,
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -30,6 +31,7 @@ $defaultRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 $approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $defaultRoot)
 $bin = Join-Path $root 'bin'
 $serverHome = Join-Path $root 'server'
+$watchState = Join-Path $root 'git-watch'
 $lockPath = Join-Path $root 'session.lock'
 $stopPath = Join-Path $root 'stop-session'
 $repo = Join-Path $root 'workspace-windows'
@@ -191,6 +193,7 @@ $wsl = $null
 $native = $null
 $server = $null
 $client = $null
+$gitWatch = $null
 $linuxHome = "/home/$WslUser"
 $wslShare = "\\wsl.localhost\$Distro" + $WslState.Replace('/', '\')
 $wslCache = Join-Path $root 'wsl-route.json'
@@ -204,7 +207,7 @@ try {
     if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
     $next = Join-Path $root 'bin-next'
     if (Test-Path -LiteralPath $next -PathType Container) {
-        foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'toryo-server.exe', 'toryo.exe') {
+        foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo-server.exe', 'toryo.exe') {
             if (!(Test-Path -LiteralPath (Join-Path $next $name) -PathType Leaf)) {
                 throw "Incomplete bin-next: missing $name."
             }
@@ -220,6 +223,8 @@ try {
     }
     $serverExe = Join-Path $bin 'fuzukue-server.exe'
     $clientExe = Join-Path $bin 'fuzukue-client.exe'
+    $watchExe = Join-Path $bin 'fuzukue-git-watch.exe'
+    if ($EnableGitWatch -and !(Test-Path -LiteralPath $watchExe -PathType Leaf)) { throw "Missing $watchExe" }
     if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Missing $serverExe" }
     if (!$NoClient -and !(Test-Path -LiteralPath $clientExe -PathType Leaf)) { throw "Missing $clientExe" }
     $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
@@ -368,6 +373,17 @@ $($routes.wsl)
 
 $($routes.windows)
 "@
+    if ($EnableGitWatch) {
+        $watchCommand = ConvertTo-Json -InputObject $watchExe -Compress
+        $watchArgs = ConvertTo-Json -InputObject @('mcp', '--state', $watchState) -Compress
+        $config += @"
+
+
+[desk.mcp_servers.git_watch]
+command = $watchCommand
+args = $watchArgs
+"@
+    }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)
     $server = Start-LoggedProcess $serverExe ('serve --home "{0}"' -f $serverHome) server $serverHome
     for ($i = 0; ; $i++) {
@@ -379,15 +395,23 @@ $($routes.windows)
         finally { $tcp.Dispose() }
     }
 
+    if ($EnableGitWatch) {
+        $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --port {1}' -f $watchState, $port) git-watch $root
+    }
     if (!$NoClient) { $client = Start-LoggedProcess $clientExe "127.0.0.1:$port" client $root }
     Write-Host "fuzukue dogfood is running on 127.0.0.1:$port (default workspace: $default)."
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) { throw "fuzukue-server exited. See $root\server.err" }
+        if ($gitWatch -and $gitWatch.HasExited) {
+            Write-Warning "Git watcher exited. See $root\git-watch.err"
+            $gitWatch = $null
+        }
         Start-Sleep -Milliseconds 500
     }
 } finally {
     try {
         if ($client -and !$client.HasExited) { $null = $client.CloseMainWindow() }
+        Stop-LoggedProcess $gitWatch
         Stop-LoggedProcess $server
         if ($native) {
             Stop-LoggedProcess $native

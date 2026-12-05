@@ -24,13 +24,13 @@ $env:RUST_FONTCONFIG_DLOPEN = '1'
 
 Push-Location -LiteralPath $Source
 try {
-    cargo.exe build --locked --offline -p fuzukue-server --bin fuzukue-server
-    if ($LASTEXITCODE) { throw "fuzukue-server build failed ($LASTEXITCODE)" }
+    cargo.exe build --locked --offline -p fuzukue-server -p fuzukue-git-watch
+    if ($LASTEXITCODE) { throw "fuzukue-server or fuzukue-git-watch build failed ($LASTEXITCODE)" }
     cargo.exe build --locked --offline --manifest-path crates/fuzukue/Cargo.toml --features fuzukue-client --bin fuzukue-client
     if ($LASTEXITCODE) { throw "fuzukue-client build failed ($LASTEXITCODE)" }
     cargo.exe build --locked --offline -p toryo-core --bins
     if ($LASTEXITCODE) { throw "Toryo build failed ($LASTEXITCODE)" }
-    foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'toryo.exe', 'toryo-server.exe') {
+    foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo.exe', 'toryo-server.exe') {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug\$name") -Destination $bin
     }
     Write-Host "Keep the two HLSL files under $((Get-Location).Path)\vendor\gpui-pre-windows\src for the client renderer."
