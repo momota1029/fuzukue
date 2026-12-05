@@ -4,9 +4,9 @@
 
 ## 結論
 
-実行系（Codex / Claude Code）、推論提供元（OpenAI / Anthropic / OpenRouter）、モデル ID を別々に記録する。全直積が動くとは限らず、組ごとの能力と検証状態を持つ。まず既存 Codex の振る舞いを維持して toryo と受付それぞれに実行系アダプター境界を設ける。次に Claude Code の CLI `stream-json` を限定的に試し、承認・中断・途中入力・MCP とセッション復元が満たせなければ公式 Agent SDK の小さなサイドカーを採用する。OpenRouter は先に Codex Responses provider を実験し、Claude Code 経由は Anthropic first-party provider に限定した実験経路とする。直接 API は独自エージェントループを新設する必要があるため後回しにする。
+実行系（Codex / Claude Code）、推論提供元（OpenAI / Anthropic / OpenRouter）、モデル ID を別々に記録する。全直積が動くとは限らず、組ごとの能力と検証状態を持つ。まず既存 Codex の振る舞いを維持して toryo と受付それぞれに実行系アダプター境界を設ける。次に Claude Code の CLI `stream-json` を限定的に試し、承認・中断・途中入力・MCP とセッション復元が満たせなければ根拠を記録し、公式 Agent SDK を推奨する。OpenRouter は先に Codex Responses provider を実験し、Claude Code 経由は Anthropic first-party provider に限定した実験経路とする。直接 API は独自エージェントループを新設する必要があるため後回しにする。
 
-**鍵の分離は未解決の採用条件である。** ランタイム子プロセスへの環境変数限定は、さらにそのプロセスが起動するシェルや MCP 子プロセスへの継承を防ぐことを意味しない。同一ユーザー権限のジョブからプロセス環境やファイルが見える環境もある。既存ランタイムの環境除外・隔離を実測し、鍵をジョブに見せない要件を満たせない組は無効にする。新しい秘密管理・プロキシを暗黙に導入して解決したことにはしない。
+**決定: API 鍵はランタイムプロセスに環境変数としてのみ渡す。** ランタイムが起動するツールにも継承され得ることを利用者は受け入れる。鍵の隔離を理由に組み合わせを無効化せず、新たな隔離機構、鍵保管庫、プロキシは導入しない。鍵を TOML 値、CLI 引数、DB、イベント、ログ、作業ツリーに保存しない。
 
 ## 現状と境界
 
@@ -35,7 +35,7 @@ toryo は同時ジョブごとに process tree を所有し、終了と孤児回
 
 ### 権限、MCP、skills
 
-Claude の permission mode と Codex sandbox/approval は同等ではない。Linux は bubblewrap 等の前提、ファイル・ネットワークの範囲、失敗時の unsandboxed retry を確認し、必要な保護を構成できない場合は fail closed。Claude の sandbox は Bash 用で、ファイルツール・MCP・hooks は外側で動く。native Windows は Bash sandbox 非対応でコマンドは unsandboxed、必須 sandbox の設定なら起動失敗する。WSL2 は別の動作環境として扱う（[sandbox 公式](https://code.claude.com/docs/en/sandboxing)、[permission modes](https://code.claude.com/docs/en/permission-modes)）。toryo の現在のアクセス境界を保てないモードは対応不可とし、承認を自動許可に置き換えない。Windows は保護なしの明示 opt-in または WSL2 に限るかを決める必要がある。
+Claude の permission mode と Codex sandbox/approval は同等ではない。Claude の sandbox は Bash 用で、ファイルツール・MCP・hooks は外側で動く。**決定: native Windows の Claude Code は Claude 自身の permission 設定で使用でき、WSL2 を必須としない。** Windows ではコマンド sandbox がないことを能力表と API に明示する。Linux の実効保護も能力として正確に示し、承認を自動許可に置き換えない（[sandbox 公式](https://code.claude.com/docs/en/sandboxing)、[permission modes](https://code.claude.com/docs/en/permission-modes)）。
 
 ジョブごとにホストが発行する限定 MCP を渡す。CLI の `--strict-mcp-config --mcp-config <JSON>` は通常の user/project/plugin MCP を除外する公式手段で、ユーザー設定を編集しない。managed MCP は別途優先規則があり、実際に一覧を検証して余分なサーバーや必須サーバー欠落時に停止する（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[MCP](https://code.claude.com/docs/en/mcp)）。接続情報を引数やジョブ可視ファイルに秘密のまま渡せるかは未検証。できなければ既存の安全な接続経路を使えるまで提供しない。MCP 自体の tool allowlist と承認はサーバー側でも強制する。
 
@@ -51,7 +51,7 @@ skills はホストが選んだ本文・参照ファイルを明示的に提供�
 
 ## 鍵と設定
 
-例は提案であり既存構文ではない。サーバー起動環境の変数名を参照し、値は TOML、CLI 引数、DB、イベント、ログ、作業ツリー、一時ファイルに入れない。所有者が OS の既存手段でサーバープロセスに供給し、tebunko/toryo が選択した runtime の spawn 時のみ値を環境に渡す。他 runtime には渡さず、ログ・エラー・デバッグ出力を redact する。サーバー自身と runtime が値を保持することは避けられない。ランタイム配下のシェル、MCP、hooks、subagent への環境継承と同一ユーザーのプロセス観測を防げることは未確認であり、単なる `env_remove` を親で行うだけでは不十分。秘密値を渡す前に各 runtime/OS で検証し、失敗時はその経路を有効化しない。管理された認証やユーザーのログインファイルを隔離する場合も、ジョブから見えないことを検証する。新たな鍵保管庫や認証プロキシは本提案に含めない。
+例は提案であり既存構文ではない。サーバー起動環境の変数名を参照し、値は TOML、CLI 引数、DB、イベント、ログ、作業ツリー、一時ファイルに入れない。所有者が OS の既存手段でサーバープロセスに供給し、tebunko/toryo が選択した runtime の spawn 時のみ値を環境に渡す。他 runtime には渡さず、ログ・エラー・デバッグ出力を redact する。サーバー自身と runtime が値を保持することは避けられない。ランタイム配下のシェル、MCP、hooks、subagent は環境変数を継承し得る。この点は利用者の決定として受け入れ、鍵の隔離を提供条件としない。新たな隔離機構、鍵保管庫や認証プロキシは導入しない。
 
 ```toml
 # server 側設定の案。値ではなく環境変数名を指定
@@ -102,7 +102,7 @@ Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-
 3. **Claude 実現性と安全境界**: CLI stream-json の試作と SDK 比較。session 再開、明示 ID、承認、途中入力の配送時点、停止、MCP 排他、skill、Linux と Windows、秘密の非露出を確認。条件を満たせない機能は能力表に非対応として示し、SDK への切替判定を記録する。
 4. **Claude toryo・受付**: 選んだ方式でジョブと受付に接続。複数会話の隔離、再起動、中断、承認、MCP、負荷上限を検証し、native Windows の実効保護を画面と API に正しく示す。
 5. **OpenRouter Codex 実験**: プロセス override と provider/model の thread ごとの選択、catalog、認証分離、tool loop、usage、resume を検証。実証した組のみ opt-in 対応し、失敗時に既定 OpenAI に落とさない。
-6. **Claude/OpenRouter 限定実験**: first-party Anthropic routing、認証競合、tool と resume を検証し、条件と鍵分離が成立した場合のみ opt-in。直接 API は別の設計と issue として後回し。
+6. **Claude/OpenRouter 限定実験**: first-party Anthropic routing、認証競合、tool と resume を検証し、必要な動作が検証された場合のみ opt-in。直接 API は別の設計と issue として後回し。
 
 ## 実モデル呼び出し・OpenRouter 鍵が必要な実験
 
@@ -114,7 +114,5 @@ Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-
 ## 利用者が決める事項
 
 - 最初に正式対応する runtime/provider/model の組と、OpenRouter の上流固定・fallback・コスト上限。
-- native Windows の Claude を保護なしの明示 opt-in とするか、WSL2 必須にするか。
 - 受付会話の provider 変更時の新規会話・履歴引継ぎ、memory/skills と transcript の保存範囲・期間。
-- 鍵が子ツールから隔離できない runtime を対応対象外とするか、将来別途認証・分離方式を設計するか。
 - Claude の配布形態と認証について、適用される条件の確認先と利用するアカウント形態。
