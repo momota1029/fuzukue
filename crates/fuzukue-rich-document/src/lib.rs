@@ -402,6 +402,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fictional_sample_keeps_materials_when_body_is_replaced() {
+        let source = include_str!("../../../examples/rich-document/drug-a.md");
+        let document = Document::parse(source);
+        assert!(
+            document.diagnostics.is_empty(),
+            "{:?}",
+            document.diagnostics
+        );
+        assert!(document.missing_references().is_empty());
+        let intro = document.by_id("intro").unwrap();
+        let material = document.by_id("ref-binding").unwrap().raw(source);
+        let replacement = "<fuzukue:markdown id=\"intro\">\n変更した仮説。\n</fuzukue:markdown>\n";
+        let updated = document
+            .replace("intro", intro.raw(source), replacement)
+            .unwrap();
+        let reparsed = Document::parse(updated);
+        assert_eq!(
+            reparsed.by_id("ref-binding").unwrap().raw(&reparsed.source),
+            material
+        );
+        assert!(reparsed.by_id("binding").is_some());
+    }
+
+    #[test]
     fn nested_and_literal_content_round_trip() {
         let source = "before < &\n<fuzukue:grid id=\"g\">\n<fuzukue:markdown id=\"m\" label=\"A &amp; B &lt; &quot;x&quot;\">\n$c < 2$ & text\n```html\n<fuzukue:node id=\"fake\"/>\n```\n$$\n<fuzukue:node id=\"math\"/>\n$$\n</fuzukue:markdown>\n</fuzukue:grid>\n";
         let d = Document::parse(source);
