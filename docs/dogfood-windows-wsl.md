@@ -1,47 +1,86 @@
 # Windows + WSL で fuzukue を dogfood する
 
-Windows 上で `fuzukue-client` と `fuzukue-server`、Ubuntu-26.04 上で Toryo を動かします。サーバーは既存の WSL stdio ブリッジで Toryo に接続します。Git、Cargo、Bubblewrap は WSL 側のものを使います。受付と作業担当のモデルは、各 OS のサインイン済み Codex プロファイルを使います。
+Windows で `fuzukue-client`、`fuzukue-server`、ネイティブ Toryo を動かし、Ubuntu-26.04 でも Toryo を動かします。サーバーは Windows の名前付きパイプと WSL の stdio ブリッジを使います。受付は Windows のサインイン済み Codex、各ワークスペースの作業担当はその OS のサインイン済み Codex を使います。
 
 ## 起動と停止
 
-Windows のエクスプローラーで `%LOCALAPPDATA%\Fuzukue-Dogfood` を開き、`Start-Dogfood.cmd` を起動します。起動用コンソールがサーバーと Toryo を監視します。クライアントを閉じても作業は続きます。停止するときは同じフォルダーの `Stop-Dogfood.cmd` を起動します。再起動後、左の一覧から同じスレッドを開けます。停止すると実行中の Toryo の作業が中断されるため、通常は作業が終わってから停止します。
+Windows のエクスプローラーで `%LOCALAPPDATA%\Fuzukue-Dogfood` を開き、`Start-Dogfood.cmd` を起動します。起動用コンソールがサーバーと両方の Toryo を起動します。起動済みの片方の Toryo が停止しても、サーバーともう一方の Toryo は動作を続けます。
 
-クライアントだけ開き直す場合は、Windows PowerShell で次を実行します。
+同じフォルダーの `Stop-Dogfood.cmd` で停止します。実行中の作業は中断されるため、通常は作業の完了を待ってから停止します。クライアントだけを閉じても作業は続き、再起動後は同じスレッドを開いて結果を確認できます。クライアントだけを開き直すコマンドは次のとおりです。
 
 ```powershell
 & "$env:LOCALAPPDATA\Fuzukue-Dogfood\bin\fuzukue-client.exe" 127.0.0.1:49964
 ```
 
-- Windows の `Fuzukue-Dogfood\server` に会話履歴と、任意の `AGENTS.md`、`front\AGENTS.md`、`command\AGENTS.md`、`skills` を置けます。起動時に `config.toml` を生成します。
-- WSL の `~/.local/state/fuzukue-dogfood/toryo` にワークスペース、ジョブ、統合キュー、テストログとビルドキャッシュが残ります。
-- 作業対象は `~/fuzukue-dogfood` の専用 clone です。Toryo はチェックアウト中の `dogfood-work` を入力にし、`dogfood` へ昇格します。
-- 起動に失敗した場合は Windows 側の `server.err` と `toryo.err` を確認します。モデルを指定する場合は PowerShell で `dogfood-windows.ps1 -Model MODEL_ID` を起動します。
+- `server` に会話履歴と `AGENTS.md`、任意の `front\AGENTS.md`、`command\AGENTS.md`、`skills` を置きます。起動時に `config.toml` を生成します。`server\AGENTS.md` は dogfood 専用 clone を対象に、Codex や Claude Code 自身の権限と承認に従うよう受付と作業指示に伝えます。依頼内の編集やコミットには独自の確認を追加せず、push と外部公開は依頼とツールの通常の手順に従います。キーやトークンはログや報告に出しません。
+- Windows の Toryo の状態、ジョブ、統合キューとテストログは `windows\toryo`、WSL では `~/.local/state/fuzukue-dogfood/toryo` に残ります。
+- エラーログは Windows 側の `server.err`、`toryo-windows.err`、WSL 用の `toryo.err` にあります。モデルを変更する場合は `dogfood-windows.ps1 -Model MODEL_ID -WindowsModel WINDOWS_MODEL_ID` を使います。`-Model` は受付と WSL 作業担当に適用され、`-WindowsModel` を省略すると Windows 作業担当にも同じモデルを使います。
+- Windows のテストは Toryo の既定の elevated Codex サンドボックスで実行します。サンドボックスのセットアップが必要という結果が出た場合は、Windows の Codex でセットアップ状況を確認します。WSL のテストは Bubblewrap で実行します。
 
-## 作業と昇格
+## ワークスペースを選んで作業する
 
-クライアントでスレッドを作成し、変更内容と期待するテストを伝えます。作業担当には、編集後に Toryo の `run_tests` を呼ぶよう指定します。既定のコマンドは `cargo test --locked --offline -p fuzukue-i18n supported_tags_and_plural_rules` です。変更する場合は停止してから WSL 側の `~/.local/state/fuzukue-dogfood/project-test.json` の `argv` とミリ秒単位の `timeout` を更新します。テスト環境はネットワークを使わず、専用の Cargo キャッシュを使います。新しい依存関係を使うテストには、その依存関係が WSL の Cargo キャッシュに揃っている必要があります。
+クライアントでスレッドを開き、変更内容と対象を伝えます。たとえば「Windows ワークスペースで README を修正して、設定済みのテストを実行して」と依頼します。対象を指定しない場合は通常 `wsl` が既定です。初回起動で登録を確認できたホストが一方だけの場合は、そのワークスペースが既定になります。作業が受理されると、会話に Toryo ホスト名とワークスペース名が表示されます。
 
-テストが通り、差分を取り込むと決めたら、クライアントの **Get result** を開いて `job.job` のジョブ ID を確認し、起動中に WSL で次を実行します。
+| 名前 | 作業用 clone | 既定のテスト |
+| --- | --- | --- |
+| `wsl` | `~/fuzukue-dogfood` | `cargo test --locked --offline -p fuzukue-i18n supported_tags_and_plural_rules` |
+| `windows` | `%LOCALAPPDATA%\Fuzukue-Dogfood\workspace-windows` | PowerShell でルートの `Cargo.toml` に `[workspace]` があることを確認 |
+
+テストを変更する場合は停止してから、WSL の `~/.local/state/fuzukue-dogfood/project-test.json` または Windows の `windows\project-test.json` の `argv` とミリ秒単位の `timeout` を編集します。WSL の Cargo テストは Toryo の専用キャッシュを使います。新しい依存関係を使う場合は、その依存関係が WSL の Cargo キャッシュに揃っている必要があります。
+
+サーバー設定では、各 `[[toryo]]` に選択用の `name`、履歴で使う `host`、登録 ID の `project_workspace`、`project_model`、`writable`、任意の `[toryo.test]` を指定できます。複数のルートを設定する場合は `default_workspace` に既定の名前を指定します。既存の会話や結果を参照するため、WSL のホスト名 `dogfood-wsl` と登録済みワークスペースを引き継ぎます。
+
+## 昇格
+
+テストが通り、差分を取り込むと決めたら、クライアントの **Get result** で `job.job` のジョブ ID を確認します。Toryo の起動中に、会話に表示されたワークスペースに対応するコマンドを使います。
+
+`wsl` のジョブは WSL で昇格します。
 
 ```bash
 bash ~/fuzukue-dogfood-setup/scripts/dogfood-wsl.sh promote JOB_ID
 ```
 
-Toryo が試行マージを作り、設定したテストを再実行して `dogfood` を進めます。コマンドが続けて `dogfood-work` を fast-forward するので、次の作業には昇格後の内容が入ります。プロジェクトの編集作業が終わってから昇格し、クローンの作業ツリーはクリーンに保ちます。失敗したジョブは昇格コマンドに渡さず、クライアントから結果を確認します。統合キューの先頭が失敗や競合で止まった場合は、Toryo のキューを解決してから次を昇格します。
+`windows` のジョブは Windows PowerShell で昇格します。
 
-本流へ取り込みたい変更は、普段の統合作業用 worktree からローカルに取得してレビューします。Toryo が作ったマージコミットは第一親との差分にその作業で入った変更がまとまっています。
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\dogfood-windows.ps1" -Action Promote -Job JOB_ID
+```
+
+Toryo が試行マージを作り、設定したテストを再実行して対象の clone の `dogfood` ブランチを進めます。コマンドが続けて同じ clone の `dogfood-work` を fast-forward するので、次の作業は昇格後の内容から始まります。作業が終わってから昇格し、clone の作業ツリーはクリーンに保ちます。テストが失敗したジョブはクライアントで結果を確認します。統合キューの先頭が失敗や競合で止まった場合は、その項目を解決してから次を昇格します。
+
+本流へ取り込みたい変更は、普段の統合作業用 worktree から対象の clone を指定して取得し、レビューします。Toryo が作ったマージコミットには、第一親との差分にそのジョブの変更がまとまっています。
 
 ```bash
-git fetch ~/fuzukue-dogfood dogfood
+git fetch WORKSPACE_CLONE dogfood
 git log --first-parent --oneline FETCH_HEAD
 git diff MERGE_COMMIT^1 MERGE_COMMIT
 git cherry-pick --no-commit -m 1 MERGE_COMMIT
 git commit
 ```
 
-## バイナリの更新
+## 初回セットアップとバイナリ更新
 
-停止後、更新したいコミットをビルドします。Linux ではセットアップ worktree で既存のワーカービルドを実行し、Toryo の実行用ディレクトリへコピーします。
+Windows の `workspace-windows` は、ローカルの `main` から作る Windows ローカルの専用 clone です。WSL 側に置いたローカル Git bundle から用意する場合、Windows PowerShell で次を実行します。
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
+$workspace = Join-Path $root 'workspace-windows'
+git.exe clone -c core.autocrlf=false -c core.longpaths=true --branch main BUNDLE_PATH $workspace
+git.exe -C $workspace branch dogfood main
+git.exe -C $workspace switch -c dogfood-work main
+git.exe -C $workspace remote remove origin
+```
+
+初回起動時に、対応する Toryo が clone を登録します。標準の `%LOCALAPPDATA%\Fuzukue-Dogfood` では、利用者が承認した Windows の専用 clone に限り、ランチャーが Toryo の所有者操作で書き込みモードの実行ポリシーを承認して開きます。WSL の Bubblewrap は、この構成では所有者承認を要求しません。隔離した検証用フォルダーで、その clone のポリシーを所有者が承認済みの場合は、起動時に `-ApproveWindowsIsolation` を指定します。Toryo の Windows コマンドランナーはファイルシステム、資格情報、ネットワークの分離を完全には保証していません。構成済みテストは既定の elevated Codex サンドボックスで実行します。この Toryo の承認操作に UAC は必要ありません。
+
+この操作は、Windows ホスト、ユーザー、登録 ID、実行モード、ランナーとそのポリシーの組み合わせを `windows\toryo\state.json` に記録します。既存のディレクトリの ACL、Codex の設定、ネットワーク設定は変更しません。通常の AppContainer コマンドの書き込み先はジョブごとのプロファイル内のコピーです。登録済み clone に変更を入れるには別途昇格します。ネットワークをオプトインしていない AppContainer にはネットワーク capability が付与されません。既存の ACL で許可されたファイルや IPC へのアクセスまで完全に制限する保証はありません。別に起動される elevated Codex テストランナーは、現在の Toryo では外部 TCP とホストのループバックへの接続を許します。既定のテストコマンド自体はネットワークを使いません。
+
+Toryo はワークスペースを開く前に少なくとも一つの実行モードを承認済みと判定する必要があります。Codex ジョブを受理するときにも選ばれたモードを検査します。`-WindowsReadOnly` で保存済みテストを外して読み取り専用にしても、Windows の読み取り専用ポリシーへの別の承認が必要です。elevated Codex のセットアップはテストランナーの前提であり、Toryo のこの承認とは独立しています。
+
+承認は停止しても残るため、以後は通常どおり `Start-Dogfood.cmd` で起動します。一時停止には Toryo の `close_workspace` を使えます。閉じるだけでは承認は消えず、このランチャーは次の起動時に再度開きます。利用者が承認を撤回した場合は、まずランチャーの当該 clone への承認を外します。現在のローカル CLI には承認を取り消す操作がありません。Toryo Core API で閉じたワークスペースの登録を解除すれば、専用 clone と保存済み結果を維持したまま、その登録の承認が失効します。既存の Windows 側の会話履歴を使う場合は `server` をそのまま使います。
+
+Linux の Toryo を更新する場合は停止後にセットアップ worktree でビルドし、実行用ディレクトリにコピーします。
 
 ```bash
 state="$HOME/.local/state/fuzukue-dogfood"
@@ -52,4 +91,6 @@ TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp" \
 cp "$state/build-linux/debug/"{toryo,toryo-server} "$state/bin/"
 ```
 
-Windows ではビルドツールがある環境で、対象コミットを Windows のローカルドライブ上の新しい作業ディレクトリに展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` を実行すると、専用ターゲットでサーバー、クライアントの順にビルドし、`%LOCALAPPDATA%\Fuzukue-Dogfood\bin` にコピーします。デバッグビルドでは GPUI が起動時にシェーダーをコンパイルするため、展開先の `vendor/gpui-pre-windows/src/shaders.hlsl` と `alpha_correction.hlsl` を元のパスに残します。このマシンの展開先は `%LOCALAPPDATA%\Fuzukue-Dogfood\source` です。他の展開ファイルはビルド後に削除できます。クライアントの起動エラーは Windows 側の `client.err` に記録されます。起動スクリプトを更新した場合は `dogfood-windows.ps1` と二つの `.cmd` も同フォルダーへコピーします。
+Windows では対象のソースを Windows ローカルドライブへ展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` は専用ターゲットでサーバー、クライアント、Toryo の順にビルドし、4 本の実行ファイルを `bin` にコピーします。実行中に用意する場合は `-Destination "$root\bin-next"` を指定します。更新した `dogfood-windows.ps1`、`Start-Dogfood.cmd`、`Stop-Dogfood.cmd` を起動フォルダーに置くと、次の停止と起動で `bin-next` が `bin` になり、旧バイナリは `bin-previous-*` に残ります。
+
+デバッグビルドでは GPUI が起動時にシェーダーをコンパイルします。ビルド時のソースディレクトリにある `vendor/gpui-pre-windows/src/shaders.hlsl` と `alpha_correction.hlsl` は元のパスに残します。クライアントの起動エラーは `client.err` に記録されます。

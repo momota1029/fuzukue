@@ -3,6 +3,14 @@ set -euo pipefail
 
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
+while [[ ${1:-} == --* ]]; do
+    case "$1" in
+        --state) state=${2:?Missing state directory} ;;
+        --workspace) repo=${2:?Missing workspace directory} ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
 management="$state/toryo"
 key="$state/owner-key"
 socket="$state/socket"
