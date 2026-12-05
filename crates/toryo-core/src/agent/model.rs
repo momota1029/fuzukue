@@ -81,16 +81,18 @@ pub struct AgentCapabilities {
 pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> AgentCapabilities {
     let availability = match (runtime, provider) {
         (AgentRuntime::Codex, ModelProvider::Openai | ModelProvider::Openrouter) => CapabilityStatus::Available,
+        (AgentRuntime::ClaudeCode, ModelProvider::Anthropic) if cfg!(any(unix, windows)) => CapabilityStatus::Available,
         _ => CapabilityStatus::Unavailable,
     };
+    let codex = if runtime == AgentRuntime::Codex { availability } else { CapabilityStatus::Unavailable };
     AgentCapabilities {
         runtime,
         provider,
         availability,
-        streaming: availability,
-        interrupt: availability,
-        approvals: availability,
-        resume: availability,
+        streaming: codex,
+        interrupt: codex,
+        approvals: codex,
+        resume: codex,
         usage: if availability == CapabilityStatus::Available {
             CapabilityStatus::Unknown
         } else {
@@ -98,7 +100,7 @@ pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> Age
         },
         // Catalog lookup currently validates one model; it is not a public list API.
         model_list: CapabilityStatus::Unavailable,
-        input_queued: availability,
+        input_queued: codex,
         model_execution: CapabilityStatus::Unknown,
         command_sandbox: if cfg!(windows) && runtime == AgentRuntime::ClaudeCode {
             Some(false)
@@ -146,7 +148,13 @@ mod tests {
             CapabilityStatus::Available
         );
         let claude = agent_capabilities(AgentRuntime::ClaudeCode, ModelProvider::Anthropic);
-        assert_eq!(claude.availability, CapabilityStatus::Unavailable);
+        assert_eq!(claude.availability, if cfg!(any(unix, windows)) {
+            CapabilityStatus::Available
+        } else {
+            CapabilityStatus::Unavailable
+        });
+        assert_eq!(agent_capabilities(AgentRuntime::ClaudeCode, ModelProvider::Openrouter).availability,
+            CapabilityStatus::Unavailable);
         if cfg!(windows) {
             assert_eq!(claude.command_sandbox, Some(false));
         }

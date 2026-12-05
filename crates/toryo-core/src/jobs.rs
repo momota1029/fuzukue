@@ -624,8 +624,11 @@ impl Inner {
                     entry.job.state = JobState::Running;
                     entry.job.slot = Some(slot);
                     entry.boot_id = self.boot_id.clone();
-                    if entry.agent.is_some() {
-                        entry.runner = Some("codex-app-server".into());
+                    if let Some(agent) = &entry.agent {
+                        entry.runner = Some(match agent.request.adapter {
+                            AgentAdapter::Codex => "codex-app-server",
+                            AgentAdapter::Claude => "claude-code",
+                        }.into());
                     } else {
                         entry.runner = Some(self.runner.name().to_owned());
                         entry.policy = Some(policy);
@@ -707,7 +710,7 @@ impl Inner {
             RunOutcome::Stopped { started: false }
         } else if self.backend.materialize(&input, &work, mode).is_err() {
             RunOutcome::StartFailed
-        } else if entry.agent.is_some() {
+        } else if let Some(agent) = &entry.agent {
             let run = agent::AgentRun {
                 inner: &self,
                 entry: &entry,
@@ -715,7 +718,10 @@ impl Inner {
                 investigation: note,
                 conversation: investigation.as_ref().map(|item| &item.conversation),
             };
-            let (outcome, writable) = self.codex.run(&run, &work, &stdout, &stderr);
+            let (outcome, writable) = match agent.request.adapter {
+                AgentAdapter::Codex => self.codex.run(&run, &work, &stdout, &stderr),
+                AgentAdapter::Claude => self.claude.run(&run, &work, &stdout, &stderr),
+            };
             native_writable = writable;
             outcome
         } else if let Some(policy) = &entry.policy {

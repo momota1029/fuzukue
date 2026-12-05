@@ -1,4 +1,4 @@
-//! Durable agent jobs. Native harness integration lives in the Codex adapter.
+//! Durable agent jobs and native runtime adapters.
 
 mod claude;
 mod codex;
@@ -6,7 +6,7 @@ mod common;
 mod model;
 mod session;
 
-pub use claude::{ClaudeLaunch, ClaudePermissionMode, ClaudeStreamDecoder, ClaudeStreamEvent};
+pub use claude::{ClaudeAdapter, ClaudeLaunch, ClaudePermissionMode, ClaudeStreamDecoder, ClaudeStreamEvent};
 #[cfg(any(unix, windows))]
 pub use claude::ClaudeProcess;
 pub use codex::CodexAdapter;
@@ -487,7 +487,7 @@ impl ToryoCore {
         self.inner.codex.validate(&self.inner.store.root, &input, ModelProvider::Openai)
     }
 
-    /// Accept a Codex job on a pinned workspace version. The actor comes from the
+    /// Accept an agent job on a pinned workspace version. The actor comes from the
     /// embedding host's authenticated user session.
     pub fn submit_agent(
         &self,
@@ -624,15 +624,15 @@ impl ToryoCore {
             || input.plan && (input.permissions.mode != Mode::ReadOnly || input.permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        if input.adapter != AgentAdapter::Codex {
-            return Err(Error::AgentSettings(
-                "the Claude adapter is unavailable".into(),
-            ));
-        }
         // Catalog lookup runs outside the core lock. A concurrent submission can
         // commit during lookup, so the receipt and workspace are checked again.
-        let provider = selection.as_ref().map_or(ModelProvider::Openai, |choice| choice.provider);
-        let model = self.inner.codex.validate(&self.inner.store.root, &input, provider)?;
+        let model = match input.adapter {
+            AgentAdapter::Codex => {
+                let provider = selection.as_ref().map_or(ModelProvider::Openai, |choice| choice.provider);
+                self.inner.codex.validate(&self.inner.store.root, &input, provider)?
+            }
+            AgentAdapter::Claude => self.inner.claude.validate(&input)?,
+        };
         let mut runtime = self.inner.lock()?;
         let workspace = runtime.state.workspace(actor, &input.workspace)?;
         if let Some(receipt) = runtime.state.replay(actor, request, &operation, now())? {
@@ -653,7 +653,7 @@ impl ToryoCore {
         allowed(&workspace.workspace, input.permissions)?;
         if !self.inner.backend.separate_working_tree() {
             return Err(Error::AgentSettings(
-                "Codex jobs require a separate working tree".into(),
+                "Agent jobs require a separate working tree".into(),
             ));
         }
         if !self
@@ -811,6 +811,9 @@ impl ToryoCore {
             return Err(Error::AgentInputClosed);
         }
         match &input {
+            AgentInput::Instruction { .. } if current.request.adapter == AgentAdapter::Claude => {
+                return Err(Error::AgentSettings("Claude follow-up input is unavailable".into()));
+            }
             AgentInput::Instruction { text } if text.trim().is_empty() => {
                 return Err(Error::InvalidInput)
             }

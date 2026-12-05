@@ -103,6 +103,7 @@ struct Inner {
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
     codex: CodexAdapter,
+    claude: ClaudeAdapter,
     retention: Retention,
     boot_id: Option<String>,
 }
@@ -162,6 +163,18 @@ impl ToryoCore {
         retention: Retention,
         codex: CodexAdapter,
     ) -> Result<Self, Error> {
+        Self::with_agent_adapters(management, backend, runner, retention, codex, ClaudeAdapter::default())
+    }
+
+    /// Supply both native harness executables from trusted host configuration.
+    pub fn with_agent_adapters(
+        management: impl AsRef<Path>,
+        backend: Arc<dyn WorkspaceBackend>,
+        runner: Arc<dyn Runner>,
+        retention: Retention,
+        codex: CodexAdapter,
+        claude: ClaudeAdapter,
+    ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         state.record_job_progress();
         let boot_id = interrupted::boot_id();
@@ -201,6 +214,7 @@ impl ToryoCore {
             backend,
             runner,
             codex,
+            claude,
             retention,
             boot_id,
         });

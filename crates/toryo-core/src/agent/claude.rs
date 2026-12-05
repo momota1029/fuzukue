@@ -1,6 +1,8 @@
 //! Conversion of documented Claude Code stream-json messages.
 
+mod adapter;
 mod launch;
+pub use adapter::ClaudeAdapter;
 #[cfg(any(unix, windows))]
 mod process;
 pub use launch::{ClaudeLaunch, ClaudePermissionMode};

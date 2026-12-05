@@ -11,6 +11,9 @@ use toryo_core::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "lifecycle/codex_jobs.rs"]
 mod codex_jobs;
+#[cfg(unix)]
+#[path = "lifecycle/claude_jobs.rs"]
+mod claude_jobs;
 mod common;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "lifecycle/local_calls.rs"]
