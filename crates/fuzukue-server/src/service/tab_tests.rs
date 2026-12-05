@@ -73,6 +73,94 @@ async fn document(server: &Arc<Server>, thread: &str) -> Result<Value> {
     Ok(response["document"]["id"].clone())
 }
 
+#[tokio::test]
+async fn sidebar_conversation_rename_persists_the_title() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Original title")?;
+    let rename = |id: &str, title: &str| json!({
+        "op": "rename_thread", "thread_id": id, "title": title,
+    });
+    assert_eq!(rpc(&server, rename(&thread.id, "   ")).await?["code"], "invalid_request");
+    assert_eq!(rpc(&server, rename("missing", "Title")).await?["code"], "not_found");
+    let response = rpc(&server, rename(&thread.id, "  Updated title  ")).await?;
+    assert_eq!(response, json!({
+        "type": "thread_renamed", "thread_id": thread.id, "title": "Updated title",
+    }));
+    drop(server);
+
+    let server = Arc::new(fixture(home.path())?);
+    let listed = rpc(&server, json!({"op": "list_threads"})).await?;
+    assert_eq!(listed["threads"][0]["title"], "Updated title");
+    let loaded = rpc(&server, json!({"op": "get_thread", "thread_id": thread.id})).await?;
+    assert_eq!(loaded["thread"]["title"], "Updated title");
+    Ok(())
+}
+
+#[tokio::test]
+async fn sidebar_memo_lifecycle() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let create = json!({"op": "create_memo", "client_request_id": "memo-create"});
+    let tab = rpc(&server, create.clone()).await?["tab"].clone();
+    assert_eq!(tab["target"]["type"], "memo");
+    assert_eq!(rpc(&server, create).await?["tab"], tab);
+    let memo_id = tab["target"]["memo_id"].as_str().context("Missing memo ID")?;
+    assert_memo_recent(&server, memo_id)?;
+    age_memo(&server, memo_id)?;
+
+    let save = json!({"op": "save_memo", "tab": tab, "expected_revision": 0, "text": "Title\nA note"});
+    let saved = rpc(&server, save.clone()).await?["memo"].clone();
+    assert_eq!(saved["revision"], 1);
+    assert_memo_recent(&server, memo_id)?;
+    assert_eq!(rpc(&server, save).await?["memo"], saved);
+    age_memo(&server, memo_id)?;
+    let conflict = rpc(&server, json!({
+        "op": "save_memo", "tab": tab, "expected_revision": 0, "text": "A stale edit",
+    })).await?;
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(memo_last_use(&server, memo_id)?, 1);
+    assert_eq!(close(&server, &tab, "memo-close").await?["tab"], tab);
+
+    let blank = rpc(&server, json!({"op": "create_memo", "client_request_id": "blank-create"})).await?["tab"].clone();
+    assert_eq!(close(&server, &blank, "blank-close").await?["tab"], blank);
+    drop(server);
+
+    let restarted = Arc::new(fixture(home.path())?);
+    let items = rpc(&restarted, json!({"op": "list_sidebar_items"})).await?;
+    assert_eq!(items["memos"], json!([saved]));
+    let restored = restore(&restarted, "memo-restore").await?;
+    assert_eq!(restored["target"], tab["target"]);
+    assert_eq!(restored["generation"], 2);
+    assert_memo_recent(&restarted, memo_id)?;
+    age_memo(&restarted, memo_id)?;
+    assert_eq!(open(&restarted, &tab["target"], "memo-focus").await?, restored);
+    assert_memo_recent(&restarted, memo_id)?;
+    assert_eq!(rpc(&restarted, json!({"op": "list_editor_tabs"})).await?["tabs"], json!([restored]));
+    Ok(())
+}
+
+fn age_memo(server: &Server, id: &str) -> Result<()> {
+    server.store.write(|tx| {
+        tx.execute("UPDATE editor_tabs SET last_used_at = 1 WHERE memo_id = ?1", [id])?;
+        Ok(())
+    })
+}
+
+fn memo_last_use(server: &Server, id: &str) -> Result<i64> {
+    server.store.write(|tx| Ok(tx.query_row(
+        "SELECT last_used_at FROM editor_tabs WHERE memo_id = ?1",
+        [id],
+        |row| row.get(0),
+    )?))
+}
+
+fn assert_memo_recent(server: &Server, id: &str) -> Result<()> {
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    assert!((2..=now).contains(&memo_last_use(server, id)?));
+    Ok(())
+}
+
 async fn is_archived(server: &Arc<Server>, document: &Value) -> Result<bool> {
     rpc(
         server,
@@ -615,5 +703,423 @@ esac
     assert_eq!(creation.documents[0].locator.root_id, "fixture-root");
     assert_eq!(creation.main_document_id.as_ref(), Some(&creation.documents[0].id));
     assert!(creation.main_explicit);
+    Ok(())
+}
+
+async fn draft_session(server: &Arc<Server>, window_id: &str) -> Result<BufReader<DuplexStream>> {
+    let mut connection = connection(server, json!({
+        "op": "watch_editor_tab_drafts", "window_id": window_id,
+    })).await?;
+    assert_eq!(frame(&mut connection).await?.unwrap()["type"], "editor_tab_draft_session");
+    Ok(connection)
+}
+
+async fn reply_to_check(client: &mut BufReader<DuplexStream>, clean: &[Value]) -> Result<()> {
+    let mut bytes = serde_json::to_vec(&json!({"op": "editor_tab_draft_check", "clean": clean}))?;
+    bytes.push(b'\n');
+    client.write_all(&bytes).await?;
+    Ok(())
+}
+
+async fn draft_candidates(client: &mut BufReader<DuplexStream>) -> Result<Value> {
+    let check = frame(client).await?.context("Missing draft check")?;
+    assert_eq!(check["type"], "check_editor_tab_drafts");
+    Ok(check["tabs"].clone())
+}
+
+async fn check_finished(client: &mut BufReader<DuplexStream>, changed: bool) -> Result<()> {
+    let response = frame(client).await?.context("Missing draft check result")?;
+    assert_eq!(response, json!({"type": "editor_tab_draft_check_finished", "changed": changed}));
+    Ok(())
+}
+
+fn age_tab(server: &Server, thread_id: &str) -> Result<i64> {
+    server.store.write(|tx| {
+        Ok(tx.query_row(
+            "UPDATE editor_tabs SET last_used_at = unixepoch() - 7 * 86400
+             WHERE thread_id = ?1 RETURNING last_used_at + 7 * 86400",
+            [thread_id],
+            |row| row.get(0),
+        )?)
+    })
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_boundary_drafts_restart_and_restore() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Idle thread")?.id;
+    let target = json!({"type": "conversation", "thread_id": thread});
+    let tab = open(&server, &target, "open-idle").await?;
+    let document = document(&server, &thread).await?;
+    let boundary = age_tab(&server, &thread)?;
+    assert!(server.store.inactive_editor_tabs(boundary - 1)?.is_empty());
+    assert_eq!(serde_json::to_value(server.store.inactive_editor_tabs(boundary)?)?, json!([tab]));
+    let mut first = draft_session(&server, "first").await?;
+    let mut second = draft_session(&server, "second").await?;
+    let ((), held) = tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut first).await?, json!([tab]));
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab]));
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        reply_to_check(&mut second, &[]).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await?;
+        Ok::<_, anyhow::Error>(server.store.open_editor_tabs()?)
+    })?;
+    assert_eq!(held.len(), 1);
+
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut first).await?, json!([tab]));
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab]));
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        reply_to_check(&mut second, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut first, true).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    assert!(is_archived(&server, &document).await?);
+    drop((first, second, server));
+
+    let server = Arc::new(fixture(home.path())?);
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    assert!(is_archived(&server, &document).await?);
+    let searchable = rpc(&server, json!({"op": "list_threads"})).await?;
+    assert!(searchable["threads"].as_array().unwrap().iter().any(|item| item["id"] == thread));
+    let reopened = open(&server, &target, "search-reopen").await?;
+    assert_eq!(reopened["target"], target);
+    assert_ne!(reopened["generation"], tab["generation"]);
+    assert_eq!(restore(&server, "nothing-left").await?, Value::Null);
+    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
+
+    age_tab(&server, &thread)?;
+    let mut client = draft_session(&server, "first").await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut client).await?, json!([reopened]));
+        reply_to_check(&mut client, std::slice::from_ref(&reopened)).await?;
+        check_finished(&mut client, true).await
+    })?;
+    let restored = restore(&server, "ctrl-shift-t").await?;
+    assert_eq!(restored["target"], target);
+    assert_ne!(restored["generation"], reopened["generation"]);
+    assert_eq!(restore(&server, "ctrl-shift-t").await?, restored);
+    assert_eq!(restore(&server, "nothing-left-after-restore").await?, Value::Null);
+    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
+    assert!(!is_archived(&server, &document).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_revalidates_use_generation_work_and_session_ownership() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Concurrent thread")?.id;
+    let target = json!({"type": "conversation", "thread_id": thread});
+    let tab = open(&server, &target, "open-concurrent").await?;
+    let mut first = draft_session(&server, "first").await?;
+    let mut second = draft_session(&server, "second").await?;
+
+    age_tab(&server, &thread)?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        draft_candidates(&mut first).await?;
+        draft_candidates(&mut second).await?;
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        // The first window has answered. Activating the editor to start a new
+        // draft records use before the local editor can accept input.
+        assert_eq!(open(&server, &target, "activate-during-check").await?, tab);
+        reply_to_check(&mut second, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await
+    })?;
+    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
+
+    age_tab(&server, &thread)?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        draft_candidates(&mut first).await?;
+        draft_candidates(&mut second).await?;
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        drop(second);
+        check_finished(&mut first, true).await
+    })?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    let tab = open(&server, &target, "after-disconnect").await?;
+    age_tab(&server, &thread)?;
+    let mut second = draft_session(&server, "second").await?;
+
+    let ((), mut third) = tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        draft_candidates(&mut first).await?;
+        draft_candidates(&mut second).await?;
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        let third = draft_session(&server, "third").await?;
+        reply_to_check(&mut second, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await?;
+        Ok::<_, anyhow::Error>(third)
+    })?;
+
+    let ((), reopened) = tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        draft_candidates(&mut first).await?;
+        draft_candidates(&mut second).await?;
+        draft_candidates(&mut third).await?;
+        reply_to_check(&mut first, std::slice::from_ref(&tab)).await?;
+        assert_eq!(close(&server, &tab, "concurrent-manual-close").await?["tab"], tab);
+        let reopened = open(&server, &target, "concurrent-reopen").await?;
+        age_tab(&server, &thread)?;
+        reply_to_check(&mut second, std::slice::from_ref(&tab)).await?;
+        reply_to_check(&mut third, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await?;
+        check_finished(&mut third, false).await?;
+        Ok::<_, anyhow::Error>(reopened)
+    })?;
+
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        draft_candidates(&mut first).await?;
+        draft_candidates(&mut second).await?;
+        draft_candidates(&mut third).await?;
+        reply_to_check(&mut first, std::slice::from_ref(&reopened)).await?;
+        server.store.admit(&thread, "concurrent-message", "A new turn starts during the check")?;
+        reply_to_check(&mut second, std::slice::from_ref(&reopened)).await?;
+        reply_to_check(&mut third, std::slice::from_ref(&reopened)).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await?;
+        check_finished(&mut third, false).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([reopened]));
+    assert!(server.store.active_turn(&thread)?.is_some());
+    let boundary = age_tab(&server, &thread)?;
+    assert!(server.store.inactive_editor_tabs(boundary)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_respects_pin_during_check_and_after_restart() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Pinned thread")?.id;
+    let target = json!({"type": "conversation", "thread_id": thread});
+    let tab = open(&server, &target, "open").await?;
+    assert!(rpc(&server, json!({"op": "list_editor_tabs"})).await?["pinned"].is_null());
+    age_tab(&server, &thread)?;
+
+    let mut client = draft_session(&server, "window").await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut client).await?, json!([tab]));
+        let result = rpc(&server, json!({
+            "op": "set_editor_tab_pinned", "client_request_id": "pin", "tab": tab, "pinned": true,
+        })).await?;
+        assert_eq!(result["tab"], tab);
+        reply_to_check(&mut client, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut client, false).await
+    })?;
+    drop((client, server));
+
+    let server = Arc::new(fixture(home.path())?);
+    let mut client = draft_session(&server, "window").await?;
+    let snapshot = rpc(&server, json!({"op": "list_editor_tabs"})).await?;
+    assert_eq!(snapshot["pinned"], json!([tab]));
+    assert_eq!(snapshot["tabs"], json!([tab]));
+    assert!(server.store.inactive_editor_tabs(age_tab(&server, &thread)?)?.is_empty());
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(server.store.open_editor_tabs()?.len(), 1);
+
+    assert_eq!(rpc(&server, json!({
+        "op": "set_editor_tab_pinned", "client_request_id": "unpin", "tab": tab, "pinned": false,
+    })).await?["tab"], tab);
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut client).await?, json!([tab]));
+        reply_to_check(&mut client, std::slice::from_ref(&tab)).await?;
+        check_finished(&mut client, true).await
+    })?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    let stale_use = rpc(&server, json!({"op": "record_editor_tab_use", "tab": tab})).await?;
+    assert_eq!(stale_use["code"], "tab_closed");
+    let stale_pin = rpc(&server, json!({
+        "op": "set_editor_tab_pinned", "client_request_id": "stale-pin", "tab": tab, "pinned": true,
+    })).await?;
+    assert_eq!(stale_pin["code"], "tab_closed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_checks_drafts_across_clients_and_revalidates_memo_save() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Conversation with drafts")?.id;
+    let chat = open(&server, &json!({"type": "conversation", "thread_id": thread}), "chat").await?;
+    let document_id = document(&server, &thread).await?;
+    let file = open(&server, &json!({"type": "document", "document_id": document_id}), "file").await?;
+    let memo = rpc(&server, json!({"op": "create_memo", "client_request_id": "memo"})).await?["tab"].clone();
+    let tabs = vec![chat.clone(), file.clone(), memo.clone()];
+    server.store.write(|tx| {
+        tx.execute("UPDATE editor_tabs SET last_used_at = 1", [])?;
+        Ok(())
+    })?;
+
+    let mut first = draft_session(&server, "first").await?;
+    let mut second = draft_session(&server, "second").await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut first).await?, json!(tabs));
+        assert_eq!(draft_candidates(&mut second).await?, json!(tabs));
+        // The first window holds a document and memo. The second holds the conversation.
+        reply_to_check(&mut first, std::slice::from_ref(&chat)).await?;
+        reply_to_check(&mut second, &[file, memo.clone()]).await?;
+        check_finished(&mut first, false).await?;
+        check_finished(&mut second, false).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!(tabs));
+
+    let destination = server.store.create("New document owner")?.id;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut first).await?, json!(tabs));
+        assert_eq!(draft_candidates(&mut second).await?, json!(tabs));
+        reply_to_check(&mut first, &tabs).await?;
+        let saved = rpc(&server, json!({
+            "op": "save_memo", "tab": memo, "expected_revision": 0, "text": "Saved during the check",
+        })).await?;
+        assert_eq!(saved["memo"]["revision"], 1);
+        let reparent = server.store.change_document_parent(
+            document_id.as_str().context("Missing document ID")?,
+            "new-parent",
+            &fuzukue_server_protocol::DocumentParentExpectation::Thread { thread_id: thread.clone() },
+            Some(&destination),
+        )?;
+        assert!(matches!(reparent, DocumentOutcome::Accepted(parent) if parent == destination));
+        reply_to_check(&mut second, &tabs).await?;
+        check_finished(&mut first, true).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tabs[1], memo]));
+    Ok(())
+}
+
+fn protection(tab: &Value, draft: bool, pending_save: bool) -> Value {
+    json!({"tab": tab, "draft": draft, "pending_save": pending_save})
+}
+
+async fn sync_drafts(
+    server: &Arc<Server>,
+    window: &str,
+    revision: i64,
+    protected: Vec<Value>,
+) -> Result<bool> {
+    let response = rpc(server, json!({
+        "op": "sync_editor_tab_drafts", "window_id": window, "revision": revision,
+        "protected": protected,
+    })).await?;
+    assert_eq!(response["type"], "editor_tab_drafts_synced");
+    Ok(response["reopened"].as_bool().unwrap())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_persists_independent_window_protection() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread_a = server.store.create("Window A draft")?.id;
+    let thread_b = server.store.create("Window B save")?.id;
+    let free = server.store.create("Unprotected")?.id;
+    let tab_a = open(&server, &json!({"type":"conversation", "thread_id":thread_a}), "open-a").await?;
+    let tab_b = open(&server, &json!({"type":"conversation", "thread_id":thread_b}), "open-b").await?;
+    let free_tab = open(&server, &json!({"type":"conversation", "thread_id":free}), "open-free").await?;
+    let first = draft_session(&server, "a").await?;
+    let second = draft_session(&server, "b").await?;
+    sync_drafts(&server, "a", 1, vec![protection(&tab_a, true, false)]).await?;
+    sync_drafts(&server, "b", 1, vec![
+        protection(&tab_a, true, false), protection(&tab_b, false, true),
+    ]).await?;
+    for id in [&thread_a, &thread_b, &free] {
+        age_tab(&server, id)?;
+    }
+    drop((first, second));
+
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    let free_reopened = open(&server, &free_tab["target"], "open-free-again").await?;
+    assert_ne!(free_reopened["generation"], free_tab["generation"]);
+    age_tab(&server, &free)?;
+    drop(server);
+
+    let server = Arc::new(fixture(home.path())?);
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    let first = draft_session(&server, "a").await?;
+    sync_drafts(&server, "a", 2, vec![]).await?;
+    drop(first);
+    server.close_inactive_editor_tabs().await?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+
+    let mut second = draft_session(&server, "b").await?;
+    sync_drafts(&server, "b", 2, vec![protection(&tab_a, true, false)]).await?;
+    sync_drafts(&server, "b", 1, vec![protection(&tab_b, false, true)]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_b]));
+        // A new pending save during a check wins even when the response says clean.
+        sync_drafts(&server, "b", 3, vec![
+            protection(&tab_a, true, false), protection(&tab_b, false, true),
+        ]).await?;
+        reply_to_check(&mut second, std::slice::from_ref(&tab_b)).await?;
+        check_finished(&mut second, false).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a, tab_b]));
+    sync_drafts(&server, "b", 4, vec![protection(&tab_a, true, false)]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_b]));
+        reply_to_check(&mut second, std::slice::from_ref(&tab_b)).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert_eq!(serde_json::to_value(server.store.open_editor_tabs()?)?, json!([tab_a]));
+    sync_drafts(&server, "b", 5, vec![]).await?;
+    tokio::try_join!(server.close_inactive_editor_tabs(), async {
+        assert_eq!(draft_candidates(&mut second).await?, json!([tab_a]));
+        reply_to_check(&mut second, std::slice::from_ref(&tab_a)).await?;
+        check_finished(&mut second, true).await
+    })?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_tab_inactivity_recovers_first_offline_draft_once() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let first = draft_session(&server, "a").await?;
+    let second = draft_session(&server, "b").await?;
+    let memo = rpc(&server, json!({"op": "create_memo", "client_request_id": "make-memo"})).await?["tab"].clone();
+    let memo_id = memo["target"]["memo_id"].as_str().unwrap();
+    let explicit_thread = server.store.create("Explicitly closed")?.id;
+    let explicit = open(&server, &json!({"type":"conversation", "thread_id":explicit_thread}), "open-explicit").await?;
+    close(&server, &explicit, "close-explicit").await?;
+    server.store.write(|tx| {
+        tx.execute("UPDATE editor_tabs SET last_used_at = unixepoch() - 7 * 86400 WHERE memo_id = ?1", [memo_id])?;
+        Ok(())
+    })?;
+    drop((first, second, server));
+
+    let server = Arc::new(fixture(home.path())?);
+    server.close_inactive_editor_tabs().await?;
+    assert!(server.store.open_editor_tabs()?.is_empty());
+    assert_eq!(server.store.memo(memo_id)?.unwrap().text, "");
+    let _first = draft_session(&server, "a").await?;
+    let _second = draft_session(&server, "b").await?;
+    assert!(!sync_drafts(&server, "a", 1, vec![protection(&memo, false, true)]).await?);
+    let (a, b) = tokio::try_join!(
+        sync_drafts(&server, "a", 2, vec![protection(&memo, true, true), protection(&explicit, true, false)]),
+        sync_drafts(&server, "b", 1, vec![protection(&memo, true, false)]),
+    )?;
+    assert_ne!(a, b);
+    assert!(!sync_drafts(&server, "a", 2, vec![protection(&memo, true, true)]).await?);
+    let tabs = serde_json::to_value(server.store.open_editor_tabs()?)?;
+    assert_eq!(tabs.as_array().unwrap().len(), 1);
+    let restored = &tabs[0];
+    assert_eq!(restored["target"], memo["target"]);
+    assert_eq!(restored["generation"], 2);
+    assert_eq!(rpc(&server, json!({
+        "op": "save_memo", "tab": restored, "expected_revision": 0,
+        "text": "A draft first typed offline",
+    })).await?["memo"]["text"], "A draft first typed offline");
+
+    // An explicit close already in flight can still win against recovery.
+    assert_eq!(close(&server, &memo, "close-recovered").await?["tab"], memo);
+    assert!(!sync_drafts(&server, "b", 2, vec![protection(&memo, true, false)]).await?);
+    assert!(server.store.open_editor_tabs()?.is_empty());
     Ok(())
 }

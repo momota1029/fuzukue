@@ -14,7 +14,7 @@ use gpui_kit::{
     base::{text::TextView, Disableable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
-        input::{Textarea, TextareaState},
+        input::{InputEvent, Textarea, TextareaState},
         ActiveTheme as _, Sizable as _,
     },
     div,
@@ -274,6 +274,11 @@ impl Viewer {
             input.set_value(expected.clone(), window, cx);
             input
         });
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }).detach();
         input.focus_handle(cx).focus(window, cx);
         self.edit = Some(Edit {
             id: id.into(),

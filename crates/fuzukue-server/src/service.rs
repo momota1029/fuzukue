@@ -5,7 +5,7 @@ use crate::{
     settings::{self, Settings},
     store::{
         documents::DocumentOutcome,
-        tabs::{TabChange, TabOutcome},
+        tabs::{MemoSave, TabChange, TabOutcome},
         Action, Admission, ExternalEventAdmission, Store, Turn,
     },
 };
@@ -29,6 +29,7 @@ use tokio::{
 };
 
 mod document_edits;
+mod tab_inactivity;
 
 #[cfg(test)]
 mod document_tests;
@@ -72,6 +73,7 @@ pub struct Server {
     pub(crate) memory_mcp: toryo_core::AgentMcpConnection,
     changed: watch::Sender<()>,
     wake_jobs: Notify,
+    draft_sessions: tab_inactivity::DraftSessions,
 }
 
 pub fn run() -> Result<()> {
@@ -92,6 +94,7 @@ pub fn run() -> Result<()> {
                 memory_mcp,
                 changed,
                 wake_jobs: Notify::new(),
+                draft_sessions: Default::default(),
             });
             let result = tokio::select! {
                 result = Arc::clone(&server).serve() => result,
@@ -112,6 +115,8 @@ impl Server {
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
         let mut running_workers = HashSet::new();
+        let mut inactivity = interval(tab_inactivity::INTERVAL);
+        inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let shutdown = shutdown_signal();
@@ -127,6 +132,15 @@ impl Server {
                     });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
+                _ = inactivity.tick() => {
+                    let server = Arc::clone(&self);
+                    connections.spawn(async move {
+                        if let Err(error) = server.close_inactive_editor_tabs().await {
+                            eprintln!("fuzukue-server inactive tabs: {error:#}");
+                        }
+                        Ok(())
+                    });
+                }
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
@@ -249,6 +263,13 @@ impl Server {
                     | Request::ReadAttachment { .. }
                     | Request::RemoveAttachment { .. })) => {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
+                }
+                Ok(Request::WatchEditorTabDrafts { window_id }) => {
+                    return self.watch_editor_drafts(window_id, &mut input, &mut output).await;
+                }
+                Ok(Request::CloseEditorTabDraftSession { window_id }) => {
+                    self.close_editor_draft_window(&window_id)?;
+                    send(&mut output, Response::EditorTabDraftSessionClosed).await?;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
@@ -376,7 +397,12 @@ impl Server {
 
     fn dispatch(&self, request: Request) -> Result<Response> {
         if let Some(response) = editor_request(&self.store, &request)? {
-            if matches!(response, Response::EditorTabChanged { .. } | Response::CreatedDocumentTab { tab: Some(_), .. }) {
+            if matches!(
+                response,
+                Response::EditorTabChanged { .. }
+                    | Response::CreatedDocumentTab { tab: Some(_), .. }
+                    | Response::EditorTabDraftsSynced { reopened: true }
+            ) {
                 self.announce_changes();
             }
             return Ok(response);
@@ -406,6 +432,17 @@ impl Server {
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
+            Request::RenameThread { thread_id, title } => {
+                let title = title.trim();
+                if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                    return Ok(error("invalid_request", "A single-line title is required"));
+                }
+                if self.store.rename(&thread_id, title)? {
+                    Response::ThreadRenamed { thread_id, title: title.to_owned() }
+                } else {
+                    missing()
+                }
+            }
             Request::SetPermissionMode { thread_id, mode } => {
                 let action = self.store.set_permission_mode(&thread_id, mode)?;
                 match action {
@@ -514,8 +551,11 @@ impl Server {
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::OpenCreatedDocument { .. }
+            | Request::RecordEditorTabUse { .. } | Request::SetEditorTabPinned { .. }
+            | Request::SyncEditorTabDrafts { .. }
             | Request::RegisterDocument { .. } | Request::GetDocument { .. }
-            | Request::ListLegacyTabDocuments { .. } => {
+            | Request::ListLegacyTabDocuments { .. } | Request::ListSidebarItems
+            | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
@@ -524,6 +564,8 @@ impl Server {
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. }
+            | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
+            | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -683,9 +725,42 @@ async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Res
 
 fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> {
     let response = match request {
-        Request::ListEditorTabs => Response::EditorTabs {
-            tabs: store.open_editor_tabs()?,
+        Request::ListEditorTabs => {
+            let (tabs, pinned) = store.editor_tab_snapshot()?;
+            Response::EditorTabs { tabs, pinned }
+        }
+        Request::SyncEditorTabDrafts { window_id, revision, protected } => {
+            let reopened = store.sync_editor_tab_drafts(window_id, *revision, protected)?;
+            Response::EditorTabDraftsSynced { reopened }
+        }
+        Request::RecordEditorTabUse { tab } => {
+            if store.record_editor_tab_use(tab)? {
+                Response::EditorTabUseRecorded
+            } else {
+                error("tab_closed", "The editor tab opening has expired")
+            }
+        }
+        Request::SetEditorTabPinned { tab, pinned, client_request_id } => {
+            change_tab(store, client_request_id, TabChange::SetPinned(tab.clone(), *pinned))?
+        }
+        Request::ListSidebarItems => Response::SidebarItems {
+            documents: store.list_documents()?,
+            memos: store.list_memos()?,
         },
+        Request::CreateMemo { client_request_id } => {
+            change_tab(store, client_request_id, TabChange::CreateMemo)?
+        }
+        Request::GetMemo { memo_id } => store.memo(memo_id)?.map_or_else(
+            || error("not_found", "Memo not found"),
+            |memo| Response::Memo { memo },
+        ),
+        Request::SaveMemo { tab, expected_revision, text } => {
+            match store.save_memo(tab, *expected_revision, text)? {
+                MemoSave::Saved(memo) => Response::Memo { memo },
+                MemoSave::Conflict => error("conflict", "The memo changed"),
+                MemoSave::Closed => error("tab_closed", "The memo tab opening has expired"),
+            }
+        }
         Request::OpenEditorTab {
             target,
             client_request_id,
@@ -740,6 +815,7 @@ fn change_tab(store: &Store, request_id: &str, change: TabChange) -> Result<Resp
     let response = match store.change_editor_tab(request_id, change)? {
         TabOutcome::Applied(tab) => Response::EditorTabChanged { tab },
         TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
+        TabOutcome::Deferred => unreachable!("only inactivity closes can be deferred"),
         TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
         TabOutcome::RequestConflict => error(
             "conflict",
@@ -925,6 +1001,23 @@ impl FixtureEditorTabs {
                 files.core.read_file_chunk(&files.actor, &files.workspace, &path, 0)
                     .map(|chunk| chunk.revision)
             }).ok())
+    }
+
+    pub fn expire_for_capture(&self, tab: EditorTab) -> Result<Response> {
+        let now = tab_inactivity::unix_seconds()? + crate::store::tabs::INACTIVITY_SECONDS;
+        let request = format!("fixture-expire:{:032x}", rand::random::<u128>());
+        match self.store.change_editor_tab(&request, TabChange::Expire(tab, now))? {
+            TabOutcome::Applied(tab) => Ok(Response::EditorTabChanged { tab }),
+            _ => Ok(error("not_eligible", "The fixture tab cannot expire")),
+        }
+    }
+
+    pub fn register_draft_window(&self, id: &str) -> Result<()> {
+        self.store.register_editor_draft_window(id)
+    }
+
+    pub fn close_draft_window(&self, id: &str) -> Result<()> {
+        self.store.close_editor_draft_window(id)
     }
 
     pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {

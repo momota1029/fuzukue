@@ -132,7 +132,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=13) => {}
+            (APPLICATION_ID, 2..=14) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -219,6 +219,11 @@ impl Store {
         if version < 13 {
             tabs::migrate(&tx)?;
         }
+        tabs::init_usage(&tx)?;
+        if version < 14 {
+            tabs::migrate_memos(&tx)?;
+        }
+        tabs::init_inactivity(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
@@ -288,6 +293,12 @@ impl Store {
 
     pub fn create(&self, title: &str) -> Result<Thread> {
         self.write(|tx| create(tx, title))
+    }
+
+    pub(crate) fn rename(&self, id: &str, title: &str) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute("UPDATE threads SET title = ?2 WHERE id = ?1", [id, title])? != 0)
+        })
     }
 
     pub fn list(&self) -> Result<Vec<ThreadSummary>> {

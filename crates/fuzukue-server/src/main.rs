@@ -14,6 +14,12 @@ use fuzukue_server_protocol::{
     Thread, ThreadSummary,
 };
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CaptureRequest {
+    FixtureExpireEditorTab { tab: fuzukue_server_protocol::EditorTab },
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     next_id: u64,
@@ -54,7 +60,9 @@ fn handle(s: &mut State, q: Q) -> R {
         },
         Q::ListEditorTabs | Q::OpenEditorTab { .. } | Q::CloseEditorTab { .. }
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
-        | Q::WatchEditorTabOpenWork { .. } =>
+        | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts { .. }
+        | Q::CloseEditorTabDraftSession { .. } | Q::SetEditorTabPinned { .. }
+        | Q::EditorTabDraftCheck { .. } | Q::SyncEditorTabDrafts { .. } | Q::RecordEditorTabUse { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
         Q::ExternalEvent { thread_id, idempotency_key, text } => {
             let Ok(creation) = serde_json::from_str::<DocumentCreation>(&text) else {
@@ -96,6 +104,17 @@ fn handle(s: &mut State, q: Q) -> R {
             };
             s.threads.push(t.clone());
             R::Thread { thread: t }
+        }
+        Q::RenameThread { thread_id, title } => {
+            let title = title.trim();
+            if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                return error("invalid_request", "A single-line title is required");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "thread not found");
+            };
+            thread.title = title.to_owned();
+            R::ThreadRenamed { thread_id, title: thread.title.clone() }
         }
         Q::SetPermissionMode { thread_id, mode } => match s.threads.iter_mut().find(|t| t.id == thread_id) {
             Some(t) if !t.active => {
@@ -377,6 +396,11 @@ fn client(
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
+        if let Ok(CaptureRequest::FixtureExpireEditorTab { tab }) = serde_json::from_str(&line) {
+            send(&mut stream, &tabs.expire_for_capture(tab).map_err(io::Error::other)?)?;
+            line.clear();
+            continue;
+        }
         let q: Q = match serde_json::from_str(&line) {
             Ok(q) => q,
             Err(e) => {
@@ -425,6 +449,18 @@ fn client(
                     return Ok(());
                 }
             }
+        }
+        if let Q::WatchEditorTabDrafts { window_id } = &q {
+            if let Some(id) = window_id {
+                tabs.register_draft_window(id).map_err(io::Error::other)?;
+            }
+            send(&mut stream, &R::EditorTabDraftSession)?;
+            while !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        if let Q::CloseEditorTabDraftSession { window_id } = &q {
+            tabs.close_draft_window(window_id).map_err(io::Error::other)?;
+            return send(&mut stream, &R::EditorTabDraftSessionClosed);
         }
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
             if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {

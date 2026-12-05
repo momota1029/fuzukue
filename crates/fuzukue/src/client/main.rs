@@ -18,8 +18,11 @@ mod document_browser;
 mod document_commands;
 mod document_content;
 mod document_paths;
+mod memo;
 mod rich_document;
+mod sidebar;
 mod tabs;
+mod tab_inactivity;
 mod transcript;
 mod wire;
 
@@ -29,11 +32,11 @@ use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
-    base::{input::Enter, Disableable as _, Selectable as _},
+    base::{input::Enter, Disableable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState, TextareaState},
+        input::TextareaState,
         menu::{DropdownMenu as _, PopupMenuItem},
         text::TextView,
         v_flex, ActiveTheme as _, Sizable as _,
@@ -47,7 +50,7 @@ use gpui_kit::{
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
     document_paths::DocumentPaths,
-    tabs::{CloseRequest, Tab, SIDEBAR_WIDTH},
+    tabs::{CloseRequest, Tab},
     transcript::{Role, Transcript},
 };
 
@@ -58,6 +61,7 @@ struct Draft {
     action_pending: bool,
     worker_answer: Option<String>,
     attachments: attachments::Attachments,
+    picking_attachments: bool,
 }
 
 struct Post {
@@ -77,6 +81,7 @@ struct Client {
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
     pending_created_tabs: Vec<(EditorTab, String, u64)>,
+    inactivity: tab_inactivity::TabInactivity,
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
     tab_focus: FocusHandle,
@@ -86,7 +91,7 @@ struct Client {
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
-    title: Entity<InputState>,
+    sidebar_search: sidebar::Search,
     scroll: ScrollHandle,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
@@ -110,18 +115,12 @@ impl Client {
         let locale = sys_locale::get_locales()
             .find_map(|tag| Locale::supported(&tag))
             .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-thread-title")));
-        cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.create_thread(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        })
-        .detach();
+        let sidebar_search = sidebar::Search::new(locale, window, cx);
 
         let mut client = Self {
             address,
             locale,
-            title,
+            sidebar_search,
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
@@ -129,6 +128,7 @@ impl Client {
             selected_opening: None,
             tab_busy: false,
             pending_created_tabs: Vec::new(),
+            inactivity: Default::default(),
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
             tab_focus: cx.focus_handle(),
@@ -149,18 +149,17 @@ impl Client {
             attachment_images: HashMap::new(),
             opened_attachments: Vec::new(),
         };
-        client.load_tabs(document, window, cx);
+        client.start_draft_session(document, window, cx);
         client
     }
 
     fn create_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_busy || self.close_request.is_some() || composing(&self.title, window, cx) {
+        if self.tab_busy || self.close_request.is_some() {
             return;
         }
-        let title = self.title.read(cx).value().trim().to_owned();
-        if !title.is_empty() {
-            self.load_threads(Some(title), window, cx);
-        }
+        self.sidebar_search.visible = false;
+        let title = self.locale.text("fuzukue-client-new-thread").to_owned();
+        self.load_threads(Some(title), window, cx);
     }
 
     fn load_threads(&mut self, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,10 +198,6 @@ impl Client {
                     this.tab_busy = false;
                 }
                 if let Some(thread) = &created {
-                    if title.as_deref() == Some(this.title.read(cx).value().trim()) {
-                        this.title
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
                     this.threads.push(ThreadSummary {
                         id: thread.id.clone(),
                         title: thread.title.clone(),
@@ -234,7 +229,7 @@ impl Client {
     }
 
     fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.drafts.entry(id.clone()).or_insert_with(|| {
+        self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 7)
@@ -248,9 +243,9 @@ impl Client {
                 action_pending: false,
                 worker_answer: None,
                 attachments: attachments::Attachments::default(),
+                picking_attachments: false,
             }
         });
-        draft.input.read(cx).focus_handle(cx).focus(window, cx);
         if self.selected_opening.as_ref() == Some(&opening) {
             return;
         }
@@ -705,103 +700,6 @@ impl Client {
         .detach();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let tabs_available = !self.tab_busy && !self.fetching && self.close_request.is_none();
-        let can_create = tabs_available && !self.title.read(cx).value().trim().is_empty();
-        let border = theme.border;
-        let muted = theme.muted_foreground;
-        let sidebar = theme.sidebar;
-        v_flex()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .h_full()
-            .bg(sidebar)
-            .border_r_1()
-            .border_color(border)
-            .child(self.tab_list(cx))
-            .child(
-                h_flex()
-                    .h(px(44.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(self.locale.text("fuzukue-client-threads")),
-                    )
-                    .child(
-                        Button::new("refresh-threads")
-                            .label(self.locale.text("fuzukue-client-refresh"))
-                            .ghost()
-                            .xsmall()
-                            .disabled(self.fetching)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.load_threads(None, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("threads")
-                    .px_2()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .gap_1()
-                    .children(self.threads.iter().map(|thread| {
-                        let id = thread.id.clone();
-                        Button::new(format!("thread-{id}"))
-                            .accessibility_label(thread.title.clone())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_left()
-                                    .child(thread.title.clone()),
-                            )
-                            .selected(self.selected.as_ref() == Some(&id))
-                            .disabled(!tabs_available)
-                            .ghost()
-                            .w_full()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_conversation(id.clone(), window, cx);
-                            }))
-                    })),
-            )
-            .children(self.list_error.as_ref().map(|error| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(error.clone())
-            }))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(
-                        Input::new(&self.title)
-                            .small()
-                            .disabled(self.fetching || !tabs_available)
-                            .aria_label(self.locale.text("fuzukue-client-thread-title")),
-                    )
-                    .child(
-                        Button::new("new-thread")
-                            .label(self.locale.text("fuzukue-client-new-thread"))
-                            .small()
-                            .disabled(!can_create)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.create_thread(window, cx)),
-                            ),
-                    ),
-            )
-    }
-
     fn permission_menu(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let transcript = self.transcript.as_ref()?;
         let current = transcript.permission_mode;
@@ -1160,19 +1058,20 @@ impl Client {
 impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
-        let content = match self.active_document() {
+        let content = self.search_panel(cx).or_else(|| self.active_memo(cx)).unwrap_or_else(|| match self.active_document() {
             Some(Ok(viewer)) => v_flex().size_full()
                 .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
                 .children(self.document_command(&viewer, cx))
                 .into_any_element(),
             Some(Err(message)) => div().p_4().child(message).into_any_element(),
             None => self.conversation(cx).into_any_element(),
-        };
+        });
         h_flex()
             .track_focus(&self.tab_focus)
             .size_full()
             .text_color(foreground)
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                this.record_active_tab_use(cx);
                 if let Some(thread) = this.selected.clone() {
                     this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
@@ -1184,7 +1083,12 @@ impl Render for Client {
                     .size_full()
                     .min_w_0()
                     .children(self.tab_notice(cx))
-                    .child(div().flex_1().min_h_0().w_full().child(content)),
+                    .child(div().flex_1().min_h_0().w_full()
+                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.record_active_tab_use(cx);
+                        }))
+                        .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
+                        .child(content)),
             )
     }
 }

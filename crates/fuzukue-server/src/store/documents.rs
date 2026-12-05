@@ -2,7 +2,7 @@ use super::{active, create, create_turn, last_cursor, title, Action, Store, Turn
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
-    DocumentParentExpectation, DocumentRoute,
+    DocumentParentExpectation, DocumentRoute, DocumentSummary,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -127,6 +127,27 @@ impl Store {
         origin: Option<&str>,
     ) -> Result<DocumentOutcome<Document>> {
         self.write(|tx| register(tx, locator, display_name, origin))
+    }
+
+    pub(crate) fn list_documents(&self) -> Result<Vec<DocumentSummary>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, display_name, toryo_id, root_id, relative_path
+                 FROM documents ORDER BY display_name, id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(DocumentSummary {
+                    id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    locator: DocumentLocator {
+                        toryo_id: row.get(2)?,
+                        root_id: row.get(3)?,
+                        relative_path: row.get(4)?,
+                    },
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     pub(crate) fn document(&self, id: &str) -> Result<Option<Document>> {
@@ -417,10 +438,17 @@ fn parent_matches(document: &Document, expectation: &DocumentParentExpectation) 
 }
 
 fn set_parent(tx: &Transaction<'_>, document: &str, thread: &str) -> Result<()> {
-    tx.execute(
-        "UPDATE documents SET parent_thread_id = ?2 WHERE id = ?1",
+    let changed = tx.execute(
+        "UPDATE documents SET parent_thread_id = ?2 WHERE id = ?1 AND parent_thread_id IS NOT ?2",
         params![document, thread],
     )?;
+    if changed != 0 {
+        tx.execute(
+            "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
+             WHERE document_id = ?1 AND closed_sequence IS NULL",
+            [document],
+        )?;
+    }
     Ok(())
 }
 

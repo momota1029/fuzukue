@@ -123,6 +123,23 @@ pub enum DocumentRoute {
 pub enum EditorTabTarget {
     Conversation { thread_id: String },
     Document { document_id: DocumentId },
+    Memo { memo_id: String },
+}
+
+/// A server-owned note, independent of file roots and conversations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Memo {
+    pub id: String,
+    pub text: String,
+    pub revision: i64,
+}
+
+/// A registered file available to reopen by its durable document identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub id: DocumentId,
+    pub display_name: String,
+    pub locator: DocumentLocator,
 }
 
 /// One opening of a stable tab. Old view subscriptions expire when it closes.
@@ -132,6 +149,14 @@ pub struct EditorTab {
     pub generation: i64,
 }
 
+/// Local protection for a tab opening in one editor window. Draft contents stay local.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditorTabProtection {
+    pub tab: EditorTab,
+    pub draft: bool,
+    pub pending_save: bool,
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -139,6 +164,39 @@ pub enum Request {
     ListThreads,
     /// The durable open tab set, in display order.
     ListEditorTabs,
+    /// Dedicated connection for one draft-capable editor window.
+    WatchEditorTabDrafts {
+        #[serde(default)]
+        window_id: Option<String>,
+    },
+    /// Replace the window's protection snapshot. Revisions increase across reconnects.
+    SyncEditorTabDrafts {
+        window_id: String,
+        revision: i64,
+        protected: Vec<EditorTabProtection>,
+    },
+    /// Retire a window after it has discarded its local editor state.
+    CloseEditorTabDraftSession { window_id: String },
+    /// Reply on that connection for the outstanding check. Omitted tabs are held.
+    EditorTabDraftCheck { clean: Vec<EditorTab> },
+    RecordEditorTabUse { tab: EditorTab },
+    SetEditorTabPinned {
+        tab: EditorTab,
+        pinned: bool,
+        client_request_id: String,
+    },
+    ListSidebarItems,
+    CreateMemo {
+        client_request_id: String,
+    },
+    GetMemo {
+        memo_id: String,
+    },
+    SaveMemo {
+        tab: EditorTab,
+        expected_revision: i64,
+        text: String,
+    },
     OpenEditorTab {
         target: EditorTabTarget,
         client_request_id: String,
@@ -185,6 +243,10 @@ pub enum Request {
     /// Get full history including typed document creation events.
     GetThreadWithDocumentEvents {
         thread_id: String,
+    },
+    RenameThread {
+        thread_id: String,
+        title: String,
     },
     SetPermissionMode {
         thread_id: String,
@@ -442,7 +504,19 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
-    EditorTabs { tabs: Vec<EditorTab> },
+    EditorTabs {
+        tabs: Vec<EditorTab>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pinned: Vec<EditorTab>,
+    },
+    EditorTabDraftSession,
+    EditorTabDraftSessionClosed,
+    EditorTabDraftsSynced { reopened: bool },
+    CheckEditorTabDrafts { tabs: Vec<EditorTab> },
+    EditorTabDraftCheckFinished { changed: bool },
+    EditorTabUseRecorded,
+    SidebarItems { documents: Vec<DocumentSummary>, memos: Vec<Memo> },
+    Memo { memo: Memo },
     /// The original transition result on retry. A null tab means restore found no closed tab.
     EditorTabChanged { tab: Option<EditorTab> },
     /// Replay returns only a currently open tab and suppresses repeated focus.
@@ -455,6 +529,7 @@ pub enum Response {
     AttachmentChunk { data: String, end: bool },
     AttachmentRemoved,
     Thread { thread: Thread },
+    ThreadRenamed { thread_id: String, title: String },
     Document { document: Document },
     DocumentRoots { roots: Vec<DocumentRoot> },
     LegacyTabDocuments { documents: Vec<Document> },

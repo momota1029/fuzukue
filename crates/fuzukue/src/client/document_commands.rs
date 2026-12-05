@@ -30,7 +30,7 @@ use super::{
 pub(super) struct DocumentCommand {
     pub(super) input: Entity<TextareaState>,
     retry: Option<CommandPost>,
-    sending: bool,
+    pub(super) sending: bool,
     error: Option<String>,
     accepted: Option<String>,
 }
