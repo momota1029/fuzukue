@@ -29,6 +29,8 @@
 
 ### 統合方式とプロセス
 
+2026-12-05 の WSL 実測では、使い捨て repository と Haiku に対して計 3 回呼び出した。stream-json の単純な応答と usage、空の strict MCP 構成を確認し、別の明示 session ID で開始した会話をその ID で resume して合成語を取得した。これは承認往復、実行中入力、停止、skills、ジョブ MCP、Windows の検証ではない。CLI は非対話の承認を `--permission-prompt-tool` の MCP ツールに委ねる方式を文書化しており、SDK は `canUseTool` を提供する。これらの往復を実装・検証できるまで承認対応済みとは扱わない。さらに [CLI reference](https://code.claude.com/docs/en/cli-reference) は、利用者操作を必須とする MCP tool の許可を `--permission-prompt-tool` が承認できないと明記する。この場合は [Agent SDK の `canUseTool`](https://code.claude.com/docs/en/agent-sdk/user-input) を推奨し、SDK を自動インストールしない。
+
 CLI は `claude -p --input-format stream-json --output-format stream-json --verbose` を候補とし、部分出力、初期化イベントの session ID、result の usage、終了状態を読み取る。CLI の `--resume <session>` は明示 ID で使い、`--continue` の「最近のもの」に依存しない（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[非対話モード](https://code.claude.com/docs/en/headless)）。stdin を開いたままの複数入力、実行中の介入の適用時点、承認往復、JSON framing と graceful interrupt は実機未検証。非公開 control protocol に固定依存せず、保証できなければ入力を次 turn にキューするか SDK に切り替える。
 
 Agent SDK は公式の TypeScript/Python API にセッション、streaming input、interrupt、承認、MCP があり、Claude Code を使う（[Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[ホスティング](https://platform.claude.com/cookbook/claude-agent-sdk-07-hosting-the-agent)）。Rust 本体からはバージョン固定した小さなサイドカーと明示プロトコルが必要で、言語ランタイム、配布、アップデート、障害監視、Windows の負担が増える。SDK の安定 API を優先する根拠にはなるが、CLI と同等の実測は別途必要である。
@@ -113,7 +115,7 @@ Anthropic の [法務・利用条件](https://code.claude.com/docs/en/legal-and-
 - 同一 Codex app-server の二 thread に異なる provider/model を指定し、実際の送信先、使用鍵、catalog、usage、切断後 resume を検証。プロセス別 override と同一 process 方式を比較する。
 - OpenRouter の代表モデル・上流を固定して複数ターン、MCP、patch、並列 tool、失敗・再試行、stream と context 上限、課金・ルーティングを検証する。非 Anthropic モデルの Claude Code 利用は保証外として別枠にする。
 - Claude の CLI/SDK で途中入力、承認、SIGINT、強制終了、session 復旧、memory と skills、MCP 排他、process 数/RSS を測る。Linux と native Windows、必要なら WSL2 で再現する。ダミー秘密を使い shell/MCP/hook からの可視性とログ漏出を検査する。
-- 実験は明示的な費用・送信範囲の合意の下、個人情報を含まない専用 workspace と制限付き鍵で行う。今回の調査では実施していない。
+- 実験は明示的な費用・送信範囲の合意の下、個人情報を含まない専用 workspace と制限付き鍵で行う。OpenRouter の実モデル実験はまだ実施していない。
 
 ## 利用者が決める事項
 

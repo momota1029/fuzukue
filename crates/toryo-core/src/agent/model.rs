@@ -62,6 +62,16 @@ pub struct AgentCapabilities {
     pub runtime: AgentRuntime,
     pub provider: ModelProvider,
     pub availability: CapabilityStatus,
+    pub streaming: CapabilityStatus,
+    pub interrupt: CapabilityStatus,
+    pub approvals: CapabilityStatus,
+    pub resume: CapabilityStatus,
+    pub usage: CapabilityStatus,
+    pub model_list: CapabilityStatus,
+    /// Instructions accepted during a turn wait for the next turn boundary.
+    pub input_queued: CapabilityStatus,
+    /// Model-specific and real-provider execution remain unverified.
+    pub model_execution: CapabilityStatus,
     /// Whether the runtime supplies a command sandbox. None means not established.
     pub command_sandbox: Option<bool>,
 }
@@ -76,6 +86,24 @@ pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> Age
         runtime,
         provider,
         availability,
+        streaming: availability,
+        interrupt: availability,
+        approvals: availability,
+        resume: availability,
+        usage: if availability == CapabilityStatus::Available {
+            CapabilityStatus::Unknown
+        } else {
+            CapabilityStatus::Unavailable
+        },
+        model_list: if availability == CapabilityStatus::Unavailable {
+            CapabilityStatus::Unavailable
+        } else if provider == ModelProvider::Openai {
+            CapabilityStatus::Available
+        } else {
+            CapabilityStatus::Unknown
+        },
+        input_queued: availability,
+        model_execution: CapabilityStatus::Unknown,
         command_sandbox: if cfg!(windows) && runtime == AgentRuntime::ClaudeCode {
             Some(false)
         } else {

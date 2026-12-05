@@ -1,9 +1,11 @@
 //! Durable agent jobs. Native harness integration lives in the Codex adapter.
 
+mod claude;
 mod codex;
 mod model;
 mod session;
 
+pub use claude::{ClaudeStreamDecoder, ClaudeStreamEvent};
 pub use codex::CodexAdapter;
 pub use model::{
     agent_capabilities, AgentCapabilities, AgentModel, AgentModels, AgentRuntime, CapabilityStatus,

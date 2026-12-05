@@ -1,0 +1,173 @@
+//! Conversion of documented Claude Code stream-json messages.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Observations decoded from a Claude stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClaudeStreamEvent {
+    Session { id: String },
+    Text { text: String },
+    ToolStarted { id: String, name: String },
+    ToolCompleted { id: String, is_error: bool },
+    Usage { input_tokens: Option<u64>, output_tokens: Option<u64> },
+    Completed { success: bool },
+}
+
+/// Tracks partial text so the final message does not duplicate streamed deltas.
+#[derive(Default)]
+pub struct ClaudeStreamDecoder {
+    streamed_text: bool,
+    emitted_text: bool,
+    seen_tools: std::collections::BTreeSet<String>,
+}
+
+impl ClaudeStreamDecoder {
+    /// Interpret one JSON frame; unrelated metadata is not persisted.
+    pub fn decode(&mut self, frame: &Value) -> Vec<ClaudeStreamEvent> {
+        let mut events = Vec::new();
+        match frame["type"].as_str() {
+            Some("system") if frame["subtype"] == "init" => {
+                if let Some(id) = frame["session_id"].as_str().filter(|id| !id.is_empty()) {
+                    events.push(ClaudeStreamEvent::Session { id: id.to_owned() });
+                }
+            }
+            Some("stream_event") => {
+                let event = &frame["event"];
+                if event["type"] == "content_block_delta"
+                    && event["delta"]["type"] == "text_delta"
+                {
+                    if let Some(text) = event["delta"]["text"].as_str() {
+                        self.streamed_text = true;
+                        self.emitted_text = true;
+                        events.push(ClaudeStreamEvent::Text { text: text.to_owned() });
+                    }
+                } else if event["type"] == "content_block_start"
+                    && event["content_block"]["type"] == "tool_use"
+                {
+                    if let (Some(id), Some(name)) = (
+                        event["content_block"]["id"].as_str(),
+                        event["content_block"]["name"].as_str(),
+                    ) {
+                        if self.seen_tools.insert(id.to_owned()) {
+                            events.push(ClaudeStreamEvent::ToolStarted {
+                                id: id.to_owned(), name: name.to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+            Some("assistant") => {
+                if let Some(content) = frame["message"]["content"].as_array() {
+                    for item in content {
+                        if item["type"] == "text" && !self.streamed_text {
+                            if let Some(text) = item["text"].as_str() {
+                                self.emitted_text = true;
+                                events.push(ClaudeStreamEvent::Text { text: text.to_owned() });
+                            }
+                        } else if item["type"] == "tool_use" {
+                            if let (Some(id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) {
+                                if self.seen_tools.insert(id.to_owned()) {
+                                    events.push(ClaudeStreamEvent::ToolStarted {
+                                        id: id.to_owned(), name: name.to_owned(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                self.streamed_text = false;
+            }
+            Some("user") => {
+                if let Some(content) = frame["message"]["content"].as_array() {
+                    for item in content {
+                        if item["type"] == "tool_result" {
+                            if let Some(id) = item["tool_use_id"].as_str() {
+                                events.push(ClaudeStreamEvent::ToolCompleted {
+                                    id: id.to_owned(),
+                                    is_error: item["is_error"].as_bool().unwrap_or(false),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Some("result") => {
+                if !self.emitted_text {
+                    if let Some(text) = frame["result"].as_str() {
+                        if !text.is_empty() && frame["is_error"] != true {
+                            events.push(ClaudeStreamEvent::Text { text: text.to_owned() });
+                        }
+                    }
+                }
+                let usage = &frame["usage"];
+                if usage.is_object() {
+                    events.push(ClaudeStreamEvent::Usage {
+                        input_tokens: usage["input_tokens"].as_u64(),
+                        output_tokens: usage["output_tokens"].as_u64(),
+                    });
+                }
+                events.push(ClaudeStreamEvent::Completed {
+                    success: frame["subtype"] == "success" && frame["is_error"] == false,
+                });
+                self.streamed_text = false;
+                self.emitted_text = false;
+                self.seen_tools.clear();
+            }
+            _ => {}
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn streaming_text_is_not_repeated_by_final_messages() {
+        let mut decoder = ClaudeStreamDecoder::default();
+        let delta = json!({"type":"stream_event","event":{"type":"content_block_delta",
+            "delta":{"type":"text_delta","text":"hello"}}});
+        assert_eq!(decoder.decode(&delta), vec![ClaudeStreamEvent::Text {text:"hello".into()}]);
+        assert!(decoder.decode(&json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"hello"}]}})).is_empty());
+        let events = decoder.decode(&json!({"type":"result","subtype":"success","is_error":false,
+            "result":"hello","usage":{"input_tokens":2,"output_tokens":3}}));
+        assert_eq!(events, vec![
+            ClaudeStreamEvent::Usage {input_tokens:Some(2),output_tokens:Some(3)},
+            ClaudeStreamEvent::Completed {success:true},
+        ]);
+    }
+
+    #[test]
+    fn tool_events_and_later_assistant_messages_are_preserved() {
+        let mut decoder = ClaudeStreamDecoder::default();
+        let start = json!({"type":"stream_event","event":{"type":"content_block_start",
+            "content_block":{"type":"tool_use","id":"tool-1","name":"Read"}}});
+        assert_eq!(decoder.decode(&start), vec![ClaudeStreamEvent::ToolStarted {
+            id:"tool-1".into(), name:"Read".into(),
+        }]);
+        assert!(decoder.decode(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"tool-1","name":"Read"}]}})).is_empty());
+        assert_eq!(decoder.decode(&json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"tool-1"}]}})), vec![
+            ClaudeStreamEvent::ToolCompleted {id:"tool-1".into(),is_error:false}
+        ]);
+        assert_eq!(decoder.decode(&json!({"type":"assistant","message":{"content":[
+            {"type":"text","text":"done"}]}})), vec![
+            ClaudeStreamEvent::Text {text:"done".into()}
+        ]);
+    }
+
+    #[test]
+    fn ignores_unrelated_metadata_and_reports_failure() {
+        let mut decoder = ClaudeStreamDecoder::default();
+        assert!(decoder.decode(&json!({"type":"system","subtype":"informational",
+            "unrelated":"discarded"})).is_empty());
+        assert_eq!(decoder.decode(&json!({"type":"result","subtype":"error","is_error":true})),
+            vec![ClaudeStreamEvent::Completed {success:false}]);
+    }
+}
