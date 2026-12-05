@@ -836,15 +836,20 @@ impl Inner {
         };
 
         let mut git = None;
+        let mut changed = None;
         if end == JobEnd::Exit(0) && output_saved && entry.agent.is_some() {
             match git_result::publish(&runtime.state.workspaces[&entry.job.ws], &entry, &directory)
             {
-                Ok(result) => git = Some(result),
+                Ok((result, has_changes)) => {
+                    git = Some(result);
+                    changed = Some(has_changes);
+                }
                 Err(_) => end = JobEnd::SaveFailed,
             }
         }
         let completion = Completion {
             git,
+            changed,
             end,
             output_saved,
             writable: writable && !interrupted_copy,
@@ -896,6 +901,8 @@ impl Inner {
 struct Completion {
     #[serde(default)]
     git: Option<GitResult>,
+    #[serde(default)]
+    changed: Option<bool>,
     end: JobEnd,
     output_saved: bool,
     writable: bool,
@@ -954,6 +961,7 @@ impl Completion {
         };
         let entry = state.jobs.get_mut(&job.id).expect("known job");
         terminal(entry, self.end, output, self.artifacts, self.expires_at);
+        entry.result.as_mut().expect("terminal result").changed = self.changed;
         if self.execution_applied {
             entry.result.as_mut().expect("terminal result").execution =
                 entry.policy.clone().map(|mut policy| {
@@ -1053,6 +1061,7 @@ fn terminal(
         end,
         output,
         artifacts,
+        changed: None,
         execution: None,
         expires_at,
     });
@@ -1116,6 +1125,7 @@ pub(crate) fn recover(
             && state.workspaces[&job.ws].opened_with.as_deref() == Some(CopyBackend.name());
         let mut completion = Completion::load(&directory).unwrap_or_else(|| Completion {
             git: None,
+            changed: None,
             end: if copy {
                 JobEnd::Interrupted
             } else {

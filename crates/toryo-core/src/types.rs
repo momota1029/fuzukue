@@ -295,6 +295,9 @@ pub struct JobResult {
     pub end: JobEnd,
     pub output: SavedOutput,
     pub artifacts: Vec<ArtifactRef>,
+    /// Whether the saved output differs from the pinned input; absent if unknown.
+    #[serde(default)]
+    pub changed: Option<bool>,
     /// Launch controls and process termination evidence when the supervisor recorded a start.
     #[serde(default)]
     pub execution: Option<ExecutionPolicy>,

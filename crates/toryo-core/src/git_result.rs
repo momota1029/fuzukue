@@ -31,13 +31,48 @@ pub(crate) fn publish(
     workspace: &WorkspaceEntry,
     entry: &JobEntry,
     directory: &Path,
-) -> Result<GitResult, Error> {
+) -> Result<(GitResult, bool), Error> {
     let root = &workspace.workspace.root;
     git::verify(root, &workspace.identity)?;
+    let input = directory.join("input");
     let output = directory.join("output");
     let private = tempfile::tempdir_in(directory)?;
-    let index = private.path().join("index");
-    let git = || git::command_with_index(&output, &workspace.identity.common, &index);
+    let input_index = private.path().join("input-index");
+    let output_index = private.path().join("output-index");
+    let parent = entry.job.input.base_commit.as_ref();
+    let paths = private.path().join("paths");
+    let input_tree = tree(workspace, entry, &input, &input_index, &paths)?;
+    let tree = tree(workspace, entry, &output, &output_index, &paths)?;
+    let git = || git::command_with_index(&output, &workspace.identity.common, &output_index);
+    let changed = input_tree != tree;
+    let mut commit = git();
+    commit.args([
+        "-c",
+        "user.name=Toryo",
+        "-c",
+        "user.email=toryo@localhost",
+        "commit-tree",
+        &tree,
+    ]);
+    if let Some(parent) = parent {
+        commit.args(["-p", &parent.0]);
+    }
+    let commit = oid(commit
+        .arg("-m")
+        .arg(format!("Toryo result for {}", entry.job.id.0)))?;
+    let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
+    checked(git().args(["update-ref", &reference, &commit, ""]))?;
+    Ok((GitResult { commit: CommitId(commit), reference }, changed))
+}
+
+fn tree(
+    workspace: &WorkspaceEntry,
+    entry: &JobEntry,
+    output: &Path,
+    index: &Path,
+    names: &Path,
+) -> Result<String, Error> {
+    let git = || git::command_with_index(output, &workspace.identity.common, index);
     let parent = entry.job.input.base_commit.as_ref();
     checked(
         git()
@@ -51,8 +86,7 @@ pub(crate) fn publish(
         "--others",
         "--exclude-standard",
     ]))?;
-    let names = private.path().join("paths");
-    let mut paths = fs::File::create(&names)?;
+    let mut paths = fs::File::create(names)?;
     for name in listed.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let path = crate::paths::git_path(name.to_vec())?;
         // ls-files reports nested repositories as directories. Never import their metadata.
@@ -78,29 +112,8 @@ pub(crate) fn publish(
                     "--pathspec-file-nul",
                     "--pathspec-from-file",
                 ])
-                .arg(git::command_path(&names)),
+                .arg(git::command_path(names)),
         )?;
     }
-    let tree = oid(git().arg("write-tree"))?;
-    let mut commit = git();
-    commit.args([
-        "-c",
-        "user.name=Toryo",
-        "-c",
-        "user.email=toryo@localhost",
-        "commit-tree",
-        &tree,
-    ]);
-    if let Some(parent) = parent {
-        commit.args(["-p", &parent.0]);
-    }
-    let commit = oid(commit
-        .arg("-m")
-        .arg(format!("Toryo result for {}", entry.job.id.0)))?;
-    let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
-    checked(git().args(["update-ref", &reference, &commit, ""]))?;
-    Ok(GitResult {
-        commit: CommitId(commit),
-        reference,
-    })
+    oid(git().arg("write-tree"))
 }

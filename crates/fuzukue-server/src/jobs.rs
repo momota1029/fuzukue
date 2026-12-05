@@ -312,28 +312,45 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
                 || format!("{} ended with {end}", work.phase.label()),
                 |reason| format!("{} ended with {end}: {reason}", work.phase.label()),
             );
+            let output = if remote.output.is_empty() {
+                &remote.draft
+            } else {
+                &remote.output
+            };
+            let text = if output.trim().is_empty() {
+                message.clone()
+            } else {
+                format!("{output}\n\n{message}")
+            };
             events.push(progress(message));
-            return finish(server, &turn, "failed", events);
-        }
-    }
-
-    // A successful agent turn only establishes that Codex finished. Use the
-    // tool's report to decide whether the configured tests passed.
-    if remote.test.is_some() {
-        if let Some(text) = TestOutcome::failure_reply(remote.test_outcome.as_ref()) {
             events.push(Event::ReplyDelta { text });
             return finish(server, &turn, "failed", events);
         }
     }
+
     let mut output = if remote.output.is_empty() {
         remote.draft
     } else {
         remote.output
     };
+    // Unknown change status remains gated for compatibility with older Toryo.
+    if requires_test(remote.test.is_some(), &result["job"]["changed"]) {
+        if let Some(text) = TestOutcome::failure_reply(remote.test_outcome.as_ref()) {
+            if !output.trim().is_empty() {
+                events.push(Event::ReplyDelta { text: format!("{output}\n\n") });
+            }
+            events.push(Event::ReplyDelta { text });
+            return finish(server, &turn, "failed", events);
+        }
+    }
     if remote.test_outcome == Some(TestOutcome::Passed) {
         output = format!("Toryo recorded a passing run_tests result (Exit(0)).\n\n{output}");
     }
     advance(server, &turn, work, output, Some(&remote.request), events)
+}
+
+fn requires_test(configured: bool, changed: &Value) -> bool {
+    configured && changed != false
 }
 
 async fn run_desk(server: &Server, turn: &Turn, work: Work) -> Result<()> {
@@ -796,6 +813,14 @@ mod tests {
             "type":"mcpToolCall","server":"toryo","tool":"run_tests","status":status,
             "result":{"content":[{"type":"text","text":report.to_string()}]}
         })
+    }
+
+    #[test]
+    fn only_known_unchanged_output_skips_configured_test() {
+        assert!(!requires_test(true, &json!(false)));
+        assert!(requires_test(true, &json!(true)));
+        assert!(requires_test(true, &Value::Null));
+        assert!(!requires_test(false, &json!(true)));
     }
 
     #[test]

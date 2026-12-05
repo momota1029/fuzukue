@@ -348,6 +348,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         .unwrap()
         .unwrap();
     assert_eq!(outcome.job.end, JobEnd::Exit(0));
+    assert_eq!(outcome.job.changed, Some(true));
     let published = core.agent_git_result(&owner(), &job).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -648,6 +649,22 @@ async fn develop_with_skills_pins_selection_and_test_for_replay() {
     assert_eq!(err.downcast_ref::<Error>(), Some(&Error::RequestConflict));
     assert!(fs::read_to_string(temp.path().join("management/state.json")).unwrap().contains(content));
     server.abort();
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn writable_job_reports_unchanged_pinned_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let root = temp.path().join("workspace");
+    fs::write(root.join("local-input.txt"), "local uncommitted input").unwrap();
+    input.snapshot = core.observe_workspace(&owner(), &input.workspace).unwrap().id;
+    input.instruction = "read only".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("unchanged".into(), input).await.unwrap().accepted.id;
+    let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert_eq!(result.job.changed, Some(false));
     core.shutdown().unwrap();
 }
 
