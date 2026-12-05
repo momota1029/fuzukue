@@ -30,6 +30,7 @@ try {
     foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe') {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug\$name") -Destination $bin
     }
+    Write-Host "Keep the two HLSL files under $((Get-Location).Path)\vendor\gpui-pre-windows\src for the client renderer."
 } finally {
     Pop-Location
 }

@@ -52,4 +52,4 @@ TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp" \
 cp "$state/build-linux/debug/"{toryo,toryo-server} "$state/bin/"
 ```
 
-Windows ではビルドツールがある環境で、対象コミットを Windows のローカルドライブ上の新しい作業ディレクトリに展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` を実行すると、専用ターゲットでサーバー、クライアントの順にビルドし、`%LOCALAPPDATA%\Fuzukue-Dogfood\bin` にコピーします。ビルドが済んだら展開したソースを削除できます。起動スクリプトを更新した場合は `dogfood-windows.ps1` と二つの `.cmd` も同フォルダーへコピーします。
+Windows ではビルドツールがある環境で、対象コミットを Windows のローカルドライブ上の新しい作業ディレクトリに展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` を実行すると、専用ターゲットでサーバー、クライアントの順にビルドし、`%LOCALAPPDATA%\Fuzukue-Dogfood\bin` にコピーします。デバッグビルドでは GPUI が起動時にシェーダーをコンパイルするため、展開先の `vendor/gpui-pre-windows/src/shaders.hlsl` と `alpha_correction.hlsl` を元のパスに残します。このマシンの展開先は `%LOCALAPPDATA%\Fuzukue-Dogfood\source` です。他の展開ファイルはビルド後に削除できます。クライアントの起動エラーは Windows 側の `client.err` に記録されます。起動スクリプトを更新した場合は `dogfood-windows.ps1` と二つの `.cmd` も同フォルダーへコピーします。

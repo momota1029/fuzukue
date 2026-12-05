@@ -126,7 +126,8 @@ timeout = $($ready.test.timeout)
     }
 
     if (!$NoClient) {
-        $client = Start-Process $clientExe -ArgumentList "127.0.0.1:$port" -PassThru -WorkingDirectory $root
+        $client = Start-Process $clientExe -ArgumentList "127.0.0.1:$port" -PassThru -WorkingDirectory $root `
+            -RedirectStandardOutput (Join-Path $root 'client.log') -RedirectStandardError (Join-Path $root 'client.err')
     }
     Write-Host "fuzukue dogfood is running on 127.0.0.1:$port. Run Stop-Dogfood.cmd to stop it."
     while (!(Test-Path -LiteralPath $stopPath)) {
