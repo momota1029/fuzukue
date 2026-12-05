@@ -1,0 +1,463 @@
+//! Lossless boundaries for the experimental rich document format.
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub name: String,
+    pub attributes: BTreeMap<String, String>,
+    pub range: Range<usize>,
+    pub content_range: Range<usize>,
+    pub children: Vec<Element>,
+    pub line: usize,
+}
+impl Element {
+    pub fn id(&self) -> Option<&str> {
+        self.attributes.get("id").map(String::as_str)
+    }
+    pub fn raw<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.range.clone()]
+    }
+    pub fn content<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.content_range.clone()]
+    }
+    pub fn known(&self) -> bool {
+        matches!(
+            self.name.as_str(),
+            "grid"
+                | "cell"
+                | "focus"
+                | "markdown"
+                | "sticky"
+                | "mechanism"
+                | "node"
+                | "edge"
+                | "materials"
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub source: String,
+    pub elements: Vec<Element>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug)]
+struct Line<'a> {
+    text: &'a str,
+    start: usize,
+    end: usize,
+    number: usize,
+    active: bool,
+}
+#[derive(Debug)]
+enum TagLine {
+    Open(String, BTreeMap<String, String>, bool),
+    Close(String),
+    Invalid(String),
+}
+
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+fn parse_tag(s: &str) -> Option<TagLine> {
+    let s = s.trim();
+    let (closing, rest) = if let Some(rest) = s.strip_prefix("</fuzukue:") {
+        (true, rest)
+    } else if let Some(rest) = s.strip_prefix("<fuzukue:") {
+        (false, rest)
+    } else {
+        return None;
+    };
+    let n = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+    if n == 0 {
+        return Some(TagLine::Invalid("invalid element name".into()));
+    }
+    let name = rest[..n].to_string();
+    let mut rest = &rest[n..];
+    if closing {
+        return Some(if rest.trim() == ">" {
+            TagLine::Close(name)
+        } else {
+            TagLine::Invalid("invalid closing tag".into())
+        });
+    }
+    let mut attrs = BTreeMap::new();
+    loop {
+        rest = rest.trim_start();
+        if rest == ">" {
+            return Some(TagLine::Open(name, attrs, false));
+        }
+        if rest == "/>" {
+            return Some(TagLine::Open(name, attrs, true));
+        }
+        let n = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        if n == 0 {
+            return Some(TagLine::Invalid("invalid attribute or tag ending".into()));
+        }
+        let key = &rest[..n];
+        rest = &rest[n..];
+        let Some(value) = rest.strip_prefix("=\"") else {
+            return Some(TagLine::Invalid("expected attribute=\"value\"".into()));
+        };
+        let Some(end) = value.find('"') else {
+            return Some(TagLine::Invalid("unterminated attribute".into()));
+        };
+        let raw = &value[..end];
+        let mut decoded = String::new();
+        let mut parts = raw;
+        while !parts.is_empty() {
+            if let Some(next) = parts.strip_prefix("&amp;") {
+                decoded.push('&');
+                parts = next;
+            } else if let Some(next) = parts.strip_prefix("&lt;") {
+                decoded.push('<');
+                parts = next;
+            } else if let Some(next) = parts.strip_prefix("&quot;") {
+                decoded.push('"');
+                parts = next;
+            } else {
+                let c = parts.chars().next().unwrap();
+                if c == '&' || c == '<' {
+                    return Some(TagLine::Invalid("invalid attribute escape".into()));
+                }
+                decoded.push(c);
+                parts = &parts[c.len_utf8()..];
+            }
+        }
+        if attrs.insert(key.to_string(), decoded).is_some() {
+            return Some(TagLine::Invalid("duplicate attribute".into()));
+        }
+        rest = &value[end + 1..];
+        if !rest.starts_with(char::is_whitespace) && rest != ">" && rest != "/>" {
+            return Some(TagLine::Invalid(
+                "attributes must be separated by whitespace".into(),
+            ));
+        }
+    }
+}
+
+fn lines(source: &str) -> Vec<Line<'_>> {
+    let mut result = Vec::new();
+    let mut offset = 0;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut math = false;
+    for (i, text) in source.split_inclusive('\n').enumerate() {
+        let t = text.trim();
+        let bytes = t.as_bytes();
+        let run = bytes
+            .first()
+            .filter(|c| **c == b'`' || **c == b'~')
+            .map(|c| (*c, bytes.iter().take_while(|x| *x == c).count()));
+        let active = fence.is_none() && !math;
+        if let Some((ch, len)) = fence {
+            if let Some((c, n)) = run {
+                if c == ch && n >= len && t[n..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+        } else if math {
+            if t == "$$" {
+                math = false;
+            }
+        } else if t == "$$" {
+            math = true;
+        } else if let Some((ch, n)) = run {
+            if n >= 3 {
+                fence = Some((ch, n));
+            }
+        }
+        result.push(Line {
+            text,
+            start: offset,
+            end: offset + text.len(),
+            number: i + 1,
+            active,
+        });
+        offset += text.len();
+    }
+    result
+}
+
+// On a mismatched parent close, leave it for the caller; the unmatched child is
+// opaque through that boundary. Thus recovery never invents a closing tag.
+fn parse_children(
+    lines: &[Line<'_>],
+    index: &mut usize,
+    parent: Option<&str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Vec<Element>, Option<usize>) {
+    let mut elements = Vec::new();
+    while *index < lines.len() {
+        let line = &lines[*index];
+        let tag = if line.active {
+            parse_tag(line.text)
+        } else {
+            None
+        };
+        match tag {
+            Some(TagLine::Close(name)) if parent == Some(name.as_str()) => {
+                let end = *index;
+                *index += 1;
+                return (elements, Some(end));
+            }
+            Some(TagLine::Close(name)) if parent.is_some() => {
+                diagnostics.push(Diagnostic {
+                    line: line.number,
+                    message: format!("mismatched closing tag: {name}"),
+                });
+                return (elements, None);
+            }
+            Some(TagLine::Close(name)) => {
+                diagnostics.push(Diagnostic {
+                    line: line.number,
+                    message: format!("unexpected closing tag: {name}"),
+                });
+                *index += 1;
+            }
+            Some(TagLine::Invalid(message)) => {
+                diagnostics.push(Diagnostic {
+                    line: line.number,
+                    message,
+                });
+                *index += 1;
+            }
+            Some(TagLine::Open(name, attributes, empty)) => {
+                let start = *index;
+                *index += 1;
+                if empty {
+                    elements.push(Element {
+                        name,
+                        attributes,
+                        range: line.start..line.end,
+                        content_range: line.end..line.end,
+                        children: vec![],
+                        line: line.number,
+                    });
+                } else {
+                    let (children, close) = parse_children(lines, index, Some(&name), diagnostics);
+                    if let Some(close) = close {
+                        elements.push(Element {
+                            name,
+                            attributes,
+                            range: lines[start].start..lines[close].end,
+                            content_range: lines[start].end..lines[close].start,
+                            children,
+                            line: lines[start].number,
+                        });
+                    } else {
+                        diagnostics.push(Diagnostic {
+                            line: lines[start].number,
+                            message: format!("unclosed element: {name}"),
+                        });
+                    }
+                }
+            }
+            None => *index += 1,
+        }
+    }
+    (elements, None)
+}
+fn walk<'a>(elements: &'a [Element], out: &mut Vec<&'a Element>) {
+    for e in elements {
+        out.push(e);
+        walk(&e.children, out);
+    }
+}
+impl Document {
+    pub fn parse(source: impl Into<String>) -> Self {
+        let source = source.into();
+        let lines = lines(&source);
+        let mut diagnostics = Vec::new();
+        let (elements, _) = parse_children(&lines, &mut 0, None, &mut diagnostics);
+        let mut all = Vec::new();
+        walk(&elements, &mut all);
+        let mut ids = BTreeSet::new();
+        for e in all {
+            if let Some(id) = e.id() {
+                if !ids.insert(id.to_string()) {
+                    diagnostics.push(Diagnostic {
+                        line: e.line,
+                        message: format!("duplicate id: {id}"),
+                    });
+                }
+            }
+        }
+        Self {
+            source,
+            elements,
+            diagnostics,
+        }
+    }
+    pub fn elements(&self) -> Vec<&Element> {
+        let mut out = Vec::new();
+        walk(&self.elements, &mut out);
+        out
+    }
+    pub fn by_id(&self, id: &str) -> Option<&Element> {
+        let mut matches = self.elements().into_iter().filter(|e| e.id() == Some(id));
+        let result = matches.next()?;
+        if matches.next().is_some() {
+            None
+        } else {
+            Some(result)
+        }
+    }
+    pub fn markdown_events(&self, range: Range<usize>) -> Vec<Event<'_>> {
+        let mut opts = Options::empty();
+        opts.insert(Options::ENABLE_TABLES | Options::ENABLE_MATH);
+        Parser::new_ext(&self.source[range], opts).collect()
+    }
+    pub fn missing_references(&self) -> Vec<(usize, String)> {
+        let all = self.elements();
+        let ids: BTreeSet<_> = all.iter().filter_map(|e| e.id()).collect();
+        let mut missing = Vec::new();
+        for e in &all {
+            for key in ["source", "figure", "target", "within", "from", "to"] {
+                if let Some(id) = e.attributes.get(key) {
+                    if !ids.contains(id.as_str()) {
+                        missing.push((e.line, id.clone()));
+                    }
+                }
+            }
+            if let Some(list) = e.attributes.get("highlight") {
+                for id in list.split_whitespace() {
+                    if !ids.contains(id) {
+                        missing.push((e.line, id.into()));
+                    }
+                }
+            }
+            if e.name == "markdown" {
+                for event in self.markdown_events(e.content_range.clone()) {
+                    if let Event::Start(Tag::Link { dest_url, .. }) = event {
+                        if let Some(id) = dest_url.strip_prefix('#') {
+                            if !ids.contains(id) {
+                                missing.push((e.line, id.into()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        missing
+    }
+    /// Replace one whole element after checking its old text and the resulting document.
+    pub fn replace(&self, id: &str, expected: &str, replacement: &str) -> Result<String, String> {
+        if !self.diagnostics.is_empty() {
+            return Err("document has parse errors".into());
+        }
+        let element = self.by_id(id).ok_or("missing or ambiguous id")?;
+        if element.raw(&self.source) != expected {
+            return Err("element changed concurrently".into());
+        }
+        let fragment = Self::parse(replacement);
+        if !fragment.diagnostics.is_empty()
+            || fragment.elements.len() != 1
+            || fragment.elements[0].id() != Some(id)
+            || fragment.elements[0].range != (0..replacement.len())
+        {
+            return Err("replacement must be exactly one element with the same id".into());
+        }
+        let old_ids: BTreeSet<String> = {
+            let mut all = Vec::new();
+            walk(std::slice::from_ref(element), &mut all);
+            all.into_iter()
+                .filter_map(|e| e.id().map(str::to_owned))
+                .collect()
+        };
+        let mut source = self.source.clone();
+        source.replace_range(element.range.clone(), replacement);
+        let updated = Self::parse(source);
+        if !updated.diagnostics.is_empty() {
+            return Err("replacement has parse errors or duplicate ids".into());
+        }
+        let new_ids: BTreeSet<_> = updated
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.id().map(str::to_owned))
+            .collect();
+        if !old_ids.is_subset(&new_ids) {
+            return Err("replacement removes an existing id".into());
+        }
+        if !updated.missing_references().is_empty() {
+            return Err("replacement leaves missing references".into());
+        }
+        Ok(updated.source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_and_literal_content_round_trip() {
+        let source = "before < &\n<fuzukue:grid id=\"g\">\n<fuzukue:markdown id=\"m\" label=\"A &amp; B &lt; &quot;x&quot;\">\n$c < 2$ & text\n```html\n<fuzukue:node id=\"fake\"/>\n```\n$$\n<fuzukue:node id=\"math\"/>\n$$\n</fuzukue:markdown>\n</fuzukue:grid>\n";
+        let d = Document::parse(source);
+        assert!(d.diagnostics.is_empty(), "{:?}", d.diagnostics);
+        assert_eq!(d.source, source);
+        assert_eq!(d.elements().len(), 2);
+        assert_eq!(d.by_id("m").unwrap().attributes["label"], "A & B < \"x\"");
+        assert!(d
+            .markdown_events(d.by_id("m").unwrap().content_range.clone())
+            .iter()
+            .any(|e| matches!(e, Event::InlineMath(_))));
+    }
+
+    #[test]
+    fn fence_lengths_and_types_are_respected() {
+        let source = "~~~~rust\n<fuzukue:node id=\"a\"/>\n~~~\n<fuzukue:node id=\"b\"/>\n~~~~\n<fuzukue:node id=\"real\"/>\n";
+        let d = Document::parse(source);
+        assert_eq!(d.elements().len(), 1);
+        assert!(d.by_id("real").is_some());
+    }
+
+    #[test]
+    fn malformed_and_unknown_are_preserved() {
+        let source = "<fuzukue:grid id=\"outer\">\n<fuzukue:future id=\"unknown\">\ntext & <\n</fuzukue:future>\n<fuzukue:cell id=\"broken\">\n<fuzukue:node id=\"lost\"/>\n</fuzukue:grid>\n<fuzukue:node id=bad/>\n";
+        let d = Document::parse(source);
+        assert_eq!(d.source, source);
+        assert_eq!(
+            d.by_id("unknown").unwrap().raw(&d.source),
+            "<fuzukue:future id=\"unknown\">\ntext & <\n</fuzukue:future>\n"
+        );
+        assert!(!d.by_id("unknown").unwrap().known());
+        assert!(d.by_id("broken").is_none());
+        assert!(d.diagnostics.len() >= 2);
+    }
+
+    #[test]
+    fn duplicate_ids_and_safe_replacement() {
+        let source = "<fuzukue:markdown id=\"intro\">\nold\n</fuzukue:markdown>\n<fuzukue:materials id=\"materials\">\n<fuzukue:markdown id=\"ref\">\nsource\n</fuzukue:markdown>\n</fuzukue:materials>\n";
+        let d = Document::parse(source);
+        let old = d.by_id("intro").unwrap().raw(source);
+        let new = "<fuzukue:markdown id=\"intro\">\n[new](#ref)\n</fuzukue:markdown>\n";
+        let updated = d.replace("intro", old, new).unwrap();
+        assert!(updated.ends_with(d.by_id("materials").unwrap().raw(source)));
+        assert!(d.replace("intro", "stale", new).is_err());
+        assert!(d
+            .replace("intro", old, "<fuzukue:markdown id=\"ref\"/>\n")
+            .is_err());
+        assert!(d
+            .replace(
+                "intro",
+                old,
+                "<fuzukue:markdown id=\"intro\">\n[bad](#missing)\n</fuzukue:markdown>\n"
+            )
+            .is_err());
+        let duplicate = Document::parse("<fuzukue:node id=\"x\"/>\n<fuzukue:node id=\"x\"/>\n");
+        assert!(duplicate.by_id("x").is_none());
+        assert!(duplicate.diagnostics.iter().any(|d| d.line == 2));
+    }
+}
