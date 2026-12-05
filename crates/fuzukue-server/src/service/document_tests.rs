@@ -15,6 +15,7 @@ pub(super) fn fixture(home: &Path) -> Result<Server> {
         },
         changed: watch::channel(()).0,
         wake_jobs: Notify::new(),
+        document_paths: RwLock::new(()),
     })
 }
 

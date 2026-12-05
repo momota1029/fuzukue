@@ -1,4 +1,4 @@
-use super::{active, create, create_turn, last_cursor, title, Action, Store, Turn};
+use super::{active, create, create_turn, document_renames, last_cursor, title, Action, Store, Turn};
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
@@ -14,6 +14,7 @@ pub(crate) enum DocumentOutcome<T> {
     MissingThread,
     ParentChanged,
     RequestConflict,
+    RenamePending,
     Busy,
 }
 
@@ -49,7 +50,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 #[cfg(test)]
 pub(super) fn remove_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "DROP TABLE document_requests;
+        "DROP TABLE document_renames;
+         DROP TABLE document_requests;
          DROP TABLE documents;
          DROP TABLE thread_archives;",
     )?;
@@ -64,6 +66,9 @@ impl Store {
         origin: Option<&str>,
     ) -> Result<DocumentOutcome<Document>> {
         self.write(|tx| {
+            if document_renames::destination_reserved(tx, locator)? {
+                return Ok(DocumentOutcome::RenamePending);
+            }
             let locator_params = params![locator.toryo_id, locator.root_id, locator.relative_path];
             let existing = tx
                 .query_row(
@@ -134,6 +139,11 @@ impl Store {
             }
             if document.locator != *previous {
                 return Ok(DocumentOutcome::RequestConflict);
+            }
+            if document_renames::destination_reserved(tx, locator)?
+                || document_renames::unresolved(tx, id)?.is_some()
+            {
+                return Ok(DocumentOutcome::RenamePending);
             }
             // Move the locator in place so tab positions, generations, receipts,
             // and document conversations keep their existing foreign keys.
@@ -343,7 +353,7 @@ impl Store {
     }
 }
 
-fn get_document(conn: &Connection, id: &str) -> Result<Option<Document>> {
+pub(super) fn get_document(conn: &Connection, id: &str) -> Result<Option<Document>> {
     Ok(conn
         .query_row(
             "SELECT d.toryo_id, d.root_id, d.relative_path, d.display_name, t.id, t.title,

@@ -1,5 +1,12 @@
-use super::{error, legacy_document_owner, missing_document, valid_locator, valid_request_id, Server};
-use crate::{bridge::RemoteError, settings::Toryo, store::{documents::DocumentOutcome, Store}};
+use super::{
+    document_renames::{rename_error, rename_pending},
+    error, legacy_document_owner, missing_document, valid_locator, valid_request_id, Server,
+};
+use crate::{
+    bridge::RemoteError,
+    settings::Toryo,
+    store::{document_renames::UNCONFIRMED, documents::DocumentOutcome, Store},
+};
 use fuzukue_server_protocol::{
     preview_document_edit, valid_document_text, DocumentLocator, DocumentRoot, DocumentSnapshot,
     DocumentWriteOutcome, FileEntry, Request, Response,
@@ -17,6 +24,7 @@ impl Server {
                 }).collect(),
             },
             Request::ListFiles { toryo_id, relative_path } => {
+                let _paths = self.document_paths.read().await;
                 let Some(route) = self.settings.host(&toryo_id) else {
                     return error("toryo_unavailable", "The selected Toryo is unavailable");
                 };
@@ -26,6 +34,7 @@ impl Server {
                 }
             }
             Request::MigrateDocument { document_id, previous_locator, locator } => {
+                let _paths = self.document_paths.read().await;
                 if !valid_migration(&previous_locator, &locator) {
                     return error("invalid_request", "A legacy selection and canonical Toryo locator are required");
                 }
@@ -37,6 +46,9 @@ impl Server {
                     Ok(entries) => migrate_listed_document(&self.store, &document_id, &previous_locator, &locator, &entries),
                     Err(response) => response,
                 }
+            }
+            Request::RenameDocument { document_id, operation_id, destination, expected_revision } => {
+                self.rename_document(&document_id, &operation_id, &destination, &expected_revision).await
             }
             Request::ReadFileChunk { document_id, offset } => {
                 match self.read_file_chunk(&document_id, offset).await {
@@ -106,6 +118,14 @@ impl Server {
     }
 
     fn document_route(&self, id: &str) -> Result<(DocumentLocator, &Toryo), Response> {
+        match self.store.unresolved_document_rename(id)
+            .map_err(|_| error("storage", "Conversation storage is unavailable"))?
+            .as_deref()
+        {
+            Some(UNCONFIRMED) => return Err(rename_error(UNCONFIRMED)),
+            Some(_) => return Err(rename_pending()),
+            None => {}
+        }
         let document = self
             .store
             .document(id)
@@ -120,6 +140,7 @@ impl Server {
     }
 
     pub(super) async fn read_file_chunk(&self, id: &str, offset: u64) -> Result<fuzukue_server_protocol::FileChunk, Response> {
+        let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
         let value = route.agent(json!({
             "op": "read_file_chunk", "workspace": locator.root_id,
@@ -129,6 +150,7 @@ impl Server {
     }
 
     pub(super) async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
+        let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
         let snapshot = route
             .agent(
@@ -172,6 +194,7 @@ impl Server {
         expected_revision: String,
         text: String,
     ) -> Result<DocumentWriteOutcome, Response> {
+        let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
         let outcome = route
             .command(
@@ -243,6 +266,7 @@ pub(super) fn migrate_listed_document(
             "document_identity_conflict",
             "The legacy selection changed or a different document already owns this Toryo path",
         ),
+        Ok(DocumentOutcome::RenamePending) => rename_pending(),
         _ => error("storage", "Could not migrate the document"),
     }
 }
@@ -263,6 +287,7 @@ pub(super) fn registered_entries(
             };
             match store.register_document(&locator, &entry.name, None) {
                 Ok(DocumentOutcome::Accepted(document)) => entry.document_id = Some(document.id),
+                Ok(DocumentOutcome::RenamePending) => entry.document_id = None,
                 _ => return error("storage", "Could not register a document"),
             }
         }

@@ -70,6 +70,26 @@ command. Use the Toryo result when updating the server's document locator.
 On transport failure, recover with the original command before updating that
 locator.
 
+## Server protocol
+
+Send `rename_document` with `document_id`, a client-generated `operation_id`,
+a workspace-relative `destination`, and the `expected_revision` from
+`read_document`. The destination uses the canonical spelling of its parent
+folder as listed by Toryo. The workspace is taken from the document's existing
+locator. On success, `document_renamed` returns the original `document_id`,
+the `operation_id`, the destination `locator`, and the new `display_name`.
+`get_document` reads the current locator even if the document has moved again
+since that response was recorded.
+
+Retry the same request after a lost connection or a `document_rename_pending`
+response, including after a server restart. On `document_rename_unconfirmed`,
+retry with the same arguments and operation ID when Toryo is available. If
+Toryo still cannot confirm the move, the workspace needs reconciliation. The
+server keeps the original locator and reservation in both cases. Listings
+return the reserved destination without a document ID until Toryo confirms the
+result. Reads and saves by that ID return the pending or unconfirmed status
+while its location is unresolved.
+
 ## Checkpoint verification
 
 The Linux `toryo-core` suite passed, including collision, source preservation,

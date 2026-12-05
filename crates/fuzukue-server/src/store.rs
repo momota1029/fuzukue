@@ -7,6 +7,7 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
@@ -132,7 +133,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=13) => {}
+            (APPLICATION_ID, 2..=14) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -218,6 +219,9 @@ impl Store {
         }
         if version < 13 {
             tabs::migrate(&tx)?;
+        }
+        if version < 14 {
+            document_renames::migrate(&tx)?;
         }
         memory::init(&tx)?;
         tx.commit()?;

@@ -218,6 +218,14 @@ pub enum Request {
         previous_locator: DocumentLocator,
         locator: DocumentLocator,
     },
+    /// Move the file within its current Toryo workspace at a revision from ReadDocument.
+    /// Retry a pending request with the same operation ID and arguments.
+    RenameDocument {
+        document_id: DocumentId,
+        operation_id: String,
+        destination: String,
+        expected_revision: String,
+    },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
     WatchFile { document_id: DocumentId, revision: String },
     ReadDocument {
@@ -430,6 +438,12 @@ pub enum Response {
     AttachmentRemoved,
     Thread { thread: Thread },
     Document { document: Document },
+    DocumentRenamed {
+        document_id: DocumentId,
+        operation_id: String,
+        locator: DocumentLocator,
+        display_name: String,
+    },
     DocumentRoots { roots: Vec<DocumentRoot> },
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
