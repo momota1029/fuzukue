@@ -2,6 +2,7 @@
 """Use the native sign-in to check proactive memory and recall across a server restart."""
 
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import secrets
@@ -89,7 +90,7 @@ owner_key_file = "unused"
         start()
         first, saved = ask("First conversation",
                           f"By the way, my preferred heading for weekly reading notes is '{fact}'. How's it going?")
-        with sqlite3.connect(home / "conversations.sqlite3") as db:
+        with closing(sqlite3.connect(home / "conversations.sqlite3")) as db:
             rows = db.execute("SELECT title, body FROM memory_items WHERE archived_at IS NULL").fetchall()
             assert any(fact in title or fact in body for title, body in rows), rows
         assert any(e["type"] == "progress" and e["text"].startswith("memory_save ") for e in saved), saved
