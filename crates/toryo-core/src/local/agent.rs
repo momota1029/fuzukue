@@ -28,6 +28,14 @@ pub enum AgentCall {
         request: RequestId,
         input: AgentRequest,
     },
+    SubmitNamed {
+        request: RequestId,
+        input: AgentRequest,
+        name: String,
+        #[serde(default)]
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    },
     SubmitModel {
         request: RequestId,
         input: AgentRequest,
@@ -77,6 +85,9 @@ pub enum AgentCall {
         job: JobId,
         permissions: AgentPermissions,
     },
+    Selection {
+        job: JobId,
+    },
     Status {
         job: JobId,
     },
@@ -102,6 +113,10 @@ pub(super) async fn serve(
         AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
             crate::agent_capabilities(runtime, provider),
         )),
+        AgentCall::Selection { job } => session
+            .call(move |core, actor| core.agent_model(actor, &job))
+            .await
+            .map(Response::AgentSelection),
         AgentCall::GitResult { job } => session
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await
@@ -124,6 +139,10 @@ pub(super) async fn serve(
             .map(|item| Response::Queue(item.into_iter().collect())),
         AgentCall::CheckSettings { model, effort, fast } => session
             .check_codex_settings(model, effort, fast).await.map(Response::AgentModel),
+        AgentCall::SubmitNamed { request, input, name, skills, connection } => session
+            .call(move |core, actor| core.submit_named_agent(actor, &request, input, &name, skills, connection))
+            .await
+            .map(Response::Accepted),
         AgentCall::SubmitModel { request, input, selection, skills, connection } => session
             .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
             .await

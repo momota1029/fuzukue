@@ -515,6 +515,27 @@ impl ToryoCore {
         self.submit_configured_agent(actor, request, input, skills, connection, None, None, None)
     }
 
+    /// Replace the embedding host's named model configuration.
+    pub fn configure_agent_models(&self, models: AgentModels) -> Result<(), Error> {
+        models.validate()?;
+        self.inner.lock()?.agent_models = models;
+        Ok(())
+    }
+
+    /// Resolve a configured name once and persist its resulting model choice.
+    pub fn submit_named_agent(
+        &self,
+        actor: &ActorId,
+        request: &RequestId,
+        input: AgentRequest,
+        name: &str,
+        skills: SkillSnapshot,
+        connection: Option<AgentMcpConnection>,
+    ) -> Result<Receipt<Job>, Error> {
+        let selection = self.inner.lock()?.agent_models.resolve(name)?;
+        self.submit_agent_model(actor, request, input, selection, skills, connection)
+    }
+
     /// Submit a job with an explicit runtime, provider and model.
     pub fn submit_agent_model(
         &self,
@@ -894,6 +915,23 @@ impl ToryoCore {
                 .map(|(id, (_, delivery))| (*id, delivery.clone()))
                 .collect(),
         })
+    }
+
+    /// Return the model selection pinned when this job was accepted.
+    pub fn agent_model(&self, actor: &ActorId, job: &JobId) -> Result<AgentModel, Error> {
+        let runtime = self.inner.lock()?;
+        let saved = agent(runtime.state.job(actor, job)?)?;
+        Ok(saved.selection.clone().unwrap_or_else(|| AgentModel {
+            runtime: match saved.request.adapter {
+                AgentAdapter::Codex => AgentRuntime::Codex,
+                AgentAdapter::Claude => AgentRuntime::ClaudeCode,
+            },
+            provider: match saved.request.adapter {
+                AgentAdapter::Codex => ModelProvider::Openai,
+                AgentAdapter::Claude => ModelProvider::Anthropic,
+            },
+            model: saved.request.model.clone(),
+        }))
     }
 
     pub fn agent_result(&self, actor: &ActorId, job: &JobId) -> Result<AgentResult, Error> {

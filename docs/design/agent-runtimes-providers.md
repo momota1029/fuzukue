@@ -87,7 +87,7 @@ provider = "openrouter"
 model = "vendor/model-id"
 ```
 
-名前付き選択肢は受付とジョブで共有可能、デフォルトは別に設定する。ジョブ作成時に解決した runtime/provider/model と native policy を固定・永続化し、既存の model だけの要求は従来 Codex/OpenAI に移行する。変更は既存会話を勝手に別 provider に移さず、新規会話または明示的な引継ぎにする。入力の上書き優先順位、許可組、認証未設定や未知モデルのエラーを仕様化する。
+toryo-server の単独起動では `--models-file <path>` に渡す TOML の `[models.<name>]` から名前付き選択肢を読み、CLI/ローカル API の `submit_named` で選ぶ。これはサーバー起動時に読み込まれ、実際に解決された選択肢がジョブに保存される。ローカル API の `selection` でその選択肢を取得できる。鍵の値は書かない。受付側との設定共有は別作業とする。名前付き選択肢は受付とジョブで共有可能、デフォルトは別に設定する。ジョブ作成時に解決した runtime/provider/model と native policy を固定・永続化し、既存の model だけの要求は従来 Codex/OpenAI に移行する。変更は既存会話を勝手に別 provider に移さず、新規会話または明示的な引継ぎにする。入力の上書き優先順位、許可組、認証未設定や未知モデルのエラーを仕様化する。
 
 ## 中断と復旧
 

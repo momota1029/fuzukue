@@ -19,9 +19,16 @@ struct Server {
 
 impl Server {
     async fn start(management: &Path) -> Self {
-        let mut process = Command::new(SERVER)
-            .args([management.as_os_str(), "desktop-test".as_ref()])
-            .env_remove("TMPDIR")
+        Self::start_with_models(management, None).await
+    }
+
+    async fn start_with_models(management: &Path, models: Option<&Path>) -> Self {
+        let mut command = Command::new(SERVER);
+        command.args([management.as_os_str(), "desktop-test".as_ref()]);
+        if let Some(models) = models {
+            command.arg("--models-file").arg(models);
+        }
+        let mut process = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -105,6 +112,18 @@ async fn reply(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Response 
         .unwrap()
         .unwrap();
     serde_json::from_str(&line).expect("a complete Toryo reply")
+}
+
+#[tokio::test]
+async fn server_accepts_named_model_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let models = temp.path().join("models.toml");
+    std::fs::write(&models, "[models.review]\nruntime = \"codex\"\nprovider = \"openai\"\nmodel = \"ordinary\"\n").unwrap();
+    let server = Server::start_with_models(&temp.path().join("management"), Some(&models)).await;
+    assert_eq!(
+        server.call(Request::Status { job: "unknown-job".into() }).await,
+        Response::Error(Error::NotFound)
+    );
 }
 
 #[tokio::test]

@@ -209,7 +209,11 @@ impl CodexAdapter {
                 run,
                 command,
                 &source.source,
-                Some("No saved Codex conversation was available."),
+                Some(if source.thread_id.is_some() && source.provider != Some(run.provider()) {
+                    "The saved conversation used a different provider; starting a new conversation."
+                } else {
+                    "No saved Codex conversation was available."
+                }),
             )?;
         }
         let mut disabled_mcp = serde_json::Map::new();

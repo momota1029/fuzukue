@@ -22,6 +22,7 @@ pub enum ModelProvider {
 
 /// A resolved model choice. Credentials are deliberately not part of this value.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentModel {
     pub runtime: AgentRuntime,
     pub provider: ModelProvider,
@@ -95,13 +96,8 @@ pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> Age
         } else {
             CapabilityStatus::Unavailable
         },
-        model_list: if availability == CapabilityStatus::Unavailable {
-            CapabilityStatus::Unavailable
-        } else if provider == ModelProvider::Openai {
-            CapabilityStatus::Available
-        } else {
-            CapabilityStatus::Unknown
-        },
+        // Catalog lookup currently validates one model; it is not a public list API.
+        model_list: CapabilityStatus::Unavailable,
         input_queued: availability,
         model_execution: CapabilityStatus::Unknown,
         command_sandbox: if cfg!(windows) && runtime == AgentRuntime::ClaudeCode {
@@ -114,11 +110,22 @@ pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> Age
 
 /// Named choices can be loaded by an embedding host and resolved before submission.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentModels {
     pub models: BTreeMap<String, AgentModel>,
 }
 
 impl AgentModels {
+    pub fn validate(&self) -> Result<(), crate::Error> {
+        for (name, model) in &self.models {
+            if name.trim().is_empty() || name.contains('\0') {
+                return Err(crate::Error::InvalidInput);
+            }
+            model.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self, name: &str) -> Result<AgentModel, crate::Error> {
         let model = self.models.get(name).ok_or_else(|| {
             crate::Error::AgentSettings("unknown named agent model".into())
@@ -143,6 +150,19 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(claude.command_sandbox, Some(false));
         }
+    }
+
+    #[test]
+    fn named_models_parse_from_toml_without_credential_fields() {
+        let text = r#"
+            [models.review]
+            runtime = "codex"
+            provider = "openrouter"
+            model = "vendor/model"
+        "#;
+        let models: AgentModels = toml::from_str(text).unwrap();
+        assert_eq!(models.resolve("review").unwrap().provider, ModelProvider::Openrouter);
+        assert!(toml::from_str::<AgentModels>(&format!("{text}\napi_key = \"ignored\"")).is_err());
     }
 
     #[test]

@@ -1354,3 +1354,37 @@ fn openrouter_launch_uses_process_override_and_environment() {
     });
     core.shutdown().unwrap();
 }
+
+#[test]
+fn named_model_is_resolved_and_pinned_at_submission() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for interrupt".into();
+    let models = AgentModels { models: BTreeMap::from([
+        ("review".into(), AgentModel::legacy("ordinary")),
+    ]) };
+    core.configure_agent_models(models).unwrap();
+    let request = RequestId("named-model".into());
+    let accepted = core.submit_named_agent(
+        &owner(), &request, input.clone(), "review", SkillSnapshot::default(), None,
+    ).unwrap();
+    core.configure_agent_models(AgentModels { models: BTreeMap::from([
+        ("review".into(), AgentModel::legacy("other")),
+    ]) }).unwrap();
+    assert_eq!(core.submit_named_agent(
+        &owner(), &request, input, "review", SkillSnapshot::default(), None,
+    ), Err(Error::RequestConflict));
+    let job = accepted.accepted.id;
+    assert_eq!(core.agent_model(&owner(), &job).unwrap(), AgentModel::legacy("ordinary"));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let session = CommandSession::new(core.clone(), owner());
+        wait_for_fixture_turn(&mut session.agent_events(job.clone(), None)).await;
+        let state: serde_json::Value = serde_json::from_reader(
+            fs::File::open(temp.path().join("management/state.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(state["jobs"][&job.0]["agent"]["selection"]["model"], "ordinary");
+        session.cancel("cancel-named".into(), job).await.unwrap();
+    });
+    core.shutdown().unwrap();
+}
