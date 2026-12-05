@@ -162,7 +162,10 @@ impl Runner {
         self.capture(cx, "fuzukue-client-open-work.png")?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::Value::Null;
-            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            view.locale = std::env::var("FUZUKUE_HARNESS_LANG")
+                .ok()
+                .and_then(|tag| fuzukue_i18n::Locale::supported(&tag))
+                .unwrap_or_else(|| fuzukue_i18n::Locale::supported("en").expect("English locale"));
             cx.notify();
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;

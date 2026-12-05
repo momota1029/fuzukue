@@ -223,12 +223,12 @@ impl Viewer {
             let kind = match attr(edge, "kind") {
                 Some("bind") => "Binding",
                 Some(kind) => kind,
-                None => "Connection",
+                None => self.locale().text("editor-connection"),
             };
             let label = match evidence {
-                "supported" => "Supported",
-                "unsupported" => "Unsupported",
-                _ => "Unverified",
+                "supported" => self.locale().text("editor-supported"),
+                "unsupported" => self.locale().text("editor-unsupported"),
+                _ => self.locale().text("editor-unverified"),
             };
             let active = active(edge);
             let label_color = if evidence == "supported" {
@@ -258,7 +258,7 @@ impl Viewer {
                 let source = source.to_owned();
                 row.child(
                     Button::new(format!("edge-{id}"))
-                        .label("Source")
+                        .label(self.locale().text("editor-source"))
                         .ghost()
                         .small()
                         .on_click(cx.listener(move |this, _, window, cx| {

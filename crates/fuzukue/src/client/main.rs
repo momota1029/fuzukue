@@ -113,8 +113,11 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::install_tab_handlers(window, cx);
-        let locale = sys_locale::get_locales()
-            .find_map(|tag| Locale::supported(&tag))
+        let locale = cfg!(feature = "headless-shot")
+            .then(|| std::env::var("FUZUKUE_HARNESS_LANG").ok())
+            .flatten()
+            .and_then(|tag| Locale::supported(&tag))
+            .or_else(|| sys_locale::get_locales().find_map(|tag| Locale::supported(&tag)))
             .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
         let sidebar_search = sidebar::Search::new(locale, window, cx);
 
@@ -230,11 +233,12 @@ impl Client {
     }
 
     fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
         self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 7)
-                    .placeholder("Write a message")
+                    .placeholder(locale.text("chat-write-a-message"))
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             Draft {
@@ -552,7 +556,7 @@ impl Client {
             PromptKind::Question => {
                 let prompt_id = prompt.id.clone();
                 vec![Button::new(format!("worker-answer-{index}"))
-                    .label("Answer")
+                    .label(self.locale.text("chat-answer"))
                     .ghost()
                     .xsmall()
                     .disabled(disabled)
@@ -823,7 +827,7 @@ impl Client {
                                             let content = self.results.get(&key).cloned();
                                             row = row.child(
                                                 Button::new(format!("result-{index}"))
-                                                    .label("Get result")
+                                                    .label(self.locale.text("chat-get-result"))
                                                     .ghost()
                                                     .xsmall()
                                                     .on_click(cx.listener(
@@ -853,7 +857,7 @@ impl Client {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Create a thread to start chatting."),
+                                    .child(self.locale.text("chat-create-thread-prompt")),
                             )
                         },
                     ),
@@ -929,7 +933,7 @@ impl Client {
                         .when(approval, |row| {
                             row.child(
                                 Button::new("approve")
-                                    .label("Approve")
+                                    .label(self.locale.text("chat-approve"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -938,7 +942,7 @@ impl Client {
                             )
                             .child(
                                 Button::new("decline")
-                                    .label("Decline")
+                                    .label(self.locale.text("chat-decline"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -949,7 +953,7 @@ impl Client {
                         .when(transcript.active, |row| {
                             row.child(
                                 Button::new("cancel")
-                                    .label("Stop reply")
+                                    .label(self.locale.text("chat-stop-reply"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(
@@ -974,12 +978,12 @@ impl Client {
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
                 let label = if sending {
-                    "Sending"
+                    self.locale.text("chat-sending")
                 } else if answering
                 {
-                    "Answer"
+                    self.locale.text("chat-answer")
                 } else {
-                    "Send"
+                    self.locale.text("chat-send")
                 };
                 v_flex()
                     .w_full()
@@ -989,15 +993,28 @@ impl Client {
                     .px_6()
                     .pb_5()
                     .when(answering_worker, |composer| {
-                        composer.child(h_flex().gap_2().text_sm().text_color(muted)
-                            .child("Answering worker")
-                            .child(Button::new("leave-worker-answer").label("Back to chat").ghost().xsmall()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(thread) = &this.selected {
-                                        this.drafts.get_mut(thread).expect("selected draft").worker_answer = None;
-                                        cx.notify();
-                                    }
-                                }))))
+                        composer.child(
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(self.locale.text("chat-answering-worker"))
+                                .child(
+                                    Button::new("leave-worker-answer")
+                                        .label(self.locale.text("chat-back-to-chat"))
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(thread) = &this.selected {
+                                                this.drafts
+                                                    .get_mut(thread)
+                                                    .expect("selected draft")
+                                                    .worker_answer = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
                     })
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .children(
@@ -1034,7 +1051,7 @@ impl Client {
                                             }
                                         },
                                     ))
-                                    .child(composer_textarea(&draft.input, "Message").on_paste({
+                                    .child(composer_textarea(&draft.input, self.locale.text("chat-write-a-message").to_string()).on_paste({
                                         let client = cx.weak_entity();
                                         move |item, _, cx| client.update(cx, |this, cx| {
                                             this.paste_files(item, cx)

@@ -498,14 +498,14 @@ impl Viewer {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(id.as_deref().unwrap_or("Material").to_owned()),
+                                        .child(id.as_deref().map(str::to_owned).unwrap_or_else(|| self.locale().text("editor-material").to_owned())),
                                 )
                                 .when(verification == Some("unverified"), |row| {
                                     row.child(
                                         div()
                                             .text_xs()
                                             .text_color(diagram::evidence_color("unverified", cx))
-                                            .child("Conversion unverified"),
+                                            .child(self.locale().text("editor-conversion-unverified")),
                                     )
                                 }),
                         );
@@ -517,7 +517,7 @@ impl Viewer {
                         body.child(
                             div().flex().child(
                                 Button::new(format!("origin-{key}"))
-                                    .label(format!("Original · {origin}"))
+                                    .label(format!("{} · {origin}", self.locale().text("editor-original")))
                                     .outline()
                                     .small()
                                     .compact()
@@ -531,7 +531,7 @@ impl Viewer {
                     body = body.child(
                         div().flex().justify_end().child(
                             Button::new(format!("edit-{id}"))
-                                .label("Edit block")
+                                .label(self.locale().text("editor-edit-block"))
                                 .ghost()
                                 .small()
                                 .compact()
@@ -679,14 +679,14 @@ impl Viewer {
             .justify_between()
             .items_center()
             .gap_2()
-            .child(div().font_semibold().child("Materials"))
+            .child(div().font_semibold().child(self.locale().text("editor-materials")))
             .child(
                 div()
                     .flex()
                     .gap_1()
                     .child(
                         Button::new("materials-toggle")
-                            .label(if collapsed { "Expand" } else { "Collapse" })
+                            .label(if collapsed { self.locale().text("editor-expand") } else { self.locale().text("editor-collapse") })
                             .ghost()
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -697,7 +697,7 @@ impl Viewer {
                     .when(wide, |row| {
                         row.child(
                             Button::new("materials-swap")
-                                .label("Swap sides")
+                                .label(self.locale().text("editor-swap-sides"))
                                 .outline()
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -835,7 +835,7 @@ impl Render for Viewer {
                         |row| {
                             row.child(
                                 Button::new("rich-back")
-                                    .label("Back to reference")
+                                    .label(self.locale().text("editor-back-to-reference"))
                                     .outline()
                                     .small()
                                     .on_click(
@@ -847,7 +847,7 @@ impl Render for Viewer {
                     .when(self.origin.is_some() || self.origin_task.is_some(), |row| {
                         row.child(
                             Button::new("close-original")
-                                .label("Close original")
+                                .label(self.locale().text("editor-close-original"))
                                 .outline()
                                 .small()
                                 .on_click(

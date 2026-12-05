@@ -645,16 +645,18 @@ impl Client {
                         .tab_index(&opening.target)
                         .map(|index| self.tab_label(&self.tabs[index], cx))
                         .unwrap_or_default();
-                    format!("Discard unsaved changes to {name}?")
+                    let mut args = fuzukue_i18n::FluentArgs::new();
+                    args.set("name", name.as_str());
+                    self.locale.format("editor-discard-unsaved-document", &args)
                 }
-                CloseRequest::Window => "Discard unsaved changes and close the window?".into(),
+                CloseRequest::Window => self.locale.text("editor-discard-unsaved-window").into(),
             };
             h_flex()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(message))
                 .child(
                     Button::new("keep-editing")
-                        .label("Keep editing")
+                        .label(self.locale.text("editor-keep-editing"))
                         .small()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_request = None;
@@ -665,7 +667,7 @@ impl Client {
                 )
                 .child(
                     Button::new("discard-and-close")
-                        .label("Discard and close")
+                        .label(self.locale.text("editor-discard-changes-and-close"))
                         .danger()
                         .small()
                         .on_click(

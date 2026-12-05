@@ -425,6 +425,10 @@ fi
         "${capture[@]}" --headless-shot "$out" "$address" --document-rename-restart --document "$run/document/renamed.md"
         exit
     elif [[ $mode == fuzukue-client ]]; then
+        case ${FUZUKUE_HARNESS_LANG:-en} in
+            en|ja) export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en} ;;
+            *) echo "Client capture expects FUZUKUE_HARNESS_LANG=en or ja" >&2; exit 2 ;;
+        esac
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
         if [[ $restart_fixture == true ]]; then
