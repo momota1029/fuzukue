@@ -24,9 +24,53 @@ struct Answer {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoId { id: i64 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoText { text: String }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoEdit { id: i64, text: String }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoState { id: i64, state: String, evidence: Option<String> }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoList { #[serde(default)] include_done: bool }
+
 pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Result<Value> {
     let store = &server.store;
     match name {
+        "todo_list" => {
+            let input: TodoList = serde_json::from_value(args)?;
+            Ok(serde_json::to_value(store.todo_list(thread, input.include_done)?)?)
+        }
+        "todo_add" => {
+            let input: TodoText = serde_json::from_value(args)?;
+            let id = store.todo_add(thread, &input.text)?;
+            server.announce_changes();
+            Ok(json!({"id": id}))
+        }
+        "todo_edit" => {
+            let input: TodoEdit = serde_json::from_value(args)?;
+            store.todo_edit(thread, input.id, &input.text)?;
+            server.announce_changes();
+            Ok(json!({"updated": true}))
+        }
+        "todo_set_state" => {
+            let input: TodoState = serde_json::from_value(args)?;
+            store.todo_state(thread, input.id, &input.state, input.evidence.as_deref())?;
+            server.announce_changes();
+            Ok(json!({"updated": true}))
+        }
+        "todo_remove" => {
+            let input: TodoId = serde_json::from_value(args)?;
+            store.todo_remove(thread, input.id)?;
+            server.announce_changes();
+            Ok(json!({"removed": true}))
+        }
         "delegate" => {
             let spec: Delegate = serde_json::from_value(args)?;
             check_text(&spec.instruction)?;
@@ -110,6 +154,11 @@ pub(crate) fn definitions() -> Vec<Value> {
         })
     };
     vec![
+        tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
+        tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),
+        tool("todo_edit", "Edit a TODO in this thread.", json!({"id":{"type":"integer"},"text":string}), &["id","text"], false),
+        tool("todo_set_state", "Set a TODO to todo, doing, or done. Mark done only after verification and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","doing","done"]},"evidence":string}), &["id","state"], false),
+        tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
             "Queue a project job and return its job ID immediately. Use the configured workspace, model, effort, and skills unless you need to select them. Finish the current turn normally. A later turn will report the outcome.",

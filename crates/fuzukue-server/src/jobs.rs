@@ -77,6 +77,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     developer.push_str(DELEGATION);
     developer.push_str("\n\n");
     developer.push_str(desk::memory::INSTRUCTIONS);
+    developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. Human-only checks or decisions belong in chat, not the list. For a new feature whose specification is not yet agreed, record it and consult the user before implementation; clear bug fixes and agreed work can proceed. Work through actionable items using asynchronous delegation, set items doing when started, and after completion verify the result before marking done with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");
     let mut input = match turn.source() {
         "worker_event" => {
             json!({"worker_event": serde_json::from_str::<Value>(&turn.text)?, "event_id":turn.request_id})
@@ -121,6 +122,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     };
     input["memory_index"] =
         serde_json::to_value(server.store.memory_index(&scopes, memory_query)?)?;
+    input["open_todos"] = serde_json::to_value(server.store.todo_list(&turn.thread_id, false)?)?;
     input["request_source"] = json!(turn.source());
     input["permission_mode"] = json!(turn.permission_mode);
     input["workspaces"] = json!(workspaces);

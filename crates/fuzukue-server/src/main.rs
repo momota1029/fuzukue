@@ -46,6 +46,10 @@ fn handle(s: &mut State, q: Q) -> R {
                 error("not_found", "Result not found")
             }
         }
+        Q::WatchOpenWork { thread_id } => R::OpenWork {
+            thread_id,
+            work: serde_json::json!({"todos": [], "jobs": []}),
+        },
         Q::ListThreads => R::Threads {
             threads: s
                 .threads

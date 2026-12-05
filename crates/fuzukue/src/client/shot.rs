@@ -106,6 +106,21 @@ impl Runner {
             )
         })
         .await?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
+            view.open_work = serde_json::json!({
+                "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
+                         {"id":2,"text":"ログの確認","state":"doing"}],
+                "jobs":[{"id":"job-fixture","text":"ログの確認","state":"running"}]
+            });
+            cx.notify();
+        })?;
+        self.capture(cx, "fuzukue-client-open-work.png")?;
+        self.update(cx, |view, _, cx| {
+            view.open_work = serde_json::Value::Null;
+            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            cx.notify();
+        })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
 
         self.update(cx, |view, window, cx| {

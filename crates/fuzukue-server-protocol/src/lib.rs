@@ -45,6 +45,7 @@ impl PermissionMode {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     ListThreads,
+    WatchOpenWork { thread_id: String },
     CreateThread {
         title: String,
     },
@@ -230,6 +231,7 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
+    OpenWork { thread_id: String, work: serde_json::Value },
     Attachments { attachments: Vec<Attachment> },
     AttachmentUploadReady,
     AttachmentChunkAccepted,

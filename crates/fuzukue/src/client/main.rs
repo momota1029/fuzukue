@@ -70,6 +70,8 @@ struct Client {
     title: Entity<InputState>,
     scroll: ScrollHandle,
     watch: Option<Task<()>>,
+    work_watch: Option<Task<()>>,
+    open_work: serde_json::Value,
     fetching: bool,
     list_error: Option<String>,
     stream_error: Option<String>,
@@ -101,6 +103,8 @@ impl Client {
             drafts: HashMap::new(),
             scroll: ScrollHandle::new(),
             watch: None,
+            work_watch: None,
+            open_work: serde_json::Value::Null,
             fetching: false,
             list_error: None,
             stream_error: None,
@@ -180,6 +184,8 @@ impl Client {
                     this.select(id, window, cx);
                 } else if this.threads.is_empty() && this.list_error.is_none() {
                     this.watch = None;
+                    this.work_watch = None;
+                    this.open_work = serde_json::Value::Null;
                     this.selected = None;
                     this.transcript = None;
                     this.stream_error = None;
@@ -213,6 +219,29 @@ impl Client {
         self.stream_error = None;
         self.scroll = ScrollHandle::new();
         let address = self.address;
+        self.open_work = serde_json::Value::Null;
+        let work_id = id.clone();
+        self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
+            loop {
+                let result: Result<()> = async {
+                    let mut stream = wire::Connection::open(address, &Request::WatchOpenWork { thread_id: work_id.clone() }).await?;
+                    loop {
+                        match stream.receive().await? {
+                            Response::OpenWork { thread_id, work } if thread_id == work_id => {
+                                view.update_in(cx, |this, _, cx| {
+                                    this.open_work = work;
+                                    cx.notify();
+                                })?;
+                            }
+                            response => return Err(unexpected(response)),
+                        }
+                    }
+                }.await;
+                if result.is_err() {
+                    smol::Timer::after(Duration::from_secs(2)).await;
+                }
+            }
+        }));
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
@@ -871,6 +900,22 @@ impl Client {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_inbox(cx))))
                     }),
             )
+            .when(self.open_work["todos"].as_array().is_some_and(|v| !v.is_empty()) || self.open_work["jobs"].as_array().is_some_and(|v| !v.is_empty()), |container| {
+                let items = ["todos", "jobs"].into_iter().flat_map(|key| {
+                    self.open_work[key].as_array().into_iter().flatten().filter_map(move |item| {
+                        let text = item["text"].as_str()?;
+                        let state = item["state"].as_str()?;
+                        let label = match (key, state) {
+                            ("todos", "doing") => self.locale.text("fuzukue-client-doing"),
+                            ("todos", _) => self.locale.text("fuzukue-client-todo"),
+                            _ => self.locale.text("fuzukue-client-job"),
+                        };
+                        Some(format!("{label}: {text}"))
+                    })
+                }).collect::<Vec<_>>();
+                container.child(v_flex().px_6().py_2().gap_1().border_b_1().border_color(border).text_sm().text_color(muted)
+                    .children(items.into_iter().map(|item| div().truncate().child(item))))
+            })
             .children(self.inbox_panel(cx))
             .child(transcript)
             .children(self.selected.as_ref().and_then(|id| {

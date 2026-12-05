@@ -412,6 +412,8 @@ mod tests {
                 .is_err()
         );
         assert!(db.worker_status(&unrelated, Some(&first.0))?.is_empty());
+        assert_eq!(db.open_work(&thread)?["jobs"].as_array().unwrap().len(), 3);
+        assert!(db.open_work(&unrelated)?["jobs"].as_array().unwrap().is_empty());
         let turn = db.active_turns()?.pop().unwrap();
         db.checkpoint(
             &turn,
@@ -479,6 +481,8 @@ mod tests {
                 Some(("host", &job.id)),
             )?;
         }
+        assert!(db.open_work(&thread)?["jobs"].as_array().unwrap().is_empty());
+        assert_eq!(db.worker_status(&thread, None)?.len(), 3);
         assert!(!db.admit_external_events()?);
         let turn = db.active_turns()?.pop().unwrap();
         assert_eq!(turn.text, "Another message");

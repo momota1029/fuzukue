@@ -219,6 +219,9 @@ impl Server {
                     | Request::RemoveAttachment { .. })) => {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
                 }
+                Ok(Request::WatchOpenWork { thread_id }) => {
+                    return self.watch_open_work(&mut input, &mut output, thread_id).await;
+                }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
                         .subscribe(&mut input, &mut output, thread_id, after)
@@ -382,7 +385,7 @@ impl Server {
                 let action = self.store.approve(&thread_id, &prompt_id, approved)?;
                 action_response(thread_id, action)
             }
-            Request::Subscribe { .. } | Request::GetResult { .. }
+            Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -394,6 +397,31 @@ impl Server {
             self.wake_jobs.notify_one();
         }
         Ok(response)
+    }
+
+    async fn watch_open_work(
+        &self,
+        reader: &mut BufReader<OwnedReadHalf>,
+        writer: &mut OwnedWriteHalf,
+        id: String,
+    ) -> Result<()> {
+        let mut changed = self.changed.subscribe();
+        if self.store.last_cursor(&id)?.is_none() {
+            return send(writer, missing()).await;
+        }
+        let mut previous = None;
+        loop {
+            changed.borrow_and_update();
+            let work = self.store.open_work(&id)?;
+            if previous.as_ref() != Some(&work) {
+                send(writer, Response::OpenWork { thread_id: id.clone(), work: work.clone() }).await?;
+                previous = Some(work);
+            }
+            tokio::select! {
+                result = changed.changed() => ensure!(result.is_ok(), "fuzukue-server is stopping"),
+                _ = reader.fill_buf() => return Ok(()),
+            }
+        }
     }
 
     async fn subscribe(

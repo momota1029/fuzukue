@@ -11,6 +11,7 @@ mod jobs;
 pub(crate) use jobs::WorkerJob;
 
 pub(crate) mod memory;
+pub(crate) mod todos;
 
 pub struct Store(Mutex<Connection>);
 
@@ -129,7 +130,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=9) => {}
+            (APPLICATION_ID, 2..=10) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -201,6 +202,9 @@ impl Store {
                    ALTER TABLE turns ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '"confirm"';
                    PRAGMA user_version = 9;"#,
             )?;
+        }
+        if version < 10 {
+            todos::migrate(&tx)?;
         }
         memory::init(&tx)?;
         tx.commit()?;
@@ -904,7 +908,8 @@ mod tests {
 
     fn remove_worker_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(
-            "DROP TABLE worker_prompts;
+            "DROP TABLE thread_todos;
+             DROP TABLE worker_prompts;
              DROP TABLE worker_messages;
              DROP TABLE worker_jobs;
              ALTER TABLE external_events DROP COLUMN worker;

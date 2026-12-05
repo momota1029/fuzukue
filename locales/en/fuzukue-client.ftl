@@ -6,3 +6,7 @@ fuzukue-client-uploading = Uploading…
 fuzukue-client-open-attachment = Open
 fuzukue-client-remove-attachment = Remove
 fuzukue-client-attachment-count = A message can include up to eight files.
+
+fuzukue-client-todo = To do
+fuzukue-client-doing = In progress
+fuzukue-client-job = Job
