@@ -52,7 +52,10 @@ impl Client {
                 (
                     tab.has_unsaved_changes(cx)
                         || command.is_some_and(|command| !command.input.read(cx).value().is_empty()),
-                    tab.is_saving(cx) || command.is_some_and(|command| command.sending),
+                    // An unresolved rename needs this tab so the user can retry it.
+                    tab.is_saving(cx)
+                        || tab.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).rename_pending())
+                        || command.is_some_and(|command| command.sending),
                 )
             }
             EditorTabTarget::Memo { .. } => (tab.has_unsaved_changes(cx), tab.is_saving(cx)),

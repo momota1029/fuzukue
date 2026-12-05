@@ -12,6 +12,8 @@
 
 文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。Toryo 上の架空の文書、PDF、画像を使い、上部ツールバー、ソース表示、資料ペインの文書別設定、タブを閉じて開き直したときの復元を検証します。クライアント側にコピーのないパスを `--document` で開き、保存時の競合、復旧通知、資料の再読み込みも確認します。
 
+ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
+
 Debian / Ubuntu では、通常の Rust・C ビルド環境に加えて次のパッケージが必要です。
 
 ```sh

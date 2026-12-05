@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::Result;
 use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::DocumentLocator;
 use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
@@ -124,17 +125,7 @@ impl Workspace {
     }
 
     fn persist(&mut self) {
-        let result = (|| -> Result<()> {
-            let parent = self
-                .settings_path
-                .parent()
-                .context("Missing settings directory")?;
-            fs::create_dir_all(parent)?;
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer(temp.as_file_mut(), &self.settings)?;
-            temp.persist(&self.settings_path)?;
-            Ok(())
-        })();
+        let result = Self::write_settings(&self.settings_path, &self.settings);
         self.settings_error = result.err().map(|error| {
             format!(
                 "{}: {error}",
@@ -142,6 +133,15 @@ impl Workspace {
                     .text("fuzukue-client-document-preferences-error")
             )
         });
+    }
+
+    fn write_settings(path: &Path, settings: &Preferences) -> Result<()> {
+        let parent = path.parent().context("Missing settings directory")?;
+        fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(temp.as_file_mut(), settings)?;
+        temp.persist(path)?;
+        Ok(())
     }
 
     pub(super) fn source_input(&self) -> Option<&Entity<EditorState>> {
@@ -158,6 +158,49 @@ impl Workspace {
 }
 
 impl Viewer {
+    pub(crate) fn set_rename_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
+        self.rename_pending = pending;
+        cx.notify();
+    }
+
+    pub(crate) fn rename_pending(&self) -> bool {
+        self.rename_pending
+    }
+
+    /// Follows a renamed file by its document ID. Drafts and view settings stay with the ID.
+    pub(crate) fn follow_rename(
+        &mut self,
+        document_id: &str,
+        locator: &DocumentLocator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(remote) = self.remote.as_mut().filter(|remote| remote.file.id == document_id) {
+            remote.file.locator = locator.clone();
+            self.path = locator.relative_path.clone().into();
+            self.rename_pending = false;
+            if let Some(workspace) = &mut self.workspace {
+                workspace.format = format(&self.path);
+                self.watch(window, cx);
+                self.restore_source_editor(window, cx);
+            }
+            cx.notify();
+        }
+        let Some(workspace) = &mut self.workspace else {
+            return;
+        };
+        let Some(SavedReference::File(file)) = &mut workspace.settings.reference else {
+            return;
+        };
+        if file.id == document_id && file.locator != *locator {
+            file.locator = locator.clone();
+            workspace.persist();
+            self.release_reference(window, cx);
+            self.load_reference(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn start_workspace(
         &mut self,
         paths: Option<DocumentPaths>,
@@ -434,7 +477,7 @@ impl Viewer {
                                     } else {
                                         "fuzukue-client-document-save"
                                     }))
-                                    .disabled(self.saving())
+                                    .disabled(self.saving() || self.rename_pending)
                                     .primary()
                                     .small()
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -444,7 +487,7 @@ impl Viewer {
                         },
                     )
                     .when(
-                        workspace.format != Format::Source && self.is_editable_text(),
+                        (workspace.format != Format::Source || !source) && self.is_editable_text(),
                         |row| {
                             row.child(
                                 Button::new("toggle-document-source")
@@ -624,6 +667,13 @@ impl Viewer {
             .as_ref()
             .and_then(|w| w.reference.as_ref())
             .is_some_and(|v| v.read(cx).shot_content_ready())
+    }
+
+    pub(crate) fn shot_reference_is(&self, relative_path: &str, cx: &App) -> bool {
+        self.shot_document_reference_ready(cx) && self.workspace.as_ref().is_some_and(|workspace| {
+            matches!(&workspace.settings.reference,
+                Some(SavedReference::File(file)) if file.locator.relative_path == relative_path)
+        })
     }
 
     pub(crate) fn shot_reference_missing(&self, cx: &App) -> bool {

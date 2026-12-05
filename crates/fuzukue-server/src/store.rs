@@ -7,6 +7,7 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
@@ -219,11 +220,11 @@ impl Store {
         if version < 13 {
             tabs::migrate(&tx)?;
         }
+        // Memo tabs and document renames both introduced version 14, so check the tables.
         tabs::init_usage(&tx)?;
-        if version < 14 {
-            tabs::migrate_memos(&tx)?;
-        }
+        tabs::migrate_memos(&tx)?;
         tabs::init_inactivity(&tx)?;
+        document_renames::migrate(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
@@ -949,6 +950,45 @@ mod tests {
              ALTER TABLE turns DROP COLUMN permission_mode;
              ALTER TABLE threads DROP COLUMN permission_mode;",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn either_version_fourteen_schema_gains_memos_and_renames() -> Result<()> {
+        for rename_only in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("conversations.sqlite3");
+            let db = Store::open(&path)?;
+            let thread = db.create("Kept")?.id;
+            drop(db);
+            let old = Connection::open(&path)?;
+            old.execute_batch("DROP TABLE editor_tab_protection; DROP TABLE editor_draft_windows;")?;
+            tabs::remove_schema(&old)?;
+            let tx = old.unchecked_transaction()?;
+            tabs::migrate(&tx)?;
+            if !rename_only {
+                tabs::migrate_memos(&tx)?;
+                tx.execute_batch("DROP TABLE document_renames;")?;
+            }
+            tx.execute(
+                "INSERT INTO editor_tabs(position, thread_id, generation) VALUES (1, ?1, 2)",
+                [&thread],
+            )?;
+            tx.execute_batch("PRAGMA user_version = 14;")?;
+            tx.commit()?;
+            drop(old);
+
+            let db = Store::open(&path)?;
+            let kept: (i64, i64, i64) = db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT generation, (SELECT count(*) FROM memos), (SELECT count(*) FROM document_renames)
+                     FROM editor_tabs WHERE thread_id = ?1 AND memo_id IS NULL AND pinned = 0",
+                    [&thread],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            })?;
+            assert_eq!(kept, (2, 0, 0));
+        }
         Ok(())
     }
 

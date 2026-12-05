@@ -425,8 +425,10 @@ impl Client {
                             let locale = self.locale;
                             let address = self.address;
                             let file = DocumentFile::from(&document);
+                            let rename_pending = self.document_rename_pending(&document.id);
                             let viewer = cx.new(|cx| {
                                 let mut viewer = Viewer::remote(address, file, locale, px(SIDEBAR_WIDTH));
+                                viewer.set_rename_pending(rename_pending, cx);
                                 viewer.start_workspace(paths, window, cx);
                                 viewer
                             });
@@ -684,7 +686,7 @@ impl Client {
                 .child(div().flex_1().min_w_0().child(self.document_error.clone()?))
                 .child(
                     Button::new("dismiss-document-error")
-                        .label("Dismiss")
+                        .label(self.locale.text("fuzukue-client-dismiss"))
                         .ghost()
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| {

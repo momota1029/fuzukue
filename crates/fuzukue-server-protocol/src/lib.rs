@@ -78,6 +78,13 @@ pub struct FileChunk {
 /// A server-issued opaque document identity.
 pub type DocumentId = String;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub id: DocumentId,
+    pub display_name: String,
+    pub locator: DocumentLocator,
+}
+
 /// A canonical relative path supplied by the Toryo that owns the authorized root.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentLocator {
@@ -132,14 +139,6 @@ pub struct Memo {
     pub id: String,
     pub text: String,
     pub revision: i64,
-}
-
-/// A registered file available to reopen by its durable document identity.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DocumentSummary {
-    pub id: DocumentId,
-    pub display_name: String,
-    pub locator: DocumentLocator,
 }
 
 /// One opening of a stable tab. Old view subscriptions expire when it closes.
@@ -273,6 +272,7 @@ pub enum Request {
     GetDocument {
         document_id: DocumentId,
     },
+    ListDocuments,
     /// Accepted identifies the actual thread and turn cursor.
     /// Keep the draft until accepted and resend the same request after a lost acknowledgement.
     PostDocumentInstruction {
@@ -297,6 +297,14 @@ pub enum Request {
         document_id: DocumentId,
         previous_locator: DocumentLocator,
         locator: DocumentLocator,
+    },
+    /// Move the file within its current Toryo workspace at a revision from ReadDocument.
+    /// Retry a pending request with the same operation ID and arguments.
+    RenameDocument {
+        document_id: DocumentId,
+        operation_id: String,
+        destination: String,
+        expected_revision: String,
     },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
     WatchFile { document_id: DocumentId, revision: String },
@@ -531,6 +539,13 @@ pub enum Response {
     Thread { thread: Thread },
     ThreadRenamed { thread_id: String, title: String },
     Document { document: Document },
+    Documents { documents: Vec<DocumentSummary> },
+    DocumentRenamed {
+        document_id: DocumentId,
+        operation_id: String,
+        locator: DocumentLocator,
+        display_name: String,
+    },
     DocumentRoots { roots: Vec<DocumentRoot> },
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },

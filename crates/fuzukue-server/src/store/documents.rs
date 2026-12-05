@@ -1,4 +1,4 @@
-use super::{active, create, create_turn, last_cursor, title, Action, Store, Turn};
+use super::{active, create, create_turn, document_renames, last_cursor, title, Action, Store, Turn};
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
@@ -14,6 +14,7 @@ pub(crate) enum DocumentOutcome<T> {
     MissingThread,
     ParentChanged,
     RequestConflict,
+    RenamePending,
     Busy,
 }
 
@@ -49,7 +50,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 #[cfg(test)]
 pub(super) fn remove_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "DROP TABLE document_requests;
+        "DROP TABLE document_renames;
+         DROP TABLE document_requests;
          DROP TABLE documents;
          DROP TABLE thread_archives;",
     )?;
@@ -62,6 +64,9 @@ fn register(
     display_name: &str,
     origin: Option<&str>,
 ) -> Result<DocumentOutcome<Document>> {
+    if document_renames::destination_reserved(tx, locator)? {
+        return Ok(DocumentOutcome::RenamePending);
+    }
     let locator_params = params![locator.toryo_id, locator.root_id, locator.relative_path];
     let existing = tx
         .query_row(
@@ -105,8 +110,11 @@ pub(super) fn register_generated(
     display_name: &str,
     origin: &str,
 ) -> Result<Document> {
-    let DocumentOutcome::Accepted(mut document) = register(tx, locator, display_name, Some(origin))? else {
-        anyhow::bail!("Missing document generation conversation");
+    let mut document = match register(tx, locator, display_name, Some(origin))? {
+        DocumentOutcome::Accepted(document) => document,
+        // Completion is retried until the pending rename releases the destination.
+        DocumentOutcome::RenamePending => anyhow::bail!("A pending rename holds a generated path"),
+        _ => anyhow::bail!("Missing document generation conversation"),
     };
     // A file listing can register the locator between publication and completion.
     if document.parent.is_none() {
@@ -182,6 +190,11 @@ impl Store {
             }
             if document.locator != *previous {
                 return Ok(DocumentOutcome::RequestConflict);
+            }
+            if document_renames::destination_reserved(tx, locator)?
+                || document_renames::unresolved(tx, id)?.is_some()
+            {
+                return Ok(DocumentOutcome::RenamePending);
             }
             // Move the locator in place so tab positions, generations, receipts,
             // and document conversations keep their existing foreign keys.
@@ -391,7 +404,7 @@ impl Store {
     }
 }
 
-fn get_document(conn: &Connection, id: &str) -> Result<Option<Document>> {
+pub(super) fn get_document(conn: &Connection, id: &str) -> Result<Option<Document>> {
     Ok(conn
         .query_row(
             "SELECT d.toryo_id, d.root_id, d.relative_path, d.display_name, t.id, t.title,

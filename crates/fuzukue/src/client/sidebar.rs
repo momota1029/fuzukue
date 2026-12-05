@@ -188,6 +188,7 @@ impl Client {
         let documents = search
             .documents
             .iter()
+            .filter(|doc| !doc.locator.toryo_id.starts_with("local-client-"))
             .filter(|doc| matches(&doc.display_name) || matches(&doc.locator.relative_path))
             .map(|doc| SearchResult {
                 target: EditorTabTarget::Document {
@@ -528,17 +529,9 @@ impl Client {
                     editor.input.read(cx).value().lines().next().unwrap_or_default().trim().to_owned(),
                 )
             }
-            EditorTabTarget::Document { .. } => {
-                window.open_dialog(cx, move |dialog, _, _| {
-                    dialog.title(locale.text("fuzukue-client-rename-file"))
-                        .close_button(false)
-                        .child(locale.text("fuzukue-client-rename-file-unavailable"))
-                        .footer(h_flex().justify_end().child(
-                            Button::new("tab-rename-file-close").h(px(TOUCH_SIZE))
-                                .label(locale.text("fuzukue-client-close"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        ))
-                });
+            EditorTabTarget::Document { document_id } => {
+                let document_id = document_id.clone();
+                self.open_document_rename(&document_id, window, cx);
                 return;
             }
         };

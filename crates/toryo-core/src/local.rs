@@ -102,6 +102,13 @@ pub enum Request {
         expected_revision: String,
         text: String,
     },
+    RenameDocument {
+        request: RequestId,
+        workspace: WorkspaceId,
+        source: String,
+        destination: String,
+        expected_revision: String,
+    },
     ReadSavedFile {
         snapshot: SnapshotId,
         #[serde(with = "crate::paths")]
@@ -137,6 +144,7 @@ pub enum Response {
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
     FileChunk(fuzukue_server_protocol::FileChunk),
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
+    DocumentRenamed,
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),
@@ -284,8 +292,14 @@ async fn serve_request(
             *command
         }
         // Saved snapshots and changes to live documents require an owner key.
-        request if owner.is_none() && !matches!(request, Request::ReadSavedFile { .. }
-            | Request::WriteDocument { .. }) => request,
+        request
+            if owner.is_none()
+                && !matches!(
+                    request,
+                    Request::ReadSavedFile { .. }
+                        | Request::WriteDocument { .. }
+                        | Request::RenameDocument { .. }
+                ) => request,
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
@@ -357,6 +371,23 @@ async fn serve_request(
             .map(Response::DocumentWrite),
         #[cfg(not(any(target_os = "linux", windows)))]
         Request::WriteDocument { .. } => Err(Error::DocumentWriteUnavailable),
+        #[cfg(any(target_os = "linux", windows))]
+        Request::RenameDocument {
+            request,
+            workspace,
+            source,
+            destination,
+            expected_revision,
+        } => session
+            .call(move |core, actor| {
+                core.rename_document(
+                    actor, &request, &workspace, &source, &destination, &expected_revision,
+                )
+            })
+            .await
+            .map(|()| Response::DocumentRenamed),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Request::RenameDocument { .. } => Err(Error::DocumentRenameUnavailable),
         Request::ReadSavedFile { snapshot, path, offset, bytes } => session
             .read_saved_file(snapshot, path, offset, bytes)
             .await

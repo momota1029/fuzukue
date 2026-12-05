@@ -240,6 +240,14 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn migrate_memos(tx: &Transaction<'_>) -> Result<()> {
+    let has_memos: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memos')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_memos {
+        return Ok(());
+    }
     tx.execute_batch(
         "CREATE TABLE memos (
              id TEXT PRIMARY KEY,

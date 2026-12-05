@@ -23,13 +23,14 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::{watch, Notify},
+    sync::{watch, Notify, RwLock},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
 
 mod document_edits;
 mod tab_inactivity;
+mod document_renames;
 
 #[cfg(test)]
 mod document_tests;
@@ -74,6 +75,7 @@ pub struct Server {
     changed: watch::Sender<()>,
     wake_jobs: Notify,
     draft_sessions: tab_inactivity::DraftSessions,
+    document_paths: RwLock<()>,
 }
 
 pub fn run() -> Result<()> {
@@ -95,6 +97,7 @@ pub fn run() -> Result<()> {
                 changed,
                 wake_jobs: Notify::new(),
                 draft_sessions: Default::default(),
+                document_paths: RwLock::new(()),
             });
             let result = tokio::select! {
                 result = Arc::clone(&server).serve() => result,
@@ -351,7 +354,7 @@ impl Server {
                     send(&mut output, response).await?;
                 }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
-                    | Request::WriteDocument { .. })) => {
+                    | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request) => {
@@ -554,6 +557,7 @@ impl Server {
             | Request::RecordEditorTabUse { .. } | Request::SetEditorTabPinned { .. }
             | Request::SyncEditorTabDrafts { .. }
             | Request::RegisterDocument { .. } | Request::GetDocument { .. }
+            | Request::ListDocuments
             | Request::ListLegacyTabDocuments { .. } | Request::ListSidebarItems
             | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
@@ -562,6 +566,7 @@ impl Server {
             | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. }
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
@@ -597,7 +602,12 @@ impl Server {
                 _ = clock.tick() => {
                     let current = match self.read_document(&document_id).await {
                         Ok(snapshot) => Some(snapshot.revision),
-                        Err(_) => self.read_file_chunk(&document_id, 0).await.ok().map(|chunk| chunk.revision),
+                        Err(response) if document_renames::is_rename_pending(&response) => continue,
+                        Err(_) => match self.read_file_chunk(&document_id, 0).await {
+                            Ok(chunk) => Some(chunk.revision),
+                            Err(response) if document_renames::is_rename_pending(&response) => continue,
+                            Err(_) => None,
+                        },
                     };
                     if current != previous {
                         send(writer, Response::FileChanged { document_id: document_id.clone(), revision: current.clone() }).await?;
@@ -790,6 +800,7 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
                 |document| Response::Document { document },
             )
         }
+        Request::ListDocuments => Response::Documents { documents: store.list_documents()? },
         Request::GetDocument { document_id } => {
             store.document(document_id)?.map_or_else(
                 missing_document,
@@ -1034,8 +1045,12 @@ fn valid_locator(locator: &DocumentLocator) -> bool {
         && !locator.toryo_id.contains('\0')
         && !locator.root_id.trim().is_empty()
         && !locator.root_id.contains('\0')
-        && !locator.relative_path.contains(['\\', '\0'])
-        && locator.relative_path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && valid_relative_path(&locator.relative_path)
+}
+
+fn valid_relative_path(path: &str) -> bool {
+    !path.contains(['\\', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 fn legacy_document_owner(owner: &str) -> bool {
@@ -1051,6 +1066,7 @@ fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) ->
         DocumentOutcome::MissingThread => missing(),
         DocumentOutcome::ParentChanged => error("parent_changed", "Reload the document's conversation"),
         DocumentOutcome::RequestConflict => error("conflict", "The request ID was already used for a different document action"),
+        DocumentOutcome::RenamePending => document_renames::rename_pending(),
         DocumentOutcome::Busy => error("busy", "The thread already has an active turn"),
     }
 }

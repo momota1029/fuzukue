@@ -94,6 +94,7 @@ pub(super) struct Viewer {
     workspace: Option<Workspace>,
     remote: Option<remote::Remote>,
     read_only: bool,
+    rename_pending: bool,
     document: Document,
     issues: Vec<String>,
     notice: Option<String>,
@@ -133,6 +134,7 @@ impl Viewer {
             workspace: None,
             remote: None,
             read_only: false,
+            rename_pending: false,
             issues: issues(&document),
             document,
             notice: None,
@@ -951,7 +953,7 @@ impl Render for Viewer {
                                     } else {
                                         "fuzukue-client-document-save-block"
                                     }))
-                                    .disabled(self.saving())
+                                    .disabled(self.saving() || self.rename_pending)
                                     .primary()
                                     .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
                             )

@@ -1,0 +1,185 @@
+"""Run the production servers with deterministic faults at their fixture transports."""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+def frame(value):
+    return json.dumps(value).encode() + b"\n"
+
+
+def line(process):
+    result = process.stdout.readline()
+    if not result:
+        raise RuntimeError(f"{process.args[0]} exited during fixture startup")
+    return result.decode().strip()
+
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+class Bridge(socketserver.StreamRequestHandler):
+    def handle(self):
+        with socket.socket(socket.AF_UNIX) as upstream:
+            upstream.connect(self.server.upstream)
+            with upstream.makefile("rwb") as stream:
+                self.wfile.write(stream.readline())
+                request = self.rfile.readline()
+                command = json.loads(request).get("command", {})
+                destination = command.get("destination")
+                if destination == "unavailable.md":
+                    self.wfile.write(frame({"type": "error", "value": "DocumentRenameUnavailable"}))
+                    return
+                if destination == "renamed.md":
+                    # The first request yields an uncertain location. The real
+                    # service must retain its reservation and replay the exact
+                    # command for the second attempt.
+                    previous = self.server.rename
+                    if previous is None:
+                        self.server.rename = command
+                        self.wfile.write(frame({"type": "error", "value": "DocumentRenameUnconfirmed"}))
+                        return
+                    assert previous == command, "Toryo replay changed its request or arguments"
+                stream.write(request)
+                stream.flush()
+                self.wfile.write(stream.readline())
+
+
+class ClientConnection(socketserver.StreamRequestHandler):
+    def handle(self):
+        request = self.rfile.readline()
+        if not request:
+            return
+        value = json.loads(request)
+        assert value["op"] != "watch_thread", "Fixture does not open threads"
+        with socket.create_connection(self.server.upstream) as upstream:
+            with upstream.makefile("rb") as replies:
+                upstream.sendall(request)
+                if value.get("destination") != "renamed.md":
+                    self.relay(upstream, replies)
+                    return
+                response = replies.readline()
+                previous = self.server.confirmed
+                if json.loads(response)["type"] == "document_renamed":
+                    if previous is None:
+                        # Drop a completed server response so only an
+                        # exact client replay can confirm the result.
+                        self.server.confirmed = value
+                        return
+                    assert value == previous, "Client replay changed its operation ID or arguments"
+                self.wfile.write(response)
+
+    def relay(self, upstream, replies):
+        """Carry one-shot requests and the long-lived draft session alike."""
+
+        def forward():
+            with contextlib.suppress(OSError, ValueError):
+                for data in iter(self.rfile.readline, b""):
+                    upstream.sendall(data)
+                upstream.shutdown(socket.SHUT_WR)
+
+        Thread(target=forward, daemon=True).start()
+        with contextlib.suppress(OSError):
+            for data in iter(replies.readline, b""):
+                self.wfile.write(data)
+
+
+def run(target, run_dir):
+    # Keep both servers away from the account's own configuration and state.
+    for name, child in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")):
+        (run_dir / child).mkdir(exist_ok=True)
+        os.environ[name] = str(run_dir / child)
+    root = run_dir / "document"
+    root.mkdir()
+    (root / "source.md").write_text("# Rename fixture\n\nThis text stays intact.\n")
+    (root / "reference-owner.md").write_text("# Reference owner\n\nKeep the reference open.\n")
+    (root / "occupied.md").write_text("# Existing file\n")
+    subprocess.run(["git", "init", "--quiet", "--template=", root], check=True)
+
+    # A short path is required by the Unix socket address used by the bridge.
+    with TemporaryDirectory(prefix="fuzukue-rename-", dir="/tmp") as endpoint, contextlib.ExitStack() as stack:
+        endpoint = Path(endpoint)
+        key = run_dir / "owner-key"
+        toryo = subprocess.Popen(
+            [target / "toryo-server", endpoint / "toryo", "fixture",
+             "--agent-owner", "--owner-key-file", key],
+            stdout=subprocess.PIPE,
+            env={**os.environ, "TMPDIR": str(endpoint)},
+        )
+        stack.callback(stop, toryo)
+        toryo_socket = line(toryo)
+        reply = subprocess.run(
+            [target / "toryo", toryo_socket, key, "owner"], check=True, stdout=subprocess.PIPE,
+            input=frame({"op": "register_workspace", "request": "fixture-root",
+                         "root": list(os.fsencode(root)),
+                         "settings": {"slots": 1, "allowed_ignored_inputs": []}}),
+        )
+        registered = json.loads(reply.stdout)
+        if registered["type"] != "workspace":
+            raise RuntimeError(f"Could not register the fixture workspace: {registered}")
+        workspace = registered["value"]["accepted"]["id"]
+        bridge_path = endpoint / "bridge"
+        bridge = stack.enter_context(socketserver.ThreadingUnixStreamServer(str(bridge_path), Bridge))
+        bridge.upstream = toryo_socket
+        bridge.rename = None
+        Thread(target=bridge.serve_forever, daemon=True).start()
+
+        home = run_dir / "state" / "rename-server"
+        home.mkdir()
+        (home / "config.toml").write_text(f'''
+port = 0
+[models]
+front = 'fixture'
+[toryo]
+host = 'fixture-toryo'
+distro = 'fixture'
+user = 'fixture'
+bridge = {json.dumps(str(target / "toryo-server"))}
+socket = {json.dumps(str(bridge_path))}
+owner_key_file = {json.dumps(str(key))}
+project_workspace = {json.dumps(workspace)}
+project_model = 'fixture'
+''')
+        server = subprocess.Popen([target / "fuzukue-server", "serve", "--home", home], stderr=subprocess.PIPE)
+        stack.callback(stop, server)
+        startup = server.stderr.readline().decode().strip()
+        address = re.fullmatch(r"fuzukue-server listening on 127\.0\.0\.1:(\d+)", startup)
+        if address is None:
+            raise RuntimeError(f"Could not start fuzukue-server: {startup}")
+
+        config = run_dir / "config" / "fuzukue" / "client"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "document-roots.json").write_bytes(frame([
+            {"toryo_id": "fixture-toryo", "root_id": workspace, "path": str(root)},
+        ]))
+        socketserver.ThreadingTCPServer.daemon_threads = True
+        client = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), ClientConnection))
+        client.upstream = ("127.0.0.1", int(address[1]))
+        client.confirmed = None
+        print(f"fixture listening on 127.0.0.1:{client.server_address[1]}", flush=True)
+        client.serve_forever()
+
+
+def terminate(*_):
+    raise SystemExit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
+    run(Path(sys.argv[1]), Path(sys.argv[2]))

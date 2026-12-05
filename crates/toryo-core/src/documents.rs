@@ -9,6 +9,8 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", windows))]
+mod rename;
+#[cfg(any(target_os = "linux", windows))]
 mod write;
 #[cfg(unix)]
 mod generation;
@@ -84,7 +86,7 @@ impl ToryoCore {
     }
 }
 
-fn document_path(root: &Path, relative_path: &str) -> Result<PathBuf, Error> {
+fn relative_document_path(relative_path: &str) -> Result<&Path, Error> {
     let relative = Path::new(relative_path);
     if relative_path.contains(['\\', '\0'])
         || relative_path
@@ -94,6 +96,11 @@ fn document_path(root: &Path, relative_path: &str) -> Result<PathBuf, Error> {
     {
         return Err(Error::OutsideWorkspace);
     }
+    Ok(relative)
+}
+
+fn document_path(root: &Path, relative_path: &str) -> Result<PathBuf, Error> {
+    let relative = relative_document_path(relative_path)?;
     let mut path = root.to_owned();
     for part in relative.components() {
         path.push(part);

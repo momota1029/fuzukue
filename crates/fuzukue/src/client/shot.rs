@@ -1,3 +1,4 @@
+mod document_rename;
 mod editor;
 mod tabs;
 
@@ -26,6 +27,7 @@ pub(super) fn run(
     address: SocketAddr,
     attachments: bool,
     editor: bool,
+    rename: Option<bool>,
     document: Option<PathBuf>,
 ) -> Result<()> {
     use std::net::IpAddr;
@@ -38,6 +40,7 @@ pub(super) fn run(
         .map(|value| serde_json::from_str(&value))
         .transpose()?;
     let (legacy, editor_fixture) = match &document {
+        Some(_) if rename.is_some() => (None, None),
         Some(_) if editor => {
             let root = PathBuf::from(std::env::var_os("FUZUKUE_SHOT_DOCUMENT_ROOT")
                 .context("Missing editor fixture folder")?);
@@ -55,7 +58,8 @@ pub(super) fn run(
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, document.clone(), window, cx))
+                let startup = if rename == Some(true) { None } else { document.clone() };
+                cx.new(|cx| Client::new(address, startup, window, cx))
             })
             .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
@@ -67,7 +71,9 @@ pub(super) fn run(
                 let result = if let Some(fixture) = memo_restart {
                     runner.verify_memo_restart(fixture, cx).await
                 } else if let Some(document) = document {
-                    if let Some(introduction) = editor_fixture {
+                    if let Some(restart) = rename {
+                        runner.verify_document_rename(&document, restart, cx).await
+                    } else if let Some(introduction) = editor_fixture {
                         runner.verify_editor_workspace(&introduction, cx).await
                     } else if let Some(legacy) = legacy {
                         runner.verify_tabs(address, &document, legacy, cx).await

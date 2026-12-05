@@ -382,14 +382,14 @@ impl Runner {
         })?)
     }
 
-    fn paste_editor(&self, cx: &mut AsyncApp, text: &str) -> Result<()> {
+    pub(super) fn paste_editor(&self, cx: &mut AsyncApp, text: &str) -> Result<()> {
         self.update(cx, |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.into()))
         })?;
         self.key(cx, "ctrl-v")
     }
 
-    async fn pick_reference_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
+    pub(super) async fn pick_reference_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
         self.click(cx, "pick-document-reference")?;
         self.wait_document_button(cx, "document-toryo:fixture-toryo")
             .await?;

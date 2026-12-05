@@ -8,6 +8,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-rename [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
@@ -20,6 +21,7 @@ mode=fixture
 attachment_address=
 tabs_fixture=false
 editor_fixture=false
+rename_fixture=false
 git_fixture=false
 auto_review=0
 review_shot=
@@ -31,6 +33,13 @@ while [[ $# -gt 0 ]]; do
             mode=fuzukue-client
             attachment_address=$2
             shift 2
+            break
+            ;;
+        --fuzukue-client-rename)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            rename_fixture=true
+            shift
             break
             ;;
         --fuzukue-client-editor)
@@ -77,6 +86,7 @@ if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     stem=$mode
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
     if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
+    if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -320,6 +330,14 @@ if [[ $mode == fixture ]]; then
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
     address=$attachment_address
+elif [[ $rename_fixture == true ]]; then
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
+        -p fuzukue-server -p toryo-core --bins >&2
+    launcher=(setsid)
+    if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then launcher=(); fi
+    "${launcher[@]}" python3 "$root/tests/shots/document-rename-fixture.py" "$client_target/debug" "$run" >"$run/server.log" 2>&1 &
+    server=$!
+    if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
@@ -381,6 +399,16 @@ fi
         # Leave room to scroll the sticky grid entirely past the viewport.
         for _ in {1..40}; do printf '\nAdditional fixture paragraph.\n' >> "$run/document/drug-a.md"; done
         capture+=(--headless-document "$run/document/drug-a.md" "$out")
+    elif [[ $rename_fixture == true ]]; then
+        case ${FUZUKUE_HARNESS_LANG:-en} in
+            en) export LANGUAGE=en ;;
+            ja) export LANGUAGE=ja ;;
+            *) echo "Rename capture expects FUZUKUE_HARNESS_LANG=en or ja" >&2; exit 2 ;;
+        esac
+        if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then exec >"$FUZUKUE_SHOT_CLIENT_LOG" 2>&1; fi
+        "${capture[@]}" --headless-shot "$out" "$address" --document-rename --document "$run/document/source.md"
+        "${capture[@]}" --headless-shot "$out" "$address" --document-rename-restart --document "$run/document/renamed.md"
+        exit
     elif [[ $mode == fuzukue-client ]]; then
         capture+=(--headless-shot "$out" "$address")
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi

@@ -409,6 +409,13 @@ impl Viewer {
         if remote.save_task.is_some() {
             return;
         }
+        if self.rename_pending {
+            remote.save_notice = Some(SaveNotice::Status(
+                remote.locale.text("fuzukue-client-document-rename-pending").into(),
+            ));
+            cx.notify();
+            return;
+        }
         if !fuzukue_server_protocol::valid_document_text(&text) {
             remote.save_notice = Some(SaveNotice::Status(
                 remote
