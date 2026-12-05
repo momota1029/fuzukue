@@ -9,7 +9,12 @@ use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::EventBody as Event;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, VecDeque}, time::Duration};
+
+mod native;
+mod push;
+use native::NativePrompt;
+pub(crate) use push::Integration;
 use tokio::time::{interval, MissedTickBehavior};
 
 const COMMAND: &str = r#"You are fuzukue-server's project command role. Think and write your handoffs in English.
@@ -32,7 +37,8 @@ For other inputs, return one JSON object with no Markdown:
 {"action":"work","text":"your short acknowledgment before project work begins","workspace":"configured workspace name"}
 Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
 For project work, select a name from workspaces when the user's words specify the workspace or host. Omit workspace to use default_workspace. If the intended workspace is unclear, ask in a reply.
-Acknowledge the specific request briefly without claiming it is done."#;
+Acknowledge the specific request briefly without claiming it is done.
+If integration_branch is set and the user asks to push an exact full commit SHA to that configured integration branch, return {"action":"push","commit":"full commit SHA"}. Ask for the exact SHA if it is missing. Never infer a SHA or use a branch name as the source."#;
 
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
 Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
@@ -51,6 +57,7 @@ struct Work {
 enum Phase {
     #[default]
     Intake,
+    Push(push::Plan),
     Command {
         project_result: Option<String>,
     },
@@ -68,6 +75,7 @@ enum Phase {
 impl Phase {
     fn label(&self) -> &str {
         match self {
+            Self::Push(_) => "Integration push",
             Self::Command { .. } => "Project command",
             Self::Project { .. } => "Project worker",
             Self::Intake | Self::Front { .. } => "Front desk",
@@ -91,7 +99,8 @@ struct Remote {
     draft: String,
     #[serde(default)]
     draft_id: Option<String>,
-    unsupported_prompt: bool,
+    #[serde(default)]
+    prompts: VecDeque<NativePrompt>,
     #[serde(default)]
     refreshed_snapshot: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +151,9 @@ impl TestOutcome {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum IntakeDecision {
+    Push {
+        commit: String,
+    },
     Reply {
         text: String,
     },
@@ -174,12 +186,15 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
-    if turn.pending && !turn.cancel {
+    if turn.waiting_for_desk_answer() {
         return Ok(());
     }
     if work.remote.is_none() {
         if turn.cancel {
             return finish(server, &turn, "cancelled", Vec::new());
+        }
+        if let Phase::Push(plan) = &work.phase {
+            return push::run(server, &turn, plan).await;
         }
         if work.phase.uses_desk() {
             return run_desk(server, &turn, work).await;
@@ -293,13 +308,6 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
             result_id: remote.request.clone(),
         });
     }
-    if remote.unsupported_prompt {
-        events.push(progress(
-            "The Codex job stopped at a native prompt. Use a conversation question to continue."
-                .into(),
-        ));
-        return finish(server, &turn, "failed", events);
-    }
     match &result["job"]["end"] {
         end if end == "Cancelled" => return finish(server, &turn, "cancelled", events),
         end if *end == json!({"Exit":0}) => {}
@@ -346,7 +354,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if remote.test_outcome == Some(TestOutcome::Passed) {
         output = format!("Toryo recorded a passing run_tests result (Exit(0)).\n\n{output}");
     }
-    advance(server, &turn, work, output, Some(&remote.request), events)
+    advance(server, &turn, work, output, Some(&remote.request), events).await
 }
 
 fn requires_test(configured: bool, changed: &Value) -> bool {
@@ -359,7 +367,7 @@ async fn run_desk(server: &Server, turn: &Turn, work: Work) -> Result<()> {
         return finish(server, turn, "cancelled", Vec::new());
     }
     match result {
-        Ok(Some(output)) => advance(server, turn, work, output, None, Vec::new()),
+        Ok(Some(output)) => advance(server, turn, work, output, None, Vec::new()).await,
         Ok(None) => finish(server, turn, "cancelled", Vec::new()),
         Err(error) => failed(server, turn, format!("{}: {error:#}", work.phase.label())),
     }
@@ -380,6 +388,7 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
                     .map(|route| json!({"name": route.name(), "host": route.host}))
                     .collect::<Vec<_>>(),
                 "default_workspace": server.settings.workspace(None)?.name(),
+                "integration_branch": server.settings.integration.as_ref().map(|route| &route.branch),
             }),
         ),
         Phase::Front {
@@ -424,6 +433,7 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
             )
         }
         Phase::Project { .. } => unreachable!("project work is routed to Toryo"),
+        Phase::Push(_) => unreachable!("integration pushes run on the server host"),
     };
     let developer = settings::role_instructions(&server.home, role, instructions)?;
     server
@@ -444,7 +454,7 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
         .await
 }
 
-fn advance(
+async fn advance(
     server: &Server,
     turn: &Turn,
     mut work: Work,
@@ -461,6 +471,7 @@ fn advance(
     }
     work.phase = match work.phase {
         Phase::Intake => match serde_json::from_str::<IntakeDecision>(json_text(&output)) {
+            Ok(IntakeDecision::Push { commit }) => return push::prepare(server, turn, commit).await,
             Ok(IntakeDecision::Reply { text }) if !text.trim().is_empty() => {
                 events.push(Event::ReplyDelta { text });
                 return finish(server, turn, "completed", events);
@@ -516,6 +527,7 @@ fn advance(
                 }
             }
         }
+        Phase::Push(_) => unreachable!("integration pushes run on the server host"),
         Phase::Project { .. } => Phase::Command {
             project_result: Some(output),
         },
@@ -604,7 +616,7 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     let input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
         "model":model, "instruction":message.to_string(), "developer_instructions":developer,
-        "codex_approval":"elicitation_only",
+        "codex_approval":if writable {"on_request"} else {"elicitation_only"},
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":false},
     });
     ensure!(
@@ -623,7 +635,7 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
         output: String::new(),
         draft: String::new(),
         draft_id: None,
-        unsupported_prompt: false,
+        prompts: VecDeque::new(),
         refreshed_snapshot: false,
         test: if writable { route.test.clone() } else { None },
         test_outcome: None,
@@ -692,12 +704,16 @@ async fn follow(
             tokio::select! {
                 reply = &mut read => break reply?,
                 _ = tick.tick(), if !cancellation_sent => {
-                    let remote = work.remote.as_ref().expect("submitted");
-                    if remote.unsupported_prompt || server.store.cancel_requested(turn)? {
+                    let remote = work.remote.as_mut().expect("submitted");
+                    if server.store.cancel_requested(turn)? {
                         route.agent(json!({
                             "op":"cancel","request":format!("{}-cancel", remote.request),"job":job,
                         }), "accepted").await?;
                         cancellation_sent = true;
+                    } else if let Some(prompt) = remote.prompts.front_mut() {
+                        if let Some(event) = prompt.respond(server, turn, route, &remote.request, job).await? {
+                            save(server, turn, work, &[event])?;
+                        }
                     }
                 }
             }
@@ -715,12 +731,12 @@ async fn follow(
             "Toryo progress cursor is not contiguous"
         );
         remote.after = Some(cursor);
-        let events = project_event(remote, &frame["event"], work.phase.label());
+        let events = project_event(remote, &frame["event"], work.phase.label())?;
         save(server, turn, work, &events)?;
     }
 }
 
-fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Vec<Event> {
+fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Result<Vec<Event>> {
     let details = &event["details"];
     let message = match event["type"].as_str() {
         Some("state") => event["state"]
@@ -728,8 +744,25 @@ fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Vec<Event> 
             .map(|state| format!("{label}: {state}")),
         Some("command_started") => Some(format!("{label} started")),
         Some("question") => {
-            remote.unsupported_prompt = true;
-            Some(format!("{label} encountered a native Codex prompt"))
+            let prompt = NativePrompt::parse(&event["question"])?;
+            let shown = remote.prompts.is_empty().then(|| prompt.event(&remote.request));
+            remote.prompts.push_back(prompt);
+            return Ok(shown.into_iter().collect());
+        }
+        Some("question_closed") => {
+            let Some(index) = remote.prompts.iter().position(|prompt| Some(prompt.id) == event["question"].as_u64()) else {
+                return Ok(Vec::new());
+            };
+            let closed = remote.prompts.remove(index).expect("known prompt");
+            let mut events = Vec::new();
+            if index == 0 {
+                events.push(Event::PromptClosed { prompt_id: closed.card_id(&remote.request) });
+                if let Some(reason) = event["reason"].as_str() {
+                    events.push(progress(reason.to_owned()));
+                }
+                events.extend(remote.prompts.front().map(|prompt| prompt.event(&remote.request)));
+            }
+            return Ok(events);
         }
         Some("native") => match event["method"].as_str() {
             Some("item/agentMessage/delta") => {
@@ -772,7 +805,7 @@ fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Vec<Event> 
         },
         _ => None,
     };
-    message.into_iter().map(progress).collect()
+    Ok(message.into_iter().map(progress).collect())
 }
 
 fn text_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
@@ -782,7 +815,11 @@ fn text_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 fn save(server: &Server, turn: &Turn, work: &Work, events: &[Event]) -> Result<()> {
-    server.checkpoint(turn, Some(&serde_json::to_value(work)?), None, events)
+    let pending = events.iter().find_map(|event| match event {
+        Event::Question { prompt_id, .. } | Event::Approval { prompt_id, .. } => Some(prompt_id.as_str()),
+        _ => None,
+    });
+    server.checkpoint(turn, Some(&serde_json::to_value(work)?), pending, events)
 }
 
 fn failed(server: &Server, turn: &Turn, message: String) -> Result<()> {

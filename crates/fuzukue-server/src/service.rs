@@ -128,7 +128,7 @@ impl Server {
                         self.changed.send_replace(());
                     }
                     for turn in self.store.active_turns()? {
-                        if turn.pending && !turn.cancel {
+                        if turn.waiting_for_desk_answer() {
                             continue;
                         }
                         if running.insert(turn.thread_id.clone()) {
@@ -298,6 +298,9 @@ impl Server {
                 prompt_id,
                 text,
             } => {
+                if text.trim().is_empty() {
+                    return Ok(error("invalid_request", "An answer is required"));
+                }
                 let action = self.store.answer(&thread_id, &prompt_id, &text)?;
                 action_response(thread_id, action)
             }
@@ -305,12 +308,9 @@ impl Server {
                 let action = self.store.cancel(&thread_id)?;
                 action_response(thread_id, action)
             }
-            Request::Approve { thread_id, .. } => {
-                if self.store.last_cursor(&thread_id)?.is_none() {
-                    missing()
-                } else {
-                    error("conflict", "The thread has no matching pending approval")
-                }
+            Request::Approve { thread_id, prompt_id, approved } => {
+                let action = self.store.approve(&thread_id, &prompt_id, approved)?;
+                action_response(thread_id, action)
             }
             Request::Subscribe { .. } | Request::GetResult { .. } => {
                 unreachable!("handled by client")

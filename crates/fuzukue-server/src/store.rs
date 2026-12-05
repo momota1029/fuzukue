@@ -42,6 +42,14 @@ pub struct Turn {
     pub cancel: bool,
 }
 
+impl Turn {
+    pub fn waiting_for_desk_answer(&self) -> bool {
+        self.pending
+            && !self.cancel
+            && self.work.as_ref().is_none_or(|work| work["remote"].is_null())
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)?;
@@ -230,12 +238,12 @@ impl Store {
                 return Ok(None);
             };
             let turn = active(conn, id)?;
-            let pending = match turn.as_ref().and_then(|turn| turn.1.as_ref()) {
-                Some(prompt) => Some(Pending {
+            let pending = match turn.as_ref() {
+                Some((cursor, Some(prompt), _)) => Some(Pending {
                     id: prompt.clone(),
-                    kind: PromptKind::Question,
+                    kind: prompt_kind(conn, id, *cursor, prompt)?,
                 }),
-                None => None,
+                _ => None,
             };
             Ok(Some(Thread {
                 id: id.to_owned(),
@@ -446,11 +454,17 @@ impl Store {
             let finished = events
                 .iter()
                 .any(|event| matches!(event, EventBody::TurnFinished { .. }));
+            let closed = events.iter().find_map(|event| match event {
+                EventBody::PromptClosed { prompt_id } => Some(prompt_id),
+                _ => None,
+            });
             let work = work.map(serde_json::to_string).transpose()?;
             let changed = tx.execute(
-                "UPDATE turns SET work = ?3, pending = ?4, finished = ?5
+                "UPDATE turns SET work = ?3,
+                    pending = coalesce(?4, CASE WHEN ?5 OR pending = ?6 THEN NULL ELSE pending END),
+                    finished = ?5
                  WHERE thread_id = ?1 AND cursor = ?2 AND finished = 0",
-                params![turn.thread_id, turn.cursor, work, pending, finished],
+                params![turn.thread_id, turn.cursor, work, pending, finished, closed],
             )?;
             if changed != 1 {
                 bail!("Turn is no longer active");
@@ -463,6 +477,20 @@ impl Store {
     }
 
     pub fn answer(&self, id: &str, prompt_id: &str, text: &str) -> Result<Action> {
+        self.decide(id, prompt_id, PromptKind::Question, EventBody::Answered {
+            prompt_id: prompt_id.to_owned(),
+            text: text.to_owned(),
+        })
+    }
+
+    pub fn approve(&self, id: &str, prompt_id: &str, approved: bool) -> Result<Action> {
+        self.decide(id, prompt_id, PromptKind::Approval, EventBody::ApprovalDecided {
+            prompt_id: prompt_id.to_owned(),
+            approved,
+        })
+    }
+
+    fn decide(&self, id: &str, prompt_id: &str, kind: PromptKind, event: EventBody) -> Result<Action> {
         self.write(|tx| {
             if title(tx, id)?.is_none() {
                 return Ok(Action::Missing);
@@ -470,22 +498,28 @@ impl Store {
             let Some((turn, Some(pending), None)) = active(tx, id)? else {
                 return Ok(Action::Conflict);
             };
-            if pending != prompt_id {
+            if pending != prompt_id || prompt_kind(tx, id, turn, prompt_id)? != kind {
                 return Ok(Action::Conflict);
             }
-            let cursor = append(
-                tx,
-                id,
-                &EventBody::Answered {
-                    prompt_id: prompt_id.to_owned(),
-                    text: text.to_owned(),
-                },
-            )?;
+            let cursor = append(tx, id, &event)?;
             tx.execute(
                 "UPDATE turns SET pending = NULL WHERE thread_id = ?1 AND cursor = ?2",
                 params![id, turn],
             )?;
             Ok(Action::Accepted(cursor as u64))
+        })
+    }
+
+    pub fn prompt_decision(&self, turn: &Turn, prompt_id: &str) -> Result<Option<EventBody>> {
+        self.read(|conn| {
+            let body: Option<String> = conn.query_row(
+                "SELECT body FROM events WHERE thread_id = ?1 AND cursor > ?2
+                   AND json_extract(body, '$.prompt_id') = ?3
+                   AND json_extract(body, '$.type') IN ('answered', 'approval_decided')",
+                params![turn.thread_id, turn.cursor, prompt_id],
+                |row| row.get(0),
+            ).optional()?;
+            Ok(body.map(|body| serde_json::from_str(&body)).transpose()?)
         })
     }
 
@@ -594,6 +628,17 @@ fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Ad
         params![id, cursor, request, text],
     )?;
     Ok(Admission::New(cursor as u64))
+}
+
+fn prompt_kind(conn: &Connection, id: &str, turn: i64, prompt_id: &str) -> Result<PromptKind> {
+    let kind: String = conn.query_row(
+        "SELECT json_extract(body, '$.type') FROM events WHERE thread_id = ?1 AND cursor > ?2
+           AND json_extract(body, '$.prompt_id') = ?3
+           AND json_extract(body, '$.type') IN ('question', 'approval')",
+        params![id, turn, prompt_id],
+        |row| row.get(0),
+    )?;
+    Ok(if kind == "approval" { PromptKind::Approval } else { PromptKind::Question })
 }
 
 fn last_cursor(conn: &Connection, id: &str) -> Result<i64> {
@@ -830,6 +875,28 @@ mod tests {
         assert_eq!(message, "original");
         let version: u32 = old.pragma_query_value(None, "user_version", |row| row.get(0))?;
         assert_eq!(version, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn approval_is_typed_and_survives_progress_checkpoints() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = Store::open(&temp.path().join("conversations.sqlite3"))?;
+        let id = db.create("Integration")?.id;
+        db.admit(&id, "post", "Push this commit")?;
+        let turn = &db.active_turns()?[0];
+        db.checkpoint(turn, None, Some("push"), &[EventBody::Approval {
+            prompt_id: "push".into(),
+            text: "Push base..head".into(),
+        }])?;
+        db.checkpoint(turn, None, None, &[])?;
+        assert_eq!(db.get(&id)?.unwrap().pending.unwrap().kind, PromptKind::Approval);
+        assert_eq!(db.answer(&id, "push", "yes")?, Action::Conflict);
+        assert_eq!(db.approve(&id, "another", true)?, Action::Conflict);
+        assert_eq!(db.approve(&id, "push", false)?, Action::Accepted(3));
+        assert_eq!(db.approve(&id, "push", true)?, Action::Conflict);
+        assert!(matches!(db.prompt_decision(turn, "push")?, Some(EventBody::ApprovalDecided { approved: false, .. })));
+        assert!(db.get(&id)?.unwrap().pending.is_none());
         Ok(())
     }
 

@@ -97,6 +97,9 @@ pub enum EventBody {
         prompt_id: String,
         approved: bool,
     },
+    PromptClosed {
+        prompt_id: String,
+    },
     JobLinked {
         toryo_host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -96,6 +96,11 @@ impl Transcript {
                 );
                 self.reply = None;
             }
+            EventBody::PromptClosed { prompt_id } => {
+                if self.pending.as_ref().is_some_and(|pending| pending.id == prompt_id) {
+                    self.pending = None;
+                }
+            }
             EventBody::TurnFinished { outcome } => {
                 self.active = false;
                 self.pending = None;

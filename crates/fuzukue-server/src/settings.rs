@@ -14,6 +14,7 @@ pub struct Settings {
     pub models: Models,
     toryo: ToryoRoutes,
     default_workspace: Option<String>,
+    pub(crate) integration: Option<crate::jobs::Integration>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
     #[serde(default, rename = "watch")]
