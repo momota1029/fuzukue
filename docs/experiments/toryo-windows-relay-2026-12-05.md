@@ -26,6 +26,8 @@ The unelevated relay startup took 738 ms. Its five trivial round trips took 64, 
 
 The relay started in a common writable root containing tree A. The host created tree B under that root after launch. Cargo compiled and tested both. A command in B read a marker left by A, and a command in A wrote into B. A child-only environment variable set by one invocation was absent in the next. Children also shared the initial Cargo and temp roots. A long-lived relay using one writable root would expose sibling and previous trees to later tests.
 
+Fresh one-shot elevated CLI invocations in a separate fixture returned `0` for successful `cargo check --offline` and `cargo test --offline`, and `101` for a deliberate compiler error and a deliberate test assertion failure. The four invocations took 2,533, 3,071, 2,517 and 2,731 ms respectively, with compile diagnostics on stderr and test output on stdout. Those runs exercised the Codex CLI directly.
+
 ## Cancellation and process death
 
 A separate one-shot probe started the elevated Codex CLI in a host Job before resuming it. With the command running, Windows reported the CLI, the command, and its child as members of the same outer Job. On manual cancellation at 2,741 ms and expiry of a 4-second timeout at 4,066 ms, the host confirmed zero active processes in the Job and that all three PIDs were gone. This exercised the native launch and termination mechanism outside Toryo.
