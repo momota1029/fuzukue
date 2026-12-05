@@ -656,7 +656,14 @@ impl Client {
 
 #[cfg(test)]
 mod icon_tests {
-    use super::{FILE, PAPER};
+    use super::{FILE, NEW_CHAT, NEW_MEMO, PAPER};
+
+    #[test]
+    fn new_chat_and_memo_icons_share_the_same_plus_path() {
+        const PLUS_PATH: &[u8] = b"M12 8.5v8M8 12.5h8";
+        assert!(NEW_CHAT.windows(PLUS_PATH.len()).any(|window| window == PLUS_PATH));
+        assert!(NEW_MEMO.windows(PLUS_PATH.len()).any(|window| window == PLUS_PATH));
+    }
 
     #[test]
     fn memo_and_document_icons_are_distinct() {
