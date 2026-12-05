@@ -8,7 +8,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tebunko_protocol::{
+use fuzukue_server_protocol::{
     Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
 };
 
@@ -371,7 +371,7 @@ fn client(
 }
 fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
-        return tebunko::service::run();
+        return fuzukue_server::service::run();
     }
     fixture()?;
     Ok(())
@@ -381,7 +381,7 @@ fn fixture() -> io::Result<()> {
     let path = PathBuf::from(
         std::env::args()
             .nth(1)
-            .unwrap_or_else(|| "tebunko-fixture.json".into()),
+            .unwrap_or_else(|| "fuzukue-server-fixture.json".into()),
     );
     let state: State = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -389,8 +389,8 @@ fn fixture() -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let address =
-        std::env::var("TEBUNKO_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
-    let event_interval = std::env::var("TEBUNKO_FIXTURE_EVENT_INTERVAL_MS")
+        std::env::var("FUZUKUE_SERVER_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let event_interval = std::env::var("FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS")
         .ok()
         .map(|value| value.parse::<u64>())
         .transpose()
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn wire_reconnect_replays_persisted_events() {
         use std::net::TcpListener;
-        let path = std::env::temp_dir().join(format!("tebunko-wire-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("fuzukue-server-wire-{}.json", std::process::id()));
         let _ = fs::remove_file(&path);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

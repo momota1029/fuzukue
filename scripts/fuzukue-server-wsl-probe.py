@@ -14,7 +14,7 @@ print(hmac.new(key, challenge, hashlib.sha256).hexdigest(), flush=True)
 """
 local = sys.argv[1:] == ["--local"]
 if sys.argv[1:] and not local:
-    raise SystemExit("usage: python tebunko-wsl-probe.py [--local]")
+    raise SystemExit("usage: python fuzukue-server-wsl-probe.py [--local]")
 command = [sys.executable, "-c", child] if local else ["wsl.exe", "--exec", "python3", "-c", child]
 key, challenge = secrets.token_bytes(32), secrets.token_bytes(32)
 expected = hmac.new(key, challenge, hashlib.sha256).hexdigest()

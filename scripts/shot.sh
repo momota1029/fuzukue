@@ -5,7 +5,7 @@ set -euo pipefail
 usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
-    echo "       scripts/shot.sh --mini [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     exit 2
 }
 
@@ -19,9 +19,9 @@ review_shot=
 workshop_fixture=false
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --mini)
+        --fuzukue-client)
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=mini
+            mode=fuzukue-client
             shift
             break
             ;;
@@ -44,9 +44,9 @@ while [[ $# -gt 0 ]]; do
         *) break ;;
     esac
 done
-if [[ $mode == mini ]]; then
+if [[ $mode == fuzukue-client ]]; then
     [[ $# -le 1 ]] || usage
-    stem=mini
+    stem=fuzukue-client
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -93,7 +93,7 @@ import socket
 import sys
 
 try:
-    if sys.argv[1] in ("fixture", "mini"):
+    if sys.argv[1] in ("fixture", "fuzukue-client"):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -249,19 +249,18 @@ target_directory() {
     printf '%s\n' "$destination"
 }
 client_manifest=$root/crates/fuzukue/Cargo.toml
-client_target=$(target_directory "$client_manifest")
 client_bin=fuzukue
 client_features=headless-shot
-if [[ $mode == mini ]]; then
-    client_bin=mini-fuzukue
-    client_features+=,mini-fuzukue
-fi
-if [[ $mode == mini ]]; then
-    client_target="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../target/worker-shared"
+if [[ $mode == fuzukue-client ]]; then
+    client_bin=fuzukue-client
+    client_features+=,fuzukue-client
+    git_dir=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
+    client_target="${FUZUKUE_WORKER_TARGET_DIR:-${git_dir%/.git}/target/worker-shared}"
     RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
         bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
             --features "$client_features" --bin "$client_bin" >&2
 else
+    client_target=$(target_directory "$client_manifest")
     RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
         cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" \
             --features "$client_features" --bin "$client_bin" >&2
@@ -289,11 +288,11 @@ if [[ $mode == fixture ]]; then
         "$server_bin" "$run/home/project" >"$run/server.log" 2>&1 &
     server=$!
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
-elif [[ $mode == mini ]]; then
+elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
-    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p tebunko >&2
-    env TEBUNKO_FIXTURE_ADDRESS=127.0.0.1:0 TEBUNKO_FIXTURE_EVENT_INTERVAL_MS=400 \
-        "$server_target/debug/tebunko" "$run/state/tebunko.json" >"$run/server.log" 2>&1 &
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
+    env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+        "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
     server_group=$server
 fi
@@ -332,7 +331,7 @@ fi
     capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp"
         sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display
         "$client" --headless-shot)
-    if [[ $mode == mini ]]; then
+    if [[ $mode == fuzukue-client ]]; then
         capture+=("$out" "$address")
     else
         capture+=("$scenario" "$out" "$url" "$mode")

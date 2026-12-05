@@ -9,15 +9,15 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context as _, Result};
+use fuzukue_server_protocol::{EventBody, Request, Response};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _,
     Keystroke, MouseDownEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
     WindowingModes,
 };
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-use tebunko_protocol::{EventBody, Request, Response};
 
-use super::{composing, unexpected, window_options, wire, Mini, Role};
+use super::{composing, unexpected, window_options, wire, Client, Role};
 
 pub(super) fn run(output: PathBuf, address: OsString) -> Result<()> {
     use std::net::IpAddr;
@@ -38,10 +38,10 @@ pub(super) fn run(output: PathBuf, address: OsString) -> Result<()> {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                window.set_window_title("mini fuzukue");
-                cx.new(|cx| Mini::new(address, window, cx))
+                window.set_window_title("fuzukue-client");
+                cx.new(|cx| Client::new(address, window, cx))
             })
-            .expect("open mini fuzukue capture window");
+            .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
                 let runner = Runner {
                     handle: handle.into(),
@@ -62,13 +62,13 @@ pub(super) fn run(output: PathBuf, address: OsString) -> Result<()> {
 
 struct Runner {
     handle: AnyWindowHandle,
-    view: Entity<Mini>,
+    view: Entity<Client>,
     output: PathBuf,
 }
 
 impl Runner {
     async fn verify(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
-        const NOTES: &str = "Does Tebunko keep the conversation history?";
+        const NOTES: &str = "Does fuzukue-server keep the conversation history?";
         const REVIEW: &str = "The sidebar and composer are ready for review.";
         const MESSAGE: &str = "日本語の入力を確認";
         self.wait(cx, "initial thread list", |view| {
@@ -101,7 +101,7 @@ impl Runner {
             )
         })
         .await?;
-        self.capture(cx, "mini-thread-switch.png")?;
+        self.capture(cx, "fuzukue-client-thread-switch.png")?;
 
         self.update(cx, |view, window, cx| {
             let input = &view.drafts[&review].input;
@@ -125,7 +125,7 @@ impl Runner {
             posted_messages(address, &review).await? == [REVIEW],
             "Marked text reached the fixture"
         );
-        self.capture(cx, "mini-ime.png")?;
+        self.capture(cx, "fuzukue-client-ime.png")?;
         self.update(cx, |view, window, cx| {
             view.drafts[&review]
                 .input
@@ -147,7 +147,7 @@ impl Runner {
             ) && view.transcript.as_ref().is_some_and(|t| t.active)
         })
         .await?;
-        self.capture(cx, "mini-streaming.png")?;
+        self.capture(cx, "fuzukue-client-streaming.png")?;
         let final_reply = format!("Fixture reply: {MESSAGE}");
         let expected = [
             (Role::User, REVIEW),
@@ -181,7 +181,7 @@ impl Runner {
             posted_messages(address, &review).await? == [REVIEW, MESSAGE],
             "Expected one committed post"
         );
-        self.capture(cx, "mini-history.png")?;
+        self.capture(cx, "fuzukue-client-history.png")?;
 
         let pending = seed(address, "Pending question", "[question] replay").await?;
         let mut stream = wire::Connection::open(
@@ -266,7 +266,7 @@ impl Runner {
                     .is_some_and(|t| t.pending.is_some())
         })
         .await?;
-        self.capture(cx, "mini-question.png")?;
+        self.capture(cx, "fuzukue-client-question.png")?;
         self.update(cx, |view, window, cx| {
             let input = &view.drafts[&pending].input;
             input.update(cx, |input, cx| {
@@ -312,7 +312,7 @@ impl Runner {
                 .is_some_and(|text| text.contains("Fixture result content"))
         })
         .await?;
-        self.capture(cx, "mini-result.png")?;
+        self.capture(cx, "fuzukue-client-result.png")?;
 
         let missing = seed(address, "Missing result", "[missing-result]").await?;
         self.click(cx, "refresh-threads")?;
@@ -346,7 +346,7 @@ impl Runner {
                 .is_some_and(|text| text.contains("not_found") && text.contains("Result not found"))
         })
         .await?;
-        self.capture(cx, "mini-result-not-found.png")?;
+        self.capture(cx, "fuzukue-client-result-not-found.png")?;
 
         let approval = seed(address, "Pending approval", "[approval] review").await?;
         self.click(cx, "refresh-threads")?;
@@ -363,7 +363,7 @@ impl Runner {
                     .is_some_and(|t| t.pending.is_some())
         })
         .await?;
-        self.capture(cx, "mini-approval.png")?;
+        self.capture(cx, "fuzukue-client-approval.png")?;
         self.click(cx, "decline")?;
         self.wait(cx, "declined approval", |view| {
             view.transcript
@@ -400,7 +400,7 @@ impl Runner {
     fn update<R>(
         &self,
         cx: &mut AsyncApp,
-        f: impl FnOnce(&mut Mini, &mut Window, &mut Context<Mini>) -> R,
+        f: impl FnOnce(&mut Client, &mut Window, &mut Context<Client>) -> R,
     ) -> Result<R> {
         cx.update_window(self.handle, |_, window, cx| {
             self.view.update(cx, |view, cx| f(view, window, cx))
@@ -411,7 +411,7 @@ impl Runner {
         &self,
         cx: &mut AsyncApp,
         description: &str,
-        ready: impl Fn(&Mini) -> bool,
+        ready: impl Fn(&Client) -> bool,
     ) -> Result<()> {
         let start = Instant::now();
         loop {
@@ -493,7 +493,7 @@ impl Runner {
     }
 }
 
-fn rows_match(view: &Mini, id: &str, expected: &[(Role, &str)]) -> bool {
+fn rows_match(view: &Client, id: &str, expected: &[(Role, &str)]) -> bool {
     view.selected.as_deref() == Some(id)
         && view.transcript.as_ref().is_some_and(|t| {
             t.lines

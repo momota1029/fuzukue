@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the resident desk over tebunko's real socket with a local Codex fixture."""
+"""Exercise the resident desk over fuzukue-server's real socket with a local Codex fixture."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -114,7 +114,7 @@ def codex_fixture():
 
 
 def exercise(server_binary):
-    with tempfile.TemporaryDirectory(prefix="tebunko-resident-") as directory:
+    with tempfile.TemporaryDirectory(prefix="fuzukue-server-resident-") as directory:
         home = Path(directory)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -148,15 +148,15 @@ project_model = "fixture-worker"
         def start():
             nonlocal process
             process = subprocess.Popen([server_binary, "serve", "--home", home],
-                                       env={**os.environ, "TEBUNKO_CODEX": str(fixture)})
+                                       env={**os.environ, "FUZUKUE_SERVER_CODEX": str(fixture)})
             for _ in range(150):
                 try:
                     request(address, op="list_threads")
                     return
                 except ConnectionError:
-                    assert process.poll() is None, "tebunko exited unexpectedly"
+                    assert process.poll() is None, "fuzukue-server exited unexpectedly"
                     time.sleep(0.05)
-            raise AssertionError("tebunko did not bind the disposable loopback port")
+            raise AssertionError("fuzukue-server did not bind the disposable loopback port")
 
         def stop(hard=False):
             if process is not None and process.poll() is None:
@@ -191,7 +191,7 @@ project_model = "fixture-worker"
                 except FileNotFoundError:
                     return
                 time.sleep(0.025)
-            raise AssertionError("app-server outlived tebunko")
+            raise AssertionError("app-server outlived fuzukue-server")
 
         try:
             start()

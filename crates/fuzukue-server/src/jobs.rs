@@ -9,10 +9,10 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
-use tebunko_protocol::EventBody as Event;
+use fuzukue_server_protocol::EventBody as Event;
 use tokio::time::{interval, MissedTickBehavior};
 
-const COMMAND: &str = r#"You are tebunko's project command role. Think and write your handoffs in English.
+const COMMAND: &str = r#"You are fuzukue-server's project command role. Think and write your handoffs in English.
 Use the user's original request, conversation context and available skills to decide the next step.
 You plan the project work. You do not do that work or call Toryo yourself.
 When project_result is provided, review the completed unit and return a reply or a question.
@@ -21,8 +21,8 @@ Return exactly one JSON object, with no Markdown:
 {"action":"reply","text":"a short handoff to the front desk"}
 {"action":"question","text":"one question for the user"}"#;
 
-const FRONT: &str = r#"You are tebunko's front desk, the sole voice the user sees.
-You work in the tebunko desk home. Keep the desk read-only and leave project work to the project worker.
+const FRONT: &str = r#"You are fuzukue-server's front desk, the sole voice the user sees.
+You work in the fuzukue-server desk home. Keep the desk read-only and leave project work to the project worker.
 Respond in the user's language. Use the conversation and any supplied history.
 If the input has a handoff field, use the project command handoff and project result to answer.
 Preserve the result and any caveats. Keep conversational style out of artifacts.
@@ -580,7 +580,7 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
     );
     Ok(Remote {
         host: route.host.clone(),
-        request: format!("tebunko-{}-{}-{last_cursor}", turn.thread_id, turn.cursor),
+        request: format!("fuzukue-server-{}-{}-{last_cursor}", turn.thread_id, turn.cursor),
         input,
         job: None,
         after: None,

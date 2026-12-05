@@ -1,4 +1,4 @@
-"""Verify recurring-job replay with the shared protocol, using an isolated tebunko home."""
+"""Verify recurring-job replay with the shared protocol, using an isolated fuzukue-server home."""
 
 import argparse
 import json
@@ -80,7 +80,7 @@ def exercise(args, log):
         return subprocess.Popen([args.server, "serve", "--home", str(args.home)], stderr=log)
 
     def stop():
-        assert server.poll() is None, "tebunko quit unexpectedly"
+        assert server.poll() is None, "fuzukue-server quit unexpectedly"
         server.kill()
         server.wait(timeout=10)
 
@@ -119,7 +119,7 @@ def exercise(args, log):
         with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
             send(conn, op="get_result", thread_id=recurring, result_id="unknown")
             assert recv(reader)["code"] == "not_found"
-        print("Retrieved the same native result through tebunko after restart", flush=True)
+        print("Retrieved the same native result through fuzukue-server after restart", flush=True)
         second = list(replay(address, recurring, remainder[-1]["cursor"], terminal))
         result2 = check_result(second, args.expected)
         assert result2["job_id"] != result["job_id"], second

@@ -14,14 +14,14 @@
 
 - toryo の `AgentAdapter` には Claude 列挙値があるが、要求は実行系と model を別に持ち、Codex 固有の approval、plan、fast も混在する（`crates/toryo-core/src/agent.rs:18`, `:24`）。実行時は Codex 以外を拒否する（同 `:560`）。既存の一時 MCP 接続は bearer を保存せず Debug を伏せる契約（同 `:75`）。イベントは入力配送・質問・完了に加え native の method/details を持つ（同 `:189`）。
 - Codex は catalog と指定モデルの一致を検査し、thread の start/resume、MCP 状態、turn と完了を扱う（`crates/toryo-core/src/agent/codex.rs:369`, `:438`, `:469`, `:575`, `:707`）。停止は `turn/interrupt`（`crates/toryo-core/src/agent/codex/transport.rs:221`）。既存の再開失敗時の経路もある（`crates/toryo-core/src/agent/codex.rs:197`, `:240`）。MCP 設定を起動・thread 設定で組み立てる（`crates/toryo-core/src/agent/codex/transport.rs:41`, `crates/toryo-core/src/agent/codex.rs:402`）。
-- resident 受付案では `Desk` が `CodexDesk` を直接所有し、保存した provider を照合して conversation を開き、ID を保存し、非 resume 時は履歴を渡す（resident `crates/tebunko/src/desk.rs:12`, `:34`, `:60`）。接続は保存済み model/provider を参照し、start/resume と interrupt を実装する（resident `crates/tebunko/src/desk/codex.rs:150`, `:195`, `:244`, `:319`）。このブランチの現在のコードは変動し得る。
-- toryo は MCP からも tebunko からも使われる。両入口で同一の job ID、入力・承認・停止・イベントカーソルの意味を保持し、実行系固有の JSON を入口ごとに分岐させない。受付はジョブと別の会話寿命を持ち、共有するのはアダプターの型・イベント変換・起動部であり、ストアとスケジューラはそれぞれの所有とする。
+- resident 受付案では `Desk` が `CodexDesk` を直接所有し、保存した provider を照合して conversation を開き、ID を保存し、非 resume 時は履歴を渡す（resident `crates/fuzukue-server/src/desk.rs:12`, `:34`, `:60`）。接続は保存済み model/provider を参照し、start/resume と interrupt を実装する（resident `crates/fuzukue-server/src/desk/codex.rs:150`, `:195`, `:244`, `:319`）。このブランチの現在のコードは変動し得る。
+- toryo は MCP からも fuzukue-server からも使われる。両入口で同一の job ID、入力・承認・停止・イベントカーソルの意味を保持し、実行系固有の JSON を入口ごとに分岐させない。受付はジョブと別の会話寿命を持ち、共有するのはアダプターの型・イベント変換・起動部であり、ストアとスケジューラはそれぞれの所有とする。
 
 ### 提案する契約
 
 `open(start | resume, runtime, provider, model, cwd, policy, context)`、`start_turn(input)`、`send_during_turn(input)`、`interrupt(turn)`、`respond_approval(id, decision)`、`close`、`list_models(provider)` とイベント購読を持つ。能力表には streaming、実行中入力の即時反映か次境界キューか、割り込み、承認、resume、usage、画像、モデル一覧を明記する。未対応は明示エラーとし、送信成功と実際の配送を区別する。ランタイム固有 policy は型付きで保持し、共通名への変換で強い保護を偽装しない。
 
-ローカル API の `common_events` は既存 cursor と元イベントを保ち、対応する text delta、tool 開始/結果、完了を共通形式に変換する。Claude の stream decoder にも共通形式への変換があるが、Claude ジョブへの接続は未実装である。共通イベントは会話・ターン ID と順序、text delta、tool 開始/結果、承認、usage（入力・出力・cache・費用は存在する場合のみ）、完了/失敗/中断を表す。未知の native event はサイズ制限・秘密の除去後に名前空間付きで残す。delta と最終テキストの重複、途中切断、重複イベント、遅れて届く終了通知、同一 ID の再送を扱う。受付も同じ変換を UI に流し、会話ごとに直列化する。MCP と tebunko の両経路からの重複操作は永続 input ID と配送状態で判定する。保存前のクラッシュで exactly-once は保証できない。
+ローカル API の `common_events` は既存 cursor と元イベントを保ち、対応する text delta、tool 開始/結果、完了を共通形式に変換する。Claude の stream decoder にも共通形式への変換があるが、Claude ジョブへの接続は未実装である。共通イベントは会話・ターン ID と順序、text delta、tool 開始/結果、承認、usage（入力・出力・cache・費用は存在する場合のみ）、完了/失敗/中断を表す。未知の native event はサイズ制限・秘密の除去後に名前空間付きで残す。delta と最終テキストの重複、途中切断、重複イベント、遅れて届く終了通知、同一 ID の再送を扱う。受付も同じ変換を UI に流し、会話ごとに直列化する。MCP と fuzukue-server の両経路からの重複操作は永続 input ID と配送状態で判定する。保存前のクラッシュで exactly-once は保証できない。
 
 モデル一覧はランタイム・提供元ごとに取得元、取得時刻、能力、認証・利用権の未確認を付ける。手動 ID とキャッシュを許し、一覧にあることを実行可能性の証明にしない。Codex の `model/list` は provider 次第で同梱 catalog を返し得る（[OpenAI app-server の説明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)）。Claude の CLI に安定した汎用モデル一覧 API があるかは未検証。OpenRouter の catalog と runtime の対応範囲を混同しない。
 
@@ -55,7 +55,7 @@ skills はホストが選んだ本文・参照ファイルを明示的に提供�
 
 ## 鍵と設定
 
-例は提案であり既存構文ではない。サーバー起動環境の変数名を参照し、値は TOML、CLI 引数、DB、イベント、ログ、作業ツリー、一時ファイルに入れない。所有者が OS の既存手段でサーバープロセスに供給し、tebunko/toryo が選択した runtime の spawn 時のみ値を環境に渡す。他 runtime には渡さず、ログ・エラー・デバッグ出力を redact する。サーバー自身と runtime が値を保持することは避けられない。ランタイム配下のシェル、MCP、hooks、subagent は環境変数を継承し得る。この点は利用者の決定として受け入れ、鍵の隔離を提供条件としない。新たな隔離機構、鍵保管庫や認証プロキシは導入しない。
+例は提案であり既存構文ではない。サーバー起動環境の変数名を参照し、値は TOML、CLI 引数、DB、イベント、ログ、作業ツリー、一時ファイルに入れない。所有者が OS の既存手段でサーバープロセスに供給し、fuzukue-server/toryo が選択した runtime の spawn 時のみ値を環境に渡す。他 runtime には渡さず、ログ・エラー・デバッグ出力を redact する。サーバー自身と runtime が値を保持することは避けられない。ランタイム配下のシェル、MCP、hooks、subagent は環境変数を継承し得る。この点は利用者の決定として受け入れ、鍵の隔離を提供条件としない。新たな隔離機構、鍵保管庫や認証プロキシは導入しない。
 
 ```toml
 # server 側設定の案。値ではなく環境変数名を指定
@@ -117,7 +117,7 @@ CLI は `--permission-prompts none` で起動し、承認や回答を必要と�
 
 ## 実装順と受け入れ条件
 
-1. **契約と互換性**: runtime/provider/model と能力表、共通イベント・エラーを導入。旧要求が従来どおり動き、MCP/tebunko 両入口で入力・停止・イベント順序・承認が一致し、未知能力は拒否される。
+1. **契約と互換性**: runtime/provider/model と能力表、共通イベント・エラーを導入。旧要求が従来どおり動き、MCP/fuzukue-server 両入口で入力・停止・イベント順序・承認が一致し、未知能力は拒否される。
 2. **Codex の境界抽出と受付**: 現行 Codex を同じ契約に移し、resident 受付も会話ごとに保存・復元。mock で複数 thread、同時イベント、割り込み、再接続、既存 DB を検証し、動作を変えない。
 3. **Claude 実現性と安全境界**: CLI stream-json の試作と SDK 比較。session 再開、明示 ID、承認、途中入力の配送時点、停止、MCP 排他、skill、Linux と Windows、秘密の非露出を確認。条件を満たせない機能は能力表に非対応として示し、SDK への切替判定を記録する。
 4. **Claude toryo・受付**: 選んだ方式でジョブと受付に接続。複数会話の隔離、再起動、中断、承認、MCP、負荷上限を検証し、native Windows の実効保護を画面と API に正しく示す。

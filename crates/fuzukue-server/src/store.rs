@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{path::Path, sync::Mutex};
-use tebunko_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
+use fuzukue_server_protocol::{Event, EventBody, Pending, PromptKind, Thread, ThreadSummary};
 
 pub struct Store(Mutex<Connection>);
 
@@ -47,7 +47,8 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        const APPLICATION_ID: u32 = 0x5445_424b; // TEBK
+        // Keep the TEBK application ID so existing conversation databases can be reopened.
+        const APPLICATION_ID: u32 = 0x5445_424b;
         let app = tx.pragma_query_value(None, "application_id", |row| row.get::<_, u32>(0))?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
         match (app, version) {
@@ -56,7 +57,7 @@ impl Store {
                     tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
                 anyhow::ensure!(
                     tables == 0,
-                    "Expected an empty tebunko conversation database"
+                    "Expected an empty fuzukue-server conversation database"
                 );
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.execute_batch(
@@ -97,7 +98,7 @@ impl Store {
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
-            _ => bail!("Expected a tebunko conversation database"),
+            _ => bail!("Expected a fuzukue-server conversation database"),
         }
         if version < 2 {
             tx.execute_batch(
