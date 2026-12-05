@@ -110,6 +110,10 @@ impl Desk {
         result?.context("Consultation was cancelled")
     }
 
+    pub(crate) async fn release_closed(&self, store: &Store) -> Result<()> {
+        self.codex.release_closed(store).await
+    }
+
     pub async fn shutdown(&self) {
         self.codex.shutdown().await;
     }

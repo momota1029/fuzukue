@@ -50,6 +50,10 @@ fn handle(s: &mut State, q: Q) -> R {
             thread_id,
             work: serde_json::json!({"todos": [], "jobs": []}),
         },
+        Q::ListEditorTabs | Q::OpenEditorTab { .. } | Q::CloseEditorTab { .. }
+        | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
+        | Q::WatchEditorTabOpenWork { .. } =>
+            error("unsupported", "Editor tab lifecycle requires the regular server"),
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
