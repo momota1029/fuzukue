@@ -53,9 +53,10 @@
 <section class="chat"><div class="bar"><span>序論の下書き</span><span>チャットの設定</span></div><div class="chat-body"><div class="bubble">序論の下書きを作って。</div><p>introduction.md を作成した。先行研究の位置づけから書き始めている。</p></div><div class="input chat-input"><span class="placeholder">＋　メッセージを入力</span><span class="arrow">↑</span></div></section>
 </div></div></div><p class="note">通常の会話ではチャットを主画面にする。文書と会話は同じ階層の別タブ。</p>
 <h2>5. チャットの設定</h2>
-<div class="scroll"><div class="window"><div class="bar"><span>チャットの設定 · 序論の下書き</span><span>閉じる</span></div><div style="padding:24px"><p>接続中の文書：introduction.md、notes.md（2件）</p><p>この会話の設定を変えると、共有する2件の文書に反映されます。</p><p>プリセット：研究ノート ▾　　プリセットを割り当てる</p><p>応対役：担当 A ▾　　相談役：担当 B ▾</p><p>設計役：担当 C ▾　　実装役：担当 D ▾</p><p>新しい会話を始める　　別の会話に再接続する</p><p>新しい会話はワークスペースの既定プリセットから始まります。</p></div></div></div>
-<p class="note">文書側とチャット側から同じ会話の設定を開く。文書だけ異なる割り当てにするには新しい会話を開始する。ワークスペースには別途設定を設ける。配置や担当名は例。</p>
-<p class="note">未確認の提案：最初は軽い編集で開き、以後は文書ごとに最後のビューを記憶する。.rs などのコードファイルはソース表示のみとする。ワークスペース設定に既定プリセットのほか、プリセット一覧、既定の権限モード、スキル・MCP の定義と権限を含める。</p>
+<div class="scroll"><div class="window"><div class="bar"><span>チャットの設定 · 序論の下書き</span><span>閉じる</span></div><div style="padding:24px"><p>接続中の文書：introduction.md、notes.md（2件）</p><p>この会話の設定を変えると、共有する2件の文書に反映されます。</p><p>プリセット：研究用 ▾　　プリセットを割り当てる（fuzukue 全体）</p><p>権限モード：プリセットの既定 ▾（このチャットで変更可能）</p><p>開いているワークスペース：研究ノート、参考資料</p><p>応対役：担当 A ▾　　相談役：担当 B ▾</p><p>設計役：担当 C ▾　　実装役：担当 D ▾</p><p>新しい会話を始める　　別の会話に再接続する</p><p>新しい会話は fuzukue 全体の既定プリセットから始まります。</p></div></div></div>
+<p class="note">文書側とチャット側から同じ会話の設定を開く。文書だけ異なる割り当てにするには新しい会話を開始する。プリセットは fuzukue-server に置き、役割の割り当てと既定の権限モードを含む。チャットは複数のワークスペースを開け、設定はワークスペースに依存しない。ワークスペースは複数の toryo にまたがるフォルダと、適用する MCP サーバー・スキルの集合を表す。各 toryo に固有の設定を設けるが、PC ごとの権限上限は設けず、Codex / Claude Code と OS の制限に委ねる。配置や担当名は例。</p>
+<p class="note">未確認の提案：PC 設定にツールの場所・接続情報、ビルド・テストコマンド、並列数・メモリ制限、PC 固有の MCP を含める。チャットはプリセット参照を保持して後の編集を反映し、個別上書きも可能にする。全体の MCP・スキルを基盤としてワークスペースが追加し、複数ワークスペースのフォルダ・MCP・スキルを合わせ、同名のものには提供元を表示する。</p>
+<p class="note">決定事項：TeX・Markdown は最初に軽い編集で開き、ソース表示に切り替えた文書は次もソース表示で開く。コード・設定ファイルはソース表示のみで、切り替えボタンを表示しない。</p>
 <h2>6. 新しいメモ</h2>
 <div class="scroll"><div class="window"><div class="bar"><span>新しいメモ</span><span>ソースを表示　 ファイルとして保存　 チャットに昇格</span></div><article class="paper"><h3>青い紙、あとで？</h3><p>……途中の断片</p></article><div class="input"><span class="placeholder">メモについて話す</span><span class="arrow">↑</span></div></div></div>
 <p class="note">メモは断片も入れられる受信箱であり、指示でも AI のメモリでもない。利用者が言及して参照するときだけ読み、会話の文脈に自動で読み込まず、単独でメモリや TODO に変換しない。下部の入力欄から話すとメモを参照する通常の会話が始まり、メモは残る。画面構成と操作の配置は例。</p>
