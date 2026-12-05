@@ -1,4 +1,7 @@
 //! Single-job, single-tool MCP endpoint. The submitted argv is fixed by the owner.
+#[cfg(all(windows, test))]
+mod windows_tests;
+
 use crate::agent::{AgentCommand, AgentRun};
 use crate::store::JobEntry;
 use crate::*;

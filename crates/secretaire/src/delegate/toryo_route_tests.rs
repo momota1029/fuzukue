@@ -67,6 +67,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     revision: 1, mode, allow_network: false, allow_local_connections: false,
                     capabilities: IsolationCapabilities::default(), controls: Vec::new(), unavailable: None,
                 },
+                windows_test_runner: None,
                 approval_required: false, approved: false,
             }),
             _ => anyhow::bail!("unexpected owner request"),

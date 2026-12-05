@@ -26,11 +26,16 @@ async fn serve(
     let management = args.next().map(PathBuf::from);
     let actor = args.next().and_then(|arg| arg.into_string().ok());
     let (Some(management), Some(actor)) = (management, actor) else {
-        return Err("usage: toryo-server <management-directory> <actor-id> [--agent-owner --owner-key-file <path>] [--models-file <path>]".into());
+        let mut usage = String::from("usage: toryo-server <management-directory> <actor-id> [--agent-owner --owner-key-file <path>] [--models-file <path>]");
+        if cfg!(windows) {
+            usage.push_str(" [--windows-test-runner elevated|unelevated|appcontainer]");
+        }
+        return Err(usage.into());
     };
     let mut owner_flag = false;
     let mut owner_file = None;
     let mut models_file = None;
+    let mut windows_test_runner = None;
     while let Some(flag) = args.next() {
         if flag == "--agent-owner" && !owner_flag {
             owner_flag = true;
@@ -38,6 +43,15 @@ async fn serve(
             owner_file = Some(PathBuf::from(args.next().ok_or("missing owner key file")?));
         } else if flag == "--models-file" && models_file.is_none() {
             models_file = Some(PathBuf::from(args.next().ok_or("missing models file")?));
+        } else if cfg!(windows) && flag == "--windows-test-runner" && windows_test_runner.is_none() {
+            use toryo_core::WindowsTestRunner;
+            let value = args.next().and_then(|value| value.into_string().ok());
+            windows_test_runner = Some(match value.as_deref() {
+                Some("elevated") => WindowsTestRunner::Elevated,
+                Some("unelevated") => WindowsTestRunner::Unelevated,
+                Some("appcontainer") => WindowsTestRunner::AppContainer,
+                _ => return Err("--windows-test-runner requires elevated, unelevated, or appcontainer".into()),
+            });
         } else {
             return Err("unknown or repeated toryo-server option".into());
         }
@@ -67,7 +81,14 @@ async fn serve(
     } else {
         None
     };
-    let core = ToryoCore::open(&management).map_err(|error| {
+    #[cfg(windows)]
+    let core = ToryoCore::open_with_windows_test_runner(
+        &management,
+        windows_test_runner.unwrap_or_default(),
+    );
+    #[cfg(not(windows))]
+    let core = ToryoCore::open(&management);
+    let core = core.map_err(|error| {
         io::Error::other(format!(
             "cannot open management directory {}: {error}",
             management.display()

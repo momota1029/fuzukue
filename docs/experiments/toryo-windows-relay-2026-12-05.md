@@ -8,7 +8,7 @@ An earlier elevated probe connected to `1.1.1.1:443` twice, including with `-c s
 
 The follow-up started a TCP listener on an ephemeral port bound to `127.0.0.1` in the ordinary Windows host process. The command inside `codex -c windows.sandbox=elevated sandbox -P :workspace` ran as the existing `CodexSandboxOffline` principal. It completed TCP handshakes to both the host listener and `1.1.1.1:443` in two runs. The unelevated command, which reported the ordinary user's identity, completed both handshakes as well. Neither probe sent application data.
 
-Toryo's shared tests currently withhold loopback access and grant external network access only when the workspace and the job permit it. On this host, either Codex invocation would expose loopback and external TCP to tests even when the current policy withholds them. A runner cannot derive a network guarantee from Codex's selected account, profile name, or configuration flag. These probes do not establish the cause or the coverage of the host's network rules. [Codex Windows sandbox documentation](https://learn.chatgpt.com/docs/windows/windows-sandbox#configure-a-legacy-fallback)
+Toryo's AppContainer shared-test runner withholds loopback access and grants external network access only when the workspace and the job permit it. The Codex shared-test runner exposes both external and loopback access. These probes do not establish the cause or the coverage of the host's network rules. [Codex Windows sandbox documentation](https://learn.chatgpt.com/docs/windows/windows-sandbox#configure-a-legacy-fallback)
 
 ## Relay prototype
 
@@ -35,6 +35,18 @@ A separate one-shot probe started the elevated Codex CLI in a host Job before re
 The relay test command launched a PowerShell child that would otherwise sleep for 28 seconds. The host observed the parent and child by PID. A first implementation used `taskkill /T /F` from inside the sandbox. It returned access denied and both PIDs were still alive at the end of the cancellation wait. When that relay was killed, the command and its child also survived the observation window, and Codex had not exited. Killing the disposable Codex CLI caused the tested relay and process tree to exit.
 
 The second prototype put the asynchronous command in its own nested kill-on-close Job. It created the process suspended, assigned it to the Job, and then resumed it. Cancel terminated the Job and checked that its active process count was zero. The host confirmed that both PIDs had stopped, and the relay then returned exit code 17 for the next command. The parent and child also stopped when the relay died and when Codex died. These are observations after the command had started. The prototype did not make job assignment atomic with process creation, and it did not apply the nested Job to the synchronous timing samples.
+
+## Toryo acceptance
+
+The native Windows `run_tests` handler ran the same passing and failing Cargo cases using the default elevated runner. The reports preserved exit codes `0` and `101`, separate stdout and stderr, and the active mode and network permissions. The fixture checked that Cargo's `target` directory was absent from the source tree. In the same handler, a PowerShell command connected to a live disposable loopback listener and reported the parent and child PIDs. Both PIDs were gone after the cancellation test and the timeout test. The acceptance fixture uses the installed sandbox and no model calls. It also failed with operator guidance when run with Codex absent from its process PATH or with a disposable Codex home that had no setup marker. A native `toryo-server` and `toryo` client reported the elevated default, the explicit unelevated selection, and the explicit AppContainer selection.
+
+Reproduce the handler check from Windows PowerShell with an existing elevated
+sandbox setup and a host that allows the loopback probe.
+
+```powershell
+$env:TORYO_TEST_CARGO = rustup which cargo
+cargo test --offline -p toryo-core --lib native_codex_runs_configured_cargo_checks_and_tests -- --ignored --nocapture
+```
 
 ## Recommendation
 

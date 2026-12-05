@@ -176,6 +176,33 @@ fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Resul
     Ok(buffer)
 }
 
+pub(super) fn run_codex(
+    context: &RunContext<'_>,
+    codex: &Path,
+    args: &[&str],
+    environment: &[u16],
+) -> io::Result<RunOutcome> {
+    let job = Job::create()?;
+    let stdin = inherited(&File::open("NUL")?)?;
+    let stdout = inherited(&File::create_new(context.stdout)?)?;
+    let stderr = inherited(&File::create_new(context.stderr)?)?;
+    if context.stop.reason().is_some() {
+        return Ok(RunOutcome::Stopped { started: false });
+    }
+    // Assign the launcher to a non-breakaway Job atomically at process creation.
+    // Codex is responsible for the sandbox token and filesystem policy of its child.
+    let (process, _) = job.spawn(
+        codex,
+        args,
+        context.cwd,
+        environment,
+        [stdin, stdout, stderr],
+        None,
+        0,
+    )?;
+    Ok(wait(context, &job, process.as_raw_handle()))
+}
+
 fn wait(context: &RunContext<'_>, job: &Job, process: HANDLE) -> RunOutcome {
     let began = Instant::now();
     let timeout = Duration::from_millis(context.command.timeout);
@@ -366,7 +393,7 @@ impl Job {
     }
 }
 
-fn resolve_executable(executable: &OsStr) -> io::Result<PathBuf> {
+pub(super) fn resolve_executable(executable: &OsStr) -> io::Result<PathBuf> {
     let mut path = PathBuf::from(executable);
     if path.extension().is_none() {
         path.set_extension("exe");
@@ -390,7 +417,7 @@ fn resolve_executable(executable: &OsStr) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::NotFound, "Codex executable not found"))
 }
 
-fn environment_block(environment: &[(&str, OsString)]) -> Vec<u16> {
+pub(super) fn environment_block(environment: &[(&str, OsString)]) -> Vec<u16> {
     let mut variables: Vec<_> = environment.iter().collect();
     variables.sort_unstable_by_key(|(name, _)| name.to_ascii_uppercase());
     let mut block = Vec::new();

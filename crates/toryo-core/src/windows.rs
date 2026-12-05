@@ -1,8 +1,10 @@
 //! Native Windows execution. Only the Job supervisor can release a running slot.
 
+mod codex_tests;
 mod launch;
 mod storage;
 
+pub(crate) use codex_tests::WindowsTests;
 pub(crate) use launch::{native_path, Job};
 
 use crate::runner::WINDOWS_APPCONTAINER_RUNNER;

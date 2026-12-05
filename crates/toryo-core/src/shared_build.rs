@@ -24,8 +24,29 @@ impl TestSpec {
     }
 }
 
+/// Owner-selected Windows runner for configured shared tests.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsTestRunner {
+    #[default]
+    Elevated,
+    Unelevated,
+    #[serde(rename = "appcontainer")]
+    AppContainer,
+}
+
+/// The Windows shared-test runner and the network access Toryo permits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WindowsTestCapabilities {
+    pub runner: WindowsTestRunner,
+    pub allow_network: bool,
+    pub allow_local_connections: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BuildReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_test_runner: Option<WindowsTestCapabilities>,
     pub outcome: String,
     pub passed: bool,
     pub started: Time,
@@ -37,6 +58,26 @@ pub struct BuildReport {
 }
 
 impl Inner {
+    pub(crate) fn windows_test_capabilities(
+        &self,
+        appcontainer_allow_network: bool,
+    ) -> Option<WindowsTestCapabilities> {
+        #[cfg(windows)]
+        if let Some(tests) = &self.windows_tests {
+            return Some(tests.capabilities(appcontainer_allow_network));
+        }
+        let _ = appcontainer_allow_network;
+        None
+    }
+
+    fn run_configured_test(&self, workspace: &WorkspaceId, context: RunContext<'_>) -> RunOutcome {
+        #[cfg(windows)]
+        if let Some(tests) = self.windows_tests.as_ref().filter(|tests| tests.uses_codex()) {
+            return tests.run(context);
+        }
+        self.run_with_cache(workspace, context)
+    }
+
     pub(crate) fn run_shared(
         &self,
         workspace: &WorkspaceId,
@@ -96,7 +137,8 @@ impl Inner {
         };
         let stdout = directory.join("stdout");
         let stderr = directory.join("stderr");
-        let outcome = self.run_with_cache(
+        let allow_network = allow_network && execution.policy.allow_network;
+        let outcome = self.run_configured_test(
             &entry.job.ws,
             RunContext {
                 job: &entry.job.id,
@@ -104,7 +146,7 @@ impl Inner {
                 command: &cmd,
                 skills: &SkillSnapshot::default(),
                 mcp: &McpSnapshot::default(),
-                allow_network: allow_network && execution.policy.allow_network,
+                allow_network,
                 allow_local_connections: false,
                 working_tree: &work,
                 cwd: &work,
@@ -115,7 +157,16 @@ impl Inner {
                 stop,
             },
         );
+        let windows_test_runner = self.windows_test_capabilities(allow_network);
+        if matches!(outcome, RunOutcome::Unknown { .. })
+            && windows_test_runner
+                .is_some_and(|capabilities| capabilities.runner != WindowsTestRunner::AppContainer)
+        {
+            // Keep the copy available if the supervisor could not confirm termination.
+            let _ = stage.keep();
+        }
         let report = BuildReport {
+            windows_test_runner,
             passed: outcome == RunOutcome::Exit(0),
             outcome: format!("{outcome:?}"),
             started,

@@ -200,6 +200,9 @@ pub struct ExecutionPolicy {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceExecution {
     pub policy: ExecutionPolicy,
+    /// Applies to owner-configured shared tests on native Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_test_runner: Option<crate::WindowsTestCapabilities>,
     pub approval_required: bool,
     pub approved: bool,
 }

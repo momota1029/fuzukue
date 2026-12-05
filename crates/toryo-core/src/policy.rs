@@ -152,6 +152,7 @@ impl Inner {
         };
         let approved = entry.approvals.contains(&policy);
         WorkspaceExecution {
+            windows_test_runner: self.windows_test_capabilities(policy.allow_network),
             policy,
             approval_required,
             approved,

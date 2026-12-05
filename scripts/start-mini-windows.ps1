@@ -5,6 +5,7 @@ param(
     [ValidateRange(1, 65535)][int]$Port = 49943,
     [string]$Model = 'gpt-6.2-sol',
     [string[]]$TestArgv,
+    [ValidateSet('elevated', 'unelevated', 'appcontainer')][string]$WindowsTestRunner = 'elevated',
     [ValidateRange(1, [int]::MaxValue)][int]$TestTimeoutMs = 120000
 )
 $ErrorActionPreference = 'Stop'
@@ -57,7 +58,8 @@ try { $probe.Start() } finally { $probe.Stop() }
 $server = $null
 $client = $null
 $toryo = Start-Process (Join-Path $binDir 'toryo-server.exe') -WorkingDirectory $run -PassThru -ArgumentList @(
-    ('"{0}"' -f $state), 'mini-desk', '--agent-owner', '--owner-key-file', ('"{0}"' -f $key)
+    ('"{0}"' -f $state), 'mini-desk', '--agent-owner', '--owner-key-file', ('"{0}"' -f $key),
+    '--windows-test-runner', $WindowsTestRunner
 )
 try {
     for ($i = 0; !(Test-Path (Join-Path $state 'endpoint')); $i++) {
@@ -79,6 +81,8 @@ project_model = "$Model"
 writable = true
 "@
     if ($TestArgv) {
+        $testRunner = (Invoke-Owner @{op='workspace_execution'; workspace=$projectId; mode='Writable'}).windows_test_runner
+        Write-Host "Shared tests use $($testRunner.runner). External network allowed: $($testRunner.allow_network). Loopback allowed: $($testRunner.allow_local_connections)."
         $argvJson = ConvertTo-Json -InputObject $TestArgv -Compress
         $config += "`n[toryo.test]`nargv = $argvJson`ntimeout = $TestTimeoutMs`n"
     }

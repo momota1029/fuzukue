@@ -33,7 +33,7 @@ mod skills;
 mod shared_build;
 #[cfg(any(unix, windows))]
 mod build_mcp;
-pub use shared_build::{BuildReport, TestSpec};
+pub use shared_build::{BuildReport, TestSpec, WindowsTestCapabilities, WindowsTestRunner};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup_probe;
 mod store;
@@ -102,6 +102,8 @@ struct Inner {
     dispatch_wake: mpsc::SyncSender<Arc<Inner>>,
     backend: Arc<dyn WorkspaceBackend>,
     runner: Arc<dyn Runner>,
+    #[cfg(windows)]
+    windows_tests: Option<windows::WindowsTests>,
     codex: CodexAdapter,
     claude: ClaudeAdapter,
     retention: Retention,
@@ -121,14 +123,36 @@ struct Runtime {
 
 impl ToryoCore {
     /// Start the portable backend with the platform's default runner.
+    #[cfg(windows)]
+    pub fn open(management: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_with_windows_test_runner(management, WindowsTestRunner::default())
+    }
+
+    /// Choose the runner for configured shared tests. Native command jobs use AppContainer.
+    #[cfg(windows)]
+    pub fn open_with_windows_test_runner(
+        management: impl AsRef<Path>,
+        test_runner: WindowsTestRunner,
+    ) -> Result<Self, Error> {
+        Self::with_runtime(
+            management,
+            Arc::new(CopyBackend),
+            Arc::new(WindowsAppContainerRunner),
+            Retention::default(),
+            CodexAdapter::default(),
+            ClaudeAdapter::default(),
+            Some(windows::WindowsTests::new(test_runner)),
+        )
+    }
+
+    /// Start the portable backend with the platform's default runner.
+    #[cfg(not(windows))]
     pub fn open(management: impl AsRef<Path>) -> Result<Self, Error> {
         #[cfg(target_os = "linux")]
         let runner = Arc::new(LinuxSandboxRunner::default());
-        #[cfg(windows)]
-        let runner = Arc::new(WindowsAppContainerRunner);
         #[cfg(target_os = "macos")]
         let runner = Arc::new(MacosSeatbeltRunner::default());
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let runner = Arc::new(ProcessRunner);
         Self::with_components(
             management,
@@ -175,6 +199,27 @@ impl ToryoCore {
         codex: CodexAdapter,
         claude: ClaudeAdapter,
     ) -> Result<Self, Error> {
+        Self::with_runtime(
+            management,
+            backend,
+            runner,
+            retention,
+            codex,
+            claude,
+            #[cfg(windows)]
+            None,
+        )
+    }
+
+    fn with_runtime(
+        management: impl AsRef<Path>,
+        backend: Arc<dyn WorkspaceBackend>,
+        runner: Arc<dyn Runner>,
+        retention: Retention,
+        codex: CodexAdapter,
+        claude: ClaudeAdapter,
+        #[cfg(windows)] windows_tests: Option<windows::WindowsTests>,
+    ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         state.record_job_progress();
         let boot_id = interrupted::boot_id();
@@ -213,6 +258,8 @@ impl ToryoCore {
             dispatch_wake,
             backend,
             runner,
+            #[cfg(windows)]
+            windows_tests,
             codex,
             claude,
             retention,

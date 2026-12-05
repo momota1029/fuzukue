@@ -54,14 +54,32 @@ Set the disposable project's test command with `-TestArgv` and optionally
 ```
 
 The equivalent configuration is `argv = ["cmd.exe", "/d", "/c", "verify.cmd"]`
-under `[toryo.test]`. The native runner resolves the first argument in System32
-or the staged working directory, or accepts an absolute path to an executable.
-The AppContainer account must have permission to run that executable and its
-dependencies. Its PATH contains System32 and its home is temporary. Native
-shared-build probes launched Git and Windows PowerShell by their absolute
-paths. The installed Cargo binary also reported its version by absolute path,
-but `cargo test --offline` could not find `rustc`. Explicitly pointing Cargo
-at the installed compiler then hit access denied (Windows error 5).
+under `[toryo.test]`. Toryo runs configured shared tests in a disposable copy
+of the tree. The Windows default is the elevated Codex sandbox with the
+`:workspace` permission profile. It permits external TCP and host loopback
+access. Toryo reports the selected runner and these permissions in workspace
+execution capabilities and in each shared-test result. The native probes
+observed both connections in elevated and unelevated modes.
+[Windows sandbox experiment](../experiments/toryo-windows-relay-2026-12-05.md#network-boundary)
+
+Choose another runner with the launcher's `-WindowsTestRunner unelevated`
+or `-WindowsTestRunner appcontainer`, or start `toryo-server` with
+`--windows-test-runner elevated|unelevated|appcontainer`. AppContainer uses
+the existing workspace and job network policy, a System32 PATH and a temporary
+home. Ordinary Windows command jobs use AppContainer.
+
+For Codex, make `codex.exe` available on the Toryo server's PATH and complete
+Windows sandbox setup for the selected mode in Codex. An absent executable,
+an absent elevated setup marker, or a sandbox launch failure fails the
+configured test and reports diagnostics. Toryo checks the marker's presence
+and leaves setup to Codex. Stock Codex may attempt repair when an existing
+setup is damaged, which can prompt for UAC. Complete setup in Codex or select
+AppContainer when elevated setup is unavailable.
+Use an absolute executable path for Cargo, such as the path from
+`rustup which cargo`. Bare names resolve from the server's PATH and an explicit
+relative path resolves within the copied tree. For a dependency-free Cargo
+smoke test, configure `argv` with the absolute executable, `"test"`, and
+`"--offline"`.
 
 Enter a thread title, press Enter, type a message, and click **Send**. **Get
 result** opens the project job's saved result. Edits are saved in Toryo's output
