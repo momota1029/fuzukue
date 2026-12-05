@@ -219,6 +219,7 @@ impl Store {
         if version < 13 {
             tabs::migrate(&tx)?;
         }
+        tabs::init_usage(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))

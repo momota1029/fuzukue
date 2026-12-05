@@ -44,6 +44,15 @@ impl Runner {
             })?
             .context("Startup argument did not open an editor tab")?;
         let opening = open_tabs(address).await?.remove(0);
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                let clean = view.check_drafts(vec![opening.clone()], window, cx);
+                let guarded = view.checking_active_tab();
+                view.finish_draft_check(false, window, cx);
+                clean == [opening.clone()] && guarded && !view.checking_active_tab()
+            })?,
+            "The clean active editor was not guarded for the duration of its draft check"
+        );
         let fuzukue_server_protocol::EditorTabTarget::Document { document_id } = opening.target
         else {
             anyhow::bail!("Startup argument did not register a server document");
@@ -156,6 +165,17 @@ impl Runner {
         );
 
         let before = open_tabs(address).await?;
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                for tab in &mut view.tabs {
+                    tab.last_activity = None;
+                }
+                let clean = view.check_drafts(before.clone(), window, cx);
+                view.finish_draft_check(false, window, cx);
+                clean == [before[2].clone()]
+            })?,
+            "The draft check must hold both the dirty file and the unsent conversation"
+        );
         self.click(cx, "close-tab-0")?;
         self.capture(cx, "stage1-unsaved-close.png")?;
         self.click(cx, "keep-editing")?;

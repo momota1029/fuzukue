@@ -9,6 +9,7 @@ use serde::Serialize;
 pub(crate) enum TabChange {
     Open(EditorTabTarget),
     Close(EditorTab),
+    Expire(EditorTab, i64),
     Restore,
 }
 
@@ -16,6 +17,7 @@ pub(crate) enum TabOutcome {
     Applied(Option<EditorTab>),
     Missing,
     Stale,
+    Deferred,
     RequestConflict,
 }
 
@@ -41,6 +43,32 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn init_usage(tx: &Transaction<'_>) -> Result<()> {
+    let has_last_use: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_tabs') WHERE name = 'last_used_at')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_last_use {
+        tx.execute_batch(
+            "ALTER TABLE editor_tabs ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;
+             UPDATE editor_tabs SET last_used_at = unixepoch();",
+        )?;
+    }
+    Ok(())
+}
+
+const INACTIVITY_SECONDS: i64 = 7 * 24 * 60 * 60;
+const TAB_HAS_WORK: &str = "EXISTS (
+    SELECT 1 FROM (
+        SELECT COALESCE(tab.thread_id, (SELECT parent_thread_id
+            FROM documents WHERE id = tab.document_id)) AS owner
+    )
+    WHERE EXISTS (SELECT 1 FROM turns WHERE thread_id = owner AND finished = 0)
+       OR EXISTS (SELECT 1 FROM worker_jobs WHERE thread_id = owner AND outcome IS NULL)
+       OR EXISTS (SELECT 1 FROM external_events WHERE thread_id = owner AND delivered = 0)
+)";
+
 #[cfg(test)]
 pub(super) fn remove_schema(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch("DROP TABLE editor_tabs; DROP TABLE editor_tab_requests;")?;
@@ -56,6 +84,32 @@ impl Store {
             )?;
             let rows = stmt.query_map([], tab_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn inactive_editor_tabs(&self, now: i64) -> Result<Vec<EditorTab>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT thread_id, document_id, generation FROM editor_tabs AS tab
+                 WHERE closed_sequence IS NULL AND last_used_at <= ?1
+                       AND NOT {TAB_HAS_WORK}
+                 ORDER BY position",
+            ))?;
+            let rows = stmt.query_map([now - INACTIVITY_SECONDS], tab_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn record_editor_tab_use(&self, tab: &EditorTab) -> Result<()> {
+        let (thread, document) = ids(&tab.target);
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
+                 WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3
+                       AND closed_sequence IS NULL AND last_used_at < unixepoch()",
+                params![thread, document, tab.generation],
+            )?;
+            Ok(())
         })
     }
 
@@ -82,6 +136,10 @@ impl Store {
                 [],
                 |row| row.get(0),
             )?;
+            let expiry_cutoff = match &change {
+                TabChange::Expire(_, now) => Some(now - INACTIVITY_SECONDS),
+                _ => None,
+            };
             let tab = match change {
                 TabChange::Open(target) => {
                     let (thread, document) = ids(&target);
@@ -97,11 +155,12 @@ impl Store {
                         return Ok(TabOutcome::Missing);
                     }
                     let generation = tx.query_row(
-                        "INSERT INTO editor_tabs(thread_id, document_id, generation)
-                         VALUES (?1, ?2, 1)
+                        "INSERT INTO editor_tabs(thread_id, document_id, generation, last_used_at)
+                         VALUES (?1, ?2, 1, unixepoch())
                          ON CONFLICT DO UPDATE SET
                              generation = editor_tabs.generation + (editor_tabs.closed_sequence IS NOT NULL),
-                             closed_sequence = NULL
+                             closed_sequence = NULL,
+                             last_used_at = MAX(editor_tabs.last_used_at, excluded.last_used_at)
                          RETURNING generation",
                         params![thread, document],
                         |row| row.get(0),
@@ -111,15 +170,21 @@ impl Store {
                     }
                     Some(EditorTab { target, generation })
                 }
-                TabChange::Close(tab) => {
+                TabChange::Close(tab) | TabChange::Expire(tab, _) => {
                     let (thread, document) = ids(&tab.target);
                     let changed = tx.execute(
-                        "UPDATE editor_tabs SET closed_sequence = ?4
-                         WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3
-                               AND closed_sequence IS NULL",
-                        params![thread, document, tab.generation, sequence],
+                        &format!(
+                            "UPDATE editor_tabs AS tab SET closed_sequence = ?4
+                             WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3
+                                   AND closed_sequence IS NULL
+                                   AND (?5 IS NULL OR (last_used_at <= ?5 AND NOT {TAB_HAS_WORK}))",
+                        ),
+                        params![thread, document, tab.generation, sequence, expiry_cutoff],
                     )?;
                     if changed == 0 {
+                        if expiry_cutoff.is_some() {
+                            return Ok(TabOutcome::Deferred);
+                        }
                         let same_opening: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM editor_tabs
                              WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3)",
@@ -139,7 +204,8 @@ impl Store {
                 }
                 TabChange::Restore => {
                     let tab = tx.query_row(
-                        "UPDATE editor_tabs SET closed_sequence = NULL, generation = generation + 1
+                        "UPDATE editor_tabs SET closed_sequence = NULL, generation = generation + 1,
+                            last_used_at = MAX(last_used_at, unixepoch())
                          WHERE position = (
                              SELECT position FROM editor_tabs WHERE closed_sequence IS NOT NULL
                              ORDER BY closed_sequence DESC LIMIT 1

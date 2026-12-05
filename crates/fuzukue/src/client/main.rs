@@ -17,6 +17,7 @@ mod attachments;
 mod document_paths;
 mod rich_document;
 mod tabs;
+mod tab_inactivity;
 mod transcript;
 mod wire;
 
@@ -73,6 +74,7 @@ struct Client {
     active_tab: Option<usize>,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
+    inactivity: tab_inactivity::TabInactivity,
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
     tab_focus: FocusHandle,
@@ -124,6 +126,7 @@ impl Client {
             active_tab: None,
             selected_opening: None,
             tab_busy: false,
+            inactivity: Default::default(),
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
             tab_focus: cx.focus_handle(),
@@ -144,7 +147,7 @@ impl Client {
             attachment_images: HashMap::new(),
             opened_attachments: Vec::new(),
         };
-        client.load_tabs(document, window, cx);
+        client.start_draft_session(document, window, cx);
         client
     }
 
@@ -1107,18 +1110,25 @@ impl Client {
 impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
-        let content = match self.active_document() {
-            Some(Ok(viewer)) => viewer.into_any_element(),
-            Some(Err(message)) => div().p_4().child(message).into_any_element(),
-            None => self.conversation(cx).into_any_element(),
+        let content = if self.checking_active_tab() {
+            div().p_4().child(self.locale.text("fuzukue-client-updating-tabs")).into_any_element()
+        } else {
+            match self.active_document() {
+                Some(Ok(viewer)) => viewer.into_any_element(),
+                Some(Err(message)) => div().p_4().child(message).into_any_element(),
+                None => self.conversation(cx).into_any_element(),
+            }
         };
         h_flex()
             .track_focus(&self.tab_focus)
             .size_full()
             .text_color(foreground)
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                if let Some(thread) = this.selected.clone() {
-                    this.queue_paths(thread, paths.paths().to_vec(), cx);
+                this.record_active_tab_use(cx);
+                if !this.checking_active_tab() {
+                    if let Some(thread) = this.selected.clone() {
+                        this.queue_paths(thread, paths.paths().to_vec(), cx);
+                    }
                 }
             }))
             .child(self.sidebar(cx))
@@ -1128,7 +1138,15 @@ impl Render for Client {
                     .size_full()
                     .min_w_0()
                     .children(self.tab_notice(cx))
-                    .child(div().flex_1().min_h_0().w_full().child(content)),
+                    .child(div().flex_1().min_h_0().w_full()
+                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.record_active_tab_use(cx);
+                            if this.checking_active_tab() {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
+                        .child(content)),
             )
     }
 }

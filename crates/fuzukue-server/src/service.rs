@@ -26,6 +26,8 @@ use tokio::{
     time::{interval, sleep, MissedTickBehavior},
 };
 
+mod tab_inactivity;
+
 #[cfg(test)]
 mod document_tests;
 #[cfg(test)]
@@ -56,6 +58,7 @@ pub struct Server {
     pub(crate) memory_mcp: toryo_core::AgentMcpConnection,
     changed: watch::Sender<()>,
     wake_jobs: Notify,
+    draft_sessions: tab_inactivity::DraftSessions,
 }
 
 pub fn run() -> Result<()> {
@@ -76,6 +79,7 @@ pub fn run() -> Result<()> {
                 memory_mcp,
                 changed,
                 wake_jobs: Notify::new(),
+                draft_sessions: Default::default(),
             });
             let result = tokio::select! {
                 result = Arc::clone(&server).serve() => result,
@@ -96,6 +100,8 @@ impl Server {
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
         let mut running_workers = HashSet::new();
+        let mut inactivity = interval(tab_inactivity::INTERVAL);
+        inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let shutdown = shutdown_signal();
@@ -111,6 +117,15 @@ impl Server {
                     });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
+                _ = inactivity.tick() => {
+                    let server = Arc::clone(&self);
+                    connections.spawn(async move {
+                        if let Err(error) = server.close_inactive_editor_tabs().await {
+                            eprintln!("fuzukue-server inactive tabs: {error:#}");
+                        }
+                        Ok(())
+                    });
+                }
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
@@ -233,6 +248,9 @@ impl Server {
                     | Request::ReadAttachment { .. }
                     | Request::RemoveAttachment { .. })) => {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
+                }
+                Ok(Request::WatchEditorTabDrafts) => {
+                    return self.watch_editor_drafts(&mut input, &mut output).await;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
@@ -452,11 +470,13 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
-            | Request::RestoreEditorTab { .. } | Request::RegisterDocument { .. } | Request::GetDocument { .. } => {
+            | Request::RestoreEditorTab { .. } | Request::RecordEditorTabUse { .. }
+            | Request::RegisterDocument { .. } | Request::GetDocument { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+            | Request::WatchEditorTabDrafts | Request::EditorTabDraftCheck { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
@@ -590,6 +610,10 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
         Request::ListEditorTabs => Response::EditorTabs {
             tabs: store.open_editor_tabs()?,
         },
+        Request::RecordEditorTabUse { tab } => {
+            store.record_editor_tab_use(tab)?;
+            Response::EditorTabUseRecorded
+        }
         Request::OpenEditorTab {
             target,
             client_request_id,
@@ -635,6 +659,7 @@ fn change_tab(store: &Store, request_id: &str, change: TabChange) -> Result<Resp
     let response = match store.change_editor_tab(request_id, change)? {
         TabOutcome::Applied(tab) => Response::EditorTabChanged { tab },
         TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
+        TabOutcome::Deferred => unreachable!("only inactivity closes can be deferred"),
         TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
         TabOutcome::RequestConflict => error(
             "conflict",

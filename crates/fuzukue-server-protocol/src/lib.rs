@@ -104,6 +104,11 @@ pub enum Request {
     ListThreads,
     /// The durable open tab set, in display order.
     ListEditorTabs,
+    /// Dedicated connection for one draft-capable editor window.
+    WatchEditorTabDrafts,
+    /// Reply on that connection for the outstanding check. Omitted tabs are held.
+    EditorTabDraftCheck { clean: Vec<EditorTab> },
+    RecordEditorTabUse { tab: EditorTab },
     OpenEditorTab {
         target: EditorTabTarget,
         client_request_id: String,
@@ -348,6 +353,10 @@ pub enum EventBody {
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
     EditorTabs { tabs: Vec<EditorTab> },
+    EditorTabDraftSession,
+    CheckEditorTabDrafts { tabs: Vec<EditorTab> },
+    EditorTabDraftCheckFinished { changed: bool },
+    EditorTabUseRecorded,
     /// The original transition result on retry. A null tab means restore found no closed tab.
     EditorTabChanged { tab: Option<EditorTab> },
     OpenWork { thread_id: String, work: serde_json::Value },

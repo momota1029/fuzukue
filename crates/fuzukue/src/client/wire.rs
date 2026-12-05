@@ -32,7 +32,7 @@ impl Connection {
         bounded(self.receive()).await?
     }
 
-    async fn send(&mut self, request: &Request) -> Result<()> {
+    pub(crate) async fn send(&mut self, request: &Request) -> Result<()> {
         let mut line = serde_json::to_vec(request)?;
         line.push(b'\n');
         bounded(self.0.get_mut().write_all(&line)).await??;

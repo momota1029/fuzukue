@@ -28,8 +28,15 @@ pub(super) type FileSelection =
 pub(super) struct Tab {
     pub(super) opening: EditorTab,
     pub(super) viewer: Option<Entity<Viewer>>,
+    pub(super) last_activity: Option<std::time::Instant>,
     document: Option<Document>,
     error: Option<String>,
+}
+
+impl Tab {
+    pub(super) fn has_unsaved_changes(&self, cx: &Context<Client>) -> bool {
+        self.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
+    }
 }
 
 pub(super) enum CloseRequest {
@@ -41,7 +48,7 @@ enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
     OpenDocument(Request),
-    OpenConversation(String),
+    Open(EditorTabTarget),
     Close(EditorTab),
     Restore,
 }
@@ -81,6 +88,13 @@ impl Client {
                     .unwrap_or(false)
             {
                 cx.stop_propagation();
+            } else if window.window_handle().window_id() == window_id {
+                let _ = view.update(cx, |this, cx| {
+                    this.record_active_tab_use(cx);
+                    if this.checking_active_tab() {
+                        cx.stop_propagation();
+                    }
+                });
             }
         })
         .detach();
@@ -171,7 +185,16 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_tabs(TabAction::OpenConversation(id), window, cx);
+        self.open_tab(EditorTabTarget::Conversation { thread_id: id }, window, cx);
+    }
+
+    pub(super) fn open_tab(
+        &mut self,
+        target: EditorTabTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::Open(target), window, cx);
     }
 
     fn change_tabs(&mut self, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,10 +238,8 @@ impl Client {
                             client_request_id,
                         }
                     }
-                    TabAction::OpenConversation(thread_id) => Request::OpenEditorTab {
-                        target: EditorTabTarget::Conversation {
-                            thread_id: thread_id.clone(),
-                        },
+                    TabAction::Open(target) => Request::OpenEditorTab {
+                        target: target.clone(),
                         client_request_id,
                     },
                     TabAction::Close(tab) => Request::CloseEditorTab {
@@ -300,6 +321,7 @@ impl Client {
                         this.open_document(path, window, cx);
                     }
                 }
+                this.refresh_after_inactivity(window, cx);
                 cx.notify();
             });
         })
@@ -329,6 +351,7 @@ impl Client {
                 Tab {
                     opening,
                     viewer: None,
+                    last_activity: None,
                     document: None,
                     error: None,
                 }
@@ -363,11 +386,7 @@ impl Client {
         for tab in old {
             // Another client may have closed an opening. Keep any local edits
             // until this client has resolved its own discard confirmation.
-            if tab
-                .viewer
-                .as_ref()
-                .is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
-            {
+            if self.tab_has_draft(&tab, cx) {
                 self.tabs.push(tab);
             } else if let Some(viewer) = tab.viewer {
                 viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
@@ -385,7 +404,7 @@ impl Client {
         self.active_tab = index;
         if let Some(index) = index {
             if focused.is_some() || previous.as_ref() != Some(&self.tabs[index].opening) {
-                self.activate_tab(index, window, cx);
+                self.focus_tab(index, window, cx);
             }
         } else {
             self.clear_conversation();
@@ -398,7 +417,17 @@ impl Client {
             .position(|tab| &tab.opening.target == target)
     }
 
-    fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = &self.tabs[index].opening;
+        if self.checking_tab(opening) {
+            self.open_tab(opening.target.clone(), window, cx);
+        } else {
+            self.focus_tab(index, window, cx);
+            self.record_active_tab_use(cx);
+        }
+    }
+
+    fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = Some(index);
         let opening = self.tabs[index].opening.clone();
         match &opening.target {
@@ -425,13 +454,9 @@ impl Client {
         let Some(index) = self.tabs.iter().position(|tab| &tab.opening == opening) else {
             return;
         };
-        if self.tabs[index]
-            .viewer
-            .as_ref()
-            .is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
-        {
+        if self.tabs[index].has_unsaved_changes(cx) {
             self.close_request = Some(CloseRequest::Document(opening.clone()));
-            self.activate_tab(index, window, cx);
+            self.focus_tab(index, window, cx);
         } else {
             self.change_tabs(TabAction::Close(opening.clone()), window, cx);
         }
@@ -448,7 +473,7 @@ impl Client {
                 self.clear_conversation();
                 self.tab_focus.focus(window, cx);
             } else if active == index {
-                self.activate_tab(index.min(self.tabs.len() - 1), window, cx);
+                self.focus_tab(index.min(self.tabs.len() - 1), window, cx);
             } else if active > index {
                 self.active_tab = Some(active - 1);
             }
@@ -625,8 +650,9 @@ impl Client {
                     Button::new("keep-editing")
                         .label("Keep editing")
                         .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.close_request = None;
+                            this.refresh_after_inactivity(window, cx);
                             cx.notify();
                         })),
                 )

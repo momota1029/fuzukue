@@ -53,7 +53,8 @@ fn handle(s: &mut State, q: Q) -> R {
         },
         Q::ListEditorTabs | Q::OpenEditorTab { .. } | Q::CloseEditorTab { .. }
         | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
-        | Q::WatchEditorTabOpenWork { .. } =>
+        | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts
+        | Q::EditorTabDraftCheck { .. } | Q::RecordEditorTabUse { .. } =>
             error("unsupported", "Editor tab lifecycle requires the regular server"),
         Q::ListThreads => R::Threads {
             threads: s
