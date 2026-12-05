@@ -652,17 +652,13 @@ impl ToryoCore {
         }
         allowed(&workspace.workspace, input.permissions)?;
         if !self.inner.backend.separate_working_tree() {
-            return Err(Error::AgentSettings(
-                "Agent jobs require a separate working tree".into(),
-            ));
+            let runtime = match input.adapter {
+                AgentAdapter::Codex => "Codex",
+                AgentAdapter::Claude => "Claude Code",
+            };
+            return Err(Error::AgentSettings(format!("{runtime} jobs require a separate working tree")));
         }
-        if !self
-            .inner
-            .workspace_execution(workspace, input.permissions.mode)
-            .allows()
-        {
-            return Err(self.inner.sandbox_unavailable());
-        }
+        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode)?;
         let (staging, directory, version) = if let Some((id, commit)) = repair {
             let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
             if item.workspace != input.workspace
@@ -875,13 +871,7 @@ impl ToryoCore {
         if current.request.plan && (permissions.mode != Mode::ReadOnly || permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        if !self
-            .inner
-            .workspace_execution(workspace, permissions.mode)
-            .allows()
-        {
-            return Err(self.inner.sandbox_unavailable());
-        }
+        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode)?;
         let updated = AgentPermissionRevision {
             revision: current.permissions.revision + 1,
             permissions,
@@ -1060,17 +1050,9 @@ impl AgentRun<'_> {
         let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
             let grant = saved.permissions;
             let denied = allowed(&workspace.workspace, grant.permissions)
-                .and_then(|()| {
-                    if self
-                        .inner
-                        .workspace_execution(&workspace, grant.permissions.mode)
-                        .allows()
-                    {
-                        Ok(())
-                    } else {
-                        Err(self.inner.sandbox_unavailable())
-                    }
-                })
+                .and_then(|()| self.inner.agent_execution(
+                    &workspace, saved.request.adapter, grant.permissions.mode,
+                ))
                 .err()
                 .map(|error| error.to_string());
             saved.active = Some((id, grant));

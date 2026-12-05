@@ -22,7 +22,7 @@ pub enum ClaudePermissionMode {
 }
 
 impl ClaudePermissionMode {
-    fn argument(self) -> &'static str {
+    pub(super) fn argument(self) -> &'static str {
         match self {
             Self::AcceptEdits => "acceptEdits",
             Self::Auto => "auto",
@@ -43,6 +43,11 @@ pub struct ClaudeLaunch {
     pub resume: Option<String>,
     /// None leaves the user's Claude Code permission setting in effect.
     pub permission_mode: Option<ClaudePermissionMode>,
+    /// Apply Claude's built-in restricted mode for the job's tool access.
+    pub restricted: bool,
+    /// Deny tool requests that require an interactive approval.
+    pub unattended: bool,
+    pub effort: Option<String>,
     pub no_session_persistence: bool,
     pub mcp: Option<AgentMcpConnection>,
 }
@@ -53,6 +58,9 @@ impl std::fmt::Debug for ClaudeLaunch {
             .field("model", &self.model)
             .field("resume", &self.resume)
             .field("permission_mode", &self.permission_mode)
+            .field("restricted", &self.restricted)
+            .field("unattended", &self.unattended)
+            .field("effort", &self.effort)
             .field("no_session_persistence", &self.no_session_persistence)
             .field("mcp", &self.mcp.as_ref().map(|_| "[redacted]"))
             .finish()
@@ -81,6 +89,15 @@ impl ClaudeLaunch {
         }
         if let Some(mode) = self.permission_mode {
             command.args(["--permission-mode", mode.argument()]);
+        }
+        if self.unattended {
+            command.args(["--permission-prompts", "none"]);
+        }
+        if self.restricted {
+            command.arg("--restricted");
+        }
+        if let Some(effort) = &self.effort {
+            command.args(["--effort", effort]);
         }
         let config = if let Some(mcp) = &self.mcp {
             command.env("TORYO_CLAUDE_MCP_URL", &mcp.url);
@@ -115,6 +132,7 @@ mod tests {
                 url: "http://127.0.0.1:1234/mcp".into(),
                 bearer: "synthetic-value".into(),
             }),
+            ..Default::default()
         };
         let mut command = Command::new("claude");
         launch.apply(&mut command).unwrap();

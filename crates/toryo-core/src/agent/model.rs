@@ -64,6 +64,7 @@ pub struct AgentCapabilities {
     pub provider: ModelProvider,
     pub availability: CapabilityStatus,
     pub streaming: CapabilityStatus,
+    /// Graceful native interruption. Job cancellation still stops the runtime tree.
     pub interrupt: CapabilityStatus,
     pub approvals: CapabilityStatus,
     pub resume: CapabilityStatus,

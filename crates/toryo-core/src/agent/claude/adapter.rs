@@ -44,13 +44,18 @@ impl ClaudeAdapter {
         if request.model.contains('\0') {
             return Err(Error::InvalidInput);
         }
-        if request.fast
-            || request.effort.is_some()
-            || request.codex_approval.is_some()
-            || request.mcp_tools.is_some()
-        {
+        if request.fast || request.codex_approval.is_some() || request.mcp_tools.is_some() {
             return Err(Error::AgentSettings(
                 "unsupported Claude Code job settings".into(),
+            ));
+        }
+        if request
+            .effort
+            .as_deref()
+            .is_some_and(|level| !matches!(level, "low" | "medium" | "high" | "xhigh" | "max"))
+        {
+            return Err(Error::AgentSettings(
+                "unknown Claude Code effort level".into(),
             ));
         }
         Ok(request.model.clone())
@@ -163,14 +168,18 @@ impl ClaudeAdapter {
         if run.stop.reason().is_some() {
             return Ok(JobEnd::Interrupted);
         }
-        let (_, model) = run.settings();
+        let (request, model) = run.settings();
+        let grant = command.grant.permissions;
         let launch = ClaudeLaunch {
             model: model.to_owned(),
             resume: resume.map(str::to_owned),
-            permission_mode: Some(match command.grant.permissions.mode {
+            permission_mode: Some(match grant.mode {
                 Mode::ReadOnly => ClaudePermissionMode::Plan,
                 Mode::Writable => ClaudePermissionMode::AcceptEdits,
             }),
+            restricted: !grant.allow_network,
+            unattended: true,
+            effort: request.effort.clone(),
             ..Default::default()
         };
         let mut process = ClaudeProcess::start(&self.executable, cwd, &launch)

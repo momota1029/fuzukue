@@ -55,7 +55,7 @@ async fn claude_named_submission_dispatches_without_codex() {
     let adapter = fixture(
         root.path(),
         r#"#!/bin/sh
-case "$*" in *"--model fixture-haiku"*) ;; *) exit 42 ;; esac
+case "$*" in *"--model fixture-haiku"*"--permission-mode acceptEdits"*"--permission-prompts none"*"--restricted"*) ;; *) exit 42 ;; esac
 IFS= read -r prompt
 case "$prompt" in *"test dispatch"*) ;; *) exit 43 ;; esac
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku"}' '{"type":"result","subtype":"success","is_error":false}'
@@ -127,7 +127,7 @@ case "$prompt" in
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":5,"output_tokens":2},"total_cost_usd":0.001}'
         ;;
     *"second instruction"*)
-        case "$*" in *"--resume $session"*) ;; *) exit 43 ;; esac
+        case "$*" in *"--resume $session"*"--permission-mode plan"*"--permission-prompts none"*"--restricted"*) ;; *) exit 43 ;; esac
         printf '%s\n' '{"type":"user","isReplay":true}'
         printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}'
         ;;
@@ -162,6 +162,26 @@ esac
     let status = session.agent_status(job.clone()).await.unwrap();
     assert_eq!(status.inputs[&input], InputDelivery::Accepted);
     assert_ne!(status.running_command, Some(input));
+    let grant = session
+        .set_agent_permissions(
+            "read-only".into(),
+            job.clone(),
+            AgentPermissions {
+                mode: Mode::ReadOnly,
+                allow_network: false,
+            },
+        )
+        .await
+        .unwrap()
+        .accepted;
+    assert_eq!(
+        session
+            .agent_status(job.clone())
+            .await
+            .unwrap()
+            .running_permissions,
+        status.running_permissions
+    );
     fs::write(&gate, b"go\n").unwrap();
     let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
         .await
@@ -174,6 +194,11 @@ esac
         Some("fixture-haiku")
     );
     assert_eq!(result.commands[0].end, JobEnd::Exit(0));
+    assert_eq!(
+        result.commands[0].permissions.permissions.mode,
+        Mode::Writable
+    );
+    assert_eq!(result.commands[1].permissions, grant);
     assert_eq!(result.commands[1].command, input);
     assert_eq!(
         result.commands[1].reason.as_deref(),
