@@ -14,33 +14,44 @@ mod i18n;
 #[allow(dead_code)]
 mod test_app;
 mod attachments;
+mod document_browser;
+mod document_commands;
+mod document_content;
+mod document_paths;
+mod document_rename;
+mod memo;
 mod rich_document;
+mod sidebar;
+mod tabs;
+mod tab_inactivity;
 mod transcript;
 mod wire;
 
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
+use fuzukue_server_protocol::{EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
 use gpui_kit::{
-    base::{input::Enter, Disableable as _, Selectable as _},
+    base::{input::Enter, Disableable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState, TextareaState},
+        input::TextareaState,
         menu::{DropdownMenu as _, PopupMenuItem},
         text::TextView,
         v_flex, ActiveTheme as _, Sizable as _,
     },
     div,
     prelude::*,
-    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
+    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, FocusHandle, Focusable as _, ScrollHandle, Task, Window,
     WindowBounds, WindowOptions,
 };
 
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
+    document_paths::DocumentPaths,
+    tabs::{CloseRequest, Tab},
     transcript::{Role, Transcript},
 };
 
@@ -51,6 +62,7 @@ struct Draft {
     action_pending: bool,
     worker_answer: Option<String>,
     attachments: attachments::Attachments,
+    picking_attachments: bool,
 }
 
 struct Post {
@@ -65,9 +77,22 @@ struct Client {
     locale: Locale,
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
+    tabs: Vec<Tab>,
+    active_tab: Option<usize>,
+    selected_opening: Option<EditorTab>,
+    tab_busy: bool,
+    pending_created_tabs: Vec<(EditorTab, String, u64)>,
+    inactivity: tab_inactivity::TabInactivity,
+    closing_tab: Option<EditorTab>,
+    document_paths: Result<DocumentPaths, String>,
+    tab_focus: FocusHandle,
+    close_request: Option<CloseRequest>,
+    document_error: Option<String>,
+    document_commands: HashMap<String, document_commands::DocumentCommand>,
+    edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
-    title: Entity<InputState>,
+    sidebar_search: sidebar::Search,
     scroll: ScrollHandle,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
@@ -81,24 +106,40 @@ struct Client {
 }
 
 impl Client {
-    fn new(address: SocketAddr, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Thread title"));
-        cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.create_thread(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        })
-        .detach();
-
-        let locale = sys_locale::get_locales()
-            .find_map(|tag| Locale::supported(&tag))
+    fn new(
+        address: SocketAddr,
+        document: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::install_tab_handlers(window, cx);
+        let locale = cfg!(feature = "headless-shot")
+            .then(|| std::env::var("FUZUKUE_HARNESS_LANG").ok())
+            .flatten()
+            .and_then(|tag| Locale::supported(&tag))
+            .or_else(|| sys_locale::get_locales().find_map(|tag| Locale::supported(&tag)))
             .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
+        let sidebar_search = sidebar::Search::new(locale, window, cx);
+
         let mut client = Self {
             address,
             locale,
-            title,
+            sidebar_search,
             threads: Vec::new(),
             selected: None,
+            tabs: Vec::new(),
+            active_tab: None,
+            selected_opening: None,
+            tab_busy: false,
+            pending_created_tabs: Vec::new(),
+            inactivity: Default::default(),
+            closing_tab: None,
+            document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
+            tab_focus: cx.focus_handle(),
+            close_request: None,
+            document_error: None,
+            document_commands: HashMap::new(),
+            edit_reviews: HashMap::new(),
             transcript: None,
             drafts: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -112,23 +153,26 @@ impl Client {
             attachment_images: HashMap::new(),
             opened_attachments: Vec::new(),
         };
-        client.load_threads(None, window, cx);
+        client.start_draft_session(document, window, cx);
         client
     }
 
     fn create_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if composing(&self.title, window, cx) {
+        if self.tab_busy || self.close_request.is_some() {
             return;
         }
-        let title = self.title.read(cx).value().trim().to_owned();
-        if !title.is_empty() {
-            self.load_threads(Some(title), window, cx);
-        }
+        self.sidebar_search.visible = false;
+        let title = self.locale.text("fuzukue-client-new-thread").to_owned();
+        self.load_threads(Some(title), window, cx);
     }
 
     fn load_threads(&mut self, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.fetching {
             return;
+        }
+        let creating = title.is_some();
+        if creating {
+            self.tab_busy = true;
         }
         self.fetching = true;
         self.list_error = None;
@@ -154,11 +198,10 @@ impl Client {
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.fetching = false;
+                if creating {
+                    this.tab_busy = false;
+                }
                 if let Some(thread) = &created {
-                    if title.as_deref() == Some(this.title.read(cx).value().trim()) {
-                        this.title
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
                     this.threads.push(ThreadSummary {
                         id: thread.id.clone(),
                         title: thread.title.clone(),
@@ -169,39 +212,33 @@ impl Client {
                     Ok(threads) => this.threads = threads,
                     Err(err) => this.list_error = Some(err.to_string()),
                 }
-                let target = created.map(|thread| thread.id).or_else(|| {
-                    if this
-                        .selected
-                        .as_ref()
-                        .is_some_and(|id| this.threads.iter().any(|t| &t.id == id))
-                    {
-                        None
-                    } else {
-                        this.threads.first().map(|thread| thread.id.clone())
-                    }
-                });
-                if let Some(id) = target {
-                    this.select(id, window, cx);
-                } else if this.threads.is_empty() && this.list_error.is_none() {
-                    this.watch = None;
-                    this.work_watch = None;
-                    this.open_work = serde_json::Value::Null;
-                    this.selected = None;
-                    this.transcript = None;
-                    this.stream_error = None;
+                if let Some(thread) = created {
+                    this.open_conversation(thread.id, window, cx);
                 }
+                this.open_queued_documents(window, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.drafts.entry(id.clone()).or_insert_with(|| {
+    fn clear_conversation(&mut self) {
+        self.watch = None;
+        self.work_watch = None;
+        self.open_work = serde_json::Value::Null;
+        self.selected = None;
+        self.selected_opening = None;
+        self.transcript = None;
+        self.stream_error = None;
+    }
+
+    fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 7)
-                    .placeholder("Write a message")
+                    .placeholder(locale.text("chat-write-a-message"))
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             Draft {
@@ -211,9 +248,13 @@ impl Client {
                 action_pending: false,
                 worker_answer: None,
                 attachments: attachments::Attachments::default(),
+                picking_attachments: false,
             }
         });
-        draft.input.read(cx).focus_handle(cx).focus(window, cx);
+        if self.selected_opening.as_ref() == Some(&opening) {
+            return;
+        }
+        self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
         self.transcript = None;
         self.stream_error = None;
@@ -221,10 +262,11 @@ impl Client {
         let address = self.address;
         self.open_work = serde_json::Value::Null;
         let work_id = id.clone();
+        let work_tab = opening.clone();
         self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
                 let result: Result<()> = async {
-                    let mut stream = wire::Connection::open(address, &Request::WatchOpenWork { thread_id: work_id.clone() }).await?;
+                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork { tab: work_tab.clone(), thread_id: work_id.clone() }).await?;
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
@@ -245,13 +287,25 @@ impl Client {
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
+            let mut document_events = true;
             loop {
                 let result: Result<()> = async {
                     if cursor.is_none() {
-                        let request = Request::GetThread {
-                            thread_id: id.clone(),
+                        let legacy = Request::GetThread { thread_id: id.clone() };
+                        let response = if document_events {
+                            match wire::command(address, &Request::GetThreadWithDocumentEvents {
+                                thread_id: id.clone(),
+                            }).await? {
+                                Response::Error { code, .. } if code == "invalid_request" => {
+                                    document_events = false;
+                                    wire::command(address, &legacy).await?
+                                }
+                                response => response,
+                            }
+                        } else {
+                            wire::command(address, &legacy).await?
                         };
-                        let history = match wire::command(address, &request).await? {
+                        let history = match response {
                             Response::Thread { thread } if thread.id == id => thread,
                             response => return Err(unexpected(response)),
                         };
@@ -264,8 +318,15 @@ impl Client {
                                 {
                                     this.confirm_post(&id, client_request_id, window, cx);
                                 }
+                                this.queue_created_document(&opening, &id, event);
                             }
-                            this.transcript = Some(Transcript::from_history(history));
+                            if !this.threads.iter().any(|thread| thread.id == history.id) {
+                                this.threads.push(ThreadSummary {
+                                    id: history.id.clone(), title: history.title.clone(), active: history.active,
+                                });
+                            }
+                            this.transcript = Some(Transcript::from_history(history, this.locale));
+                            this.open_queued_documents(window, cx);
                             this.load_transcript_images(cx);
                             this.stream_error = None;
                             this.scroll.scroll_to_bottom();
@@ -273,9 +334,15 @@ impl Client {
                         })?;
                         cursor = Some(received_at);
                     }
-                    let request = Request::Subscribe {
-                        thread_id: id.clone(),
-                        after: cursor.unwrap_or(0),
+                    let after = cursor.unwrap_or(0);
+                    let request = if document_events {
+                        Request::SubscribeEditorTabWithDocumentEvents {
+                            tab: opening.clone(), thread_id: id.clone(), after,
+                        }
+                    } else {
+                        Request::SubscribeEditorTab {
+                            tab: opening.clone(), thread_id: id.clone(), after,
+                        }
                     };
                     let mut stream = wire::Connection::open(address, &request).await?;
                     view.update_in(cx, |this, _, cx| {
@@ -300,14 +367,20 @@ impl Client {
                                     {
                                         this.confirm_post(&id, client_request_id, window, cx);
                                     }
+                                    this.queue_created_document(&opening, &id, &event);
                                     if let Some(transcript) = &mut this.transcript {
                                         transcript.apply(event);
                                     }
+                                    this.open_queued_documents(window, cx);
                                     this.load_transcript_images(cx);
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
                                 })?;
                                 cursor = Some(applied_cursor);
+                            }
+                            Response::Error { code, message } if code == "tab_closed" => {
+                                view.update_in(cx, |this, window, cx| this.refresh_tabs(window, cx))?;
+                                bail!("{message}");
                             }
                             Response::Error { code, message } if code == "invalid_cursor" => {
                                 cursor = None;
@@ -483,7 +556,7 @@ impl Client {
             PromptKind::Question => {
                 let prompt_id = prompt.id.clone();
                 vec![Button::new(format!("worker-answer-{index}"))
-                    .label("Answer")
+                    .label(self.locale.text("chat-answer"))
                     .ghost()
                     .xsmall()
                     .disabled(disabled)
@@ -632,101 +705,6 @@ impl Client {
         .detach();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let can_create = !self.fetching && !self.title.read(cx).value().trim().is_empty();
-        let border = theme.border;
-        let muted = theme.muted_foreground;
-        let sidebar = theme.sidebar;
-        v_flex()
-            .w(px(245.))
-            .flex_none()
-            .h_full()
-            .bg(sidebar)
-            .border_r_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .h(px(60.))
-                    .px_4()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Threads"),
-                    )
-                    .child(
-                        Button::new("refresh-threads")
-                            .label("Refresh")
-                            .ghost()
-                            .xsmall()
-                            .disabled(self.fetching)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.load_threads(None, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("threads")
-                    .px_2()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .gap_1()
-                    .children(self.threads.iter().map(|thread| {
-                        let id = thread.id.clone();
-                        Button::new(format!("thread-{id}"))
-                            .accessibility_label(thread.title.clone())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_left()
-                                    .child(thread.title.clone()),
-                            )
-                            .selected(self.selected.as_ref() == Some(&id))
-                            .ghost()
-                            .w_full()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.selected.as_ref() != Some(&id) {
-                                    this.select(id.clone(), window, cx);
-                                }
-                            }))
-                    })),
-            )
-            .children(self.list_error.as_ref().map(|error| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(error.clone())
-            }))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(
-                        Input::new(&self.title)
-                            .small()
-                            .disabled(self.fetching)
-                            .aria_label("Thread title"),
-                    )
-                    .child(
-                        Button::new("new-thread")
-                            .label("New thread")
-                            .small()
-                            .disabled(!can_create)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.create_thread(window, cx)),
-                            ),
-                    ),
-            )
-    }
-
     fn permission_menu(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let transcript = self.transcript.as_ref()?;
         let current = transcript.permission_mode;
@@ -817,8 +795,29 @@ impl Client {
                                         }),
                                     ),
                                     Role::Reply => div()
-                                        .child(TextView::markdown(format!("reply-{index}"), text)),
+                                        .child(TextView::markdown(format!("reply-{index}"), text))
+                                        .children(self.transcript.as_ref()
+                                            .and_then(|transcript| transcript.document_edits.get(&index))
+                                            .map(|reference| self.proposal_controls(index, reference, cx))),
                                     Role::Status => {
+                                        if let Some(creation) = self.transcript.as_ref()
+                                            .and_then(|transcript| transcript.document_candidates.get(&index))
+                                        {
+                                            return div().text_sm().text_color(muted).child(
+                                                v_flex().items_start().gap_1()
+                                                    .child(self.locale.text("fuzukue-client-created-documents"))
+                                                    .children(creation.documents.iter().map(|document| {
+                                                        let id = document.id.clone();
+                                                        Button::new(format!("created-document-{index}-{id}"))
+                                                            .label(document.locator.relative_path.clone())
+                                                            .ghost().small()
+                                                            .disabled(self.tab_busy)
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.open_document_id(id.clone(), window, cx);
+                                                            }))
+                                                    })),
+                                            );
+                                        }
                                         let mut row = div().text_sm().text_color(muted).child(text)
                                             .children(self.worker_controls(index, cx));
                                         if let (Some(thread_id), Some(result_id)) =
@@ -828,7 +827,7 @@ impl Client {
                                             let content = self.results.get(&key).cloned();
                                             row = row.child(
                                                 Button::new(format!("result-{index}"))
-                                                    .label("Get result")
+                                                    .label(self.locale.text("chat-get-result"))
                                                     .ghost()
                                                     .xsmall()
                                                     .on_click(cx.listener(
@@ -858,7 +857,7 @@ impl Client {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Create a thread to start chatting."),
+                                    .child(self.locale.text("chat-create-thread-prompt")),
                             )
                         },
                     ),
@@ -934,7 +933,7 @@ impl Client {
                         .when(approval, |row| {
                             row.child(
                                 Button::new("approve")
-                                    .label("Approve")
+                                    .label(self.locale.text("chat-approve"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -943,7 +942,7 @@ impl Client {
                             )
                             .child(
                                 Button::new("decline")
-                                    .label("Decline")
+                                    .label(self.locale.text("chat-decline"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -954,7 +953,7 @@ impl Client {
                         .when(transcript.active, |row| {
                             row.child(
                                 Button::new("cancel")
-                                    .label("Stop reply")
+                                    .label(self.locale.text("chat-stop-reply"))
                                     .small()
                                     .disabled(!enabled)
                                     .on_click(
@@ -979,12 +978,12 @@ impl Client {
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
                 let label = if sending {
-                    "Sending"
+                    self.locale.text("chat-sending")
                 } else if answering
                 {
-                    "Answer"
+                    self.locale.text("chat-answer")
                 } else {
-                    "Send"
+                    self.locale.text("chat-send")
                 };
                 v_flex()
                     .w_full()
@@ -994,15 +993,28 @@ impl Client {
                     .px_6()
                     .pb_5()
                     .when(answering_worker, |composer| {
-                        composer.child(h_flex().gap_2().text_sm().text_color(muted)
-                            .child("Answering worker")
-                            .child(Button::new("leave-worker-answer").label("Back to chat").ghost().xsmall()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(thread) = &this.selected {
-                                        this.drafts.get_mut(thread).expect("selected draft").worker_answer = None;
-                                        cx.notify();
-                                    }
-                                }))))
+                        composer.child(
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(self.locale.text("chat-answering-worker"))
+                                .child(
+                                    Button::new("leave-worker-answer")
+                                        .label(self.locale.text("chat-back-to-chat"))
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(thread) = &this.selected {
+                                                this.drafts
+                                                    .get_mut(thread)
+                                                    .expect("selected draft")
+                                                    .worker_answer = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
                     })
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .children(
@@ -1039,7 +1051,7 @@ impl Client {
                                             }
                                         },
                                     ))
-                                    .child(composer_textarea(&draft.input, "Message").on_paste({
+                                    .child(composer_textarea(&draft.input, self.locale.text("chat-write-a-message").to_string()).on_paste({
                                         let client = cx.weak_entity();
                                         move |item, _, cx| client.update(cx, |this, cx| {
                                             this.paste_files(item, cx)
@@ -1064,16 +1076,38 @@ impl Client {
 impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
+        let content = self.search_panel(cx).or_else(|| self.active_memo(cx)).unwrap_or_else(|| match self.active_document() {
+            Some(Ok(viewer)) => v_flex().size_full()
+                .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
+                .children(self.document_command(&viewer, cx))
+                .into_any_element(),
+            Some(Err(message)) => div().p_4().child(message).into_any_element(),
+            None => self.conversation(cx).into_any_element(),
+        });
         h_flex()
+            .track_focus(&self.tab_focus)
             .size_full()
             .text_color(foreground)
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                this.record_active_tab_use(cx);
                 if let Some(thread) = this.selected.clone() {
                     this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
             }))
             .child(self.sidebar(cx))
-            .child(self.conversation(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w_0()
+                    .children(self.tab_notice(cx))
+                    .child(div().flex_1().min_h_0().w_full()
+                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.record_active_tab_use(cx);
+                        }))
+                        .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
+                        .child(content)),
+            )
     }
 }
 
@@ -1094,15 +1128,27 @@ fn unexpected(response: Response) -> anyhow::Error {
     }
 }
 
-fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1).peekable();
-    if args.next_if(|arg| arg == "--document").is_some() {
-        let path = args.next().context("Expected a local document path")?;
-        if args.next().is_some() {
-            bail!("Usage: fuzukue-client --document PATH");
+fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, Option<PathBuf>)> {
+    let mut args = args.into_iter();
+    let mut document = None;
+    let mut address = None;
+    while let Some(arg) = args.next() {
+        if arg == "--document" && document.is_none() {
+            document = Some(args.next().context("Expected a local document path")?.into());
+        } else if address.is_none() && !arg.to_string_lossy().starts_with('-') {
+            address = Some(arg.to_string_lossy().parse::<SocketAddr>()
+                .context("Expected a TCP address such as 127.0.0.1:7878")?);
+        } else {
+            bail!("Usage: fuzukue-client [ADDRESS] [--document PATH]");
         }
-        return rich_document::run(path.into());
     }
+    Ok((address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 7878))), document))
+}
+
+fn main() -> Result<()> {
+    let args = std::env::args_os().skip(1);
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    let mut args = args.peekable();
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     if args.next_if(|arg| arg == "--headless-document").is_some() {
         let path = args.next().context("Expected a local document path")?;
@@ -1121,20 +1167,18 @@ fn main() -> Result<()> {
         None
     };
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    if let Some((output, port)) = capture {
+    if let Some((output, address)) = capture {
         let attachments = args.next_if(|arg| arg == "--attachments").is_some();
-        return shot::run(output, port, attachments);
+        let editor = args.next_if(|arg| arg == "--document-workspace").is_some();
+        let rename = match args.next_if(|arg| arg == "--document-rename" || arg == "--document-rename-restart") {
+            Some(flag) => Some(flag == "--document-rename-restart"),
+            None => None,
+        };
+        let (address, document) = launch_args(std::iter::once(address).chain(args))?;
+        return shot::run(output, address, attachments, editor, rename, document);
     }
 
-    let address = args
-        .next()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "127.0.0.1:7878".into())
-        .parse::<SocketAddr>()
-        .context("Expected a TCP address such as 127.0.0.1:7878")?;
-    if args.next().is_some() {
-        bail!("Usage: fuzukue-client [ADDRESS] or fuzukue-client --document PATH");
-    }
+    let (address, document) = launch_args(args)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -1142,7 +1186,7 @@ fn main() -> Result<()> {
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, window, cx))
+                cx.new(|cx| Client::new(address, document, window, cx))
             })
             .expect("open fuzukue-client window");
         });

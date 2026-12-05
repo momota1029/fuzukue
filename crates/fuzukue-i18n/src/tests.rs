@@ -354,6 +354,8 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "cjk_emphasis_tests.rs"
                 | "shot.rs" // Japanese fixture text for headless scenarios.
                 | "client/shot.rs" // Japanese IME fixture for fuzukue-client.
+                | "client/shot/editor.rs" // Japanese document fixture and edits.
+                | "client/rich_document/shot.rs" // Japanese document fixture expectations.
                 | "shot/navigation_shortcuts_test.rs" // IME preedit test fixture.
                 | "shot/file_browser_test.rs" // Japanese fixture names for the folder-tree layout test.
                 // Japanese fixture text for headless selection/deck tests.
@@ -375,6 +377,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 (relative, text.as_str()),
                 ("appearance/font_picker.rs", "游ゴシック UI" | "メイリオ" | "游明朝" | "BIZ UD明朝" | "BIZ UDゴシック")
                 | ("paper.rs", "主張" | "証明") // Source document headings.
+                | ("client/shot/tabs.rs", "# Generated draft\n\n猫のメモ\n") // Multibyte edit fixture.
                 | ("thread_info.rs", "情報欄からの見直し依頼") // Planner input.
                 | ("math/glyphs.rs", "KaTeX フォントを登録できない: {error:#}") // Diagnostic log.
             );
@@ -387,6 +390,36 @@ fn ui_source_has_no_new_japanese_literals() {
         unexpected.is_empty(),
         "Japanese literals outside catalogs: {unexpected:?}"
     );
+}
+
+#[test]
+fn project_labels_use_localized_copy() {
+    let mut args = FluentArgs::new();
+    args.set("location", "host / My Project");
+    for (tag, expected_job, expected_result) in [
+        ("en", "Project job on host / My Project", "Project result"),
+        ("ja", "host / My Project のプロジェクトの仕事", "プロジェクトの結果"),
+    ] {
+        let locale = Locale::supported(tag).unwrap();
+        assert_eq!(locale.format("fuzukue-client-project-job-on", &args), expected_job);
+        assert_eq!(locale.text("fuzukue-client-project-result"), expected_result);
+    }
+}
+
+#[test]
+fn pdf_page_count_uses_locale_plural_rules() {
+    let en = Locale::supported("en").unwrap();
+    let ja = Locale::supported("ja").unwrap();
+    for (locale, count, expected) in [
+        (en, 1, "1 page"),
+        (en, 2, "2 pages"),
+        (ja, 1, "1 ページ"),
+        (ja, 2, "2 ページ"),
+    ] {
+        let mut args = FluentArgs::new();
+        args.set("count", count);
+        assert_eq!(locale.format("material-pdf-page-count", &args), expected);
+    }
 }
 
 #[test]

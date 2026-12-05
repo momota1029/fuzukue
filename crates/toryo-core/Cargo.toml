@@ -9,6 +9,7 @@ license = "(MIT OR Apache-2.0) AND Apache-2.0"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+fuzukue-server-protocol = { path = "../fuzukue-server-protocol" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 rand = "0.8"
 serde.workspace = true
@@ -22,6 +23,7 @@ url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

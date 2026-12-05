@@ -3,10 +3,16 @@ use crate::{
     desk::{memory, Desk},
     jobs,
     settings::{self, Settings},
-    store::{Action, Admission, ExternalEventAdmission, Store, Turn},
+    store::{
+        documents::DocumentOutcome,
+        tabs::{MemoSave, TabChange, TabOutcome},
+        Action, Admission, ExternalEventAdmission, Store, Turn,
+    },
 };
-use anyhow::{ensure, Context, Result};
-use fuzukue_server_protocol::{EventBody, Request, Response};
+use anyhow::{Context, Result};
+use fuzukue_server_protocol::{
+    DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab, EventBody, Request, Response,
+};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -15,17 +21,35 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-        TcpListener, TcpStream,
-    },
-    sync::{watch, Notify},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::{watch, Notify, RwLock},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
 
+mod document_edits;
+mod tab_inactivity;
+mod document_renames;
+
+#[cfg(test)]
+mod document_tests;
+#[cfg(test)]
+mod tab_tests;
+
 const MAX_REQUEST: u64 = 1024 * 1024;
+
+struct EventReplay {
+    after: u64,
+    document_events: bool,
+}
+
+fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
+    if !document_events && matches!(event.body, EventBody::DocumentCreated { .. }) {
+        // Old subscribers require contiguous cursors and cannot decode new event types.
+        event.body = EventBody::Progress { text: String::new() };
+    }
+}
 
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
@@ -50,6 +74,8 @@ pub struct Server {
     pub(crate) memory_mcp: toryo_core::AgentMcpConnection,
     changed: watch::Sender<()>,
     wake_jobs: Notify,
+    draft_sessions: tab_inactivity::DraftSessions,
+    document_paths: RwLock<()>,
 }
 
 pub fn run() -> Result<()> {
@@ -70,6 +96,8 @@ pub fn run() -> Result<()> {
                 memory_mcp,
                 changed,
                 wake_jobs: Notify::new(),
+                draft_sessions: Default::default(),
+                document_paths: RwLock::new(()),
             });
             let result = tokio::select! {
                 result = Arc::clone(&server).serve() => result,
@@ -90,6 +118,8 @@ impl Server {
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
         let mut running_workers = HashSet::new();
+        let mut inactivity = interval(tab_inactivity::INTERVAL);
+        inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let shutdown = shutdown_signal();
@@ -99,9 +129,21 @@ impl Server {
                 client = listener.accept() => {
                     let (stream, _) = client?;
                     let server = Arc::clone(&self);
-                    connections.spawn(async move { server.client(stream).await });
+                    connections.spawn(async move {
+                        let (input, output) = stream.into_split();
+                        server.client(input, output).await
+                    });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
+                _ = inactivity.tick() => {
+                    let server = Arc::clone(&self);
+                    connections.spawn(async move {
+                        if let Err(error) = server.close_inactive_editor_tabs().await {
+                            eprintln!("fuzukue-server inactive tabs: {error:#}");
+                        }
+                        Ok(())
+                    });
+                }
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
@@ -126,6 +168,9 @@ impl Server {
                 _ = self.wake_jobs.notified() => {
                     if self.store.admit_external_events()? {
                         self.changed.send_replace(());
+                    }
+                    if let Err(error) = self.desk.release_closed(&self.store).await {
+                        eprintln!("fuzukue-server tab cleanup: {error:#}");
                     }
                     for turn in self.store.active_turns()? {
                         if running.insert(turn.thread_id.clone()) {
@@ -185,8 +230,11 @@ impl Server {
         Ok(())
     }
 
-    async fn client(&self, stream: TcpStream) -> Result<()> {
-        let (input, mut output) = stream.into_split();
+    async fn client(
+        &self,
+        input: impl AsyncRead + Unpin,
+        mut output: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut upload = None;
         loop {
@@ -219,13 +267,41 @@ impl Server {
                     | Request::RemoveAttachment { .. })) => {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
                 }
+                Ok(Request::WatchEditorTabDrafts { window_id }) => {
+                    return self.watch_editor_drafts(window_id, &mut input, &mut output).await;
+                }
+                Ok(Request::CloseEditorTabDraftSession { window_id }) => {
+                    self.close_editor_draft_window(&window_id)?;
+                    send(&mut output, Response::EditorTabDraftSessionClosed).await?;
+                }
                 Ok(Request::WatchOpenWork { thread_id }) => {
-                    return self.watch_open_work(&mut input, &mut output, thread_id).await;
+                    return self
+                        .stream(&mut input, &mut output, thread_id, None, None)
+                        .await;
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .subscribe(&mut input, &mut output, thread_id, after)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false }), None)
                         .await;
+                }
+                Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
+                    return self
+                        .stream(&mut input, &mut output, thread_id, None, Some(tab))
+                        .await;
+                }
+                Ok(request @ (Request::SubscribeEditorTab { .. } | Request::SubscribeEditorTabWithDocumentEvents { .. })) => {
+                    let document_events = matches!(request, Request::SubscribeEditorTabWithDocumentEvents { .. });
+                    let (tab, thread_id, after) = match request {
+                        Request::SubscribeEditorTab { tab, thread_id, after }
+                        | Request::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => (tab, thread_id, after),
+                        _ => unreachable!(),
+                    };
+                    return self
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events }), Some(tab))
+                        .await;
+                }
+                Ok(Request::WatchFile { document_id, revision }) => {
+                    return self.watch_file(&mut input, &mut output, document_id, revision).await;
                 }
                 Ok(Request::GetResult {
                     thread_id,
@@ -277,6 +353,10 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                    | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
+                    send(&mut output, self.document_request(request).await).await?;
+                }
                 Ok(request) => {
                     let response = match self.dispatch(request) {
                         Ok(response) => response,
@@ -298,23 +378,74 @@ impl Server {
         }
     }
 
+    fn post_document_instruction(
+        &self,
+        document_id: &str,
+        client_request_id: &str,
+        route: &DocumentRoute,
+        text: &str,
+        edit: Option<&DocumentEditContext>,
+    ) -> Result<Response> {
+        if !valid_request_id(client_request_id) || text.trim().is_empty() {
+            return Ok(error("invalid_request", "A client request ID and instruction are required"));
+        }
+        if edit.is_some_and(|context| !context.is_valid()) {
+            return Ok(error("invalid_document_edit", "Invalid base revision, text, or selection"));
+        }
+        Ok(document_response(
+            self.store.post_document_instruction(document_id, client_request_id, route, text, edit)?,
+            |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
+        ))
+    }
+
     fn dispatch(&self, request: Request) -> Result<Response> {
+        if let Some(response) = editor_request(&self.store, &request)? {
+            if matches!(
+                response,
+                Response::EditorTabChanged { .. }
+                    | Response::CreatedDocumentTab { tab: Some(_), .. }
+                    | Response::EditorTabDraftsSynced { reopened: true }
+            ) {
+                self.announce_changes();
+            }
+            return Ok(response);
+        }
         let action_response = |thread_id, action| match action {
             Action::Accepted(cursor) => Response::Accepted { thread_id, cursor },
             Action::Missing => missing(),
             Action::Conflict => error("conflict", "The thread has no matching pending action"),
         };
         let response = match request {
+
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
             Request::CreateThread { title } => Response::Thread {
                 thread: self.store.create(&title)?,
             },
-            Request::GetThread { thread_id } => self
+            Request::GetThread { thread_id } => {
+                self.store.get(&thread_id)?.map_or_else(missing, |mut thread| {
+                    for event in &mut thread.events {
+                        compatible_event(event, false);
+                    }
+                    Response::Thread { thread }
+                })
+            }
+            Request::GetThreadWithDocumentEvents { thread_id } => self
                 .store
                 .get(&thread_id)?
                 .map_or_else(missing, |thread| Response::Thread { thread }),
+            Request::RenameThread { thread_id, title } => {
+                let title = title.trim();
+                if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                    return Ok(error("invalid_request", "A single-line title is required"));
+                }
+                if self.store.rename(&thread_id, title)? {
+                    Response::ThreadRenamed { thread_id, title: title.to_owned() }
+                } else {
+                    missing()
+                }
+            }
             Request::SetPermissionMode { thread_id, mode } => {
                 let action = self.store.set_permission_mode(&thread_id, mode)?;
                 match action {
@@ -328,9 +459,7 @@ impl Server {
                 text,
                 attachment_ids,
             } => {
-                if client_request_id.is_empty()
-                    || ["worker:", "external:", "scheduled:"].iter().any(|prefix| client_request_id.starts_with(prefix))
-                {
+                if !valid_request_id(&client_request_id) {
                     return Ok(error("invalid_request", "A client-generated request ID is required"));
                 }
                 if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
@@ -350,6 +479,44 @@ impl Server {
                     Admission::Missing => missing(),
                     Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
                 }
+            }
+            Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
+                self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
+            }
+            Request::PostDocumentEdit { document_id, client_request_id, route, text, edit } => {
+                self.post_document_instruction(&document_id, &client_request_id, &route, &text, Some(&edit))?
+            }
+            Request::GetDocumentEditProposal { document_id, client_request_id } => {
+                self.store.document_edit_proposal(&document_id, &client_request_id)?.map_or_else(
+                    || error("not_found", "No completed document edit proposal for this request"),
+                    |(edit, proposal)| Response::DocumentEditProposal { document_id, edit, proposal },
+                )
+            }
+            Request::ReconnectDocument { document_id, client_request_id, expected_parent, thread_id } => {
+                if !valid_request_id(&client_request_id) {
+                    return Ok(error("invalid_request", "A client-generated request ID is required"));
+                }
+                document_response(
+                    self.store.change_document_parent(
+                        &document_id, &client_request_id, &expected_parent, Some(&thread_id),
+                    )?,
+                    |thread_id| Response::DocumentParentChanged { document_id, thread_id },
+                )
+            }
+            Request::NewDocumentConversation { document_id, client_request_id, expected_parent } => {
+                if !valid_request_id(&client_request_id) {
+                    return Ok(error("invalid_request", "A client-generated request ID is required"));
+                }
+                document_response(
+                    self.store.change_document_parent(
+                        &document_id, &client_request_id, &expected_parent, None,
+                    )?,
+                    |thread_id| Response::DocumentParentChanged { document_id, thread_id },
+                )
+            }
+            Request::SetThreadArchived { thread_id, archived } => {
+                let action = self.store.set_thread_archived(&thread_id, archived)?;
+                action_response(thread_id, action)
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
                 if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty() {
@@ -385,40 +552,139 @@ impl Server {
                 let action = self.store.approve(&thread_id, &prompt_id, approved)?;
                 action_response(thread_id, action)
             }
+            Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
+            | Request::RestoreEditorTab { .. } | Request::OpenCreatedDocument { .. }
+            | Request::RecordEditorTabUse { .. } | Request::SetEditorTabPinned { .. }
+            | Request::SyncEditorTabDrafts { .. }
+            | Request::RegisterDocument { .. } | Request::GetDocument { .. }
+            | Request::ListDocuments
+            | Request::ListLegacyTabDocuments { .. } | Request::ListSidebarItems
+            | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
+                unreachable!("handled by editor_request")
+            }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
+            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::RenameDocument { .. }
+            | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+            | Request::SubscribeEditorTabWithDocumentEvents { .. }
+            | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
+            | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
                 unreachable!("handled by client")
             }
         };
-        if matches!(response, Response::Accepted { .. }) {
-            self.changed.send_replace(());
-            self.wake_jobs.notify_one();
+        if matches!(
+            response,
+            Response::Accepted { .. } | Response::DocumentParentChanged { .. }
+        ) {
+            self.announce_changes();
         }
         Ok(response)
     }
 
-    async fn watch_open_work(
+    async fn watch_file(
         &self,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut OwnedWriteHalf,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        document_id: String,
+        revision: String,
+    ) -> Result<()> {
+        let mut previous = Some(revision);
+        let mut clock = interval(Duration::from_secs(1));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = reader.read_u8() => return Ok(()),
+                _ = clock.tick() => {
+                    let current = match self.read_document(&document_id).await {
+                        Ok(snapshot) => Some(snapshot.revision),
+                        Err(response) if document_renames::is_rename_pending(&response) => continue,
+                        Err(_) => match self.read_file_chunk(&document_id, 0).await {
+                            Ok(chunk) => Some(chunk.revision),
+                            Err(response) if document_renames::is_rename_pending(&response) => continue,
+                            Err(_) => None,
+                        },
+                    };
+                    if current != previous {
+                        send(writer, Response::FileChanged { document_id: document_id.clone(), revision: current.clone() }).await?;
+                        previous = current;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stream(
+        &self,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
         id: String,
+        replay: Option<EventReplay>,
+        tab: Option<EditorTab>,
     ) -> Result<()> {
         let mut changed = self.changed.subscribe();
-        if self.store.last_cursor(&id)?.is_none() {
-            return send(writer, missing()).await;
+        if let Some(tab) = &tab {
+            if !self.store.editor_tab_has_thread(tab, &id)? {
+                return send(
+                    writer,
+                    error("tab_closed", "The editor view is no longer available"),
+                )
+                .await;
+            }
         }
+        tokio::select! {
+            biased;
+            result = self.wait_for_view_end(tab.as_ref(), &id) => result,
+            result = async {
+                let Some(last) = self.store.last_cursor(&id)? else {
+                    return send(writer, missing()).await;
+                };
+                match replay {
+                    Some(replay) if replay.after > last => {
+                        send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
+                    }
+                    Some(replay) => self.subscribe(reader, writer, &id, replay, &mut changed).await,
+                    None => self.watch_open_work(reader, writer, &id, &mut changed).await,
+                }
+            } => result,
+        }
+    }
+
+    async fn wait_for_view_end(&self, tab: Option<&EditorTab>, thread: &str) -> Result<()> {
+        let Some(tab) = tab else {
+            return std::future::pending().await;
+        };
+        let mut changed = self.changed.subscribe();
+        loop {
+            changed.borrow_and_update();
+            if !self.store.editor_tab_has_thread(tab, thread)? {
+                return Ok(());
+            }
+            changed.changed().await?;
+        }
+    }
+
+    async fn watch_open_work(
+        &self,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        id: &str,
+        changed: &mut watch::Receiver<()>,
+    ) -> Result<()> {
         let mut previous = None;
         loop {
             changed.borrow_and_update();
-            let work = self.store.open_work(&id)?;
+            let work = self.store.open_work(id)?;
             if previous.as_ref() != Some(&work) {
-                send(writer, Response::OpenWork { thread_id: id.clone(), work: work.clone() }).await?;
+                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: work.clone() }).await?;
                 previous = Some(work);
             }
             tokio::select! {
-                result = changed.changed() => ensure!(result.is_ok(), "fuzukue-server is stopping"),
+                result = changed.changed() => result?,
                 _ = reader.fill_buf() => return Ok(()),
             }
         }
@@ -426,39 +692,31 @@ impl Server {
 
     async fn subscribe(
         &self,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut OwnedWriteHalf,
-        id: String,
-        mut after: u64,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        id: &str,
+        replay: EventReplay,
+        changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
-        // Observe changes before the first query. Any commit racing the query
-        // either appears in its rows or wakes the waiter for the next query.
-        let mut changed = self.changed.subscribe();
-        let Some(last) = self.store.last_cursor(&id)? else {
-            return send(writer, missing()).await;
-        };
-        if after > last {
-            return send(
-                writer,
-                error("invalid_cursor", "The cursor is ahead of history"),
-            )
-            .await;
-        }
+        // The receiver was installed before the first query, so a racing commit either
+        // appears in the rows or wakes the next query.
+        let mut after = replay.after;
         loop {
             changed.borrow_and_update();
-            let events = self.store.events_after(&id, after)?;
+            let events = self.store.events_after(id, after)?;
             if events.is_empty() {
                 tokio::select! {
-                    changed = changed.changed() => ensure!(changed.is_ok(), "fuzukue-server is stopping"),
+                    result = changed.changed() => result?,
                     _ = reader.fill_buf() => return Ok(()),
                 }
             }
-            for event in events {
+            for mut event in events {
                 after = event.cursor;
+                compatible_event(&mut event, replay.document_events);
                 send(
                     writer,
                     Response::Event {
-                        thread_id: id.clone(),
+                        thread_id: id.to_owned(),
                         event,
                     },
                 )
@@ -468,11 +726,353 @@ impl Server {
     }
 }
 
-async fn send(output: &mut OwnedWriteHalf, response: Response) -> Result<()> {
+async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Result<()> {
     let mut frame = serde_json::to_vec(&response)?;
     frame.push(b'\n');
     output.write_all(&frame).await?;
     Ok(())
+}
+
+fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> {
+    let response = match request {
+        Request::ListEditorTabs => {
+            let (tabs, pinned) = store.editor_tab_snapshot()?;
+            Response::EditorTabs { tabs, pinned }
+        }
+        Request::SyncEditorTabDrafts { window_id, revision, protected } => {
+            let reopened = store.sync_editor_tab_drafts(window_id, *revision, protected)?;
+            Response::EditorTabDraftsSynced { reopened }
+        }
+        Request::RecordEditorTabUse { tab } => {
+            if store.record_editor_tab_use(tab)? {
+                Response::EditorTabUseRecorded
+            } else {
+                error("tab_closed", "The editor tab opening has expired")
+            }
+        }
+        Request::SetEditorTabPinned { tab, pinned, client_request_id } => {
+            change_tab(store, client_request_id, TabChange::SetPinned(tab.clone(), *pinned))?
+        }
+        Request::ListSidebarItems => Response::SidebarItems {
+            documents: store.list_documents()?,
+            memos: store.list_memos()?,
+        },
+        Request::CreateMemo { client_request_id } => {
+            change_tab(store, client_request_id, TabChange::CreateMemo)?
+        }
+        Request::GetMemo { memo_id } => store.memo(memo_id)?.map_or_else(
+            || error("not_found", "Memo not found"),
+            |memo| Response::Memo { memo },
+        ),
+        Request::SaveMemo { tab, expected_revision, text } => {
+            match store.save_memo(tab, *expected_revision, text)? {
+                MemoSave::Saved(memo) => Response::Memo { memo },
+                MemoSave::Conflict => error("conflict", "The memo changed"),
+                MemoSave::Closed => error("tab_closed", "The memo tab opening has expired"),
+            }
+        }
+        Request::OpenEditorTab {
+            target,
+            client_request_id,
+        } => {
+            change_tab(store, client_request_id, TabChange::Open(target.clone()))?
+        }
+        Request::OpenCreatedDocument { source, thread_id, cursor } => {
+            let opened = store.open_created_document(source, thread_id, *cursor)?;
+            let (tab, focus) = opened.map_or((None, false), |(tab, focus)| (Some(tab), focus));
+            Response::CreatedDocumentTab { tab, focus }
+        }
+        Request::CloseEditorTab {
+            tab,
+            client_request_id,
+        } => {
+            change_tab(store, client_request_id, TabChange::Close(tab.clone()))?
+        }
+        Request::RestoreEditorTab { client_request_id } => {
+            change_tab(store, client_request_id, TabChange::Restore)?
+        }
+        Request::RegisterDocument { locator, display_name, origin_thread_id } => {
+            if !valid_locator(locator) || display_name.trim().is_empty() || display_name.contains('\0') {
+                return Ok(Some(error("invalid_request", "A canonical file locator and display name are required")));
+            }
+            document_response(
+                store.register_document(locator, display_name, origin_thread_id.as_deref())?,
+                |document| Response::Document { document },
+            )
+        }
+        Request::ListDocuments => Response::Documents { documents: store.list_documents()? },
+        Request::GetDocument { document_id } => {
+            store.document(document_id)?.map_or_else(
+                missing_document,
+                |document| Response::Document { document },
+            )
+        }
+        Request::ListLegacyTabDocuments { toryo_id } if legacy_document_owner(toryo_id) => {
+            Response::LegacyTabDocuments { documents: store.legacy_tab_documents(toryo_id)? }
+        }
+        Request::ListLegacyTabDocuments { .. } => error("invalid_request", "Invalid legacy document owner"),
+        _ => return Ok(None),
+    };
+    Ok(Some(response))
+}
+
+fn change_tab(store: &Store, request_id: &str, change: TabChange) -> Result<Response> {
+    if !valid_request_id(request_id) {
+        return Ok(error(
+            "invalid_request",
+            "A client-generated request ID is required",
+        ));
+    }
+    let response = match store.change_editor_tab(request_id, change)? {
+        TabOutcome::Applied(tab) => Response::EditorTabChanged { tab },
+        TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
+        TabOutcome::Deferred => unreachable!("only inactivity closes can be deferred"),
+        TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
+        TabOutcome::RequestConflict => error(
+            "conflict",
+            "The request ID was already used for a different editor tab action",
+        ),
+    };
+    Ok(response)
+}
+
+// The positional headless fixture supplies deterministic conversation events.
+// Use the regular editor handlers and SQLite storage for its tab lifecycle.
+#[doc(hidden)]
+pub struct FixtureEditorTabs {
+    store: Store,
+    files: Option<FixtureDocumentRoot>,
+}
+
+struct FixtureDocumentRoot {
+    core: toryo_core::ToryoCore,
+    actor: toryo_core::ActorId,
+    workspace: toryo_core::WorkspaceId,
+}
+
+impl FixtureEditorTabs {
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        Ok(Self { store: Store::open(&path.with_extension("tabs.sqlite3"))?, files: None })
+    }
+
+    pub fn with_files(mut self, management: &std::path::Path, root: &std::path::Path) -> Result<Self> {
+        use toryo_core::{ActorId, CopyBackend, ProcessRunner, RequestId, RunSettings, ToryoCore};
+
+        let core = ToryoCore::with_components(
+            management, Arc::new(CopyBackend), Arc::new(ProcessRunner), Default::default(),
+        )?;
+        let actor = ActorId("fixture".into());
+        let workspace = core.register_workspace(
+            &actor, &RequestId("fixture-files".into()), root, RunSettings::default(),
+        )?.accepted.id;
+        self.files = Some(FixtureDocumentRoot { core, actor, workspace });
+        Ok(self)
+    }
+
+    pub fn sync_thread(&self, thread: &fuzukue_server_protocol::Thread) -> Result<()> {
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO threads (id, title) VALUES (?1, ?2)",
+                [&thread.id, &thread.title],
+            )?;
+            for event in &thread.events {
+                tx.execute(
+                    "INSERT OR IGNORE INTO events (thread_id, cursor, body) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![thread.id, i64::try_from(event.cursor)?, serde_json::to_string(&event.body)?],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn post_edit(&self, request: &Request) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        use fuzukue_server_protocol::{valid_document_text, DocumentEditProposal, DocumentEditReference};
+
+        let Request::PostDocumentEdit { document_id, client_request_id, route, text, edit } = request else {
+            unreachable!("fixture document edit request")
+        };
+        let proposed_text = format!("{}\nFixture edit: {}\n", edit.base.text, text.trim());
+        if !valid_request_id(client_request_id) || text.trim().is_empty() || !edit.is_valid()
+            || !valid_document_text(&proposed_text)
+        {
+            return Ok((error("invalid_document_edit", "Invalid fixture document edit"), None));
+        }
+        let result = self.store.post_document_instruction(document_id, client_request_id, route, text, Some(edit))?;
+        let DocumentOutcome::Accepted((thread_id, cursor)) = result else {
+            return Ok((document_response(result, |_| unreachable!()), None));
+        };
+        if let Some(turn) = self.store.active_turn(&thread_id)?.filter(|turn| u64::try_from(turn.cursor) == Ok(cursor)) {
+            let proposal = DocumentEditProposal { base_revision: edit.base.revision.clone(), text: proposed_text };
+            let reference = DocumentEditReference {
+                document_id: document_id.clone(), client_request_id: client_request_id.clone(),
+            };
+            self.store.checkpoint(&turn, Some(&serde_json::json!({"document_edit_proposal": proposal})), None, &[
+                EventBody::ReplyDelta { text: "Fixture document edit".into(), document_edit: Some(reference) },
+                EventBody::TurnFinished { outcome: "completed".into() },
+            ])?;
+        }
+        let thread = self.store.get(&thread_id)?;
+        Ok((Response::Accepted { thread_id, cursor }, thread))
+    }
+
+    pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
+        use document_edits::{migrate_listed_document, parent_folder, registered_entries, valid_migration};
+        const TORYO: &str = "fixture-toryo";
+        const ROOT: &str = "documents";
+
+        let list = |path| {
+            self.files.as_ref().and_then(|files| {
+                files.core.list_files(&files.actor, &files.workspace, path).ok()
+            })
+        };
+        let unavailable = || error("toryo_unavailable", "Fixture Toryo folder is unavailable");
+        let response = match request {
+            Request::ListDocumentRoots => Response::DocumentRoots {
+                roots: self.files.iter().map(|_| fuzukue_server_protocol::DocumentRoot {
+                    toryo_id: TORYO.into(),
+                    root_id: ROOT.into(),
+                    name: "Research workspace".into(),
+                }).collect(),
+            },
+            Request::ListFiles { toryo_id, relative_path } if toryo_id == TORYO => {
+                match list(relative_path.as_str()) {
+                    Some(entries) => registered_entries(&self.store, toryo_id.clone(), ROOT, relative_path.clone(), entries),
+                    None => unavailable(),
+                }
+            }
+            Request::ListFiles { .. } => unavailable(),
+            Request::MigrateDocument { document_id, previous_locator, locator }
+                if locator.toryo_id == TORYO && locator.root_id == ROOT && valid_migration(previous_locator, locator) =>
+            {
+                match list(parent_folder(&locator.relative_path)) {
+                    Some(entries) => migrate_listed_document(&self.store, document_id, previous_locator, locator, &entries),
+                    None => unavailable(),
+                }
+            }
+            Request::MigrateDocument { .. } => unavailable(),
+            Request::ReadDocument { document_id } => match self.document_file(document_id)? {
+                Some((files, path)) => match files.core.read_document(&files.actor, &files.workspace, &path) {
+                    Ok(snapshot) => Response::DocumentRead { document_id: document_id.clone(), snapshot },
+                    Err(_) => unavailable(),
+                },
+                None => missing_document(),
+            },
+            Request::GetDocumentEditProposal { document_id, client_request_id } => self.store
+                .document_edit_proposal(document_id, client_request_id)?
+                .map_or_else(|| error("not_found", "No completed document edit proposal for this request"),
+                    |(edit, proposal)| Response::DocumentEditProposal { document_id: document_id.clone(), edit, proposal }),
+            Request::PreviewDocumentEdit { document_id, base, proposal } => match self.document_file(document_id)? {
+                Some((files, path)) => files.core.read_document(&files.actor, &files.workspace, &path)
+                    .map_or_else(|_| unavailable(), |current| {
+                        fuzukue_server_protocol::preview_document_edit(base, proposal, &current).map_or_else(
+                            || error("invalid_document_edit", "Invalid fixture document edit"),
+                            |preview| Response::DocumentEditPreview { document_id: document_id.clone(), preview },
+                        )
+                    }),
+                None => missing_document(),
+            },
+            Request::ReadFileChunk { document_id, offset } => match self.document_file(document_id)? {
+                Some((files, path)) => match files.core.read_file_chunk(&files.actor, &files.workspace, &path, *offset) {
+                    Ok(chunk) => Response::FileChunk { document_id: document_id.clone(), chunk },
+                    Err(_) => unavailable(),
+                },
+                None => missing_document(),
+            },
+            #[cfg(any(target_os = "linux", windows))]
+            Request::WriteDocument { document_id, operation_id, expected_revision, text } =>
+                match self.document_file(document_id)? {
+                    Some((files, path)) => match files.core.write_document(
+                        &files.actor, &files.workspace, &path, expected_revision, text.clone(),
+                    ) {
+                        Ok(outcome) => Response::DocumentWrite {
+                            document_id: document_id.clone(), operation_id: operation_id.clone(), outcome,
+                        },
+                        Err(_) => unavailable(),
+                    },
+                    None => missing_document(),
+                },
+            _ => return editor_request(&self.store, request),
+        };
+        Ok(Some(response))
+    }
+
+    fn document_file(&self, id: &str) -> Result<Option<(&FixtureDocumentRoot, String)>> {
+        let Some(files) = &self.files else { return Ok(None) };
+        Ok(self.store.document(id)?.and_then(|document| {
+            let locator = document.locator;
+            (locator.toryo_id == "fixture-toryo" && locator.root_id == "documents")
+                .then_some((files, locator.relative_path))
+        }))
+    }
+
+    pub fn file_revision(&self, id: &str) -> Result<Option<String>> {
+        let Some((files, path)) = self.document_file(id)? else { return Ok(None) };
+        Ok(files.core.read_document(&files.actor, &files.workspace, &path)
+            .map(|snapshot| snapshot.revision).or_else(|_| {
+                files.core.read_file_chunk(&files.actor, &files.workspace, &path, 0)
+                    .map(|chunk| chunk.revision)
+            }).ok())
+    }
+
+    pub fn expire_for_capture(&self, tab: EditorTab) -> Result<Response> {
+        let now = tab_inactivity::unix_seconds()? + crate::store::tabs::INACTIVITY_SECONDS;
+        let request = format!("fixture-expire:{:032x}", rand::random::<u128>());
+        match self.store.change_editor_tab(&request, TabChange::Expire(tab, now))? {
+            TabOutcome::Applied(tab) => Ok(Response::EditorTabChanged { tab }),
+            _ => Ok(error("not_eligible", "The fixture tab cannot expire")),
+        }
+    }
+
+    pub fn register_draft_window(&self, id: &str) -> Result<()> {
+        self.store.register_editor_draft_window(id)
+    }
+
+    pub fn close_draft_window(&self, id: &str) -> Result<()> {
+        self.store.close_editor_draft_window(id)
+    }
+
+    pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {
+        self.store.editor_tab_has_thread(tab, thread_id)
+    }
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty() && !["worker:", "external:", "scheduled:"].iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn valid_locator(locator: &DocumentLocator) -> bool {
+    !locator.toryo_id.trim().is_empty()
+        && !locator.toryo_id.contains('\0')
+        && !locator.root_id.trim().is_empty()
+        && !locator.root_id.contains('\0')
+        && valid_relative_path(&locator.relative_path)
+}
+
+fn valid_relative_path(path: &str) -> bool {
+    !path.contains(['\\', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn legacy_document_owner(owner: &str) -> bool {
+    owner.strip_prefix("local-client-").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) -> Response) -> Response {
+    match outcome {
+        DocumentOutcome::Accepted(value) => accepted(value),
+        DocumentOutcome::MissingDocument => missing_document(),
+        DocumentOutcome::MissingThread => missing(),
+        DocumentOutcome::ParentChanged => error("parent_changed", "Reload the document's conversation"),
+        DocumentOutcome::RequestConflict => error("conflict", "The request ID was already used for a different document action"),
+        DocumentOutcome::RenamePending => document_renames::rename_pending(),
+        DocumentOutcome::Busy => error("busy", "The thread already has an active turn"),
+    }
+}
+
+fn missing_document() -> Response {
+    error("not_found", "Unknown document")
 }
 
 pub(crate) fn error(code: &str, text: &str) -> Response {

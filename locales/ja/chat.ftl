@@ -148,7 +148,6 @@ chat-usage-cost = 費用: ${ $cost }
 chat-unknown-model = モデル不明
 chat-unspecified = 指定なし
 chat-up-to-attachments-per-message = 添付は 1 メッセージ { $max_attachments } 件までです
-chat-unsupported-clipboard-image = クリップボードの画像形式に対応していない
 chat-usage-turns = 思考 { $effort }{ STATUS_SEPARATOR() }{ $turns ->
    *[other] { $turn_count } ターン
     }
@@ -355,3 +354,12 @@ prompt-outbox-hide = 本文を隠す
 prompt-outbox-retry = 再送
 prompt-outbox-discard = 破棄
 prompt-outbox-remove-local = この端末から削除
+chat-write-a-message = メッセージを書く
+chat-sending = 送信中
+chat-answer = 回答
+chat-get-result = 結果を受け取る
+chat-create-thread-prompt = スレッドを作成してチャットを始める
+chat-approve = 承認
+chat-decline = 却下
+chat-answering-worker = 作業役に回答中
+chat-back-to-chat = チャットに戻る

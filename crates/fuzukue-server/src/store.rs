@@ -7,8 +7,11 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+pub(crate) mod document_renames;
+pub(crate) mod documents;
 mod jobs;
-pub(crate) use jobs::WorkerJob;
+pub(crate) mod tabs;
+pub(crate) use jobs::{DocumentPublication, WorkerJob};
 
 pub(crate) mod memory;
 pub(crate) mod todos;
@@ -130,7 +133,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=11) => {}
+            (APPLICATION_ID, 2..=14) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -211,6 +214,17 @@ impl Store {
                               ALTER TABLE thread_todos ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
                               PRAGMA user_version = 11;")?;
         }
+        if version < 12 {
+            documents::migrate(&tx)?;
+        }
+        if version < 13 {
+            tabs::migrate(&tx)?;
+        }
+        // Memo tabs and document renames both introduced version 14, so check the tables.
+        tabs::init_usage(&tx)?;
+        tabs::migrate_memos(&tx)?;
+        tabs::init_inactivity(&tx)?;
+        document_renames::migrate(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
@@ -267,7 +281,7 @@ impl Store {
         f(&conn)
     }
 
-    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(super) fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self
             .0
             .lock()
@@ -280,6 +294,12 @@ impl Store {
 
     pub fn create(&self, title: &str) -> Result<Thread> {
         self.write(|tx| create(tx, title))
+    }
+
+    pub(crate) fn rename(&self, id: &str, title: &str) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute("UPDATE threads SET title = ?2 WHERE id = ?1", [id, title])? != 0)
+        })
     }
 
     pub fn list(&self) -> Result<Vec<ThreadSummary>> {
@@ -723,23 +743,29 @@ fn admit_message(
     for attachment in &attachments {
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
     }
-    Ok(Admission::New(create_turn(tx, id, request, text, attachments)?))
+    let cursor = create_turn(tx, id, request, request, text, attachments)?;
+    Ok(Admission::New(cursor as u64))
 }
 
 fn create_turn(
-    tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachments: Vec<Attachment>,
-) -> Result<u64> {
+    tx: &Transaction<'_>, id: &str, request: &str, client_request: &str, text: &str,
+    attachments: Vec<Attachment>,
+) -> Result<i64> {
+    // Background turns continue independently of the tab and its archive state.
+    if !["external:", "scheduled:"].iter().any(|prefix| request.starts_with(prefix)) {
+        tx.execute("DELETE FROM thread_archives WHERE thread_id = ?1", [id])?;
+    }
     let cursor = append(
         tx,
         id,
         &EventBody::UserMessage {
-            client_request_id: request.to_owned(),
+            client_request_id: client_request.to_owned(),
             text: text.to_owned(),
             attachments,
         },
     )?;
     record_turn(tx, id, cursor, request, text)?;
-    Ok(cursor as u64)
+    Ok(cursor)
 }
 
 fn record_turn(tx: &Transaction<'_>, id: &str, cursor: i64, request: &str, text: &str) -> Result<()> {
@@ -855,6 +881,7 @@ mod tests {
             &[
                 EventBody::ReplyDelta {
                     text: "Finished".into(),
+                    document_edit: None,
                 },
                 EventBody::ResultLinked {
                     toryo_host: "wsl".into(),
@@ -873,7 +900,7 @@ mod tests {
         assert!(!thread.active);
         assert_eq!(thread.events.len(), 6);
         assert!(
-            matches!(&thread.events[3].body, EventBody::ReplyDelta { text } if text == "Finished")
+            matches!(&thread.events[3].body, EventBody::ReplyDelta { text, .. } if text == "Finished")
         );
         assert_eq!(db.admit(id, "client-2", "next")?, Admission::New(7));
         Ok(())
@@ -912,6 +939,8 @@ mod tests {
     }
 
     fn remove_worker_schema(conn: &Connection) -> Result<()> {
+        tabs::remove_schema(conn)?;
+        documents::remove_schema(conn)?;
         conn.execute_batch(
             "DROP TABLE thread_todos;
              DROP TABLE worker_prompts;
@@ -921,6 +950,45 @@ mod tests {
              ALTER TABLE turns DROP COLUMN permission_mode;
              ALTER TABLE threads DROP COLUMN permission_mode;",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn either_version_fourteen_schema_gains_memos_and_renames() -> Result<()> {
+        for rename_only in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("conversations.sqlite3");
+            let db = Store::open(&path)?;
+            let thread = db.create("Kept")?.id;
+            drop(db);
+            let old = Connection::open(&path)?;
+            old.execute_batch("DROP TABLE editor_tab_protection; DROP TABLE editor_draft_windows;")?;
+            tabs::remove_schema(&old)?;
+            let tx = old.unchecked_transaction()?;
+            tabs::migrate(&tx)?;
+            if !rename_only {
+                tabs::migrate_memos(&tx)?;
+                tx.execute_batch("DROP TABLE document_renames;")?;
+            }
+            tx.execute(
+                "INSERT INTO editor_tabs(position, thread_id, generation) VALUES (1, ?1, 2)",
+                [&thread],
+            )?;
+            tx.execute_batch("PRAGMA user_version = 14;")?;
+            tx.commit()?;
+            drop(old);
+
+            let db = Store::open(&path)?;
+            let kept: (i64, i64, i64) = db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT generation, (SELECT count(*) FROM memos), (SELECT count(*) FROM document_renames)
+                     FROM editor_tabs WHERE thread_id = ?1 AND memo_id IS NULL AND pinned = 0",
+                    [&thread],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            })?;
+            assert_eq!(kept, (2, 0, 0));
+        }
         Ok(())
     }
 

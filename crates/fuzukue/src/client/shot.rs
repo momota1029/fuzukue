@@ -1,6 +1,10 @@
+mod document_rename;
+mod editor;
+mod restart;
+mod tabs;
+
 use std::{
     cell::RefCell,
-    ffi::OsString,
     net::SocketAddr,
     path::PathBuf,
     process::Command,
@@ -19,17 +23,38 @@ use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::{composing, unexpected, window_options, wire, Client, Role};
 
-pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Result<()> {
+pub(super) fn run(
+    output: PathBuf,
+    address: SocketAddr,
+    attachments: bool,
+    editor: bool,
+    rename: Option<bool>,
+    document: Option<PathBuf>,
+) -> Result<()> {
     use std::net::IpAddr;
-
-    let address = address
-        .to_str()
-        .context("Expected a fixture address")?
-        .parse::<SocketAddr>()?;
     ensure!(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
     );
+    let memo_restart = std::env::var(tabs::MEMO_RESTART_FIXTURE)
+        .ok()
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
+    let restart_scratch = std::env::var_os(restart::SCRATCH).map(PathBuf::from);
+    let saved = std::env::var(restart::SAVED)
+        .ok()
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
+    let (legacy, editor_fixture) = match &document {
+        Some(_) if rename.is_some() => (None, None),
+        Some(_) if editor => {
+            let root = PathBuf::from(std::env::var_os("FUZUKUE_SHOT_DOCUMENT_ROOT")
+                .context("Missing editor fixture folder")?);
+            (None, Some(editor::prepare_fixture(&root)?))
+        }
+        Some(path) => (Some(smol::block_on(tabs::seed_legacy_tab(address, path))?), None),
+        None => (None, None),
+    };
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
     gpui_kit::platform::linux(WindowingModes::X11)
@@ -39,7 +64,8 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, window, cx))
+                let startup = if rename == Some(true) { None } else { document.clone() };
+                cx.new(|cx| Client::new(address, startup, window, cx))
             })
             .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
@@ -48,7 +74,23 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
                     view,
                     output,
                 };
-                let result = if attachments {
+                let result = if let Some(fixture) = memo_restart {
+                    runner.verify_memo_restart(fixture, cx).await
+                } else if let Some(saved) = saved {
+                    runner.verify_saved(address, saved, cx).await
+                } else if let Some(scratch) = restart_scratch {
+                    runner.verify_restart(scratch, cx).await
+                } else if let Some(document) = document {
+                    if let Some(restart) = rename {
+                        runner.verify_document_rename(&document, restart, cx).await
+                    } else if let Some(introduction) = editor_fixture {
+                        runner.verify_editor_workspace(&introduction, cx).await
+                    } else if let Some(legacy) = legacy {
+                        runner.verify_tabs(address, &document, legacy, cx).await
+                    } else {
+                        Err(anyhow::anyhow!("Missing legacy tab"))
+                    }
+                } else if attachments {
                     runner.verify_attachments(address, cx).await
                 } else {
                     runner.verify(address, cx).await
@@ -77,12 +119,14 @@ impl Runner {
         const REVIEW: &str = "The sidebar and composer are ready for review.";
         const MESSAGE: &str = "日本語の入力を確認";
         self.wait(cx, "initial thread list", |view| {
-            !view.fetching && view.list_error.is_none()
+            !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
+        self.wait(cx, "protocol thread in sidebar", |view| view.threads.iter().any(|thread| thread.id == protocol)).await?;
+        self.find_thread(cx, &protocol).await?;
         self.wait(cx, "protocol thread history", |view| {
             rows_match(
                 view,
@@ -94,7 +138,7 @@ impl Runner {
             )
         })
         .await?;
-        self.click(cx, &format!("thread-{review}"))?;
+        self.find_thread(cx, &review).await?;
         self.wait(cx, "design thread history", |view| {
             rows_match(
                 view,
@@ -118,7 +162,10 @@ impl Runner {
         self.capture(cx, "fuzukue-client-open-work.png")?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::Value::Null;
-            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            view.locale = std::env::var("FUZUKUE_HARNESS_LANG")
+                .ok()
+                .and_then(|tag| fuzukue_i18n::Locale::supported(&tag))
+                .unwrap_or_else(|| fuzukue_i18n::Locale::supported("en").expect("English locale"));
             cx.notify();
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
@@ -180,12 +227,12 @@ impl Runner {
                 && view.transcript.as_ref().is_some_and(|t| !t.active)
         })
         .await?;
-        self.click(cx, &format!("thread-{protocol}"))?;
+        self.find_thread(cx, &protocol).await?;
         self.wait(cx, "return to protocol thread", |view| {
             view.selected.as_deref() == Some(&protocol) && view.transcript.is_some()
         })
         .await?;
-        self.click(cx, &format!("thread-{review}"))?;
+        self.find_thread(cx, &review).await?;
         self.wait(cx, "reloaded design history", |view| {
             rows_match(view, &review, &expected)
         })
@@ -272,12 +319,12 @@ impl Runner {
         );
         drop(stream);
 
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "pending thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == pending)
         })
         .await?;
-        self.click(cx, &format!("thread-{pending}"))?;
+        self.find_thread(cx, &pending).await?;
         self.wait(cx, "pending question", |view| {
             view.selected.as_deref() == Some(&pending)
                 && view
@@ -335,12 +382,12 @@ impl Runner {
         self.capture(cx, "fuzukue-client-result.png")?;
 
         let missing = seed(address, "Missing result", "[missing-result]").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "missing result thread", |view| {
             view.threads.iter().any(|t| t.id == missing)
         })
         .await?;
-        self.click(cx, &format!("thread-{missing}"))?;
+        self.find_thread(cx, &missing).await?;
         self.wait(cx, "missing result link", |view| {
             view.selected.as_deref() == Some(&missing)
                 && view.transcript.as_ref().is_some_and(|t| {
@@ -369,12 +416,12 @@ impl Runner {
         self.capture(cx, "fuzukue-client-result-not-found.png")?;
 
         let approval = seed(address, "Pending approval", "[approval] review").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "approval thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == approval)
         })
         .await?;
-        self.click(cx, &format!("thread-{approval}"))?;
+        self.find_thread(cx, &approval).await?;
         self.wait(cx, "pending approval", |view| {
             view.selected.as_deref() == Some(&approval)
                 && view
@@ -393,12 +440,12 @@ impl Runner {
         .await?;
 
         let cancelled = seed(address, "Cancel pending job", "[question] cancel").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "cancel thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == cancelled)
         })
         .await?;
-        self.click(cx, &format!("thread-{cancelled}"))?;
+        self.find_thread(cx, &cancelled).await?;
         self.wait(cx, "cancel pending job", |view| {
             view.selected.as_deref() == Some(&cancelled)
                 && view
@@ -415,11 +462,11 @@ impl Runner {
         })
         .await?;
         let delegated = seed(address, "Delegated review", "Review the example").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "delegated thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == delegated)
         }).await?;
-        self.click(cx, &format!("thread-{delegated}"))?;
+        self.find_thread(cx, &delegated).await?;
         self.wait(cx, "idle desk with a running job", |view| {
             view.selected.as_deref() == Some(&delegated)
                 && view.transcript.as_ref().is_some_and(|t| {
@@ -450,13 +497,15 @@ impl Runner {
         use gpui_kit::{point, px, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat};
         use std::io::Cursor;
 
-        self.wait(cx, "initial thread list", |view| !view.fetching).await?;
+        self.wait(cx, "initial thread list", |view| !view.tab_busy && !view.fetching).await?;
         let response = wire::command(address, &Request::CreateThread {
             title: "Attachment preview".into(),
         }).await?;
         let Response::Thread { thread } = response else { return Err(unexpected(response)) };
         let thread = thread.id;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
+        self.wait(cx, "attachment thread in sidebar", |view| view.threads.iter().any(|entry| entry.id == thread)).await?;
+        self.find_thread(cx, &thread).await?;
         self.wait(cx, "attachment thread", |view| {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;
@@ -487,7 +536,7 @@ impl Runner {
         }).await?;
         self.update(cx, |view, window, cx| {
             view.attachment_images.clear();
-            view.select(thread.clone(), window, cx);
+            view.open_conversation(thread.clone(), window, cx);
         })?;
         self.wait(cx, "image materialized from server history on reconnect", |view| {
             view.transcript.as_ref().is_some_and(|transcript| {

@@ -1153,6 +1153,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3321,8 +3322,10 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "fuzukue-server-protocol",
  "libc",
  "rand 0.8.8",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

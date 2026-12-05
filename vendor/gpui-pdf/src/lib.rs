@@ -669,7 +669,7 @@ pub struct PdfView {
     path: PathBuf,
     style: PdfStyleFn,
     quality: PdfQualityFn,
-    locale: fn() -> Locale,
+    locale: Rc<dyn Fn() -> Locale>,
     page_count_label: Option<fn(usize) -> String>,
     /// The parsed PDF (shared with the background render tasks); `None` until the
     /// off-thread load finishes.
@@ -825,7 +825,13 @@ impl PdfView {
 
     /// Read the host's current locale each time the viewer renders.
     pub fn set_locale(&mut self, locale: fn() -> Locale, cx: &mut Context<Self>) {
-        self.locale = locale;
+        self.locale = Rc::new(locale);
+        cx.notify();
+    }
+
+    /// Use a fixed locale for this viewer.
+    pub fn set_fixed_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        self.locale = Rc::new(move || locale);
         cx.notify();
     }
 
@@ -902,7 +908,7 @@ impl PdfView {
             path,
             style,
             quality,
-            locale: || Locale::supported("en").unwrap(),
+            locale: Rc::new(|| Locale::supported("en").unwrap()),
             page_count_label: None,
             pdf: None,
             bytes: None,
@@ -1171,7 +1177,7 @@ impl PdfView {
             return;
         }
         self.fit = if let Some(zoom) = position.zoom {
-            self.apply_zoom(zoom, cx);
+            self.apply_zoom(zoom.clamp(MIN_ZOOM, MAX_ZOOM), cx);
             None
         } else if position.fit_page {
             Some(FitMode::Page)
@@ -2000,16 +2006,15 @@ impl PdfView {
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         // A manual zoom takes over from any active fit mode.
         self.fit = None;
-        self.apply_zoom(zoom, cx);
+        self.apply_zoom(zoom.clamp(MIN_ZOOM, MAX_ZOOM), cx);
     }
 
     fn apply_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let z = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        if (z - self.zoom).abs() < 0.001 {
+        if (zoom - self.zoom).abs() < 0.001 {
             return;
         }
         let anchor = self.reading_position();
-        self.zoom = z;
+        self.zoom = zoom;
         self.generation = self.generation.wrapping_add(1);
         if let Some(anchor) = anchor {
             self.apply_reading_offset(anchor);
@@ -2080,7 +2085,8 @@ impl PdfView {
                 (avail_h / (PAGE_WIDTH * (ph / pw))).min(avail_w / PAGE_WIDTH)
             }
         };
-        self.apply_zoom(zoom, cx);
+        // Fit can go below the manual zoom floor in an embedded pane.
+        self.apply_zoom(zoom.min(MAX_ZOOM), cx);
     }
 
     /// Zoom in one step.
@@ -2090,6 +2096,9 @@ impl PdfView {
 
     /// Zoom out one step.
     pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        if self.zoom < MIN_ZOOM {
+            return;
+        }
         self.set_zoom(self.zoom / ZOOM_STEP, cx);
     }
 

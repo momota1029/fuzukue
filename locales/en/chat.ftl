@@ -154,7 +154,6 @@ chat-usage-cost = Cost: ${ $cost }
 chat-unknown-model = Unknown model
 chat-unspecified = Unspecified
 chat-up-to-attachments-per-message = Up to { $max_attachments } attachments per message
-chat-unsupported-clipboard-image = This clipboard image format isn’t supported
 chat-usage-turns = Reasoning: { $effort }{ STATUS_SEPARATOR() }{ $turns ->
     [one] { $turn_count } turn
    *[other] { $turn_count } turns
@@ -381,3 +380,12 @@ prompt-outbox-hide = Hide text
 prompt-outbox-retry = Resend
 prompt-outbox-discard = Discard
 prompt-outbox-remove-local = Remove from this device
+chat-write-a-message = Write a message
+chat-sending = Sending
+chat-answer = Answer
+chat-get-result = Get result
+chat-create-thread-prompt = Create a thread to start chatting.
+chat-approve = Approve
+chat-decline = Decline
+chat-answering-worker = Answering worker
+chat-back-to-chat = Back to chat

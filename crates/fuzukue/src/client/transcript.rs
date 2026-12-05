@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_i18n::{FluentArgs, Locale};
+
+use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -24,14 +26,18 @@ pub(crate) struct Transcript {
     pub(crate) pending: Option<Pending>,
     pub(crate) permission_mode: fuzukue_server_protocol::PermissionMode,
     pub(crate) progress: Option<String>,
+    locale: Option<Locale>,
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, Pending>,
+    pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
+    pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
+    creation_ids: HashSet<String>,
 }
 
 impl Transcript {
-    pub(crate) fn from_history(thread: Thread) -> Self {
-        let mut transcript = Self::default();
+    pub(crate) fn from_history(thread: Thread, locale: Locale) -> Self {
+        let mut transcript = Self { locale: Some(locale), ..Self::default() };
         for event in thread.events {
             transcript.apply(event);
         }
@@ -53,7 +59,10 @@ impl Transcript {
                 self.progress = None;
                 self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
             }
-            EventBody::ReplyDelta { text } => {
+            EventBody::ReplyDelta { text, document_edit } => {
+                if let Some(reference) = document_edit {
+                    self.document_edits.insert(self.reply.unwrap_or(self.lines.len()), reference);
+                }
                 if let Some(index) = self.reply {
                     self.lines[index].text.push_str(&text);
                 } else {
@@ -170,6 +179,12 @@ impl Transcript {
                     self.push(Role::Status, text);
                 }
             }
+            EventBody::DocumentCreated { creation } => {
+                if self.creation_ids.insert(creation.event_id.clone()) && creation.documents.len() > 1 {
+                    self.document_candidates.insert(self.lines.len(), creation);
+                    self.push(Role::Status, String::new());
+                }
+            }
             EventBody::Progress { text } => self.progress = Some(text),
             EventBody::JobLinked {
                 toryo_host,
@@ -180,16 +195,22 @@ impl Transcript {
                     Some(workspace) => format!("{toryo_host} / {workspace}"),
                     None => toryo_host,
                 };
-                self.push(Role::Status, format!("Project job on {location}"));
+                let mut args = FluentArgs::new();
+                args.set("location", location.as_str());
+                self.push(Role::Status, self.locale().format("fuzukue-client-project-job-on", &args));
                 self.progress = Some("Project job accepted".into());
             }
             EventBody::ResultLinked { result_id, .. } => self.lines.push(Line {
                 role: Role::Status,
-                text: "Project result".into(),
+                text: self.locale().text("fuzukue-client-project-result").into(),
                 result_id: Some(result_id),
                 attachments: Vec::new(),
             }),
         }
+    }
+
+    fn locale(&self) -> Locale {
+        self.locale.unwrap_or_else(|| Locale::supported("en").expect("English locale"))
     }
 
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
@@ -210,12 +231,47 @@ impl Transcript {
 
 #[cfg(test)]
 #[test]
+fn project_labels_follow_locale_for_live_events() {
+    for tag in ["en", "ja"] {
+        let locale = Locale::supported(tag).unwrap();
+        let mut args = FluentArgs::new();
+        args.set("location", "host / My Project");
+        let expected_job = locale.format("fuzukue-client-project-job-on", &args);
+        let expected_result = locale.text("fuzukue-client-project-result");
+        let mut transcript = Transcript {
+            locale: Some(locale),
+            ..Transcript::default()
+        };
+        transcript.apply(Event {
+            cursor: 1,
+            body: EventBody::JobLinked {
+                toryo_host: "host".into(),
+                workspace: Some("My Project".into()),
+                job_id: "job".into(),
+            },
+        });
+        transcript.apply(Event {
+            cursor: 2,
+            body: EventBody::ResultLinked {
+                toryo_host: "host".into(),
+                job_id: "job".into(),
+                result_id: "result".into(),
+            },
+        });
+        assert_eq!(transcript.lines[0].text, expected_job);
+        assert_eq!(transcript.lines[1].text, expected_result);
+        assert_eq!(transcript.lines[1].result_id.as_deref(), Some("result"));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn replayed_cursor_does_not_duplicate_a_reply_delta() {
     let mut transcript = Transcript::default();
     for (cursor, text) in [(1, "first "), (1, "first "), (2, "second")] {
         transcript.apply(Event {
             cursor,
-            body: EventBody::ReplyDelta { text: text.into() },
+            body: EventBody::ReplyDelta { text: text.into(), document_edit: None },
         });
     }
     assert_eq!(transcript.lines.len(), 1);
@@ -254,6 +310,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
             cursor: 4,
             body: EventBody::ReplyDelta {
                 text: "reply".into(),
+                document_edit: None,
             },
         },
         Event {

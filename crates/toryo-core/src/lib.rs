@@ -11,6 +11,7 @@ mod backend;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod client;
 mod command_session;
+mod documents;
 mod git;
 mod git_result;
 mod interrupted;
@@ -98,6 +99,8 @@ pub struct ToryoCore {
 struct Inner {
     store: Store,
     build_lock: Mutex<()>,
+    #[cfg(any(unix, windows))]
+    document_write_lock: Mutex<()>,
     runtime: Mutex<Runtime>,
     changed: Condvar,
     async_changed: watch::Sender<()>,
@@ -245,6 +248,8 @@ impl ToryoCore {
         let inner = Arc::new(Inner {
             store,
             build_lock: Mutex::new(()),
+            #[cfg(any(unix, windows))]
+            document_write_lock: Mutex::new(()),
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),

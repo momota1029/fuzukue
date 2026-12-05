@@ -1,0 +1,728 @@
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::Result;
+use fuzukue_server_protocol::{
+    Document, EditorTab, EditorTabTarget, Event, EventBody, Memo, Request, Response,
+};
+use gpui_kit::{
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
+    },
+    div,
+    prelude::*,
+    px, Context, Entity, Focusable as _, Window,
+};
+
+use super::{
+    document_browser::document_roots,
+    document_content::DocumentFile,
+    document_paths::DocumentPaths,
+    memo::MemoEditor,
+    rich_document::Viewer,
+    unexpected, wire, Client,
+};
+
+pub(super) const SIDEBAR_WIDTH: f32 = 245.;
+
+pub(super) struct Tab {
+    pub(super) opening: EditorTab,
+    pub(super) pinned: bool,
+    pub(super) viewer: Option<Entity<Viewer>>,
+    pub(super) last_activity: Option<std::time::Instant>,
+    pub(super) document: Option<Document>,
+    pub(super) memo: Option<MemoEditor>,
+    pub(super) error: Option<String>,
+}
+
+impl Tab {
+    pub(super) fn has_unsaved_changes(&self, cx: &Context<Client>) -> bool {
+        self.memo.as_ref().is_some_and(|memo| memo.dirty(cx))
+            || self.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).has_unsaved_changes(cx))
+    }
+
+    pub(super) fn is_saving(&self, cx: &Context<Client>) -> bool {
+        self.memo.as_ref().is_some_and(|memo| memo.saving)
+            || self.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).saving())
+    }
+}
+
+pub(super) enum CloseRequest {
+    Document(EditorTab),
+    Window,
+}
+
+enum TabAction {
+    Startup(Option<PathBuf>),
+    Refresh,
+    OpenDocument(String),
+    Open(EditorTabTarget),
+    CreateMemo,
+    OpenCreated(Vec<(EditorTab, String, u64)>),
+    Close(EditorTab),
+    SetPinned(EditorTab, bool),
+    Restore,
+}
+
+enum TabContent {
+    Document(Document),
+    Memo(Memo),
+}
+
+pub(super) async fn tab_command(address: SocketAddr, request: &Request) -> Response {
+    // A reply can be lost after commit. Reuse the same request and wait for its receipt.
+    loop {
+        match wire::command(address, request).await {
+            Ok(response) => return response,
+            Err(_) => smol::Timer::after(Duration::from_millis(600)).await,
+        };
+    }
+}
+
+impl Client {
+    pub(super) fn install_tab_handlers(window: &Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.update(cx, |this, cx| this.window_can_close(cx))
+                .unwrap_or(true)
+        });
+
+        let view = cx.weak_entity();
+        let window_id = window.window_handle().window_id();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            if window.window_handle().window_id() == window_id
+                && key.key.eq_ignore_ascii_case("t")
+                && mods.control
+                && mods.shift
+                && !mods.alt
+                && !mods.platform
+                && !window.has_active_dialog(cx)
+                && view
+                    .update(cx, |this, cx| this.restore_tab(window, cx))
+                    .unwrap_or(false)
+            {
+                cx.stop_propagation();
+            } else if window.window_handle().window_id() == window_id {
+                let _ = view.update(cx, |this, cx| {
+                    this.record_active_tab_use(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn load_tabs(
+        &mut self,
+        document: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::Startup(document), window, cx);
+    }
+
+    pub(super) fn refresh_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_tabs(TabAction::Refresh, window, cx);
+    }
+
+    pub(super) fn open_document(
+        &mut self,
+        document_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
+    }
+
+    pub(super) fn open_conversation(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(EditorTabTarget::Conversation { thread_id: id }, window, cx);
+    }
+
+    pub(super) fn open_tab(&mut self, target: EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_tabs(TabAction::Open(target), window, cx);
+    }
+
+    pub(super) fn create_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_tabs(TabAction::CreateMemo, window, cx);
+    }
+
+    pub(super) fn set_tab_pinned(
+        &mut self,
+        opening: EditorTab,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::SetPinned(opening, pinned), window, cx);
+    }
+
+    pub(super) fn open_document_id(
+        &mut self,
+        document_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
+    }
+
+    pub(super) fn queue_created_document(&mut self, source: &EditorTab, thread: &str, event: &Event) {
+        if let EventBody::DocumentCreated { creation } = &event.body {
+            if creation.conversation_id == thread && creation.main_document_id.is_some() {
+                self.pending_created_tabs.push((source.clone(), thread.to_owned(), event.cursor));
+            }
+        }
+    }
+
+    pub(super) fn open_queued_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_busy && self.close_request.is_none() && !self.pending_created_tabs.is_empty() {
+            let queued = std::mem::take(&mut self.pending_created_tabs);
+            self.change_tabs(TabAction::OpenCreated(queued), window, cx);
+        }
+    }
+
+    fn change_tabs(&mut self, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_busy || self.close_request.is_some() {
+            return;
+        }
+        self.tab_busy = true;
+        self.document_error = None;
+        if let TabAction::Close(tab) = &action {
+            self.closing_tab = Some(tab.clone());
+            if self
+                .active_tab
+                .is_some_and(|index| self.tabs[index].opening == *tab)
+            {
+                self.tab_focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+
+        let address = self.address;
+        let paths = self.document_paths.clone();
+        let mut loaded = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.viewer.is_some() || tab.memo.is_some())
+            .map(|tab| tab.opening.clone())
+            .collect::<Vec<_>>();
+        cx.spawn_in(window, async move |view, cx| {
+            let migrations = match (&action, &paths) {
+                (TabAction::Startup(_) | TabAction::Refresh | TabAction::Restore, Ok(paths)) => {
+                    paths.migrate_tabs(address).await
+                }
+                _ => Ok(HashMap::new()),
+            };
+            let client_request_id = format!("{:032x}", rand::random::<u128>());
+            let mut focus_source = None;
+            let changed = async {
+                let request = match &action {
+                    TabAction::Startup(None) | TabAction::Refresh => return Ok(None),
+                    TabAction::Startup(Some(path)) => Request::OpenEditorTab {
+                        target: EditorTabTarget::Document {
+                            document_id: startup_document(address, &paths, path).await?,
+                        },
+                        client_request_id,
+                    },
+                    TabAction::OpenDocument(document_id) => Request::OpenEditorTab {
+                        target: EditorTabTarget::Document { document_id: document_id.clone() },
+                        client_request_id,
+                    },
+                    TabAction::Open(target) => Request::OpenEditorTab {
+                        target: target.clone(),
+                        client_request_id,
+                    },
+                    TabAction::OpenCreated(creations) => {
+                        let mut focused = None;
+                        for (source, thread_id, cursor) in creations {
+                            let request = Request::OpenCreatedDocument {
+                                source: source.clone(),
+                                thread_id: thread_id.clone(),
+                                cursor: *cursor,
+                            };
+                            match tab_command(address, &request).await {
+                                Response::CreatedDocumentTab { tab: Some(tab), focus: true } => {
+                                    focus_source = Some(source.clone());
+                                    focused = Some(tab);
+                                }
+                                Response::CreatedDocumentTab { .. } => {}
+                                response => return Err(unexpected(response)),
+                            }
+                        }
+                        return Ok(focused);
+                    }
+                    TabAction::CreateMemo => Request::CreateMemo { client_request_id },
+                    TabAction::Close(tab) => Request::CloseEditorTab {
+                        tab: tab.clone(),
+                        client_request_id,
+                    },
+                    TabAction::SetPinned(tab, pinned) => Request::SetEditorTabPinned {
+                        tab: tab.clone(),
+                        pinned: *pinned,
+                        client_request_id,
+                    },
+                    TabAction::Restore => Request::RestoreEditorTab { client_request_id },
+                };
+                match tab_command(address, &request).await {
+                    Response::EditorTabChanged { tab } => Ok(tab),
+                    response => Err(unexpected(response)),
+                }
+            }
+            .await;
+
+            let mut focus = None;
+            let mut fallback = matches!(action, TabAction::Startup(_)).then_some(0);
+            let error = match (&action, changed) {
+                (TabAction::Close(expected), Ok(Some(tab))) if *expected == tab => {
+                    loaded.retain(|opening| opening.target != tab.target);
+                    fallback = view.update_in(cx, |this, window, cx| {
+                        this.closing_tab = None;
+                        this.remove_closed_tab(&tab, window, cx)
+                    }).ok().flatten();
+                    None
+                }
+                (TabAction::Close(_), Ok(_)) => {
+                    Some("Unexpected close receipt from fuzukue-server".into())
+                }
+                (TabAction::SetPinned(..), Ok(_)) => None,
+                (_, Ok(tab)) => {
+                    focus = tab.map(|tab| tab.target);
+                    None
+                }
+                (_, Err(error)) => Some(error.to_string()),
+            };
+
+            let snapshot = match tab_command(address, &Request::ListEditorTabs).await {
+                Response::EditorTabs { tabs, pinned } => {
+                    let mut snapshot = Vec::with_capacity(tabs.len());
+                    for opening in tabs {
+                        let content = if loaded.contains(&opening) {
+                            None
+                        } else {
+                            let request = match &opening.target {
+                                EditorTabTarget::Document { document_id } => Some(Request::GetDocument {
+                                    document_id: document_id.clone(),
+                                }),
+                                EditorTabTarget::Memo { memo_id } => Some(Request::GetMemo {
+                                    memo_id: memo_id.clone(),
+                                }),
+                                EditorTabTarget::Conversation { .. } => None,
+                            };
+                            if let Some(request) = request {
+                                Some(match tab_command(address, &request).await {
+                                    Response::Document { document } => Ok(TabContent::Document(document)),
+                                    Response::Memo { memo } => Ok(TabContent::Memo(memo)),
+                                    response => Err(unexpected(response)),
+                                })
+                            } else {
+                                None
+                            }
+                        };
+                        let is_pinned = pinned.contains(&opening);
+                        snapshot.push((opening, is_pinned, content));
+                    }
+                    Ok(snapshot)
+                }
+                response => Err(unexpected(response)),
+            };
+
+            // Switching editors must be ordered with expiration, including
+            // fallback selection after startup or an explicit close.
+            let fallback = match (&snapshot, fallback) {
+                (Ok(tabs), Some(index)) => tabs.get(index.min(tabs.len().saturating_sub(1))),
+                _ => None,
+            };
+            if let Some((opening, _, _)) = fallback {
+                let response = wire::command(address, &Request::RecordEditorTabUse {
+                    tab: opening.clone(),
+                }).await;
+                if matches!(response, Ok(Response::EditorTabUseRecorded)) {
+                    focus = Some(opening.target.clone());
+                }
+            }
+
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.tab_busy = false;
+                this.closing_tab = None;
+                this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
+                let focus = focus.filter(|_| focus_source.as_ref().is_none_or(|source| {
+                    this.active_tab.is_some_and(|index| this.tabs[index].opening == *source)
+                }));
+                match snapshot {
+                    Ok(snapshot) => this.apply_tab_snapshot(
+                        snapshot, migrations.unwrap_or_default(), focus, window, cx,
+                    ),
+                    Err(err) => this.document_error = Some(err.to_string()),
+                }
+                if let TabAction::Startup(_) = action {
+                    this.load_threads(None, window, cx);
+                }
+                this.open_queued_documents(window, cx);
+                this.refresh_after_inactivity(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_tab_snapshot(
+        &mut self,
+        snapshot: Vec<(EditorTab, bool, Option<Result<TabContent>>)>,
+        mut migration_errors: HashMap<String, String>,
+        focus: Option<EditorTabTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self
+            .active_tab
+            .map(|index| self.tabs[index].opening.clone());
+        let mut old = std::mem::take(&mut self.tabs);
+        for (opening, pinned, content) in snapshot {
+            let mut reopened = false;
+            let mut tab = if let Some(index) = old
+                .iter()
+                .position(|tab| tab.opening.target == opening.target)
+            {
+                let mut tab = old.remove(index);
+                reopened = tab.opening != opening;
+                tab.opening = opening;
+                tab
+            } else {
+                Tab {
+                    opening,
+                    pinned,
+                    viewer: None,
+                    last_activity: None,
+                    document: None,
+                    memo: None,
+                    error: None,
+                }
+            };
+            tab.pinned = pinned;
+            if let Some(content) = content {
+                match content {
+                    Ok(TabContent::Document(document)) if tab.viewer.is_none() => {
+                        let legacy = document.locator.toryo_id.strip_prefix("local-client-")
+                            .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                        if legacy {
+                            let message = self.locale.text("fuzukue-client-document-migrate-error");
+                            tab.error = Some(match migration_errors.remove(&document.id) {
+                                Some(error) => format!("{message} {error}"),
+                                None => message.into(),
+                            });
+                        } else {
+                            let paths = self.document_paths.as_ref().ok().cloned();
+                            let locale = self.locale;
+                            let address = self.address;
+                            let file = DocumentFile::from(&document);
+                            let rename_pending = self.document_rename_pending(&document.id);
+                            let viewer = cx.new(|cx| {
+                                let mut viewer = Viewer::remote(address, file, locale, px(SIDEBAR_WIDTH));
+                                viewer.set_rename_pending(rename_pending, cx);
+                                viewer.start_workspace(paths, window, cx);
+                                viewer
+                            });
+                            let mut waiting_for_editor = true;
+                            cx.observe_in(&viewer, window, move |this, viewer, window, cx| {
+                                if waiting_for_editor {
+                                    if let Some(focus) = viewer.read(cx).edit_focus(cx) {
+                                        waiting_for_editor = false;
+                                        let active = this.active_tab
+                                            .and_then(|index| this.tabs[index].viewer.as_ref());
+                                        if active == Some(&viewer) && this.tab_focus.is_focused(window) {
+                                            focus.focus(window, cx);
+                                        }
+                                    }
+                                }
+                                this.report_tab_drafts();
+                                cx.notify();
+                            }).detach();
+                            self.init_document_command(&document.id, window, cx);
+                            tab.viewer = Some(viewer);
+                            tab.error = None;
+                        }
+                        tab.document = Some(document);
+                    }
+                    Ok(TabContent::Document(document)) => tab.document = Some(document),
+                    Ok(TabContent::Memo(memo)) => {
+                        if !tab.memo.as_ref().is_some_and(|editor| editor.saving || editor.dirty(cx)) {
+                            tab.memo = Some(MemoEditor::new(tab.opening.clone(), memo, self.locale, window, cx));
+                            tab.error = None;
+                        }
+                    }
+                    Err(err) => tab.error = Some(err.to_string()),
+                }
+            }
+            let target = reopened.then(|| tab.opening.target.clone());
+            self.tabs.push(tab);
+            if let Some(target) = target {
+                self.resume_memo_save(&target, window, cx);
+            }
+        }
+
+        for tab in old {
+            // Another client may have closed an opening. Keep any local edits
+            // until this client has resolved its own discard confirmation.
+            if self.tab_has_draft(&tab, cx) {
+                self.tabs.push(tab);
+            } else if let Some(viewer) = tab.viewer {
+                viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
+            }
+        }
+
+        let focused = focus.as_ref().and_then(|target| self.tab_index(target));
+        let index = focused.or_else(|| {
+            previous.as_ref().and_then(|tab| self.tab_index(&tab.target))
+        });
+        self.active_tab = index;
+        if let Some(index) = focused {
+            self.focus_tab(index, window, cx);
+        } else if let Some(index) = index {
+            // A concurrent reopen may require new subscriptions for the current
+            // conversation. A background refresh leaves focus where it is.
+            let opening = &self.tabs[index].opening;
+            if let EditorTabTarget::Conversation { thread_id } = &opening.target {
+                if previous.as_ref() != Some(opening) {
+                    self.select(thread_id.clone(), opening.clone(), window, cx);
+                }
+            }
+        } else {
+            self.clear_conversation();
+        }
+    }
+
+    pub(super) fn tab_index(&self, target: &EditorTabTarget) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| &tab.opening.target == target)
+    }
+
+    pub(super) fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab == Some(index) || self.tab_has_draft(&self.tabs[index], cx) {
+            self.focus_tab(index, window, cx);
+            self.record_active_tab_use(cx);
+        } else {
+            self.open_tab(self.tabs[index].opening.target.clone(), window, cx);
+        }
+    }
+
+    fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_search.visible = false;
+        self.active_tab = Some(index);
+        let opening = self.tabs[index].opening.clone();
+        match &opening.target {
+            EditorTabTarget::Conversation { thread_id } => {
+                self.select(thread_id.clone(), opening.clone(), window, cx);
+                self.drafts[thread_id].input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            EditorTabTarget::Document { .. } => {
+                self.clear_conversation();
+                let focus = self.tabs[index]
+                    .viewer
+                    .as_ref()
+                    .and_then(|viewer| viewer.read(cx).edit_focus(cx))
+                    .unwrap_or_else(|| self.tab_focus.clone());
+                focus.focus(window, cx);
+            }
+            EditorTabTarget::Memo { .. } => {
+                self.clear_conversation();
+                if let Some(memo) = &self.tabs[index].memo {
+                    memo.focus(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_tab(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_busy || self.fetching || self.close_request.is_some() {
+            return;
+        }
+        let Some(index) = self.tabs.iter().position(|tab| &tab.opening == opening) else {
+            return;
+        };
+        if self.tabs[index].memo.as_ref().is_some_and(|memo| memo.saving) {
+            return;
+        }
+        if self.tabs[index].is_saving(cx) {
+            self.activate_tab(index, window, cx);
+            return;
+        }
+        if self.tabs[index].has_unsaved_changes(cx) {
+            self.close_request = Some(CloseRequest::Document(opening.clone()));
+            self.focus_tab(index, window, cx);
+        } else {
+            self.change_tabs(TabAction::Close(opening.clone()), window, cx);
+        }
+    }
+
+    fn remove_closed_tab(
+        &mut self,
+        opening: &EditorTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let index = self.tabs.iter().position(|tab| &tab.opening == opening)?;
+        if let Some(viewer) = self.tabs.remove(index).viewer {
+            viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
+        }
+        cx.notify();
+        let active = self.active_tab?;
+        if active == index {
+            self.active_tab = None;
+            self.clear_conversation();
+            return Some(index);
+        }
+        if active > index {
+            self.active_tab = Some(active - 1);
+        }
+        None
+    }
+
+    fn restore_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.fetching {
+            self.change_tabs(TabAction::Restore, window, cx);
+        }
+        true
+    }
+
+    pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tabs.iter().any(|tab| tab.is_saving(cx)) {
+            return false;
+        }
+        if self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx)) {
+            self.close_request = Some(CloseRequest::Window);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.close_request.take() {
+            Some(CloseRequest::Document(tab)) => {
+                self.change_tabs(TabAction::Close(tab), window, cx)
+            }
+            Some(CloseRequest::Window) => window.remove_window(),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn active_document(&self) -> Option<Result<Entity<Viewer>, String>> {
+        let tab = self.tabs.get(self.active_tab?)?;
+        if self.closing_tab.as_ref() == Some(&tab.opening) {
+            return Some(Err(self.locale.text("fuzukue-client-updating-tabs").into()));
+        }
+        match tab.opening.target {
+            EditorTabTarget::Document { .. } => Some(tab.viewer.clone().ok_or_else(|| {
+                tab.error.clone().unwrap_or_else(|| {
+                    self.locale
+                        .text("fuzukue-client-document-unavailable")
+                        .into()
+                })
+            })),
+            EditorTabTarget::Conversation { .. } | EditorTabTarget::Memo { .. } => None,
+        }
+    }
+
+    pub(super) fn tab_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let border = cx.theme().border;
+        let notice = if let Some(request) = &self.close_request {
+            let message = match request {
+                CloseRequest::Document(opening) => {
+                    let name = self
+                        .tab_index(&opening.target)
+                        .map(|index| self.tab_label(&self.tabs[index], cx))
+                        .unwrap_or_default();
+                    let mut args = fuzukue_i18n::FluentArgs::new();
+                    args.set("name", name.as_str());
+                    self.locale.format("editor-discard-unsaved-document", &args)
+                }
+                CloseRequest::Window => self.locale.text("editor-discard-unsaved-window").into(),
+            };
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(message))
+                .child(
+                    Button::new("keep-editing")
+                        .label(self.locale.text("editor-keep-editing"))
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_request = None;
+                            this.open_queued_documents(window, cx);
+                            this.refresh_after_inactivity(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("discard-and-close")
+                        .label(self.locale.text("editor-discard-changes-and-close"))
+                        .danger()
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
+                        ),
+                )
+        } else if self.tab_busy {
+            if self
+                .active_tab
+                .is_some_and(|index| self.closing_tab.as_ref() == Some(&self.tabs[index].opening))
+            {
+                return None;
+            }
+            h_flex().child(self.locale.text("fuzukue-client-updating-tabs"))
+        } else {
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(self.document_error.clone()?))
+                .child(
+                    Button::new("dismiss-document-error")
+                        .label(self.locale.text("fuzukue-client-dismiss"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.document_error = None;
+                            cx.notify();
+                        })),
+                )
+        };
+        Some(
+            notice
+                .px_4()
+                .py_2()
+                .text_sm()
+                .border_b_1()
+                .border_color(border),
+        )
+    }
+}
+
+async fn startup_document(
+    address: SocketAddr,
+    paths: &Result<DocumentPaths, String>,
+    path: &Path,
+) -> Result<String> {
+    let absolute = std::path::absolute(path)?;
+    let path = path.canonicalize().unwrap_or(absolute);
+    let paths = paths.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
+    let locator = paths.locate(&path, &document_roots(address).await?)?;
+    Ok(DocumentFile::resolve(address, locator).await?.id)
+}
+
+pub(super) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}

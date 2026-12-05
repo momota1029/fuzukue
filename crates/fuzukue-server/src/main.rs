@@ -1,3 +1,4 @@
+use fuzukue_server::service::FixtureEditorTabs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -9,8 +10,15 @@ use std::{
     time::Duration,
 };
 use fuzukue_server_protocol::{
-    Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R, Thread, ThreadSummary,
+    DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
+    Thread, ThreadSummary,
 };
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CaptureRequest {
+    FixtureExpireEditorTab { tab: fuzukue_server_protocol::EditorTab },
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
@@ -50,6 +58,29 @@ fn handle(s: &mut State, q: Q) -> R {
             thread_id,
             work: serde_json::json!({"todos": [], "jobs": []}),
         },
+        Q::ListEditorTabs | Q::OpenEditorTab { .. } | Q::CloseEditorTab { .. }
+        | Q::RestoreEditorTab { .. } | Q::SubscribeEditorTab { .. }
+        | Q::WatchEditorTabOpenWork { .. } | Q::WatchEditorTabDrafts { .. }
+        | Q::CloseEditorTabDraftSession { .. } | Q::SetEditorTabPinned { .. }
+        | Q::EditorTabDraftCheck { .. } | Q::SyncEditorTabDrafts { .. } | Q::RecordEditorTabUse { .. } =>
+            error("unsupported", "Editor tab lifecycle requires the regular server"),
+        Q::ExternalEvent { thread_id, idempotency_key, text } => {
+            let Ok(creation) = serde_json::from_str::<DocumentCreation>(&text) else {
+                return error("invalid_request", "Invalid document creation fixture");
+            };
+            if creation.conversation_id != thread_id || creation.event_id != idempotency_key {
+                return error("invalid_request", "Document creation fixture identity mismatch");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "Thread not found");
+            };
+            if !thread.events.iter().any(|event| matches!(&event.body,
+                E::DocumentCreated { creation } if creation.event_id == idempotency_key
+            )) {
+                emit(thread, E::DocumentCreated { creation });
+            }
+            R::ExternalEventAccepted { thread_id }
+        }
         Q::ListThreads => R::Threads {
             threads: s
                 .threads
@@ -74,6 +105,17 @@ fn handle(s: &mut State, q: Q) -> R {
             s.threads.push(t.clone());
             R::Thread { thread: t }
         }
+        Q::RenameThread { thread_id, title } => {
+            let title = title.trim();
+            if title.is_empty() || title.contains(['\n', '\r', '\0']) {
+                return error("invalid_request", "A single-line title is required");
+            }
+            let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) else {
+                return error("not_found", "thread not found");
+            };
+            thread.title = title.to_owned();
+            R::ThreadRenamed { thread_id, title: thread.title.clone() }
+        }
         Q::SetPermissionMode { thread_id, mode } => match s.threads.iter_mut().find(|t| t.id == thread_id) {
             Some(t) if !t.active => {
                 t.permission_mode = mode;
@@ -83,7 +125,7 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(_) => error("busy", "Change permissions between desk turns"),
             None => error("not_found", "thread not found"),
         },
-        Q::GetThread { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
+        Q::GetThread { thread_id } | Q::GetThreadWithDocumentEvents { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
@@ -101,7 +143,7 @@ fn handle(s: &mut State, q: Q) -> R {
                 | Q::Answer { thread_id, .. }
                 | Q::Approve { thread_id, .. }
                 | Q::Cancel { thread_id } => thread_id,
-                _ => unreachable!(),
+                _ => return error("unsupported", "Request requires the regular server"),
             };
             let Some(t) = s.threads.iter_mut().find(|t| &t.id == id) else {
                 return error("not_found", "thread not found");
@@ -155,9 +197,10 @@ fn handle(s: &mut State, q: Q) -> R {
                         t,
                         E::ReplyDelta {
                             text: "Fixture reply: ".into(),
+                            document_edit: None,
                         },
                     );
-                    emit(t, E::ReplyDelta { text: text.clone() });
+                    emit(t, E::ReplyDelta { text: text.clone(), document_edit: None });
                     if text.contains("[question]") {
                         let id = format!("question-{}", cursor);
                         t.pending = Some(Pending {
@@ -261,7 +304,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
         });
     }
     let reply = if starting { "I queued the review." } else { "The review is running." };
-    emit(thread, E::ReplyDelta { text: reply.into() });
+    emit(thread, E::ReplyDelta { text: reply.into(), document_edit: None });
     emit(thread, E::TurnFinished { outcome: "completed".into() });
     if !starting {
         emit(thread, E::WorkerStatus {
@@ -273,7 +316,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
         emit(thread, E::WorkerEvent {
             job_id: JOB.into(), status: "completed".into(), text: "Review finished.".into(), prompt_id: None,
         });
-        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into() });
+        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into(), document_edit: None });
         emit(thread, E::TurnFinished { outcome: "completed".into() });
     }
     thread.active = false;
@@ -347,11 +390,17 @@ fn client(
     mut stream: TcpStream,
     state: Arc<Mutex<State>>,
     path: PathBuf,
+    tabs: Arc<FixtureEditorTabs>,
     event_interval: Duration,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
+        if let Ok(CaptureRequest::FixtureExpireEditorTab { tab }) = serde_json::from_str(&line) {
+            send(&mut stream, &tabs.expire_for_capture(tab).map_err(io::Error::other)?)?;
+            line.clear();
+            continue;
+        }
         let q: Q = match serde_json::from_str(&line) {
             Ok(q) => q,
             Err(e) => {
@@ -360,15 +409,94 @@ fn client(
                 continue;
             }
         };
-        if let Q::Subscribe {
-            thread_id,
-            mut after,
-        } = q
-        {
+        if let Q::WriteDocument { document_id, operation_id, .. } = &q {
+            if let Some(path) = std::env::var_os("FUZUKUE_SHOT_SAVE_OUTCOME") {
+                // The headless editor scenario can supply a single recovery receipt.
+                match fs::read(&path) {
+                    Ok(bytes) if fs::remove_file(path).is_ok() => {
+                        let outcome = serde_json::from_slice(&bytes)?;
+                        send(&mut stream, &R::DocumentWrite {
+                            document_id: document_id.clone(),
+                            operation_id: operation_id.clone(),
+                            outcome,
+                        })?;
+                        line.clear();
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        if let Some(response) = tabs.dispatch(&q).map_err(io::Error::other)? {
+            send(&mut stream, &response)?;
+            line.clear();
+            continue;
+        }
+        if let Q::WatchFile { document_id, revision } = q {
+            let mut previous = Some(revision);
             loop {
+                let current = tabs.file_revision(&document_id).map_err(io::Error::other)?;
+                if current != previous {
+                    send(&mut stream, &R::FileChanged {
+                        document_id: document_id.clone(),
+                        revision: current.clone(),
+                    })?;
+                    previous = current;
+                }
+                if subscriber_closed(&mut stream, Duration::from_secs(1))? {
+                    return Ok(());
+                }
+            }
+        }
+        if let Q::WatchEditorTabDrafts { window_id } = &q {
+            if let Some(id) = window_id {
+                tabs.register_draft_window(id).map_err(io::Error::other)?;
+            }
+            send(&mut stream, &R::EditorTabDraftSession)?;
+            while !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        if let Q::CloseEditorTabDraftSession { window_id } = &q {
+            tabs.close_draft_window(window_id).map_err(io::Error::other)?;
+            return send(&mut stream, &R::EditorTabDraftSessionClosed);
+        }
+        if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
+            if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+            }
+            send(&mut stream, &R::OpenWork {
+                thread_id: thread_id.clone(),
+                work: serde_json::json!({"todos": [], "jobs": []}),
+            })?;
+            while tabs.has_thread(tab, thread_id).map_err(io::Error::other)?
+                && !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            return Ok(());
+        }
+        let subscription = match &q {
+            Q::Subscribe { thread_id, after } => Some((thread_id, *after, None)),
+            Q::SubscribeEditorTab { tab, thread_id, after }
+            | Q::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => {
+                Some((thread_id, *after, Some(tab)))
+            }
+            _ => None,
+        };
+        if let Some((thread_id, mut after, tab)) = subscription {
+            if let Some(tab) = tab {
+                if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                    return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+                }
+            }
+            loop {
+                if let Some(tab) = tab {
+                    if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                        return Ok(());
+                    }
+                }
                 let batch = {
                     let s = state.lock().unwrap();
-                    let Some(t) = s.threads.iter().find(|t| t.id == thread_id) else {
+                    let Some(t) = s.threads.iter().find(|t| &t.id == thread_id) else {
                         send(&mut stream, &error("not_found", "thread not found"))?;
                         return Ok(());
                     };
@@ -406,7 +534,33 @@ fn client(
         }
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
-        let response = handle(&mut next, q);
+        let creating = matches!(q, Q::CreateThread { .. });
+        let response = if matches!(q, Q::PostDocumentEdit { .. }) {
+            for thread in &next.threads {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+            let (response, thread) = tabs.post_edit(&q).map_err(io::Error::other)?;
+            if let Some(thread) = thread {
+                if let Some(existing) = next.threads.iter_mut().find(|existing| existing.id == thread.id) {
+                    *existing = thread;
+                } else {
+                    next.threads.push(thread);
+                }
+            }
+            response
+        } else {
+            handle(&mut next, q)
+        };
+        if creating {
+            if let R::Thread { thread } = &response {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
+        if let R::ExternalEventAccepted { thread_id } = &response {
+            if let Some(thread) = next.threads.iter().find(|thread| &thread.id == thread_id) {
+                tabs.sync_thread(thread).map_err(io::Error::other)?;
+            }
+        }
         if !matches!(response, R::Error { .. }) {
             if let Err(e) = persist(&path, &next) {
                 send(&mut stream, &error("storage", &e.to_string()))?;
@@ -439,6 +593,14 @@ fn fixture() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
         Err(e) => return Err(e),
     };
+    let mut tabs = FixtureEditorTabs::open(&path).map_err(io::Error::other)?;
+    if let Some(root) = std::env::var_os("FUZUKUE_SERVER_FIXTURE_DOCUMENTS").filter(|root| !root.is_empty()) {
+        tabs = tabs.with_files(&path.with_extension("toryo"), Path::new(&root)).map_err(io::Error::other)?;
+    }
+    let tabs = Arc::new(tabs);
+    for thread in &state.threads {
+        tabs.sync_thread(thread).map_err(io::Error::other)?;
+    }
     let address =
         std::env::var("FUZUKUE_SERVER_FIXTURE_ADDRESS").unwrap_or_else(|_| "127.0.0.1:7878".into());
     let event_interval = std::env::var("FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS")
@@ -459,8 +621,9 @@ fn fixture() -> io::Result<()> {
         let stream = stream?;
         let state = state.clone();
         let path = path.clone();
+        let tabs = tabs.clone();
         thread::spawn(move || {
-            let _ = client(stream, state, path, event_interval);
+            let _ = client(stream, state, path, tabs, event_interval);
         });
     }
     Ok(())
@@ -483,8 +646,9 @@ mod tests {
     #[test]
     fn wire_reconnect_replays_persisted_events() {
         use std::net::TcpListener;
-        let path = std::env::temp_dir().join(format!("fuzukue-server-wire-{}.json", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.json");
+        let tabs = Arc::new(FixtureEditorTabs::open(&path).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
@@ -493,8 +657,9 @@ mod tests {
             for stream in listener.incoming() {
                 let state = state.clone();
                 let path = saved.clone();
+                let tabs = tabs.clone();
                 thread::spawn(move || {
-                    let _ = client(stream.unwrap(), state, path, Duration::ZERO);
+                    let _ = client(stream.unwrap(), state, path, tabs, Duration::ZERO);
                 });
             }
         });

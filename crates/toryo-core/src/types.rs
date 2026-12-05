@@ -394,6 +394,7 @@ pub enum Accepted {
     AgentInput(crate::AgentInputReceipt),
     AgentPermissions(crate::AgentPermissionRevision),
     AgentSubmissionCancelled,
+    DocumentRename,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -419,6 +420,16 @@ pub enum Error {
     NotFound,
     #[error("core or storage unavailable")]
     Unavailable,
+    #[error("recoverable document writes are unavailable")]
+    DocumentWriteUnavailable,
+    #[error("exclusive document rename is unavailable")]
+    DocumentRenameUnavailable,
+    #[error("document destination already exists")]
+    DocumentDestinationExists,
+    #[error("document revision changed")]
+    DocumentRevisionChanged,
+    #[error("document rename could not be confirmed")]
+    DocumentRenameUnconfirmed,
     #[error("management directory already in use")]
     AlreadyInUse,
     #[error("request ID was accepted with different arguments")]

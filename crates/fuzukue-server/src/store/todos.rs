@@ -106,6 +106,8 @@ mod tests {
         let id = db.todo_add(&thread, "preserve")?;
         drop(db);
         let conn = rusqlite::Connection::open(&path)?;
+        crate::store::tabs::remove_schema(&conn)?;
+        crate::store::documents::remove_schema(&conn)?;
         conn.execute_batch("ALTER TABLE thread_todos DROP COLUMN spec;
                             ALTER TABLE thread_todos DROP COLUMN waiting;
                             PRAGMA user_version = 10;")?;

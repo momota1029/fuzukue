@@ -1,0 +1,530 @@
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use anyhow::Result;
+use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::{
+    DocumentEditContext, DocumentRange, DocumentSnapshot, DocumentWriteOutcome,
+};
+use gpui_kit::{img, ObjectFit, RenderImage, Task};
+
+use super::*;
+use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media};
+
+pub(super) struct Remote {
+    pub(super) address: SocketAddr,
+    pub(super) file: DocumentFile,
+    pub(super) locale: Locale,
+    revision: Option<String>,
+    read_task: Option<Task<()>>,
+    save_task: Option<Task<()>>,
+    read_notice: Option<String>,
+    save_notice: Option<SaveNotice>,
+    latest: Option<DocumentSnapshot>,
+    pdf: Option<Entity<gpui_pdf::PdfView>>,
+    image: Option<Arc<RenderImage>>,
+    fragment: Option<String>,
+}
+
+enum SaveNotice {
+    Conflict,
+    Status(String),
+}
+
+impl SaveNotice {
+    fn text(&self, locale: Locale) -> &str {
+        match self {
+            Self::Conflict => locale.text("fuzukue-client-document-save-conflict"),
+            Self::Status(message) => message,
+        }
+    }
+}
+
+pub(super) enum Save {
+    Source,
+    Block { value: String, replacement: String },
+    Position,
+}
+
+impl Viewer {
+    pub(crate) fn remote(
+        address: SocketAddr,
+        file: DocumentFile,
+        locale: Locale,
+        inset: Pixels,
+    ) -> Self {
+        let mut viewer = Self::from_source(
+            file.locator.relative_path.clone().into(),
+            inset,
+            String::new(),
+        );
+        viewer.remote = Some(Remote {
+            address,
+            file,
+            locale,
+            revision: None,
+            read_task: None,
+            save_task: None,
+            read_notice: None,
+            save_notice: None,
+            latest: None,
+            pdf: None,
+            image: None,
+            fragment: None,
+        });
+        viewer
+    }
+
+    pub(super) fn read_only_file(
+        address: SocketAddr,
+        file: DocumentFile,
+        locale: Locale,
+        fragment: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Self> {
+        cx.new(|cx| {
+            let mut viewer = Self::remote(address, file, locale, px(0.));
+            viewer.read_only = true;
+            viewer.remote.as_mut().unwrap().fragment = fragment;
+            viewer.watch(window, cx);
+            viewer
+        })
+    }
+
+    pub(super) fn locale(&self) -> Locale {
+        self.remote.as_ref().map_or_else(
+            || Locale::supported("en").unwrap_or(Locale::JAPANESE),
+            |remote| remote.locale,
+        )
+    }
+
+    pub(crate) fn supports_document_command(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| matches!(remote.file.media(), Media::Text))
+    }
+
+    pub(crate) fn command_context(&self, cx: &App) -> Option<DocumentEditContext> {
+        if !self.supports_document_command() || !self.is_editable_text() {
+            return None;
+        }
+        let source = self.workspace.as_ref().and_then(Workspace::source_input);
+        let mut text = self.document.source.clone();
+        let mut selection = None;
+        if let Some(input) = source {
+            let input = input.read(cx);
+            if self.source_is_dirty(cx) {
+                text = input.text().to_string();
+            }
+            let range = input.selected_range();
+            if !range.is_empty() && input.text() == text.as_str() && text.get(range.clone()).is_some() {
+                selection = Some(DocumentRange { start: range.start, end: range.end });
+            }
+        } else if let Some(edit) = self.edit.as_ref().filter(|edit| edit.is_dirty(cx)) {
+            text = self.document.replace(&edit.id, &edit.expected, &edit.replacement(cx)).ok()?;
+        }
+        Some(DocumentEditContext { base: DocumentSnapshot::new(text), selection })
+    }
+
+    pub(crate) fn is_editable_text(&self) -> bool {
+        self.remote.as_ref().is_none_or(|remote| {
+            remote.revision.is_some() && matches!(remote.file.media(), Media::Text)
+        })
+    }
+
+    pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.remote.as_mut().unwrap();
+        let address = remote.address;
+        let file = remote.file.clone();
+        let locale = remote.locale;
+        let svg_renderer = cx.svg_renderer();
+        remote.read_task = Some(cx.spawn_in(window, async move |view, cx| loop {
+            let result = file.read(address, locale, svg_renderer.clone()).await;
+            let revision = result
+                .as_ref()
+                .ok()
+                .map(|content| content.revision().to_owned());
+            if view
+                .update_in(cx, |this, window, cx| {
+                    this.receive_content(result, window, cx)
+                })
+                .is_err()
+            {
+                break;
+            }
+            if let Some(revision) = revision {
+                if file.wait_for_change(address, revision).await.is_ok() {
+                    continue;
+                }
+            }
+            smol::Timer::after(Duration::from_secs(2)).await;
+        }));
+    }
+
+    fn receive_content(
+        &mut self,
+        result: Result<Content>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving() {
+            // The save receipt restarts the watch from the server's current content.
+            return;
+        }
+        let dirty = self.has_unsaved_changes(cx) || self.edit.is_some() || self.drag.is_some();
+        let remote = self.remote.as_mut().unwrap();
+        let content = match result {
+            Ok(content) => content,
+            Err(error) => {
+                let key = if remote.revision.is_some() {
+                    "fuzukue-client-document-read-interrupted"
+                } else {
+                    "fuzukue-client-document-unavailable"
+                };
+                remote.read_notice = Some(format!("{} {error}", remote.locale.text(key)));
+                cx.notify();
+                return;
+            }
+        };
+        remote.read_notice = None;
+        if remote.revision.as_deref() == Some(content.revision()) {
+            remote.latest = None;
+            if let Some(edit) = &mut self.edit {
+                edit.conflict = None;
+            }
+        } else if let Content::Text(snapshot) = content {
+            if dirty {
+                remote.latest = Some(snapshot);
+                self.update_block_conflict();
+            } else {
+                remote.latest = None;
+                remote.revision = Some(snapshot.revision);
+                self.replace_source(snapshot.text, window, cx);
+            }
+        } else if let Content::Pdf { revision, bytes } = content {
+            remote.revision = Some(revision);
+            if let Some(pdf) = remote.pdf.take() {
+                pdf.update(cx, |pdf, cx| pdf.release(window, cx));
+            }
+            let path = self.path.clone();
+            let fragment = remote.fragment.as_deref();
+            let page = fragment
+                .and_then(|fragment| fragment.strip_prefix("page="))
+                .and_then(|page| page.parse::<usize>().ok());
+            let theme = cx.theme();
+            let style = gpui_pdf::PdfStyle {
+                bg: theme.muted,
+                border: theme.border,
+                placeholder_bg: theme.secondary,
+                placeholder_fg: theme.muted_foreground,
+                header_fg: theme.foreground,
+                header_muted: theme.muted_foreground,
+            };
+            remote.pdf = Some(cx.new(|cx| {
+                let mut pdf = gpui_pdf::PdfView::from_bytes(
+                    path,
+                    bytes,
+                    Rc::new(move || style),
+                    Rc::new(|| 1.),
+                    cx,
+                );
+                pdf.set_fixed_locale(remote.locale, cx);
+                if let Some(page) = page {
+                    pdf.restore_reading_position(
+                        gpui_pdf::ReadingPosition {
+                            page: page.saturating_sub(1),
+                            x: 0.,
+                            y: 0.,
+                            zoom: None,
+                            fit_page: false,
+                        },
+                        cx,
+                    );
+                } else if self.read_only {
+                    pdf.fit_width(cx);
+                }
+                pdf
+            }));
+        } else if let Content::Image { revision, data } = content {
+            remote.revision = Some(revision);
+            remote.image = Some(data);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_latest_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving()
+            || self.edit.is_some()
+            || self.drag.is_some()
+            || self.has_unsaved_changes(cx)
+        {
+            return;
+        }
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        if matches!(remote.save_notice, Some(SaveNotice::Conflict)) {
+            remote.save_notice = None;
+        }
+        if let Some(snapshot) = remote.latest.take() {
+            self.receive_content(Ok(Content::Text(snapshot)), window, cx);
+        }
+    }
+
+    fn replace_source(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self
+            .workspace
+            .as_ref()
+            .and_then(Workspace::source_input)
+            .cloned()
+        {
+            input.update(cx, |input, cx| input.set_value(source.clone(), window, cx));
+        }
+        self.update_document(source);
+        self.restore_source_editor(window, cx);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_notice_contains(&self, key: &str) -> bool {
+        self.shot_notice_mentions(self.locale().text(key))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_notice_mentions(&self, text: &str) -> bool {
+        self.remote_notices()
+            .into_iter()
+            .flatten()
+            .any(|notice| notice.contains(text))
+    }
+
+    fn update_block_conflict(&mut self) {
+        if let Some((edit, latest)) = self
+            .edit
+            .as_mut()
+            .zip(self.remote.as_ref().and_then(|r| r.latest.as_ref()))
+        {
+            let latest = Document::parse(latest.text.clone());
+            edit.conflict = latest.by_id(&edit.id).and_then(|element| {
+                let current = element.raw(&latest.source);
+                (current != edit.expected).then(|| {
+                    similar::TextDiff::from_lines(edit.expected.as_str(), current)
+                        .unified_diff()
+                        .to_string()
+                })
+            });
+        }
+    }
+
+    pub(super) fn remote_body(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let remote = self.remote.as_ref()?;
+        if let Some(pdf) = &remote.pdf {
+            return Some(pdf.clone().into_any_element());
+        }
+        if let Some(image) = &remote.image {
+            return Some(
+                img(image.clone())
+                    .id("document-image")
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            );
+        }
+        if remote.revision.is_none() {
+            return Some(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .children(
+                        remote
+                            .read_notice
+                            .is_none()
+                            .then(|| remote.locale.text("fuzukue-client-folder-loading")),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.read_only && (remote.fragment.is_some() || self.is_source_format()) {
+            let text = remote.fragment.as_ref().map_or_else(
+                || self.document.source.clone(),
+                |fragment| {
+                    let name = format!("{}#{fragment}", self.path.display());
+                    original_lines(&name, self.document.source.clone())
+                },
+            );
+            return Some(
+                div()
+                    .id("original-text")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(raw(&text, cx))
+                    .into_any_element(),
+            );
+        }
+        None
+    }
+
+    pub(super) fn remote_notices(&self) -> [Option<&str>; 3] {
+        self.remote.as_ref().map_or([None; 3], |remote| {
+            [
+                remote.read_notice.as_deref(),
+                remote
+                    .save_notice
+                    .as_ref()
+                    .map(|notice| notice.text(remote.locale)),
+                remote
+                    .latest
+                    .as_ref()
+                    .filter(|_| !matches!(remote.save_notice, Some(SaveNotice::Conflict)))
+                    .map(|_| remote.locale.text("fuzukue-client-document-external-edit")),
+            ]
+        })
+    }
+
+    pub(super) fn release_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(remote) = &mut self.remote {
+            remote.read_task = None;
+            if let Some(pdf) = remote.pdf.take() {
+                pdf.update(cx, |pdf, cx| pdf.release(window, cx));
+            }
+        }
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.save_task.is_some())
+    }
+
+    pub(super) fn save_text(
+        &mut self,
+        text: String,
+        save: Save,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        let Some(expected_revision) = remote.revision.clone() else {
+            return;
+        };
+        if remote.save_task.is_some() {
+            return;
+        }
+        if self.rename_pending {
+            remote.save_notice = Some(SaveNotice::Status(
+                remote.locale.text("fuzukue-client-document-rename-pending").into(),
+            ));
+            cx.notify();
+            return;
+        }
+        if !fuzukue_server_protocol::valid_document_text(&text) {
+            remote.save_notice = Some(SaveNotice::Status(
+                remote
+                    .locale
+                    .text("fuzukue-client-document-invalid-text")
+                    .into(),
+            ));
+            cx.notify();
+            return;
+        }
+        let address = remote.address;
+        let document_id = remote.file.id.clone();
+        let locale = remote.locale;
+        remote.save_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let outcome = write_document(address, &document_id, expected_revision, text.clone(), locale).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.finish_save(outcome, text, save, window, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_save(
+        &mut self,
+        outcome: Result<DocumentWriteOutcome, String>,
+        text: String,
+        save: Save,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let remote = self.remote.as_mut().unwrap();
+        remote.save_task = None;
+        let locale = remote.locale;
+        let notice = match outcome {
+            Ok(DocumentWriteOutcome::Saved {
+                revision,
+                concurrent_save,
+            }) if DocumentSnapshot::new(text.clone()).revision == revision => {
+                remote.revision = Some(revision);
+                remote.latest = None;
+                if let Save::Block { value, replacement } = &save {
+                    if let Some(edit) = &mut self.edit {
+                        if edit.input.read(cx).value().as_ref() == value.as_str() {
+                            self.edit = None;
+                        } else {
+                            // Edits typed during the save belong to the next draft.
+                            edit.expected.clone_from(replacement);
+                            edit.initial_value.clone_from(value);
+                            edit.conflict = None;
+                        }
+                    }
+                }
+                if let Some(workspace) = &mut self.workspace {
+                    let working_source =
+                        workspace.source_input().map(|input| input.read(cx).value());
+                    workspace.draft_base = working_source
+                        .as_ref()
+                        .filter(|working| working.as_ref() != text)
+                        .map(|_| text.clone());
+                    self.update_document(text);
+                }
+                SaveNotice::Status(concurrent_save.map_or_else(
+                    || {
+                        locale
+                            .text(if matches!(save, Save::Position) {
+                                "fuzukue-client-document-position-saved"
+                            } else {
+                                "fuzukue-client-document-saved"
+                            })
+                            .to_owned()
+                    },
+                    |notice| {
+                        recovery_notice(locale, "fuzukue-client-document-concurrent-save", notice)
+                    },
+                ))
+            }
+            Ok(DocumentWriteOutcome::RevisionChanged { .. }) => SaveNotice::Conflict,
+            Ok(DocumentWriteOutcome::RecoveryNeeded { notice }) => SaveNotice::Status(
+                recovery_notice(locale, "fuzukue-client-document-recovery-needed", notice),
+            ),
+            Ok(DocumentWriteOutcome::Saved { .. }) => SaveNotice::Status(
+                locale
+                    .text("fuzukue-client-document-save-unconfirmed")
+                    .into(),
+            ),
+            Err(error) => SaveNotice::Status(error),
+        };
+        self.remote.as_mut().unwrap().save_notice = Some(notice);
+        self.watch(window, cx);
+        cx.notify();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn remote_pdf(&self) -> Option<&Entity<gpui_pdf::PdfView>> {
+        self.remote.as_ref()?.pdf.as_ref()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_content_ready(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.revision.is_some())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn read_failed(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.read_notice.is_some())
+    }
+}

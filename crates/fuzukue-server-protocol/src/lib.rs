@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+mod document_edit;
+mod document_creation;
+pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
+mod document_merge;
+pub use document_edit::*;
+pub use document_merge::preview_document_edit;
+
 /// Maximum raw bytes in one attachment transfer frame.
 pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
 pub const MAX_ATTACHMENT_SIZE: u64 = 50 * 1024 * 1024;
@@ -40,17 +47,205 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
+/// A configured Toryo project workspace available for document selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentRoot {
+    pub toryo_id: String,
+    pub root_id: String,
+    pub name: String,
+}
+
+/// An entry in one Toryo workspace directory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileEntry {
+    pub name: String,
+    pub relative_path: String,
+    pub is_directory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<DocumentId>,
+}
+
+/// A bounded portion of a file, tied to the revision of the complete content.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileChunk {
+    pub revision: String,
+    pub media_type: String,
+    pub size: u64,
+    pub offset: u64,
+    pub data: String,
+}
+
+/// A server-issued opaque document identity.
+pub type DocumentId = String;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub id: DocumentId,
+    pub display_name: String,
+    pub locator: DocumentLocator,
+}
+
+/// A canonical relative path supplied by the Toryo that owns the authorized root.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentLocator {
+    pub toryo_id: String,
+    pub root_id: String,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Document {
+    pub id: DocumentId,
+    pub locator: DocumentLocator,
+    pub display_name: String,
+    pub parent: Option<DocumentParent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentParent {
+    pub thread_id: String,
+    pub title: String,
+    pub archived: bool,
+}
+
+/// The parent the client displayed when the user confirmed or sent the request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DocumentParentExpectation {
+    Unassigned,
+    Thread { thread_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DocumentRoute {
+    Parent { expected_parent: DocumentParentExpectation },
+    /// An instruction from an existing conversation leaves the document's parent alone.
+    Thread { thread_id: String },
+}
+
+/// Stable identity of a tab across close, restore, and restart.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EditorTabTarget {
+    Conversation { thread_id: String },
+    Document { document_id: DocumentId },
+    Memo { memo_id: String },
+}
+
+/// A server-owned note, independent of file roots and conversations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Memo {
+    pub id: String,
+    pub text: String,
+    pub revision: i64,
+}
+
+/// One opening of a stable tab. Old view subscriptions expire when it closes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditorTab {
+    pub target: EditorTabTarget,
+    pub generation: i64,
+}
+
+/// Local protection for a tab opening in one editor window. Draft contents stay local.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditorTabProtection {
+    pub tab: EditorTab,
+    pub draft: bool,
+    pub pending_save: bool,
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     ListThreads,
+    /// The durable open tab set, in display order.
+    ListEditorTabs,
+    /// Dedicated connection for one draft-capable editor window.
+    WatchEditorTabDrafts {
+        #[serde(default)]
+        window_id: Option<String>,
+    },
+    /// Replace the window's protection snapshot. Revisions increase across reconnects.
+    SyncEditorTabDrafts {
+        window_id: String,
+        revision: i64,
+        protected: Vec<EditorTabProtection>,
+    },
+    /// Retire a window after it has discarded its local editor state.
+    CloseEditorTabDraftSession { window_id: String },
+    /// Reply on that connection for the outstanding check. Omitted tabs are held.
+    EditorTabDraftCheck { clean: Vec<EditorTab> },
+    RecordEditorTabUse { tab: EditorTab },
+    SetEditorTabPinned {
+        tab: EditorTab,
+        pinned: bool,
+        client_request_id: String,
+    },
+    ListSidebarItems,
+    CreateMemo {
+        client_request_id: String,
+    },
+    GetMemo {
+        memo_id: String,
+    },
+    SaveMemo {
+        tab: EditorTab,
+        expected_revision: i64,
+        text: String,
+    },
+    OpenEditorTab {
+        target: EditorTabTarget,
+        client_request_id: String,
+    },
+    /// Apply a durable creation event to a live conversation view.
+    OpenCreatedDocument {
+        source: EditorTab,
+        thread_id: String,
+        cursor: u64,
+    },
+    /// A document client sends this after a successful save or resolved discard.
+    CloseEditorTab {
+        tab: EditorTab,
+        client_request_id: String,
+    },
+    /// Pop the newest closed tab for Ctrl+Shift+T.
+    RestoreEditorTab {
+        client_request_id: String,
+    },
+    /// Streams for a single tab opening. A document may stream its current parent.
+    SubscribeEditorTab {
+        tab: EditorTab,
+        thread_id: String,
+        after: u64,
+    },
+    /// Like SubscribeEditorTab, including typed document creation events.
+    SubscribeEditorTabWithDocumentEvents {
+        tab: EditorTab,
+        thread_id: String,
+        after: u64,
+    },
+    /// Watch one tab opening's thread work until the view ends.
+    WatchEditorTabOpenWork {
+        tab: EditorTab,
+        thread_id: String,
+    },
     WatchOpenWork { thread_id: String },
     CreateThread {
         title: String,
     },
     GetThread {
         thread_id: String,
+    },
+    /// Get full history including typed document creation events.
+    GetThreadWithDocumentEvents {
+        thread_id: String,
+    },
+    RenameThread {
+        thread_id: String,
+        title: String,
     },
     SetPermissionMode {
         thread_id: String,
@@ -66,6 +261,86 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_ids: Vec<String>,
+    },
+    /// Register a Toryo file. Only a newly registered file can inherit an origin.
+    RegisterDocument {
+        locator: DocumentLocator,
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_thread_id: Option<String>,
+    },
+    GetDocument {
+        document_id: DocumentId,
+    },
+    ListDocuments,
+    /// Accepted identifies the actual thread and turn cursor.
+    /// Keep the draft until accepted and resend the same request after a lost acknowledgement.
+    PostDocumentInstruction {
+        document_id: DocumentId,
+        client_request_id: String,
+        route: DocumentRoute,
+        text: String,
+    },
+    /// Propose an edit using the frozen context. Older servers reject this operation.
+    PostDocumentEdit {
+        document_id: DocumentId,
+        client_request_id: String,
+        route: DocumentRoute,
+        text: String,
+        edit: DocumentEditContext,
+    },
+    ListDocumentRoots,
+    ListFiles { toryo_id: String, relative_path: String },
+    ListLegacyTabDocuments { toryo_id: String },
+    /// Move an old client-local selection into a verified Toryo workspace.
+    MigrateDocument {
+        document_id: DocumentId,
+        previous_locator: DocumentLocator,
+        locator: DocumentLocator,
+    },
+    /// Move the file within its current Toryo workspace at a revision from ReadDocument.
+    /// Retry a pending request with the same operation ID and arguments.
+    RenameDocument {
+        document_id: DocumentId,
+        operation_id: String,
+        destination: String,
+        expected_revision: String,
+    },
+    ReadFileChunk { document_id: DocumentId, offset: u64 },
+    WatchFile { document_id: DocumentId, revision: String },
+    ReadDocument {
+        document_id: DocumentId,
+    },
+    GetDocumentEditProposal {
+        document_id: DocumentId,
+        client_request_id: String,
+    },
+    PreviewDocumentEdit {
+        document_id: DocumentId,
+        base: DocumentSnapshot,
+        proposal: DocumentEditProposal,
+    },
+    /// Save the confirmed text at the expected revision on a supported Toryo host.
+    WriteDocument {
+        document_id: DocumentId,
+        operation_id: String,
+        expected_revision: String,
+        text: String,
+    },
+    ReconnectDocument {
+        document_id: DocumentId,
+        client_request_id: String,
+        expected_parent: DocumentParentExpectation,
+        thread_id: String,
+    },
+    NewDocumentConversation {
+        document_id: DocumentId,
+        client_request_id: String,
+        expected_parent: DocumentParentExpectation,
+    },
+    SetThreadArchived {
+        thread_id: String,
+        archived: bool,
     },
     ListAttachments {
         thread_id: String,
@@ -157,6 +432,8 @@ pub enum EventBody {
     },
     ReplyDelta {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document_edit: Option<DocumentEditReference>,
     },
     Progress {
         text: String,
@@ -222,6 +499,10 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
     },
+    DocumentCreated {
+        #[serde(flatten)]
+        creation: DocumentCreation,
+    },
     TurnFinished {
         outcome: String,
     },
@@ -231,6 +512,23 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
+    EditorTabs {
+        tabs: Vec<EditorTab>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pinned: Vec<EditorTab>,
+    },
+    EditorTabDraftSession,
+    EditorTabDraftSessionClosed,
+    EditorTabDraftsSynced { reopened: bool },
+    CheckEditorTabDrafts { tabs: Vec<EditorTab> },
+    EditorTabDraftCheckFinished { changed: bool },
+    EditorTabUseRecorded,
+    SidebarItems { documents: Vec<DocumentSummary>, memos: Vec<Memo> },
+    Memo { memo: Memo },
+    /// The original transition result on retry. A null tab means restore found no closed tab.
+    EditorTabChanged { tab: Option<EditorTab> },
+    /// Replay returns only a currently open tab and suppresses repeated focus.
+    CreatedDocumentTab { tab: Option<EditorTab>, focus: bool },
     OpenWork { thread_id: String, work: serde_json::Value },
     Attachments { attachments: Vec<Attachment> },
     AttachmentUploadReady,
@@ -239,6 +537,40 @@ pub enum Response {
     AttachmentChunk { data: String, end: bool },
     AttachmentRemoved,
     Thread { thread: Thread },
+    ThreadRenamed { thread_id: String, title: String },
+    Document { document: Document },
+    Documents { documents: Vec<DocumentSummary> },
+    DocumentRenamed {
+        document_id: DocumentId,
+        operation_id: String,
+        locator: DocumentLocator,
+        display_name: String,
+    },
+    DocumentRoots { roots: Vec<DocumentRoot> },
+    LegacyTabDocuments { documents: Vec<Document> },
+    FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
+    FileChunk { document_id: DocumentId, chunk: FileChunk },
+    FileChanged { document_id: DocumentId, revision: Option<String> },
+    DocumentRead {
+        document_id: DocumentId,
+        snapshot: DocumentSnapshot,
+    },
+    DocumentEditPreview {
+        document_id: DocumentId,
+        preview: DocumentEditPreview,
+    },
+    DocumentWrite {
+        document_id: DocumentId,
+        operation_id: String,
+        outcome: DocumentWriteOutcome,
+    },
+    DocumentEditProposal {
+        document_id: DocumentId,
+        edit: DocumentEditContext,
+        proposal: DocumentEditProposal,
+    },
+    /// A retry returns the original result. GetDocument reads the current association.
+    DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
     ExternalEventAccepted { thread_id: String },

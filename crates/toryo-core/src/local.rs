@@ -96,6 +96,19 @@ pub enum Request {
         artifact: ArtifactId,
         bytes: u64,
     },
+    WriteDocument {
+        workspace: WorkspaceId,
+        relative_path: String,
+        expected_revision: String,
+        text: String,
+    },
+    RenameDocument {
+        request: RequestId,
+        workspace: WorkspaceId,
+        source: String,
+        destination: String,
+        expected_revision: String,
+    },
     ReadSavedFile {
         snapshot: SnapshotId,
         #[serde(with = "crate::paths")]
@@ -127,6 +140,11 @@ pub enum Response {
     AgentModel(String),
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),
+    DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
+    FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
+    FileChunk(fuzukue_server_protocol::FileChunk),
+    DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
+    DocumentRenamed,
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),
@@ -136,6 +154,7 @@ pub enum Response {
     CommonAgentProgress(crate::CommonAgentProgress),
     AgentStatus(AgentStatus),
     AgentResult(AgentResult),
+    PublishedDocuments(fuzukue_server_protocol::PublishedDocuments),
     End,
     Error(Error),
 }
@@ -272,8 +291,15 @@ async fn serve_request(
         {
             *command
         }
-        // Saved snapshots can include agent output from a previous owner-key session.
-        request if owner.is_none() && !matches!(request, Request::ReadSavedFile { .. }) => request,
+        // Saved snapshots and changes to live documents require an owner key.
+        request
+            if owner.is_none()
+                && !matches!(
+                    request,
+                    Request::ReadSavedFile { .. }
+                        | Request::WriteDocument { .. }
+                        | Request::RenameDocument { .. }
+                ) => request,
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
@@ -336,6 +362,32 @@ async fn serve_request(
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
         }
+        #[cfg(any(target_os = "linux", windows))]
+        Request::WriteDocument { workspace, relative_path, expected_revision, text } => session
+            .call(move |core, actor| {
+                core.write_document(actor, &workspace, &relative_path, &expected_revision, text)
+            })
+            .await
+            .map(Response::DocumentWrite),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Request::WriteDocument { .. } => Err(Error::DocumentWriteUnavailable),
+        #[cfg(any(target_os = "linux", windows))]
+        Request::RenameDocument {
+            request,
+            workspace,
+            source,
+            destination,
+            expected_revision,
+        } => session
+            .call(move |core, actor| {
+                core.rename_document(
+                    actor, &request, &workspace, &source, &destination, &expected_revision,
+                )
+            })
+            .await
+            .map(|()| Response::DocumentRenamed),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Request::RenameDocument { .. } => Err(Error::DocumentRenameUnavailable),
         Request::ReadSavedFile { snapshot, path, offset, bytes } => session
             .read_saved_file(snapshot, path, offset, bytes)
             .await
