@@ -28,6 +28,8 @@ pub enum AgentCall {
         workspace: crate::WorkspaceId,
         relative_path: String,
     },
+    ListFiles { workspace: crate::WorkspaceId, relative_path: String },
+    ReadFileChunk { workspace: crate::WorkspaceId, relative_path: String, offset: u64 },
     StageAttachment {
         id: String,
         size: u64,
@@ -161,6 +163,12 @@ pub(super) async fn serve(
             .call(move |core, actor| core.submit_agent_model(actor, &request, input, selection, skills, connection))
             .await
             .map(Response::Accepted),
+        AgentCall::ListFiles { workspace, relative_path } => session
+            .call(move |core, actor| core.list_files(actor, &workspace, &relative_path))
+            .await.map(Response::FileEntries),
+        AgentCall::ReadFileChunk { workspace, relative_path, offset } => session
+            .call(move |core, actor| core.read_file_chunk(actor, &workspace, &relative_path, offset))
+            .await.map(Response::FileChunk),
         AgentCall::ReadDocument { workspace, relative_path } => session
             .call(move |core, actor| core.read_document(actor, &workspace, &relative_path))
             .await

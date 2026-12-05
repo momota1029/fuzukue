@@ -134,6 +134,8 @@ pub enum Response {
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),
     DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
+    FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
+    FileChunk(fuzukue_server_protocol::FileChunk),
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),

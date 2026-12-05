@@ -45,6 +45,26 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
+/// An entry in one Toryo workspace directory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileEntry {
+    pub name: String,
+    pub relative_path: String,
+    pub is_directory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<DocumentId>,
+}
+
+/// A bounded portion of a file, tied to the revision of the complete content.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileChunk {
+    pub revision: String,
+    pub media_type: String,
+    pub size: u64,
+    pub offset: u64,
+    pub data: String,
+}
+
 /// A server-issued opaque document identity.
 pub type DocumentId = String;
 
@@ -181,6 +201,9 @@ pub enum Request {
         text: String,
         edit: DocumentEditContext,
     },
+    ListFiles { toryo_id: String, relative_path: String },
+    ReadFileChunk { document_id: DocumentId, offset: u64 },
+    WatchFile { document_id: DocumentId, revision: String },
     ReadDocument {
         document_id: DocumentId,
     },
@@ -391,6 +414,9 @@ pub enum Response {
     AttachmentRemoved,
     Thread { thread: Thread },
     Document { document: Document },
+    FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
+    FileChunk { document_id: DocumentId, chunk: FileChunk },
+    FileChanged { document_id: DocumentId, revision: Option<String> },
     DocumentRead {
         document_id: DocumentId,
         snapshot: DocumentSnapshot,

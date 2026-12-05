@@ -9,6 +9,35 @@ use serde_json::json;
 impl Server {
     pub(super) async fn document_request(&self, request: Request) -> Response {
         match request {
+            Request::ListFiles { toryo_id, relative_path } => {
+                let Some(route) = self.settings.host(&toryo_id) else {
+                    return error("toryo_unavailable", "The selected Toryo is unavailable");
+                };
+                let value = match route.agent(json!({
+                    "op": "list_files", "workspace": route.project_workspace, "relative_path": relative_path,
+                }), "file_entries").await {
+                    Ok(value) => value,
+                    Err(_) => return error("toryo_unavailable", "Toryo could not list this folder"),
+                };
+                let Ok(mut entries) = serde_json::from_value::<Vec<fuzukue_server_protocol::FileEntry>>(value) else {
+                    return error("toryo_unavailable", "Toryo returned an invalid folder listing");
+                };
+                for entry in &mut entries {
+                    if entry.is_directory { continue; }
+                    let locator = DocumentLocator { toryo_id: toryo_id.clone(), root_id: route.project_workspace.clone(), relative_path: entry.relative_path.clone() };
+                    match self.store.register_document(&locator, &entry.name, None) {
+                        Ok(crate::store::documents::DocumentOutcome::Accepted(document)) => entry.document_id = Some(document.id),
+                        _ => return error("storage", "Could not register a document"),
+                    }
+                }
+                Response::FileEntries { toryo_id, relative_path, entries }
+            }
+            Request::ReadFileChunk { document_id, offset } => {
+                match self.read_file_chunk(&document_id, offset).await {
+                    Ok(chunk) => Response::FileChunk { document_id, chunk },
+                    Err(response) => response,
+                }
+            }
             Request::ReadDocument { document_id } => match self.read_document(&document_id).await {
                 Ok(snapshot) => Response::DocumentRead {
                     document_id,
@@ -84,7 +113,16 @@ impl Server {
         Ok((locator, route))
     }
 
-    async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
+    pub(super) async fn read_file_chunk(&self, id: &str, offset: u64) -> Result<fuzukue_server_protocol::FileChunk, Response> {
+        let (locator, route) = self.document_route(id)?;
+        let value = route.agent(json!({
+            "op": "read_file_chunk", "workspace": locator.root_id,
+            "relative_path": locator.relative_path, "offset": offset,
+        }), "file_chunk").await.map_err(|_| error("toryo_unavailable", "Toryo could not read the file"))?;
+        serde_json::from_value(value).map_err(|_| error("toryo_unavailable", "Toryo returned an invalid file chunk"))
+    }
+
+    pub(super) async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
         let (locator, route) = self.document_route(id)?;
         let snapshot = route
             .agent(

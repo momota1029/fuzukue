@@ -9,7 +9,7 @@ use crate::{
         Action, Admission, ExternalEventAdmission, Store, Turn,
     },
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab, EventBody, Request, Response,
 };
@@ -258,6 +258,9 @@ impl Server {
                         .stream(&mut input, &mut output, thread_id, Some(after), Some(tab))
                         .await;
                 }
+                Ok(Request::WatchFile { document_id, revision }) => {
+                    return self.watch_file(&mut input, &mut output, document_id, revision).await;
+                }
                 Ok(Request::GetResult {
                     thread_id,
                     result_id,
@@ -308,7 +311,7 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
-                Ok(request @ (Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
@@ -510,6 +513,7 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            | Request::ListFiles { .. } | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
@@ -547,6 +551,33 @@ impl Server {
             ),
         };
         Ok(response)
+    }
+
+    async fn watch_file(
+        &self,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        document_id: String,
+        revision: String,
+    ) -> Result<()> {
+        let mut previous = Some(revision);
+        let mut clock = interval(Duration::from_secs(1));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = reader.read_u8() => return Ok(()),
+                _ = clock.tick() => {
+                    let current = match self.read_document(&document_id).await {
+                        Ok(snapshot) => Some(snapshot.revision),
+                        Err(_) => self.read_file_chunk(&document_id, 0).await.ok().map(|chunk| chunk.revision),
+                    };
+                    if current != previous {
+                        send(writer, Response::FileChanged { document_id: document_id.clone(), revision: current.clone() }).await?;
+                        previous = current;
+                    }
+                }
+            }
+        }
     }
 
     async fn stream(

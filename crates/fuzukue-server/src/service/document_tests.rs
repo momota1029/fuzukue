@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::ensure;
 use serde_json::json;
 use std::{path::Path, sync::Barrier};
 
@@ -494,6 +495,103 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     fs::remove_file(&path)?;
     let missing = server.document_request(Request::ReadDocument { document_id: id }).await;
     assert_eq!(serde_json::to_value(missing)?["code"], "not_found");
+    serving.abort();
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+#[ignore = "requires a built local Toryo bridge on Linux"]
+async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
+    use std::{fs, process::Command};
+    use toryo_core::{local::LocalServer, ActorId, CopyBackend, ProcessRunner, ToryoCore};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let home = tempfile::tempdir()?;
+    let root = home.path().join("root");
+    let management = home.path().join("toryo");
+    fs::create_dir(&root)?;
+    ensure!(Command::new("git").args(["init", "--quiet", "--template="]).current_dir(&root).status()?.success());
+    fs::write(root.join("note.txt"), "first")?;
+    fs::write(root.join("image.png"), b"image bytes")?;
+    fs::write(root.join("sample.pdf"), vec![7u8; 400_000])?;
+    fs::create_dir(root.join("folder"))?;
+    let second_root = home.path().join("second-root");
+    fs::create_dir(&second_root)?;
+    ensure!(Command::new("git").args(["init", "--quiet", "--template="]).current_dir(&second_root).status()?.success());
+    fs::write(second_root.join("other.txt"), "second workspace")?;
+    let core = ToryoCore::with_components(management.clone(), Arc::new(CopyBackend), Arc::new(ProcessRunner), toryo_core::Retention::default())?;
+    let actor = ActorId("fixture".into());
+    let workspace = core.register_workspace(&actor, &toryo_core::RequestId("register".into()), &root, toryo_core::RunSettings::default())?.accepted;
+    let second_workspace = core.register_workspace(&actor, &toryo_core::RequestId("register-second".into()), &second_root, toryo_core::RunSettings::default())?.accepted;
+    let mut toryo = LocalServer::bind(core, actor)?;
+    let key_file = home.path().join("owner-key");
+    fs::write(&key_file, toryo.enable_agent_access()?)?;
+    #[cfg(windows)]
+    let transport = {
+        toryo.publish_endpoint(&management)?;
+        format!("management_directory = {:?}\n", management)
+    };
+    #[cfg(target_os = "linux")]
+    let transport = {
+        let bridge = PathBuf::from(std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE").context("Missing fixture bridge")?);
+        format!("distro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = {:?}\n", bridge, toryo.socket_path())
+    };
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&format!(
+        "port = 0\n[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'fixture-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n[[toryo]]\nhost = 'second-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n",
+        key_file, workspace.id.0, key_file, second_workspace.id.0
+    ))?;
+    let serving = tokio::spawn(toryo.serve());
+    let list = || Request::ListFiles { toryo_id: "fixture-pc".into(), relative_path: String::new() };
+    let Response::FileEntries { entries, .. } = server.document_request(list()).await else { anyhow::bail!("listing failed") };
+    let note = entries.iter().find(|e| e.name == "note.txt").unwrap().document_id.clone().unwrap();
+    let image = entries.iter().find(|e| e.name == "image.png").unwrap().document_id.clone().unwrap();
+    let pdf = entries.iter().find(|e| e.name == "sample.pdf").unwrap().document_id.clone().unwrap();
+    assert!(entries.iter().any(|e| e.name == "folder" && e.is_directory && e.document_id.is_none()));
+    assert!(!entries.iter().any(|e| e.name == "other.txt"));
+    let Response::FileEntries { entries: second, .. } = server.document_request(Request::ListFiles { toryo_id: "second-pc".into(), relative_path: String::new() }).await else { anyhow::bail!("second Toryo listing failed") };
+    assert!(second.iter().any(|e| e.name == "other.txt"));
+    assert!(!second.iter().any(|e| e.name == "note.txt"));
+    let second_id = second.iter().find(|e| e.name == "other.txt").unwrap().document_id.clone().unwrap();
+    let Response::DocumentRead { snapshot: second_text, .. } = server.document_request(Request::ReadDocument { document_id: second_id }).await else { anyhow::bail!("second Toryo read failed") };
+    assert_eq!(second_text.text, "second workspace");
+    let Response::FileEntries { entries: again, .. } = server.document_request(list()).await else { anyhow::bail!("second listing failed") };
+    assert_eq!(again.iter().find(|e| e.name == "note.txt").unwrap().document_id.as_deref(), Some(note.as_str()));
+    let Response::FileChunk { chunk, .. } = server.document_request(Request::ReadFileChunk { document_id: image, offset: 0 }).await else { anyhow::bail!("binary read failed") };
+    assert_eq!(chunk.media_type, "image/png");
+    assert_eq!(chunk.data, "aW1hZ2UgYnl0ZXM=");
+    let Response::FileChunk { chunk: first, .. } = server.document_request(Request::ReadFileChunk { document_id: pdf.clone(), offset: 0 }).await else { anyhow::bail!("PDF read failed") };
+    let Response::FileChunk { chunk: last, .. } = server.document_request(Request::ReadFileChunk { document_id: pdf, offset: 384 * 1024 }).await else { anyhow::bail!("PDF continuation failed") };
+    assert_eq!(first.media_type, "application/pdf");
+    assert_eq!(first.size, 400_000);
+    assert_eq!(first.revision, last.revision);
+    assert_eq!(last.offset, 384 * 1024);
+    let denied = server.document_request(Request::ListFiles { toryo_id: "other".into(), relative_path: String::new() }).await;
+    assert!(matches!(denied, Response::Error { .. }));
+    let traversal = server.document_request(Request::ListFiles { toryo_id: "fixture-pc".into(), relative_path: "../".into() }).await;
+    assert!(matches!(traversal, Response::Error { .. }));
+    let Response::DocumentRead { snapshot, .. } = server.document_request(Request::ReadDocument { document_id: note.clone() }).await else { anyhow::bail!("text read failed") };
+    assert_eq!(snapshot.text, "first");
+
+    let (client, server_io) = tokio::io::duplex(8192);
+    let (client_read, mut client_write) = tokio::io::split(client);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let server = Arc::new(server);
+    let task = tokio::spawn(async move { server.client(server_read, server_write).await });
+    let mut client_read = BufReader::new(client_read);
+    let request = serde_json::to_vec(&Request::WatchFile { document_id: note.clone(), revision: snapshot.revision })?;
+    client_write.write_all(&request).await?;
+    client_write.write_all(b"\n").await?;
+    fs::write(root.join("note.txt"), "external change")?;
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(10), client_read.read_line(&mut response)).await??;
+    let event: Response = serde_json::from_str(&response)?;
+    assert!(matches!(event, Response::FileChanged { document_id, revision: Some(revision) }
+        if document_id == note && revision == fuzukue_server_protocol::DocumentSnapshot::new("external change".into()).revision));
+    drop(client_write);
+    drop(client_read);
+    tokio::time::timeout(Duration::from_secs(5), task).await???;
     serving.abort();
     Ok(())
 }

@@ -1,5 +1,7 @@
 use crate::{git, paths, ActorId, Error, ToryoCore, WorkspaceId};
-use fuzukue_server_protocol::{valid_document_text, DocumentSnapshot, MAX_DOCUMENT_BYTES};
+use fuzukue_server_protocol::{valid_document_text, DocumentSnapshot, FileChunk, FileEntry, MAX_DOCUMENT_BYTES};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -19,6 +21,42 @@ impl ToryoCore {
     ) -> Result<DocumentSnapshot, Error> {
         let root = self.document_root(actor, workspace)?;
         read_snapshot(&document_path(&root, relative_path)?)
+    }
+
+    /// List immediate entries of a directory in the actor's registered workspace.
+    pub fn list_files(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<Vec<FileEntry>, Error> {
+        let root = self.document_root(actor, workspace)?;
+        let dir = if relative_path.is_empty() { root.clone() } else { document_path(&root, relative_path)? };
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir).map_err(read_error)? {
+            let entry = entry.map_err(read_error)?;
+            let kind = entry.file_type().map_err(read_error)?;
+            if !kind.is_file() && !kind.is_dir() { continue; }
+            let name = entry.file_name().into_string().map_err(|_| Error::InvalidInput)?;
+            if name.contains(['/', '\\', '\0']) { continue; }
+            let relative_path = if relative_path.is_empty() { name.clone() } else { format!("{relative_path}/{name}") };
+            entries.push(FileEntry { name, relative_path, is_directory: kind.is_dir(), document_id: None });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    /// Read a bounded base64 chunk with a revision of the entire file.
+    pub fn read_file_chunk(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str, offset: u64) -> Result<FileChunk, Error> {
+        let root = self.document_root(actor, workspace)?;
+        let path = document_path(&root, relative_path)?;
+        if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
+        let media_type = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+            "pdf" => "application/pdf", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif", "webp" => "image/webp", _ => return Err(Error::InvalidInput),
+        };
+        let mut bytes = Vec::new();
+        File::open(path).map_err(read_error)?.take(50 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(read_error)?;
+        if bytes.len() > 50 * 1024 * 1024 || offset > bytes.len() as u64 { return Err(Error::InvalidInput); }
+        let start = offset as usize;
+        let end = (start + 384 * 1024).min(bytes.len());
+        Ok(FileChunk { revision: format!("{:x}", Sha256::digest(&bytes)), media_type: media_type.into(),
+            size: bytes.len() as u64, offset, data: STANDARD.encode(&bytes[start..end]) })
     }
 
     fn document_root(&self, actor: &ActorId, workspace: &WorkspaceId) -> Result<PathBuf, Error> {
