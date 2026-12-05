@@ -112,7 +112,16 @@ impl Transcript {
                 }
             }
             EventBody::Progress { text } => self.progress = Some(text),
-            EventBody::JobLinked { .. } => {
+            EventBody::JobLinked {
+                toryo_host,
+                workspace,
+                ..
+            } => {
+                let location = match workspace {
+                    Some(workspace) => format!("{toryo_host} / {workspace}"),
+                    None => toryo_host,
+                };
+                self.push(Role::Status, format!("Project job on {location}"));
                 self.progress = Some("Project job accepted".into());
             }
             EventBody::ResultLinked { result_id, .. } => self.lines.push(Line {
@@ -163,6 +172,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
             cursor: 2,
             body: EventBody::JobLinked {
                 toryo_host: "host".into(),
+                workspace: Some("workspace".into()),
                 job_id: "job".into(),
             },
         },
@@ -193,7 +203,8 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
         transcript.apply(event);
     }
     assert_eq!(transcript.cursor, 5);
-    assert_eq!(transcript.lines.len(), 3);
+    assert_eq!(transcript.lines.len(), 4);
+    assert_eq!(transcript.lines[1].text, "Project job on host / workspace");
     assert_eq!(transcript.progress.as_deref(), Some("working"));
     assert_eq!(transcript.pending.as_ref().unwrap().id, "prompt");
     transcript.apply(Event {

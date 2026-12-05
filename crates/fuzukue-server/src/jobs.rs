@@ -2,14 +2,14 @@ use crate::{
     bridge::RemoteError,
     desk,
     service::Server,
-    settings::{self, ProjectTest, Skill},
+    settings::{self, ProjectTest, Skill, Toryo},
     store::Turn,
 };
 use anyhow::{ensure, Context, Result};
+use fuzukue_server_protocol::EventBody as Event;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
-use fuzukue_server_protocol::EventBody as Event;
 use tokio::time::{interval, MissedTickBehavior};
 
 const COMMAND: &str = r#"You are fuzukue-server's project command role. Think and write your handoffs in English.
@@ -29,9 +29,10 @@ Preserve the result and any caveats. Keep conversational style out of artifacts.
 If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
 For other inputs, return one JSON object with no Markdown:
 {"action":"reply","text":"your answer to the user"}
-{"action":"work","text":"your short acknowledgment before project work begins"}
+{"action":"work","text":"your short acknowledgment before project work begins","workspace":"configured workspace name"}
 Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
-For project work, acknowledge the specific request briefly without claiming it is done."#;
+For project work, select a name from workspaces when the user's words specify the workspace or host. Omit workspace to use default_workspace. If the intended workspace is unclear, ask in a reply.
+Acknowledge the specific request briefly without claiming it is done."#;
 
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
 Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
@@ -41,6 +42,8 @@ Keep the language and conventions appropriate to any artifacts. Return questions
 struct Work {
     phase: Phase,
     remote: Option<Remote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -139,8 +142,13 @@ impl TestOutcome {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum IntakeDecision {
-    Reply { text: String },
-    Work { text: String },
+    Reply {
+        text: String,
+    },
+    Work {
+        text: String,
+        workspace: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -174,12 +182,18 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
             return finish(server, &turn, "cancelled", Vec::new());
         }
         if work.phase.uses_desk() {
-            return run_desk(server, &turn, work.phase).await;
+            return run_desk(server, &turn, work).await;
         }
-        let remote = match prepare(server, &turn, &work.phase).await {
+        let route = server.settings.workspace(work.workspace.as_deref())?;
+        let remote = match prepare(server, &turn, &work.phase, route).await {
             Ok(remote) => remote,
-            Err(error) if retry(&error) => return Err(error),
-            Err(error) => return failed(server, &turn, format!("{error:#}")),
+            Err(error) => {
+                return failed(
+                    server,
+                    &turn,
+                    format!("{} / {}: {error:#}", route.host, route.name()),
+                );
+            }
         };
         work.remote = Some(remote);
         save(
@@ -190,13 +204,16 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         )?;
     }
 
-    let route = &server.settings.toryo;
     let remote = work.remote.as_ref().expect("prepared");
-    ensure!(
-        remote.host == route.host,
-        "The turn is waiting for its original Toryo host {}",
-        remote.host
-    );
+    let route = server.settings.host(&remote.host).with_context(|| {
+        format!(
+            "The turn is waiting for its original Toryo host {}",
+            remote.host
+        )
+    })?;
+    if matches!(work.phase, Phase::Project { .. }) && work.workspace.is_none() {
+        work.workspace = Some(route.name().to_owned());
+    }
     while let Some(remote) = work.remote.as_ref().filter(|remote| remote.job.is_none()) {
         let receipt = if server.store.cancel_requested(&turn)? {
             let receipt = route
@@ -218,7 +235,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
                 {
                     // A server upgrade can leave a desk job already in Toryo.
                     let workspace = text_field(&remote.input, "workspace")?;
-                    let snapshot = observe(server, workspace).await?;
+                    let snapshot = observe(route, workspace).await?;
                     let remote = work.remote.as_mut().expect("prepared");
                     remote.input["snapshot"] = json!(snapshot);
                     remote.refreshed_snapshot = true;
@@ -235,6 +252,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         let events = if matches!(work.phase, Phase::Project { .. }) {
             vec![Event::JobLinked {
                 toryo_host: route.host.clone(),
+                workspace: work.workspace.clone(),
                 job_id: job.clone(),
             }]
         } else {
@@ -248,7 +266,7 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         .as_ref()
         .and_then(|remote| remote.job.clone())
         .expect("submitted");
-    match follow(server, &turn, &mut work, &job).await {
+    match follow(server, &turn, &mut work, route, &job).await {
         Ok(()) => {}
         Err(error) if error.downcast_ref::<RemoteError>().is_some() && !retry(&error) => {
             return failed(server, &turn, format!("{error:#}"));
@@ -265,14 +283,14 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let remote = work.remote.expect("submitted");
+    let remote = work.remote.take().expect("submitted");
     let mut events = Vec::new();
     if matches!(work.phase, Phase::Project { .. }) {
-        // Toryo addresses an agent result by its job ID.
+        // Toryo job IDs belong to their host. This ID belongs to the conversation.
         events.push(Event::ResultLinked {
             toryo_host: route.host.clone(),
-            job_id: job.clone(),
-            result_id: job,
+            job_id: job,
+            result_id: remote.request.clone(),
         });
     }
     if remote.unsupported_prompt {
@@ -315,37 +333,37 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if remote.test_outcome == Some(TestOutcome::Passed) {
         output = format!("Toryo recorded a passing run_tests result (Exit(0)).\n\n{output}");
     }
-    advance(
-        server,
-        &turn,
-        work.phase,
-        output,
-        Some(&remote.request),
-        events,
-    )
+    advance(server, &turn, work, output, Some(&remote.request), events)
 }
 
-async fn run_desk(server: &Server, turn: &Turn, phase: Phase) -> Result<()> {
-    let result = desk_reply(server, turn, &phase).await;
+async fn run_desk(server: &Server, turn: &Turn, work: Work) -> Result<()> {
+    let result = desk_reply(server, turn, &work).await;
     if server.store.cancel_requested(turn)? {
         return finish(server, turn, "cancelled", Vec::new());
     }
     match result {
-        Ok(Some(output)) => advance(server, turn, phase, output, None, Vec::new()),
+        Ok(Some(output)) => advance(server, turn, work, output, None, Vec::new()),
         Ok(None) => finish(server, turn, "cancelled", Vec::new()),
-        Err(error) => failed(server, turn, format!("{}: {error:#}", phase.label())),
+        Err(error) => failed(server, turn, format!("{}: {error:#}", work.phase.label())),
     }
 }
 
-async fn desk_reply(server: &Server, turn: &Turn, phase: &Phase) -> Result<Option<String>> {
+async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<String>> {
     let models = &server.settings.models;
+    let phase = &work.phase;
     let (role, instructions, model, effort, input) = match phase {
         Phase::Intake => (
             "front",
             FRONT,
             &models.front,
             models.front_effort.as_deref(),
-            json!({"original_request":turn.text}),
+            json!({
+                "original_request": turn.text,
+                "workspaces": server.settings.workspaces().iter()
+                    .map(|route| json!({"name": route.name(), "host": route.host}))
+                    .collect::<Vec<_>>(),
+                "default_workspace": server.settings.workspace(None)?.name(),
+            }),
         ),
         Phase::Front {
             report,
@@ -365,7 +383,8 @@ async fn desk_reply(server: &Server, turn: &Turn, phase: &Phase) -> Result<Optio
                 None,
                 &[progress("Project command preparing".into())],
             )?;
-            let descriptions: BTreeMap<_, _> = catalog(server)?
+            let route = server.settings.workspace(work.workspace.as_deref())?;
+            let descriptions: BTreeMap<_, _> = catalog(server, route)?
                 .into_iter()
                 .map(|(name, dir)| {
                     let main = std::fs::read_to_string(dir.join("SKILL.md"))?;
@@ -383,7 +402,8 @@ async fn desk_reply(server: &Server, turn: &Turn, phase: &Phase) -> Result<Optio
                 COMMAND,
                 &models.command,
                 None,
-                json!({"original_request":turn.text,"available_skills":descriptions,"project_result":project_result}),
+                json!({"original_request":turn.text,"workspace":route.name(),"host":route.host,
+                    "available_skills":descriptions,"project_result":project_result}),
             )
         }
         Phase::Project { .. } => unreachable!("project work is routed to Toryo"),
@@ -410,7 +430,7 @@ async fn desk_reply(server: &Server, turn: &Turn, phase: &Phase) -> Result<Optio
 fn advance(
     server: &Server,
     turn: &Turn,
-    phase: Phase,
+    mut work: Work,
     output: String,
     request: Option<&str>,
     mut events: Vec<Event>,
@@ -418,17 +438,22 @@ fn advance(
     if output.trim().is_empty() {
         events.push(progress(format!(
             "{} returned an empty result",
-            phase.label()
+            work.phase.label()
         )));
         return finish(server, turn, "failed", events);
     }
-    let next = match phase {
+    work.phase = match work.phase {
         Phase::Intake => match serde_json::from_str::<IntakeDecision>(json_text(&output)) {
             Ok(IntakeDecision::Reply { text }) if !text.trim().is_empty() => {
                 events.push(Event::ReplyDelta { text });
                 return finish(server, turn, "completed", events);
             }
-            Ok(IntakeDecision::Work { text }) if !text.trim().is_empty() => {
+            Ok(IntakeDecision::Work { text, workspace }) if !text.trim().is_empty() => {
+                let route = match server.settings.workspace(workspace.as_deref()) {
+                    Ok(route) => route,
+                    Err(error) => return failed(server, turn, error.to_string()),
+                };
+                work.workspace = Some(route.name().to_owned());
                 events.push(Event::ReplyDelta {
                     text: format!("{}\n\n", text.trim_end()),
                 });
@@ -501,27 +526,16 @@ fn advance(
                 prompt_id: prompt_id.clone(),
                 text: output,
             });
-            let resume = Work {
-                phase: Phase::Command { project_result },
-                remote: None,
-            };
+            work.phase = Phase::Command { project_result };
             return server.checkpoint(
                 turn,
-                Some(&serde_json::to_value(resume)?),
+                Some(&serde_json::to_value(work)?),
                 Some(&prompt_id),
                 &events,
             );
         }
     };
-    save(
-        server,
-        turn,
-        &Work {
-            phase: next,
-            remote: None,
-        },
-        &events,
-    )
+    save(server, turn, &work, &events)
 }
 
 fn json_text(output: &str) -> &str {
@@ -532,7 +546,7 @@ fn json_text(output: &str) -> &str {
         .unwrap_or(output)
 }
 
-async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> {
+async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> Result<Remote> {
     let Phase::Project {
         instruction,
         skills,
@@ -540,7 +554,6 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
     else {
         unreachable!("only project work is submitted to Toryo");
     };
-    let route = &server.settings.toryo;
     let last_cursor = server
         .store
         .get(&turn.thread_id)?
@@ -549,7 +562,7 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
         .last()
         .context("Missing active turn")?
         .cursor;
-    let catalog = catalog(server)?;
+    let catalog = catalog(server, route)?;
     let snapshots: Vec<_> = skills
         .iter()
         .map(|name| {
@@ -559,15 +572,18 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
             Skill::read(name, directory)
         })
         .collect::<Result<_>>()?;
-    let developer = format!(
+    let mut developer = format!(
         "{WORKER}\n\nSelected skill snapshots (relative paths and contents):\n{}",
         serde_json::to_string(&snapshots)?
     );
+    if route.test.is_some() {
+        developer.push_str("\nRun the configured test with the Toryo run_tests tool after editing. Report its actual result.");
+    }
     let message = json!({"command":instruction,"original_request":turn.text});
     let workspace = &route.project_workspace;
     let model = &route.project_model;
     let writable = route.writable;
-    let snapshot = observe(server, workspace).await?;
+    let snapshot = observe(route, workspace).await?;
     let input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
         "model":model, "instruction":message.to_string(), "developer_instructions":developer,
@@ -580,7 +596,10 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase) -> Result<Remote> 
     );
     Ok(Remote {
         host: route.host.clone(),
-        request: format!("fuzukue-server-{}-{}-{last_cursor}", turn.thread_id, turn.cursor),
+        request: format!(
+            "fuzukue-server-{}-{}-{last_cursor}",
+            turn.thread_id, turn.cursor
+        ),
         input,
         job: None,
         after: None,
@@ -613,50 +632,34 @@ impl Remote {
     }
 }
 
-async fn observe(server: &Server, workspace: &str) -> Result<String> {
-    let version = server
-        .settings
-        .toryo
+async fn observe(route: &Toryo, workspace: &str) -> Result<String> {
+    let version = route
         .command(
             json!({"op":"observe_workspace","workspace":workspace}),
             "version",
         )
         .await
-        .map_err(|error| {
-            if error.downcast_ref::<RemoteError>().is_none() {
-                error.context(RetryPrepare)
-            } else {
-                error
-            }
-        })?;
+        .context("Could not observe the Toryo workspace")?;
     Ok(text_field(&version, "id")?.to_owned())
 }
 
-fn catalog(server: &Server) -> Result<BTreeMap<String, std::path::PathBuf>> {
-    settings::skills(
-        &server.home,
-        server.settings.toryo.project_skills.as_deref(),
-    )
-}
-
-#[derive(Debug)]
-struct RetryPrepare;
-
-impl std::fmt::Display for RetryPrepare {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Toryo connection unavailable")
-    }
+fn catalog(server: &Server, route: &Toryo) -> Result<BTreeMap<String, std::path::PathBuf>> {
+    settings::skills(&server.home, route.project_skills.as_deref())
 }
 
 fn retry(error: &anyhow::Error) -> bool {
-    error.is::<RetryPrepare>()
-        || error
-            .downcast_ref::<RemoteError>()
-            .is_some_and(|error| matches!(error.kind(), "Unavailable" | "Forbidden" | "Pending"))
+    error
+        .downcast_ref::<RemoteError>()
+        .is_some_and(|error| matches!(error.kind(), "Unavailable" | "Forbidden" | "Pending"))
 }
 
-async fn follow(server: &Server, turn: &Turn, work: &mut Work, job: &str) -> Result<()> {
-    let route = &server.settings.toryo;
+async fn follow(
+    server: &Server,
+    turn: &Turn,
+    work: &mut Work,
+    route: &Toryo,
+    job: &str,
+) -> Result<()> {
     let mut stream = route
         .events(job, work.remote.as_ref().and_then(|remote| remote.after))
         .await?;

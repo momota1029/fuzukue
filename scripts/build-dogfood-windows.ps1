@@ -1,6 +1,7 @@
 param(
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
-    [string]$Source = (Join-Path $Root 'source')
+    [string]$Source = (Join-Path $Root 'source'),
+    [string]$Destination = (Join-Path $Root 'bin')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,7 @@ $root = [IO.Path]::GetFullPath($Root)
 $env:TEMP = Join-Path $root 'tmp'
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
-$bin = Join-Path $root 'bin'
+$bin = [IO.Path]::GetFullPath($Destination)
 $null = New-Item -Force -ItemType Directory -Path $bin, $env:TEMP
 $env:CARGO_TARGET_DIR = Join-Path $root 'build-windows'
 $env:CARGO_INCREMENTAL = '0'
@@ -27,7 +28,9 @@ try {
     if ($LASTEXITCODE) { throw "fuzukue-server build failed ($LASTEXITCODE)" }
     cargo.exe build --locked --offline --manifest-path crates/fuzukue/Cargo.toml --features fuzukue-client --bin fuzukue-client
     if ($LASTEXITCODE) { throw "fuzukue-client build failed ($LASTEXITCODE)" }
-    foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe') {
+    cargo.exe build --locked --offline -p toryo-core --bins
+    if ($LASTEXITCODE) { throw "Toryo build failed ($LASTEXITCODE)" }
+    foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'toryo.exe', 'toryo-server.exe') {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug\$name") -Destination $bin
     }
     Write-Host "Keep the two HLSL files under $((Get-Location).Path)\vendor\gpui-pre-windows\src for the client renderer."

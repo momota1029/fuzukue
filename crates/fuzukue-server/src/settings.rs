@@ -1,7 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     env, fs, io,
     path::{Path, PathBuf},
 };
@@ -12,7 +12,8 @@ pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
     pub models: Models,
-    pub toryo: Toryo,
+    toryo: ToryoRoutes,
+    default_workspace: Option<String>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
 }
@@ -30,8 +31,32 @@ pub struct Models {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum ToryoRoutes {
+    Multiple(Vec<Toryo>),
+    Legacy(Box<Toryo>),
+}
+
+impl ToryoRoutes {
+    fn as_slice(&self) -> &[Toryo] {
+        match self {
+            Self::Multiple(routes) => routes,
+            Self::Legacy(route) => std::slice::from_ref(route),
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Toryo] {
+        match self {
+            Self::Multiple(routes) => routes,
+            Self::Legacy(route) => std::slice::from_mut(route),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Toryo {
+    name: Option<String>,
     pub host: String,
     pub management_directory: Option<PathBuf>,
     #[serde(default)]
@@ -80,19 +105,77 @@ impl Settings {
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
         .context("Invalid fuzukue-server configuration")?;
-        let route = &mut settings.toryo;
-        for value in [
-            &route.host,
-            &route.project_workspace,
-            &route.project_model,
-            &settings.models.front,
-            &settings.models.command,
-        ] {
+        ensure!(
+            !settings.models.front.trim().is_empty() && !settings.models.command.trim().is_empty(),
+            "Desk models must be nonempty"
+        );
+        let mut hosts = HashSet::new();
+        let mut workspaces = HashSet::new();
+        for route in settings.toryo.as_slice() {
             ensure!(
-                !value.trim().is_empty(),
-                "Toryo route and model fields must be nonempty"
+                hosts.insert(&route.host) && workspaces.insert(route.name()),
+                "Toryo hosts and workspace names must be distinct"
             );
         }
+        settings.workspace(None)?;
+        for route in settings.toryo.as_mut_slice() {
+            route
+                .validate(home)
+                .with_context(|| format!("Toryo workspace {}", route.name()))?;
+        }
+        let mut names = HashSet::new();
+        for job in &settings.recurring {
+            ensure!(
+                !job.name.trim().is_empty()
+                    && !job.text.trim().is_empty()
+                    && (1..=i64::from(u32::MAX)).contains(&job.interval_seconds)
+                    && names.insert(&job.name),
+                "Recurring jobs need distinct names, text, and a positive interval"
+            );
+        }
+        Ok(settings)
+    }
+
+    pub fn workspaces(&self) -> &[Toryo] {
+        self.toryo.as_slice()
+    }
+
+    pub fn workspace(&self, name: Option<&str>) -> Result<&Toryo> {
+        if let Some(name) = name.or(self.default_workspace.as_deref()) {
+            self.workspaces()
+                .iter()
+                .find(|route| route.name() == name)
+                .with_context(|| format!("Unknown Toryo workspace {name}"))
+        } else if let [route] = self.workspaces() {
+            Ok(route)
+        } else {
+            bail!("Configure Toryo workspaces and name one as default_workspace")
+        }
+    }
+
+    pub fn host(&self, host: &str) -> Option<&Toryo> {
+        self.workspaces().iter().find(|route| route.host == host)
+    }
+}
+
+impl Toryo {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.host)
+    }
+
+    fn validate(&mut self, home: &Path) -> Result<()> {
+        let route = self;
+        ensure!(
+            [
+                route.name(),
+                &route.host,
+                &route.project_workspace,
+                &route.project_model
+            ]
+            .into_iter()
+            .all(|value| !value.trim().is_empty()),
+            "Toryo route and model fields must be nonempty"
+        );
         if let Some(directory) = &mut route.management_directory {
             ensure!(cfg!(windows), "Native Toryo requires Windows");
             ensure!(
@@ -138,17 +221,7 @@ impl Settings {
         if let Some(path) = &mut route.project_skills {
             *path = home.join(&*path);
         }
-        let mut names = std::collections::HashSet::new();
-        for job in &settings.recurring {
-            ensure!(
-                !job.name.trim().is_empty()
-                    && !job.text.trim().is_empty()
-                    && (1..=i64::from(u32::MAX)).contains(&job.interval_seconds)
-                    && names.insert(&job.name),
-                "Recurring jobs need distinct names, text, and a positive interval"
-            );
-        }
-        Ok(settings)
+        Ok(())
     }
 }
 
@@ -316,6 +389,43 @@ fn snapshot_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_selection_is_explicit_with_two_hosts_and_keeps_legacy_routes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("config.toml");
+        let desk = "[models]\nfront = 'desk'\ncommand = 'desk'\n";
+        let route = |name, host, id| {
+            format!(
+                "name = '{name}'\nhost = '{host}'\nproject_workspace = '{id}'\n\
+                 project_model = 'worker'\ndistro = 'Ubuntu'\nuser = 'worker'\n\
+                 bridge = '/toryo-server'\nsocket = '/toryo.sock'\nowner_key_file = 'owner-key'\n"
+            )
+        };
+        let wsl = route("wsl", "dogfood-wsl", "registered-wsl");
+        let other = route("other", "dogfood-other", "registered-other");
+        let legacy = wsl.replace("name = 'wsl'\n", "");
+        fs::write(&path, format!("{desk}[toryo]\n{legacy}"))?;
+        let legacy = Settings::load(home.path())?;
+        assert_eq!(legacy.workspace(None)?.name(), "dogfood-wsl");
+
+        let routes = format!("{desk}[[toryo]]\n{wsl}[[toryo]]\n{other}");
+        fs::write(&path, &routes)?;
+        assert!(Settings::load(home.path()).is_err());
+        fs::write(&path, format!("default_workspace = 'other'\n{routes}"))?;
+        let settings = Settings::load(home.path())?;
+        assert_eq!(
+            settings.workspace(None)?.project_workspace,
+            "registered-other"
+        );
+        assert_eq!(
+            settings.workspace(Some("wsl"))?.project_workspace,
+            "registered-wsl"
+        );
+        assert_eq!(settings.host("dogfood-wsl").unwrap().name(), "wsl");
+        assert!(settings.workspace(Some("missing")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn default_home_reuses_existing_legacy_directory_in_place() -> Result<()> {

@@ -5,6 +5,7 @@ use crate::{
     store::{Action, Admission, Store, Turn},
 };
 use anyhow::{ensure, Context, Result};
+use fuzukue_server_protocol::{EventBody, Request, Response};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -12,7 +13,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use fuzukue_server_protocol::{EventBody, Request, Response};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -180,25 +180,36 @@ impl Server {
                     thread_id,
                     result_id,
                 }) => {
-                    let linked = self.store.get(&thread_id)?.map_or(false, |thread| {
-                        thread.events.iter().any(|event| matches!(&event.body,
-                            EventBody::ResultLinked { toryo_host, job_id, result_id: id }
-                            if toryo_host == &self.settings.toryo.host && job_id == &result_id && id == &result_id))
+                    let link = self.store.get(&thread_id)?.and_then(|thread| {
+                        thread
+                            .events
+                            .into_iter()
+                            .find_map(|event| match event.body {
+                                EventBody::ResultLinked {
+                                    toryo_host,
+                                    job_id,
+                                    result_id: id,
+                                } if id == result_id => Some((toryo_host, job_id)),
+                                _ => None,
+                            })
                     });
-                    let response = if !linked {
-                        missing()
-                    } else {
-                        match self
-                            .settings
-                            .toryo
-                            .agent(
-                                serde_json::json!({"op":"result", "job":result_id}),
-                                "agent_result",
-                            )
-                            .await
-                        {
-                            Ok(result) => Response::Result { result },
-                            Err(_) => error("toryo_unavailable", "Toryo result is unavailable"),
+                    let response = match link {
+                        None => missing(),
+                        Some((host, job)) => {
+                            let result = match self.settings.host(&host) {
+                                Some(route) => route
+                                    .agent(
+                                        serde_json::json!({"op":"result", "job":job}),
+                                        "agent_result",
+                                    )
+                                    .await
+                                    .ok(),
+                                None => None,
+                            };
+                            match result {
+                                Some(result) => Response::Result { result },
+                                None => error("toryo_unavailable", "Toryo result is unavailable"),
+                            }
                         }
                     };
                     send(&mut output, response).await?;

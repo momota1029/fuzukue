@@ -529,6 +529,7 @@ mod tests {
             &[
                 EventBody::JobLinked {
                     toryo_host: "wsl".into(),
+                    workspace: None,
                     job_id: "agent-1".into(),
                 },
                 EventBody::Progress {

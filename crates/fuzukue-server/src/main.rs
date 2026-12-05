@@ -118,6 +118,7 @@ fn handle(s: &mut State, q: Q) -> R {
                         t,
                         E::JobLinked {
                             toryo_host: "fixture".into(),
+                            workspace: Some("sample".into()),
                             job_id: format!("job-{}-{}", t.id, cursor),
                         },
                     );
