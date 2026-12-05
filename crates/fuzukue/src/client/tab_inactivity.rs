@@ -84,6 +84,7 @@ impl Client {
                 !self.tabs.iter().any(|tab| {
                     tab.opening.target == opening.target
                         && (tab.has_unsaved_changes(cx)
+                            || tab.memo.as_ref().is_some_and(|memo| memo.saving)
                             || tab
                                 .last_activity
                                 .is_some_and(|last| last.elapsed() < Duration::from_secs(30)))

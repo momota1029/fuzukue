@@ -96,9 +96,9 @@ impl Runner {
         .await?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "protocol thread in sidebar", |view| view.threads.iter().any(|thread| thread.id == protocol)).await?;
-        self.click(cx, &format!("thread-{protocol}"))?;
+        self.find_thread(cx, &protocol).await?;
         self.wait(cx, "protocol thread history", |view| {
             rows_match(
                 view,
@@ -110,7 +110,7 @@ impl Runner {
             )
         })
         .await?;
-        self.click(cx, &format!("thread-{review}"))?;
+        self.find_thread(cx, &review).await?;
         self.wait(cx, "design thread history", |view| {
             rows_match(
                 view,
@@ -196,12 +196,12 @@ impl Runner {
                 && view.transcript.as_ref().is_some_and(|t| !t.active)
         })
         .await?;
-        self.click(cx, &format!("thread-{protocol}"))?;
+        self.find_thread(cx, &protocol).await?;
         self.wait(cx, "return to protocol thread", |view| {
             view.selected.as_deref() == Some(&protocol) && view.transcript.is_some()
         })
         .await?;
-        self.click(cx, &format!("thread-{review}"))?;
+        self.find_thread(cx, &review).await?;
         self.wait(cx, "reloaded design history", |view| {
             rows_match(view, &review, &expected)
         })
@@ -288,12 +288,12 @@ impl Runner {
         );
         drop(stream);
 
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "pending thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == pending)
         })
         .await?;
-        self.click(cx, &format!("thread-{pending}"))?;
+        self.find_thread(cx, &pending).await?;
         self.wait(cx, "pending question", |view| {
             view.selected.as_deref() == Some(&pending)
                 && view
@@ -351,12 +351,12 @@ impl Runner {
         self.capture(cx, "fuzukue-client-result.png")?;
 
         let missing = seed(address, "Missing result", "[missing-result]").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "missing result thread", |view| {
             view.threads.iter().any(|t| t.id == missing)
         })
         .await?;
-        self.click(cx, &format!("thread-{missing}"))?;
+        self.find_thread(cx, &missing).await?;
         self.wait(cx, "missing result link", |view| {
             view.selected.as_deref() == Some(&missing)
                 && view.transcript.as_ref().is_some_and(|t| {
@@ -385,12 +385,12 @@ impl Runner {
         self.capture(cx, "fuzukue-client-result-not-found.png")?;
 
         let approval = seed(address, "Pending approval", "[approval] review").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "approval thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == approval)
         })
         .await?;
-        self.click(cx, &format!("thread-{approval}"))?;
+        self.find_thread(cx, &approval).await?;
         self.wait(cx, "pending approval", |view| {
             view.selected.as_deref() == Some(&approval)
                 && view
@@ -409,12 +409,12 @@ impl Runner {
         .await?;
 
         let cancelled = seed(address, "Cancel pending job", "[question] cancel").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "cancel thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == cancelled)
         })
         .await?;
-        self.click(cx, &format!("thread-{cancelled}"))?;
+        self.find_thread(cx, &cancelled).await?;
         self.wait(cx, "cancel pending job", |view| {
             view.selected.as_deref() == Some(&cancelled)
                 && view
@@ -431,11 +431,11 @@ impl Runner {
         })
         .await?;
         let delegated = seed(address, "Delegated review", "Review the example").await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "delegated thread in sidebar", |view| {
             view.threads.iter().any(|t| t.id == delegated)
         }).await?;
-        self.click(cx, &format!("thread-{delegated}"))?;
+        self.find_thread(cx, &delegated).await?;
         self.wait(cx, "idle desk with a running job", |view| {
             view.selected.as_deref() == Some(&delegated)
                 && view.transcript.as_ref().is_some_and(|t| {
@@ -472,9 +472,9 @@ impl Runner {
         }).await?;
         let Response::Thread { thread } = response else { return Err(unexpected(response)) };
         let thread = thread.id;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "attachment thread in sidebar", |view| view.threads.iter().any(|entry| entry.id == thread)).await?;
-        self.click(cx, &format!("thread-{thread}"))?;
+        self.find_thread(cx, &thread).await?;
         self.wait(cx, "attachment thread", |view| {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;

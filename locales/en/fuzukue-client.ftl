@@ -11,12 +11,20 @@ fuzukue-client-todo = To do
 fuzukue-client-doing = In progress
 fuzukue-client-job = Job
 
-fuzukue-client-tabs = Tabs
 fuzukue-client-open-file = Open file…
-fuzukue-client-threads = Threads
-fuzukue-client-refresh = Refresh
-fuzukue-client-thread-title = Thread title
 fuzukue-client-new-thread = New chat
+fuzukue-client-new-memo = New memo
+fuzukue-client-search = Search
+fuzukue-client-search-placeholder = Search conversations, files, and memos
+fuzukue-client-search-empty = No matching items
+fuzukue-client-search-loading = Loading items…
+fuzukue-client-close-tab = Close { $title }
+fuzukue-client-conversation = Conversation
+fuzukue-client-document = Document
+fuzukue-client-untitled-memo = Untitled memo
+fuzukue-client-memo-content = Write a memo
+fuzukue-client-memo-saving = Saving memo…
+fuzukue-client-memo-unavailable = Memo unavailable
 fuzukue-client-updating-tabs = Updating tabs…
 fuzukue-client-document-unavailable = This document is unavailable.
 

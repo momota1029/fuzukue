@@ -471,7 +471,9 @@ impl Server {
             }
             Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::RecordEditorTabUse { .. }
-            | Request::RegisterDocument { .. } | Request::GetDocument { .. } => {
+            | Request::RegisterDocument { .. } | Request::GetDocument { .. }
+            | Request::ListSidebarItems | Request::CreateMemo { .. } | Request::GetMemo { .. }
+            | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
@@ -614,6 +616,23 @@ fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> 
             store.record_editor_tab_use(tab)?;
             Response::EditorTabUseRecorded
         }
+        Request::ListSidebarItems => Response::SidebarItems {
+            documents: store.list_documents()?,
+            memos: store.list_memos()?,
+        },
+        Request::CreateMemo { client_request_id } => {
+            change_tab(store, client_request_id, TabChange::CreateMemo)?
+        }
+        Request::GetMemo { memo_id } => store.memo(memo_id)?.map_or_else(
+            || error("not_found", "Memo not found"),
+            |memo| Response::Memo { memo },
+        ),
+        Request::SaveMemo { tab, expected_revision, text } => store
+            .save_memo(tab, *expected_revision, text)?
+            .map_or_else(
+                || error("conflict", "The memo changed or its tab was closed"),
+                |memo| Response::Memo { memo },
+            ),
         Request::OpenEditorTab {
             target,
             client_request_id,

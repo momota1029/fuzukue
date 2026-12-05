@@ -11,12 +11,20 @@ fuzukue-client-todo = 未着手
 fuzukue-client-doing = 作業中
 fuzukue-client-job = 実行中の仕事
 
-fuzukue-client-tabs = タブ
 fuzukue-client-open-file = ファイルを開く…
-fuzukue-client-threads = チャット
-fuzukue-client-refresh = 更新
-fuzukue-client-thread-title = チャットのタイトル
 fuzukue-client-new-thread = 新しいチャット
+fuzukue-client-new-memo = 新しいメモ
+fuzukue-client-search = 検索
+fuzukue-client-search-placeholder = 会話・ファイル・メモを検索
+fuzukue-client-search-empty = 一致する項目がありません
+fuzukue-client-search-loading = 項目を読み込み中…
+fuzukue-client-close-tab = { $title } を閉じる
+fuzukue-client-conversation = 会話
+fuzukue-client-document = 文書
+fuzukue-client-untitled-memo = 無題のメモ
+fuzukue-client-memo-content = メモを書く
+fuzukue-client-memo-saving = メモを保存中…
+fuzukue-client-memo-unavailable = メモを開けません
 fuzukue-client-updating-tabs = タブを更新しています…
 fuzukue-client-document-unavailable = この文書を開けません。
 

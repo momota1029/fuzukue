@@ -1,6 +1,6 @@
 use super::{Store, title};
 use anyhow::Result;
-use fuzukue_server_protocol::{EditorTab, EditorTabTarget};
+use fuzukue_server_protocol::{EditorTab, EditorTabTarget, Memo};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
@@ -8,6 +8,7 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TabChange {
     Open(EditorTabTarget),
+    CreateMemo,
     Close(EditorTab),
     Expire(EditorTab, i64),
     Restore,
@@ -43,6 +44,47 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn migrate_memos(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE memos (
+             id TEXT PRIMARY KEY,
+             text TEXT NOT NULL DEFAULT '',
+             revision INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE editor_tabs_with_memos (
+             position INTEGER PRIMARY KEY,
+             thread_id TEXT UNIQUE REFERENCES threads(id),
+             document_id TEXT UNIQUE REFERENCES documents(id),
+             memo_id TEXT UNIQUE REFERENCES memos(id),
+             generation INTEGER NOT NULL CHECK (generation > 0),
+             closed_sequence INTEGER,
+             CHECK ((thread_id IS NOT NULL) + (document_id IS NOT NULL) + (memo_id IS NOT NULL) = 1)
+         );
+         INSERT INTO editor_tabs_with_memos(position, thread_id, document_id, generation, closed_sequence)
+             SELECT position, thread_id, document_id, generation, closed_sequence FROM editor_tabs;",
+    )?;
+    let has_last_use: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_tabs') WHERE name = 'last_used_at')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_last_use {
+        tx.execute_batch(
+            "ALTER TABLE editor_tabs_with_memos ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;
+             UPDATE editor_tabs_with_memos AS new SET last_used_at = (
+                 SELECT old.last_used_at FROM editor_tabs AS old WHERE old.position = new.position
+             );",
+        )?;
+    }
+    tx.execute_batch(
+        "DROP TABLE editor_tabs;
+         ALTER TABLE editor_tabs_with_memos RENAME TO editor_tabs;
+         CREATE INDEX editor_tabs_closed ON editor_tabs(closed_sequence) WHERE closed_sequence IS NOT NULL;
+         PRAGMA user_version = 14;",
+    )?;
+    Ok(())
+}
+
 pub(super) fn init_usage(tx: &Transaction<'_>) -> Result<()> {
     let has_last_use: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('editor_tabs') WHERE name = 'last_used_at')",
@@ -71,15 +113,71 @@ const TAB_HAS_WORK: &str = "EXISTS (
 
 #[cfg(test)]
 pub(super) fn remove_schema(conn: &rusqlite::Connection) -> Result<()> {
-    conn.execute_batch("DROP TABLE editor_tabs; DROP TABLE editor_tab_requests;")?;
+    conn.execute_batch(
+        "DROP TABLE editor_tabs; DROP TABLE editor_tab_requests; DROP TABLE memos;",
+    )?;
     Ok(())
 }
 
 impl Store {
+    pub(crate) fn memo(&self, id: &str) -> Result<Option<Memo>> {
+        self.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id, text, revision FROM memos WHERE id = ?1",
+                    [id],
+                    memo_row,
+                )
+                .optional()?)
+        })
+    }
+
+    pub(crate) fn list_memos(&self) -> Result<Vec<Memo>> {
+        self.read(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT id, text, revision FROM memos ORDER BY rowid DESC")?;
+            let rows = stmt.query_map([], memo_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn save_memo(
+        &self,
+        tab: &EditorTab,
+        expected: i64,
+        text: &str,
+    ) -> Result<Option<Memo>> {
+        let EditorTabTarget::Memo { memo_id } = &tab.target else {
+            return Ok(None);
+        };
+        self.write(|tx| {
+            let memo = tx
+                .query_row(
+                    "UPDATE memos SET text = ?4, revision = ?3 + 1
+                 WHERE id = ?1 AND EXISTS (
+                     SELECT 1 FROM editor_tabs WHERE memo_id = ?1
+                         AND generation = ?2 AND closed_sequence IS NULL
+                 ) AND (revision = ?3 OR (revision = ?3 + 1 AND text = ?4))
+                 RETURNING id, text, revision",
+                    params![memo_id, tab.generation, expected, text],
+                    memo_row,
+                )
+                .optional()?;
+            if memo.is_some() {
+                tx.execute(
+                    "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
+                     WHERE memo_id = ?1 AND generation = ?2 AND closed_sequence IS NULL",
+                    params![memo_id, tab.generation],
+                )?;
+            }
+            Ok(memo)
+        })
+    }
+
     pub(crate) fn open_editor_tabs(&self) -> Result<Vec<EditorTab>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT thread_id, document_id, generation
+                "SELECT thread_id, document_id, memo_id, generation
                  FROM editor_tabs WHERE closed_sequence IS NULL ORDER BY position",
             )?;
             let rows = stmt.query_map([], tab_row)?;
@@ -90,7 +188,7 @@ impl Store {
     pub(crate) fn inactive_editor_tabs(&self, now: i64) -> Result<Vec<EditorTab>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT thread_id, document_id, generation FROM editor_tabs AS tab
+                "SELECT thread_id, document_id, memo_id, generation FROM editor_tabs AS tab
                  WHERE closed_sequence IS NULL AND last_used_at <= ?1
                        AND NOT {TAB_HAS_WORK}
                  ORDER BY position",
@@ -101,13 +199,13 @@ impl Store {
     }
 
     pub(crate) fn record_editor_tab_use(&self, tab: &EditorTab) -> Result<()> {
-        let (thread, document) = ids(&tab.target);
+        let (thread, document, memo) = ids(&tab.target);
         self.write(|tx| {
             tx.execute(
                 "UPDATE editor_tabs SET last_used_at = MAX(last_used_at, unixepoch())
-                 WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3
+                 WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3 AND generation = ?4
                        AND closed_sequence IS NULL AND last_used_at < unixepoch()",
-                params![thread, document, tab.generation],
+                params![thread, document, memo, tab.generation],
             )?;
             Ok(())
         })
@@ -141,8 +239,23 @@ impl Store {
                 _ => None,
             };
             let tab = match change {
+                TabChange::CreateMemo => {
+                    let memo_id = tx.query_row(
+                        "INSERT INTO memos(id) VALUES ('memo-' || lower(hex(randomblob(16)))) RETURNING id",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )?;
+                    tx.execute(
+                        "INSERT INTO editor_tabs(memo_id, generation, last_used_at) VALUES (?1, 1, unixepoch())",
+                        [&memo_id],
+                    )?;
+                    Some(EditorTab {
+                        target: EditorTabTarget::Memo { memo_id },
+                        generation: 1,
+                    })
+                }
                 TabChange::Open(target) => {
-                    let (thread, document) = ids(&target);
+                    let (thread, document, memo) = ids(&target);
                     let exists = match &target {
                         EditorTabTarget::Conversation { thread_id } => title(tx, thread_id)?.is_some(),
                         EditorTabTarget::Document { document_id } => tx.query_row(
@@ -150,19 +263,24 @@ impl Store {
                             [document_id],
                             |row| row.get(0),
                         )?,
+                        EditorTabTarget::Memo { memo_id } => tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM memos WHERE id = ?1)",
+                            [memo_id],
+                            |row| row.get(0),
+                        )?,
                     };
                     if !exists {
                         return Ok(TabOutcome::Missing);
                     }
                     let generation = tx.query_row(
-                        "INSERT INTO editor_tabs(thread_id, document_id, generation, last_used_at)
-                         VALUES (?1, ?2, 1, unixepoch())
+                        "INSERT INTO editor_tabs(thread_id, document_id, memo_id, generation, last_used_at)
+                         VALUES (?1, ?2, ?3, 1, unixepoch())
                          ON CONFLICT DO UPDATE SET
                              generation = editor_tabs.generation + (editor_tabs.closed_sequence IS NOT NULL),
                              closed_sequence = NULL,
                              last_used_at = MAX(editor_tabs.last_used_at, excluded.last_used_at)
                          RETURNING generation",
-                        params![thread, document],
+                        params![thread, document, memo],
                         |row| row.get(0),
                     )?;
                     if let Some(thread) = thread {
@@ -171,15 +289,15 @@ impl Store {
                     Some(EditorTab { target, generation })
                 }
                 TabChange::Close(tab) | TabChange::Expire(tab, _) => {
-                    let (thread, document) = ids(&tab.target);
+                    let (thread, document, memo) = ids(&tab.target);
                     let changed = tx.execute(
                         &format!(
-                            "UPDATE editor_tabs AS tab SET closed_sequence = ?4
-                             WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3
-                                   AND closed_sequence IS NULL
-                                   AND (?5 IS NULL OR (last_used_at <= ?5 AND NOT {TAB_HAS_WORK}))",
+                            "UPDATE editor_tabs AS tab SET closed_sequence = ?5
+                             WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3
+                                   AND generation = ?4 AND closed_sequence IS NULL
+                                   AND (?6 IS NULL OR (last_used_at <= ?6 AND NOT {TAB_HAS_WORK}))",
                         ),
-                        params![thread, document, tab.generation, sequence, expiry_cutoff],
+                        params![thread, document, memo, tab.generation, sequence, expiry_cutoff],
                     )?;
                     if changed == 0 {
                         if expiry_cutoff.is_some() {
@@ -187,8 +305,8 @@ impl Store {
                         }
                         let same_opening: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM editor_tabs
-                             WHERE thread_id IS ?1 AND document_id IS ?2 AND generation = ?3)",
-                            params![thread, document, tab.generation],
+                             WHERE thread_id IS ?1 AND document_id IS ?2 AND memo_id IS ?3 AND generation = ?4)",
+                            params![thread, document, memo, tab.generation],
                             |row| row.get(0),
                         )?;
                         if !same_opening {
@@ -199,6 +317,12 @@ impl Store {
                             "INSERT OR IGNORE INTO thread_archives(thread_id) VALUES (?1)",
                             [thread],
                         )?;
+                    } else if let Some(memo) = memo {
+                        let text: String = tx.query_row("SELECT text FROM memos WHERE id = ?1", [memo], |row| row.get(0))?;
+                        if text.trim().is_empty() {
+                            tx.execute("DELETE FROM editor_tabs WHERE memo_id = ?1", [memo])?;
+                            tx.execute("DELETE FROM memos WHERE id = ?1", [memo])?;
+                        }
                     }
                     Some(tab)
                 }
@@ -210,7 +334,7 @@ impl Store {
                              SELECT position FROM editor_tabs WHERE closed_sequence IS NOT NULL
                              ORDER BY closed_sequence DESC LIMIT 1
                          )
-                         RETURNING thread_id, document_id, generation",
+                         RETURNING thread_id, document_id, memo_id, generation",
                         [],
                         tab_row,
                     ).optional()?;
@@ -234,7 +358,7 @@ impl Store {
     }
 
     pub(crate) fn editor_tab_has_thread(&self, tab: &EditorTab, thread: &str) -> Result<bool> {
-        let (tab_thread, document) = ids(&tab.target);
+        let (tab_thread, document, _) = ids(&tab.target);
         self.read(|conn| {
             Ok(conn.query_row(
                 "SELECT EXISTS(
@@ -284,27 +408,109 @@ impl Store {
     }
 }
 
-fn ids(target: &EditorTabTarget) -> (Option<&str>, Option<&str>) {
+fn ids(target: &EditorTabTarget) -> (Option<&str>, Option<&str>, Option<&str>) {
     match target {
-        EditorTabTarget::Conversation { thread_id } => (Some(thread_id), None),
-        EditorTabTarget::Document { document_id } => (None, Some(document_id)),
+        EditorTabTarget::Conversation { thread_id } => (Some(thread_id), None, None),
+        EditorTabTarget::Document { document_id } => (None, Some(document_id), None),
+        EditorTabTarget::Memo { memo_id } => (None, None, Some(memo_id)),
     }
 }
 
 fn tab_row(row: &Row<'_>) -> rusqlite::Result<EditorTab> {
-    let target = match row.get(0)? {
-        Some(thread_id) => EditorTabTarget::Conversation { thread_id },
-        None => EditorTabTarget::Document {
-            document_id: row.get(1)?,
-        },
+    let target = if let Some(thread_id) = row.get(0)? {
+        EditorTabTarget::Conversation { thread_id }
+    } else if let Some(document_id) = row.get(1)? {
+        EditorTabTarget::Document { document_id }
+    } else {
+        EditorTabTarget::Memo {
+            memo_id: row.get(2)?,
+        }
     };
     Ok(EditorTab {
         target,
-        generation: row.get(2)?,
+        generation: row.get(3)?,
+    })
+}
+
+fn memo_row(row: &Row<'_>) -> rusqlite::Result<Memo> {
+    Ok(Memo {
+        id: row.get(0)?,
+        text: row.get(1)?,
+        revision: row.get(2)?,
     })
 }
 
 fn unarchive(tx: &Transaction<'_>, thread: &str) -> Result<()> {
     tx.execute("DELETE FROM thread_archives WHERE thread_id = ?1", [thread])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memo_migration_preserves_tab_order_and_last_use() -> Result<()> {
+        let mut conn = rusqlite::Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY);
+             CREATE TABLE documents (id TEXT PRIMARY KEY);
+             INSERT INTO threads VALUES ('conversation');
+             INSERT INTO documents VALUES ('file');",
+        )?;
+        migrate(&tx)?;
+        tx.execute_batch(
+            "ALTER TABLE editor_tabs ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;
+             INSERT INTO editor_tabs(position, thread_id, generation, closed_sequence, last_used_at)
+                 VALUES (2, 'conversation', 3, 4, 400);
+             INSERT INTO editor_tabs(position, document_id, generation, last_used_at)
+                 VALUES (5, 'file', 2, 500);",
+        )?;
+
+        migrate_memos(&tx)?;
+        let mut stmt = tx.prepare(
+            "SELECT thread_id, document_id, memo_id, generation, position, closed_sequence, last_used_at
+             FROM editor_tabs ORDER BY position",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    tab_row(row)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            rows,
+            [
+                (
+                    EditorTab {
+                        target: EditorTabTarget::Conversation {
+                            thread_id: "conversation".into()
+                        },
+                        generation: 3
+                    },
+                    2,
+                    Some(4),
+                    400
+                ),
+                (
+                    EditorTab {
+                        target: EditorTabTarget::Document {
+                            document_id: "file".into()
+                        },
+                        generation: 2
+                    },
+                    5,
+                    None,
+                    500
+                ),
+            ]
+        );
+        Ok(())
+    }
 }

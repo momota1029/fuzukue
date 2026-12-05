@@ -88,6 +88,23 @@ pub enum DocumentRoute {
 pub enum EditorTabTarget {
     Conversation { thread_id: String },
     Document { document_id: DocumentId },
+    Memo { memo_id: String },
+}
+
+/// A server-owned note, independent of file roots and conversations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Memo {
+    pub id: String,
+    pub text: String,
+    pub revision: i64,
+}
+
+/// A registered file available to reopen by its durable document identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub id: DocumentId,
+    pub display_name: String,
+    pub locator: DocumentLocator,
 }
 
 /// One opening of a stable tab. Old view subscriptions expire when it closes.
@@ -109,6 +126,18 @@ pub enum Request {
     /// Reply on that connection for the outstanding check. Omitted tabs are held.
     EditorTabDraftCheck { clean: Vec<EditorTab> },
     RecordEditorTabUse { tab: EditorTab },
+    ListSidebarItems,
+    CreateMemo {
+        client_request_id: String,
+    },
+    GetMemo {
+        memo_id: String,
+    },
+    SaveMemo {
+        tab: EditorTab,
+        expected_revision: i64,
+        text: String,
+    },
     OpenEditorTab {
         target: EditorTabTarget,
         client_request_id: String,
@@ -357,6 +386,8 @@ pub enum Response {
     CheckEditorTabDrafts { tabs: Vec<EditorTab> },
     EditorTabDraftCheckFinished { changed: bool },
     EditorTabUseRecorded,
+    SidebarItems { documents: Vec<DocumentSummary>, memos: Vec<Memo> },
+    Memo { memo: Memo },
     /// The original transition result on retry. A null tab means restore found no closed tab.
     EditorTabChanged { tab: Option<EditorTab> },
     OpenWork { thread_id: String, work: serde_json::Value },

@@ -119,7 +119,7 @@ impl Runner {
         );
         self.click(cx, "toggle-document-source")?;
 
-        self.pick_file(cx, Some(dir.join("methods.md")))?;
+        self.pick_file(cx, Some(dir.join("methods.md"))).await?;
         self.wait(cx, "second document", |view| view.active_tab == Some(1))
             .await?;
         ensure!(
@@ -225,7 +225,7 @@ impl Runner {
             "Reopening did not report a missing PDF"
         );
 
-        self.pick_file(cx, Some(dir.join("average.rs")))?;
+        self.pick_file(cx, Some(dir.join("average.rs"))).await?;
         self.wait(cx, "source-only document", |view| {
             view.active_tab == Some(2)
         })
@@ -240,7 +240,7 @@ impl Runner {
         );
         self.capture(cx, "stage2-source-only.png")?;
 
-        self.pick_file(cx, Some(dir.join("notes.tex")))?;
+        self.pick_file(cx, Some(dir.join("notes.tex"))).await?;
         self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
             .await?;
         ensure!(

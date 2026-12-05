@@ -72,13 +72,13 @@ impl Runner {
             "Open the document next to this conversation.",
         )
         .await?;
-        self.click(cx, "refresh-threads")?;
+        self.search(cx, "").await?;
         self.wait(cx, "fixture conversation list", |view| {
             !view.fetching && view.threads.len() == 2 && view.active_tab == Some(0)
         })
         .await?;
 
-        self.click(cx, &format!("thread-{first}"))?;
+        self.find_thread(cx, &first).await?;
         self.wait(cx, "first conversation tab", |view| {
             view.active_tab == Some(1)
                 && rows_match(
@@ -96,7 +96,7 @@ impl Runner {
                 input.set_value("Unsent conversation draft", window, cx);
             });
         })?;
-        self.click(cx, &format!("thread-{second}"))?;
+        self.find_thread(cx, &second).await?;
         self.wait(cx, "second conversation tab", |view| {
             view.active_tab == Some(2)
                 && rows_match(
@@ -112,7 +112,7 @@ impl Runner {
                 )
         })
         .await?;
-        self.click(cx, &format!("thread-{first}"))?;
+        self.find_thread(cx, &first).await?;
         self.wait(
             cx,
             "existing conversation focused without duplication",
@@ -144,7 +144,7 @@ impl Runner {
         );
         self.click(cx, "keep-editing")?;
 
-        self.pick_file(cx, Some(alias))?;
+        self.pick_file(cx, Some(alias)).await?;
         self.wait(cx, "canonical alias focuses the existing tab", |view| {
             view.active_tab == Some(0) && view.tabs.len() == 3
         })
@@ -329,14 +329,14 @@ impl Runner {
             "Restoring a discarded document resurrected its draft"
         );
 
-        self.pick_file(cx, Some(notes.clone()))?;
+        self.pick_file(cx, Some(notes.clone())).await?;
         self.wait(cx, "new file picker document", |view| {
             view.tabs.len() == 4 && view.active_tab == Some(3) && view.tabs[3].viewer.is_some()
         })
         .await?;
         self.capture(cx, "stage1-file-picker-opened.png")?;
 
-        self.pick_file(cx, Some(fixtures.path().join("missing.md")))?;
+        self.pick_file(cx, Some(fixtures.path().join("missing.md"))).await?;
         self.wait(
             cx,
             "missing file reported without replacing the editor",
@@ -346,7 +346,7 @@ impl Runner {
         )
         .await?;
         self.click(cx, "dismiss-document-error")?;
-        self.pick_file(cx, None)?;
+        self.pick_file(cx, None).await?;
         ensure!(
             self.update(cx, |view, _, _| {
                 view.shot_document_selection.is_none() && view.tabs.len() == 4
@@ -359,7 +359,7 @@ impl Runner {
             !view.tab_busy && view.tabs.len() == 3
         })
         .await?;
-        self.pick_file(cx, Some(notes))?;
+        self.pick_file(cx, Some(notes)).await?;
         self.wait(cx, "picker document explicitly reopened", |view| {
             !view.tab_busy && view.tabs.len() == 4
         })
@@ -420,16 +420,7 @@ impl Runner {
         );
         restarted.capture(cx, "tab-restored-after-restart.png")?;
 
-        ensure!(
-            restarted.update(cx, |view, window, cx| {
-                view.title.update(cx, |input, cx| {
-                    input.set_value("Conversation created in the client", window, cx);
-                });
-                view.create_thread(window, cx);
-                view.fetching && view.tab_busy
-            })?,
-            "Creating a conversation did not reserve the tab operation"
-        );
+        restarted.click(cx, "new-thread")?;
         restarted
             .wait(cx, "new conversation opened in a tab", |view| {
                 !view.tab_busy
@@ -437,15 +428,134 @@ impl Runner {
                     && view.tabs.len() == 5
                     && view.selected.as_ref().is_some_and(|id| {
                         view.threads.iter().any(|thread| {
-                            &thread.id == id && thread.title == "Conversation created in the client"
+                            &thread.id == id && thread.title == view.locale.text("fuzukue-client-new-thread")
                         })
                     })
             })
             .await?;
+        restarted.verify_sidebar(cx, &before[0].target).await
+    }
+
+    async fn verify_sidebar(
+        &self,
+        cx: &mut AsyncApp,
+        file: &fuzukue_server_protocol::EditorTabTarget,
+    ) -> Result<()> {
+        use fuzukue_server_protocol::EditorTabTarget;
+
+        let EditorTabTarget::Document { document_id } = file else {
+            anyhow::bail!("Expected the startup file identity");
+        };
+        let (file_index, file_title) = self.update(cx, |view, _, cx| {
+            let index = view.tab_index(file).expect("startup file tab");
+            (index, view.tab_label(&view.tabs[index], cx))
+        })?;
+        self.click(cx, &format!("close-tab-{file_index}"))?;
+        self.wait(cx, "file closed before search", |view| {
+            !view.tab_busy && view.tab_index(file).is_none()
+        }).await?;
+        self.search(cx, &file_title.to_uppercase()).await?;
+        self.capture(cx, "sidebar-search.png")?;
+        self.click(cx, &format!("document-{document_id}"))?;
+        self.wait(cx, "closed file reopened from search", |view| {
+            !view.tab_busy && view.active_tab.is_some()
+                && view.active_tab == view.tab_index(file)
+                && view.active_document().is_some_and(|result| result.is_ok())
+        }).await?;
+        let (opening, count) = self.update(cx, |view, _, _| {
+            (view.tabs[view.active_tab.unwrap()].opening.clone(), view.tabs.len())
+        })?;
+        let chat_index = self.update(cx, |view, _, _| {
+            view.tabs.iter().position(|tab| matches!(tab.opening.target, EditorTabTarget::Conversation { .. }))
+                .expect("open conversation")
+        })?;
+        self.click(cx, &format!("tab-{chat_index}"))?;
+        self.search(cx, &file_title).await?;
+        self.click(cx, &format!("document-{document_id}"))?;
+        self.wait(cx, "existing file focused from search with its original generation", |view| {
+            !view.tab_busy && view.tabs.len() == count && view.active_tab.is_some_and(|index| {
+                view.tabs[index].opening == opening
+            })
+        }).await?;
+
+        self.click(cx, "new-memo")?;
+        self.wait(cx, "new memo opened from the sidebar", |view| {
+            !view.tab_busy && view.tabs.len() == count + 1 && view.active_tab.is_some_and(|index| {
+                view.tabs[index].memo.is_some()
+            })
+        }).await?;
+        let text = "Research notes\n\nA fragment to find later.";
+        let (memo_id, memo_index) = self.update(cx, |view, _, cx| {
+            let index = view.active_tab.unwrap();
+            let tab = &view.tabs[index];
+            let EditorTabTarget::Memo { memo_id } = &tab.opening.target else {
+                unreachable!("new memo identity");
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            (memo_id.clone(), index)
+        })?;
+        self.key(cx, "ctrl-v")?;
+        self.wait(cx, "memo autosaved", |view| {
+            view.tabs[memo_index].memo.as_ref().is_some_and(|memo| {
+                !memo.saving && memo.saved_text() == text
+            })
+        }).await?;
+        self.capture(cx, "sidebar-open-tabs.png")?;
+        self.click(cx, &format!("close-tab-{memo_index}"))?;
+        self.wait(cx, "memo closed", |view| !view.tab_busy && view.tabs.len() == count).await?;
+        self.search(cx, "fragment to find").await?;
+        self.click(cx, &format!("memo-result-{memo_id}"))?;
+        self.wait(cx, "memo reopened from search", |view| {
+            !view.tab_busy && view.active_tab.is_some_and(|index| view.tabs[index].memo.is_some())
+        }).await?;
+        ensure!(self.update(cx, |view, _, cx| {
+            view.tabs[view.active_tab.unwrap()].memo.as_ref().unwrap().input.read(cx).value().as_ref() == text
+        })?, "Reopened memo lost its saved text");
+
+        let chat = self.update(cx, |view, _, _| view.tabs[chat_index].opening.clone())?;
+        let EditorTabTarget::Conversation { thread_id } = &chat.target else {
+            anyhow::bail!("Expected a conversation in the open list");
+        };
+        self.click(cx, &format!("close-tab-{chat_index}"))?;
+        self.wait(cx, "conversation closed before search", |view| {
+            !view.tab_busy && view.tab_index(&chat.target).is_none()
+        }).await?;
+        self.find_thread(cx, thread_id).await?;
+        self.wait(cx, "archived conversation reopened from search", |view| {
+            !view.tab_busy && view.selected.as_ref() == Some(thread_id)
+                && view.active_tab.is_some_and(|index| {
+                    let opened = &view.tabs[index].opening;
+                    opened.target == chat.target && opened.generation > chat.generation
+                })
+        }).await?;
         Ok(())
     }
 
-    pub(super) fn pick_file(&self, cx: &mut AsyncApp, path: Option<PathBuf>) -> Result<()> {
+    pub(super) async fn search(&self, cx: &mut AsyncApp, query: &str) -> Result<()> {
+        if !self.update(cx, |view, _, _| view.sidebar_search.visible)? {
+            self.click(cx, "search-tabs")?;
+        }
+        self.wait(cx, "sidebar search catalogue loaded", |view| {
+            view.sidebar_search.visible && !view.sidebar_search.loading && !view.fetching
+        }).await?;
+        self.update(cx, |view, window, cx| {
+            view.sidebar_search.input.update(cx, |input, cx| {
+                input.set_value(query, window, cx);
+            });
+        })?;
+        Ok(())
+    }
+
+    pub(super) async fn find_thread(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        let title = self.update(cx, |view, _, _| {
+            view.threads.iter().find(|thread| thread.id == id).map(|thread| thread.title.clone())
+        })?.context("Conversation missing from the search catalogue")?;
+        self.search(cx, &title).await?;
+        self.click(cx, &format!("thread-{id}"))
+    }
+
+    pub(super) async fn pick_file(&self, cx: &mut AsyncApp, path: Option<PathBuf>) -> Result<()> {
+        self.search(cx, "").await?;
         // Xvfb does not run a desktop portal. Reply to GPUI's file selection
         // channel and exercise the same callback as the native dialog.
         let (reply, selection) = futures::channel::oneshot::channel();

@@ -132,7 +132,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=13) => {}
+            (APPLICATION_ID, 2..=14) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -220,6 +220,9 @@ impl Store {
             tabs::migrate(&tx)?;
         }
         tabs::init_usage(&tx)?;
+        if version < 14 {
+            tabs::migrate_memos(&tx)?;
+        }
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))

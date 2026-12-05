@@ -73,6 +73,40 @@ async fn document(server: &Arc<Server>, thread: &str) -> Result<Value> {
     Ok(response["document"]["id"].clone())
 }
 
+#[tokio::test]
+async fn sidebar_memo_lifecycle() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let create = json!({"op": "create_memo", "client_request_id": "memo-create"});
+    let tab = rpc(&server, create.clone()).await?["tab"].clone();
+    assert_eq!(tab["target"]["type"], "memo");
+    assert_eq!(rpc(&server, create).await?["tab"], tab);
+
+    let save = json!({"op": "save_memo", "tab": tab, "expected_revision": 0, "text": "Title\nA note"});
+    let saved = rpc(&server, save.clone()).await?["memo"].clone();
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(rpc(&server, save).await?["memo"], saved);
+    let conflict = rpc(&server, json!({
+        "op": "save_memo", "tab": tab, "expected_revision": 0, "text": "A stale edit",
+    })).await?;
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(close(&server, &tab, "memo-close").await?["tab"], tab);
+
+    let blank = rpc(&server, json!({"op": "create_memo", "client_request_id": "blank-create"})).await?["tab"].clone();
+    assert_eq!(close(&server, &blank, "blank-close").await?["tab"], blank);
+    drop(server);
+
+    let restarted = Arc::new(fixture(home.path())?);
+    let items = rpc(&restarted, json!({"op": "list_sidebar_items"})).await?;
+    assert_eq!(items["memos"], json!([saved]));
+    let restored = restore(&restarted, "memo-restore").await?;
+    assert_eq!(restored["target"], tab["target"]);
+    assert_eq!(restored["generation"], 2);
+    assert_eq!(open(&restarted, &tab["target"], "memo-focus").await?, restored);
+    assert_eq!(rpc(&restarted, json!({"op": "list_editor_tabs"})).await?["tabs"], json!([restored]));
+    Ok(())
+}
+
 async fn is_archived(server: &Arc<Server>, document: &Value) -> Result<bool> {
     rpc(
         server,
