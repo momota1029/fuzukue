@@ -16,6 +16,8 @@ mod test_app;
 mod attachments;
 mod document_browser;
 mod document_paths;
+mod document_rename;
+mod document_search;
 mod rich_document;
 mod tabs;
 mod transcript;
@@ -77,6 +79,7 @@ struct Client {
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
     document_browser: Option<document_browser::DocumentBrowser>,
+    document_search: Option<document_search::DocumentSearch>,
     tab_focus: FocusHandle,
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
@@ -127,6 +130,7 @@ impl Client {
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
             document_browser: None,
+            document_search: None,
             tab_focus: cx.focus_handle(),
             close_request: None,
             document_error: None,
@@ -1191,8 +1195,12 @@ fn main() -> Result<()> {
     if let Some((output, address)) = capture {
         let attachments = args.next_if(|arg| arg == "--attachments").is_some();
         let editor = args.next_if(|arg| arg == "--document-workspace").is_some();
+        let rename = match args.next_if(|arg| arg == "--document-rename" || arg == "--document-rename-restart") {
+            Some(flag) => Some(flag == "--document-rename-restart"),
+            None => None,
+        };
         let (address, document) = launch_args(std::iter::once(address).chain(args))?;
-        return shot::run(output, address, attachments, editor, document);
+        return shot::run(output, address, attachments, editor, rename, document);
     }
 
     let (address, document) = launch_args(args)?;

@@ -266,14 +266,14 @@ impl Runner {
         })?)
     }
 
-    fn paste_editor(&self, cx: &mut AsyncApp, text: &str) -> Result<()> {
+    pub(super) fn paste_editor(&self, cx: &mut AsyncApp, text: &str) -> Result<()> {
         self.update(cx, |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.into()))
         })?;
         self.key(cx, "ctrl-v")
     }
 
-    fn pick_reference_fixture(&self, cx: &mut AsyncApp, path: PathBuf) -> Result<()> {
+    pub(super) fn pick_reference_fixture(&self, cx: &mut AsyncApp, path: PathBuf) -> Result<()> {
         let (reply, selection) = futures::channel::oneshot::channel();
         self.update(cx, |view, _, cx| {
             let viewer = view.tabs[view.active_tab.unwrap()].viewer.as_ref().unwrap();

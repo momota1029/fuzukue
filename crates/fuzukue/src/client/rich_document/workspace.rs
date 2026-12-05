@@ -6,7 +6,7 @@ use std::{
 
 use fuzukue_i18n::Locale;
 use gpui_kit::{
-    base::Selectable as _,
+    base::{Disableable as _, Selectable as _},
     component::{
         h_flex,
         input::{Editor, EditorState, InputEvent},
@@ -71,11 +71,15 @@ enum Reference {
 }
 
 impl Workspace {
-    fn open(path: &Path, locale: Locale) -> Self {
+    fn settings_path(path: &Path) -> PathBuf {
         let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
-        let settings_path = fuzukue_proto::compat::state_home()
+        fuzukue_proto::compat::state_home()
             .join("fuzukue/client/document-views")
-            .join(format!("{key:x}.json"));
+            .join(format!("{key:x}.json"))
+    }
+
+    fn open(path: &Path, locale: Locale) -> Self {
+        let settings_path = Self::settings_path(path);
         let settings = match fs::read(&settings_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("Reading document view settings"),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Preferences::default()),
@@ -97,17 +101,7 @@ impl Workspace {
     }
 
     fn persist(&mut self) {
-        let result = (|| -> Result<()> {
-            let parent = self
-                .settings_path
-                .parent()
-                .context("Missing settings directory")?;
-            fs::create_dir_all(parent)?;
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer(temp.as_file_mut(), &self.settings)?;
-            temp.persist(&self.settings_path)?;
-            Ok(())
-        })();
+        let result = Self::write_settings(&self.settings_path, &self.settings);
         self.settings_error = result.err().map(|error| {
             format!(
                 "{}: {error}",
@@ -115,6 +109,15 @@ impl Workspace {
                     .text("fuzukue-client-document-preferences-error")
             )
         });
+    }
+
+    fn write_settings(path: &Path, settings: &Preferences) -> Result<()> {
+        let parent = path.parent().context("Missing settings directory")?;
+        fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(temp.as_file_mut(), settings)?;
+        temp.persist(path)?;
+        Ok(())
     }
 
     pub(super) fn source_input(&self) -> Option<&Entity<EditorState>> {
@@ -131,6 +134,76 @@ impl Workspace {
 }
 
 impl Viewer {
+    pub(crate) fn set_rename_pending(&mut self, pending: bool) {
+        self.rename_pending = pending;
+    }
+
+    pub(super) fn rename_pending_message(&self) -> &'static str {
+        self.workspace.as_ref().map_or("Document rename pending", |workspace| {
+            workspace.locale.text("fuzukue-client-document-rename-pending")
+        })
+    }
+
+    pub(crate) fn move_view_preferences(previous: &Path, destination: &Path) -> Result<()> {
+        if previous == destination {
+            return Ok(());
+        }
+        let previous_settings = Workspace::settings_path(previous);
+        let destination_settings = Workspace::settings_path(destination);
+        match fs::rename(&previous_settings, &destination_settings) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let directory = destination_settings.parent().context("Missing settings directory")?;
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(mut settings) = serde_json::from_slice::<Preferences>(&fs::read(&path)?) else {
+                continue;
+            };
+            if settings.reference.as_deref() == Some(previous.as_os_str()) {
+                settings.reference = Some(destination.as_os_str().to_owned());
+                Workspace::write_settings(&path, &settings)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rebind_document(&mut self, path: PathBuf) {
+        if let Some(workspace) = self.workspace.as_mut() {
+            workspace.format = format(&path);
+            workspace.settings_path = Workspace::settings_path(&path);
+        }
+        self.path = path;
+        self.rename_pending = false;
+    }
+
+    pub(crate) fn rebind_reference(
+        &mut self,
+        previous: &Path,
+        destination: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if previous != destination && self.workspace.as_ref().is_some_and(|workspace| {
+            workspace.settings.reference.as_deref() == Some(previous.as_os_str())
+        }) {
+            self.release_reference(window, cx);
+            self.workspace.as_mut().unwrap().settings.reference = Some(destination.as_os_str().to_owned());
+            self.load_reference(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn start_workspace(
         &mut self,
         window: &mut Window,
@@ -423,10 +496,11 @@ impl Viewer {
                                 .label(workspace.locale.text("fuzukue-client-document-save"))
                                 .primary()
                                 .small()
+                                .disabled(self.rename_pending)
                                 .on_click(cx.listener(|this, _, _, cx| this.save_source(cx))),
                         )
                     })
-                    .when(workspace.format != Format::Source, |row| {
+                    .when(workspace.format != Format::Source || !source, |row| {
                         row.child(
                             Button::new("toggle-document-source")
                                 .label("⟨/⟩")
@@ -596,6 +670,12 @@ impl Viewer {
             self.workspace.as_ref().and_then(|w| w.reference.as_ref()),
             Some(Ok(Reference::Document(_)))
         )
+    }
+
+    pub(crate) fn shot_reference_is(&self, path: &Path) -> bool {
+        self.shot_document_reference_ready() && self.workspace.as_ref().is_some_and(|workspace| {
+            workspace.settings.reference.as_deref() == Some(path.as_os_str())
+        })
     }
 
     pub(crate) fn shot_reference_missing(&self) -> bool {

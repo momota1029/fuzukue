@@ -452,7 +452,7 @@ impl Runner {
         self.click(cx, "document-toryo:fixture-toryo")
     }
 
-    async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+    pub(super) async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
         let start = Instant::now();
         while !self.editor_element(cx, id)? {
             ensure!(start.elapsed() < Duration::from_secs(12), "Waiting for {id}");

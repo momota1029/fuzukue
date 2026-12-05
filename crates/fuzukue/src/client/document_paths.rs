@@ -83,6 +83,14 @@ impl DocumentPaths {
     }
 
     pub(super) fn resolve(&self, locator: &DocumentLocator) -> Result<PathBuf> {
+        self.resolve_path(locator, true)
+    }
+
+    pub(super) fn previous_path(&self, locator: &DocumentLocator) -> Result<PathBuf> {
+        self.resolve_path(locator, false)
+    }
+
+    fn resolve_path(&self, locator: &DocumentLocator, exists: bool) -> Result<PathBuf> {
         if let Some(root) = self
             .roots
             .iter()
@@ -93,7 +101,13 @@ impl DocumentPaths {
                 relative_name(relative)? == locator.relative_path,
                 "Invalid relative document path"
             );
-            let path = root.path.join(relative).canonicalize()?;
+            let joined = root.path.join(relative);
+            let path = if exists {
+                joined.canonicalize()?
+            } else {
+                joined.parent().context("Missing document folder")?.canonicalize()?
+                    .join(relative.file_name().context("Missing document name")?)
+            };
             ensure!(
                 path.starts_with(root.path.canonicalize()?),
                 "Document leaves its authorized root"

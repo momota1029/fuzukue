@@ -96,3 +96,15 @@ The Linux `toryo-core` suite passed, including collision, source preservation,
 lost response and restart recovery. The Windows test code cross-checked for
 `x86_64-pc-windows-gnu`. Verification was scoped to `toryo-core`. The workspace
 test build stops on the existing Secretaire fixture errors.
+
+## Desktop client
+
+The file tab's action menu takes a new basename in the same parent folder.
+The client records the operation ID, destination and revision locally before
+sending the request. The action offers a retry with those arguments after a
+lost response or unconfirmed result. Saving is disabled while the file
+location is unresolved. After a success receipt, the client reads the current
+locator and updates the existing editor and its reference settings.
+
+See the [GUI comparison record](../editor-tabs-design.md#ファイル名変更の-gui-比較)
+for the English and Japanese capture scenarios and verification results.

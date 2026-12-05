@@ -30,8 +30,8 @@ pub(super) const SIDEBAR_WIDTH: f32 = 245.;
 pub(super) struct Tab {
     pub(super) opening: EditorTab,
     pub(super) viewer: Option<Entity<Viewer>>,
-    document: Option<Document>,
-    error: Option<String>,
+    pub(super) document: Option<Document>,
+    pub(super) error: Option<String>,
 }
 
 pub(super) enum CloseRequest {
@@ -298,6 +298,7 @@ impl Client {
                         };
                         match viewer {
                             Ok(mut viewer) => {
+                                self.guard_pending_document_rename(&document.id, &mut viewer);
                                 tab.viewer = Some(cx.new(|cx| {
                                     viewer.start_workspace(window, self.locale, cx);
                                     viewer
@@ -346,7 +347,7 @@ impl Client {
         }
     }
 
-    fn tab_index(&self, target: &EditorTabTarget) -> Option<usize> {
+    pub(super) fn tab_index(&self, target: &EditorTabTarget) -> Option<usize> {
         self.tabs
             .iter()
             .position(|tab| &tab.opening.target == target)
@@ -461,6 +462,7 @@ impl Client {
                             .font_semibold()
                             .child(self.locale.text("fuzukue-client-tabs")),
                     )
+                    .child(self.document_search_button(cx))
                     .child(
                         Button::new("open-document")
                             .label(self.locale.text("fuzukue-client-open-file"))
@@ -509,6 +511,9 @@ impl Client {
                                         }
                                     })),
                             )
+                            .children(tab.document.as_ref().filter(|document| {
+                                !document.locator.toryo_id.starts_with("local-client-")
+                            }).map(|document| self.document_tab_actions(index, document, cx)))
                             .child(
                                 Button::new(format!("close-tab-{index}"))
                                     .ghost()
@@ -607,7 +612,7 @@ impl Client {
                 .child(div().flex_1().min_w_0().child(self.document_error.clone()?))
                 .child(
                     Button::new("dismiss-document-error")
-                        .label("Dismiss")
+                        .label(self.locale.text("fuzukue-client-dismiss"))
                         .ghost()
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| {

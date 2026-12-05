@@ -10,7 +10,7 @@ use std::{
 use anyhow::{anyhow, ensure, Context as _, Result};
 use fuzukue_rich_document::{Document, Element, Part};
 use gpui_kit::{
-    base::{text::TextView, StyledExt as _},
+    base::{text::TextView, Disableable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         input::{Textarea, TextareaState},
@@ -89,6 +89,7 @@ pub(super) struct Viewer {
     horizontal_inset: Pixels,
     workspace: Option<Workspace>,
     read_only: bool,
+    rename_pending: bool,
     document: Document,
     issues: Vec<String>,
     notice: Option<String>,
@@ -132,6 +133,7 @@ impl Viewer {
             horizontal_inset,
             workspace: None,
             read_only: false,
+            rename_pending: false,
             issues: issues(&document),
             document,
             notice: None,
@@ -259,6 +261,7 @@ impl Viewer {
     }
 
     fn save(&mut self, replace: impl FnOnce(&Document) -> Result<String, String>) -> Result<()> {
+        anyhow::ensure!(!self.rename_pending, "{}", self.rename_pending_message());
         let disk_source = fs::read_to_string(&self.path)?;
         let disk_document;
         let current = if let Some(base) = self
@@ -1002,6 +1005,7 @@ impl Render for Viewer {
                                 Button::new("save-rich-block")
                                     .label("Save block")
                                     .primary()
+                                    .disabled(self.rename_pending)
                                     .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
                             )
                             .child(

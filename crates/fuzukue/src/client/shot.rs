@@ -1,3 +1,4 @@
+mod document_rename;
 mod editor;
 mod tabs;
 
@@ -26,6 +27,7 @@ pub(super) fn run(
     address: SocketAddr,
     attachments: bool,
     editor: bool,
+    rename: Option<bool>,
     document: Option<PathBuf>,
 ) -> Result<()> {
     use std::net::IpAddr;
@@ -34,6 +36,7 @@ pub(super) fn run(
         "Expected an IPv4 loopback fixture"
     );
     let legacy = match &document {
+        Some(_) if rename.is_some() => None,
         Some(path) if editor => {
             editor::prepare_fixture(path.parent().context("Missing editor fixture folder")?)?;
             None
@@ -50,7 +53,8 @@ pub(super) fn run(
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, document.clone(), window, cx))
+                let startup = if rename == Some(true) { None } else { document.clone() };
+                cx.new(|cx| Client::new(address, startup, window, cx))
             })
             .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
@@ -60,7 +64,9 @@ pub(super) fn run(
                     output,
                 };
                 let result = if let Some(document) = document {
-                    if editor {
+                    if let Some(restart) = rename {
+                        runner.verify_document_rename(&document, restart, cx).await
+                    } else if editor {
                         runner.verify_editor_workspace(&document, cx).await
                     } else if let Some(legacy) = legacy {
                         runner.verify_tabs(address, &document, legacy, cx).await
