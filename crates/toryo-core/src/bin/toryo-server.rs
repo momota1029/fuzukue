@@ -42,8 +42,11 @@ async fn serve(
             return Err("unknown or repeated toryo-server option".into());
         }
     }
-    if owner_flag != owner_file.is_some() {
-        return Err("--agent-owner and --owner-key-file must be used together".into());
+    if owner_flag && owner_file.is_none() {
+        return Err("--agent-owner requires --owner-key-file".into());
+    }
+    if !owner_flag && owner_file.is_some() {
+        return Err("--owner-key-file requires --agent-owner".into());
     }
     #[cfg(target_os = "linux")]
     if owner_file.is_some() {
