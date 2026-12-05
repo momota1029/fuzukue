@@ -1,26 +1,21 @@
 //! Watch numbered files and a heartbeat on a remote Git branch.
 
-use crate::{service::Server, store::Store};
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use chrono::DateTime;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
-use tokio::{
-    io::AsyncReadExt,
-    process::Command,
-    time::{MissedTickBehavior, interval, timeout},
-};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const TREE_LIMIT: usize = 16 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub name: String,
@@ -30,7 +25,7 @@ pub(crate) struct Config {
     remote: String,
     branch: String,
     #[serde(default = "poll_interval")]
-    interval_seconds: u32,
+    pub interval_seconds: u32,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -38,7 +33,7 @@ pub(crate) struct Config {
     heartbeat: Option<HeartbeatConfig>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FilePattern {
     glob: Option<String>,
@@ -46,7 +41,7 @@ struct FilePattern {
     last_seen: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct HeartbeatConfig {
     file: String,
@@ -87,41 +82,32 @@ impl FilePattern {
 }
 
 impl Config {
-    pub(crate) fn validate_all(watches: &[Self]) -> Result<()> {
-        let mut names = HashSet::new();
-        for watch in watches {
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.name.is_empty()
+                && self.name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
+                }),
+            "Use a watch name with a-z, 0-9, '-' or '_'"
+        );
+        ensure!(
+            self.repo.is_absolute()
+                && !self.thread.trim().is_empty()
+                && !self.remote.trim().is_empty()
+                && !self.branch.trim().is_empty()
+                && !self.branch.starts_with('-')
+                && self.interval_seconds >= 15
+                && (!self.files.is_empty() || self.heartbeat.is_some()),
+            "A watch needs an absolute repository path, a thread, a remote and branch,              an interval of at least 15 seconds, and a source"
+        );
+        for pattern in &self.files {
+            pattern.matcher()?;
+        }
+        if let Some(heartbeat) = &self.heartbeat {
             ensure!(
-                !watch.name.is_empty()
-                    && watch.name.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
-                    })
-                    && names.insert(&watch.name),
-                "Watches need distinct names using a-z, 0-9, '-' or '_'"
+                !heartbeat.file.is_empty() && heartbeat.stale_minutes > 0,
+                "A heartbeat needs a path and a positive threshold"
             );
-            ensure!(
-                watch.repo.is_absolute()
-                    && !watch.thread.trim().is_empty()
-                    && !watch.remote.trim().is_empty()
-                    && !watch.branch.trim().is_empty()
-                    && !watch.branch.starts_with('-')
-                    && watch.interval_seconds >= 15
-                    && (!watch.files.is_empty() || watch.heartbeat.is_some()),
-                "Watch {} needs an absolute repository path, a thread, a remote and branch, \
-                 an interval of at least 15 seconds, and a source",
-                watch.name
-            );
-            for pattern in &watch.files {
-                pattern
-                    .matcher()
-                    .with_context(|| format!("Watch {}", watch.name))?;
-            }
-            if let Some(heartbeat) = &watch.heartbeat {
-                ensure!(
-                    !heartbeat.file.is_empty() && heartbeat.stale_minutes > 0,
-                    "Watch {} needs a heartbeat path and a positive threshold",
-                    watch.name
-                );
-            }
         }
         Ok(())
     }
@@ -158,18 +144,18 @@ impl Config {
     }
 
     fn reference(&self) -> String {
-        format!("refs/fuzukue/server-watch/{}/head", self.name)
+        format!("refs/fuzukue/git-watch/{}/head", self.name)
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct State {
     tip: Option<String>,
     files: Vec<Cursor>,
     heartbeat: Option<Heartbeat>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Cursor {
     last_seen: Option<u64>,
     // A seed suppresses all paths for its number. Observed files track paths
@@ -194,7 +180,7 @@ impl Cursor {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Heartbeat {
     updated: Option<i64>,
     completed: bool,
@@ -232,33 +218,17 @@ impl Heartbeat {
     }
 }
 
-pub(crate) async fn run(server: &Server, watch: &Config) -> Result<()> {
+pub(crate) async fn check(
+    watch: &Config,
+    mut state: State,
+    now: i64,
+) -> Result<(State, Vec<String>)> {
     let patterns = watch
         .files
         .iter()
         .map(FilePattern::matcher)
         .collect::<Result<Vec<_>>>()?;
-    let mut clock = interval(Duration::from_secs(watch.interval_seconds.into()));
-    clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    loop {
-        clock.tick().await;
-        let result = async {
-            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-            if check(&server.store, watch, &patterns, now).await? {
-                server.notify_jobs();
-            }
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = result {
-            eprintln!("fuzukue-server watch {}: {error:#}", watch.name);
-        }
-    }
-}
 
-async fn check(store: &Store, watch: &Config, patterns: &[Regex], now: i64) -> Result<bool> {
-    let saved = store.watch_state(&watch.name)?;
-    let mut state: State = serde_json::from_str(&saved)?;
     let mut items = Vec::new();
     let tip = fetch(watch).await?;
     let was_stale = state
@@ -279,7 +249,7 @@ async fn check(store: &Store, watch: &Config, patterns: &[Regex], now: i64) -> R
             .map(|path| (path.into(), tip.clone()))
             .collect();
         if let Some(previous) = &state.tip {
-            added_files(watch, previous, &tip, patterns, &mut paths, &mut items).await?;
+            added_files(watch, previous, &tip, &patterns, &mut paths, &mut items).await?;
         }
         let mut reports = BTreeSet::new();
         for (pattern, cursor) in patterns.iter().zip(&mut state.files) {
@@ -312,7 +282,7 @@ async fn check(store: &Store, watch: &Config, patterns: &[Regex], now: i64) -> R
                 match read_heartbeat(&watch.repo, &object).await {
                     Ok(heartbeat) => state.heartbeat = Some(heartbeat),
                     Err(error) => {
-                        eprintln!("fuzukue-server watch {} heartbeat: {error:#}", watch.name)
+                        eprintln!("fuzukue-git-watch {} heartbeat: {error:#}", watch.name)
                     }
                 }
             }
@@ -334,21 +304,27 @@ async fn check(store: &Store, watch: &Config, patterns: &[Regex], now: i64) -> R
         }
     }
 
-    let text = (!items.is_empty()).then(|| {
-        format!(
-            "Git watch {} on {:?} ({} at {tip})\nRepository: {:?}\n{}",
-            watch.name,
-            watch.branch,
-            watch.reference(),
-            watch.repo,
-            items.join("\n"),
-        )
-    });
-    let next = serde_json::to_string(&state)?;
-    if saved == next {
-        return Ok(false);
+    let header = format!(
+        "Git watch {} on {:?} ({} at {tip})\nRepository: {:?}\n",
+        watch.name,
+        watch.branch,
+        watch.reference(),
+        watch.repo,
+    );
+    let mut events = Vec::new();
+    let mut text = header.clone();
+    for item in items {
+        // Leave headroom for JSON escaping and the protocol's one MiB frame limit.
+        if text.len() > header.len() && text.len() + item.len() > 64 * 1024 {
+            events.push(std::mem::replace(&mut text, header.clone()));
+        }
+        text.push_str(&item);
+        text.push('\n');
     }
-    store.save_watch(&watch.name, &saved, &next, text.as_deref())
+    if text.len() > header.len() {
+        events.push(text);
+    }
+    Ok((state, events))
 }
 
 async fn fetch(watch: &Config) -> Result<String> {
@@ -406,7 +382,7 @@ async fn fetch(watch: &Config) -> Result<String> {
     Ok(tip)
 }
 
-fn is_oid(value: &str) -> bool {
+pub(crate) fn is_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -500,7 +476,7 @@ async fn read_heartbeat(repo: &Path, object: &str) -> Result<Heartbeat> {
     Heartbeat::parse(&String::from_utf8(bytes)?)
 }
 
-async fn git_check(repo: &Path, operation: &str, args: &[&str]) -> Result<bool> {
+pub(crate) async fn git_check(repo: &Path, operation: &str, args: &[&str]) -> Result<bool> {
     let (status, _) = git(repo, operation, args, 128).await?;
     match status.code() {
         Some(0) => Ok(true),
@@ -509,7 +485,12 @@ async fn git_check(repo: &Path, operation: &str, args: &[&str]) -> Result<bool> 
     }
 }
 
-async fn git_output(repo: &Path, operation: &str, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn git_output(
+    repo: &Path,
+    operation: &str,
+    args: &[&str],
+    limit: usize,
+) -> Result<Vec<u8>> {
     let (status, bytes) = git(repo, operation, args, limit).await?;
     ensure!(status.success(), "Git could not {operation} ({status})");
     Ok(bytes)
@@ -529,6 +510,7 @@ async fn git(
             .arg("-C")
             .arg(repo)
             .args(args)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
             .stdin(Stdio::null())

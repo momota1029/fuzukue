@@ -13,9 +13,7 @@ use std::{collections::{BTreeMap, VecDeque}, time::Duration};
 
 mod native;
 mod parallel;
-mod push;
 use native::NativePrompt;
-pub(crate) use push::Integration;
 use tokio::time::{interval, MissedTickBehavior};
 
 const COMMAND: &str = r#"You are fuzukue-server's project command role. Think and write your handoffs in English.
@@ -34,7 +32,6 @@ Respond in the user's language. Use the conversation and any supplied history.
 If the input has a handoff field, use the project command handoff and project result to answer.
 Preserve the result and any caveats. Keep conversational style out of artifacts.
 If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
-When integration_branch is set, a request to push a full commit SHA to that branch must return {"action":"push","commit":"full commit SHA"}. This action shows an approval card. If the user asks for approval before pushing, still return the action and let the server show the card. Ask for the full SHA if it is missing.
 For other inputs, return one JSON object with no Markdown:
 {"action":"reply","text":"your answer to the user"}
 {"action":"work","text":"your short acknowledgment before project work begins","workspace":"configured workspace name"}
@@ -60,7 +57,6 @@ struct Work {
 enum Phase {
     #[default]
     Intake,
-    Push(push::Plan),
     Parallel { children: [String; 2] },
     Command {
         project_result: Option<String>,
@@ -85,7 +81,6 @@ enum Phase {
 impl Phase {
     fn label(&self) -> &str {
         match self {
-            Self::Push(_) => "Integration push",
             Self::Parallel { .. } => "Parallel project work",
             Self::Command { .. } => "Project command",
             Self::Project { .. } => "Project worker",
@@ -175,9 +170,6 @@ impl TestOutcome {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum IntakeDecision {
-    Push {
-        commit: String,
-    },
     Reply {
         text: String,
     },
@@ -227,16 +219,6 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if work.remote.is_none() {
         if turn.cancel {
             return finish(server, &turn, "cancelled", Vec::new());
-        }
-        if let Phase::Push(plan) = &work.phase {
-            return push::run(server, &turn, plan).await;
-        }
-        if matches!(work.phase, Phase::Intake) {
-            let mut words = turn.text.split_whitespace();
-            if words.next() == Some("/push") {
-                let commit = words.next().filter(|_| words.next().is_none()).unwrap_or("");
-                return push::prepare(server, &turn, commit.to_owned()).await;
-            }
         }
         if work.phase.uses_desk() {
             return run_desk(server, &turn, work).await;
@@ -441,7 +423,6 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
                     .map(|route| json!({"name": route.name(), "host": route.host}))
                     .collect::<Vec<_>>(),
                 "default_workspace": server.settings.workspace(None)?.name(),
-                "integration_branch": server.settings.integration.as_ref().map(|route| &route.branch),
             }),
         ),
         Phase::Front {
@@ -486,7 +467,7 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
                     "workspaces":server.settings.workspaces().iter().map(Toryo::name).collect::<Vec<_>>() }),
             )
         }
-        Phase::Project { .. } | Phase::Push(_) | Phase::Parallel { .. } => {
+        Phase::Project { .. } | Phase::Parallel { .. } => {
             unreachable!("server-managed phase")
         }
     };
@@ -526,7 +507,6 @@ async fn advance(
     }
     work.phase = match work.phase {
         Phase::Intake => match serde_json::from_str::<IntakeDecision>(json_text(&output)) {
-            Ok(IntakeDecision::Push { commit }) => return push::prepare(server, turn, commit).await,
             Ok(IntakeDecision::Reply { text }) if !text.trim().is_empty() => {
                 events.push(Event::ReplyDelta { text });
                 return finish(server, turn, "completed", events);
@@ -592,7 +572,7 @@ async fn advance(
                 }
             }
         }
-        Phase::Push(_) | Phase::Parallel { .. } => unreachable!("server-managed phase"),
+        Phase::Parallel { .. } => unreachable!("server-managed phase"),
         Phase::Project { .. } => Phase::Command {
             project_result: Some(output),
         },
