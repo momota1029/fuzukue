@@ -51,6 +51,7 @@ struct ReturnPoint {
 struct Edit {
     id: String,
     expected: String,
+    initial_value: String,
     input: Entity<TextareaState>,
     conflict: Option<String>,
 }
@@ -62,6 +63,7 @@ enum Origin {
 
 pub(super) struct Viewer {
     path: PathBuf,
+    horizontal_inset: Pixels,
     document: Document,
     issues: Vec<String>,
     notice: Option<String>,
@@ -91,13 +93,18 @@ struct Region {
 }
 
 impl Viewer {
-    pub(super) fn open(path: PathBuf) -> Result<Self> {
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("Opening {}", path.display()))?;
-        let document = Document::parse(fs::read_to_string(&path)?);
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    fn open(path: PathBuf) -> Result<Self> {
+        Self::open_canonical(path.canonicalize()?, px(0.))
+    }
+
+    pub(super) fn open_canonical(path: PathBuf, horizontal_inset: Pixels) -> Result<Self> {
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("Reading {}", path.display()))?;
+        let document = Document::parse(source);
         Ok(Self {
             path,
+            horizontal_inset,
             issues: issues(&document),
             document,
             notice: None,
@@ -119,8 +126,18 @@ impl Viewer {
         })
     }
 
-    fn wide(window: &Window) -> bool {
-        window.viewport_size().width >= px(WIDE_WIDTH)
+    pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
+        self.edit.as_ref().is_some_and(|edit| {
+            edit.input.read(cx).value().as_ref() != edit.initial_value
+        })
+    }
+
+    pub(super) fn edit_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        self.edit.as_ref().map(|edit| edit.input.read(cx).focus_handle(cx))
+    }
+
+    fn wide(&self, window: &Window) -> bool {
+        window.viewport_size().width - self.horizontal_inset >= px(WIDE_WIDTH)
     }
 
     fn scroll(&self, pane: Pane) -> &ScrollHandle {
@@ -142,7 +159,7 @@ impl Viewer {
             .blocks
             .get(&anchor)
             .map_or(Pane::Body, |entry| entry.0);
-        let wide = Self::wide(window);
+        let wide = self.wide(window);
         self.return_point = Some(ReturnPoint {
             pane,
             offset: self.scroll(pane).offset(),
@@ -181,7 +198,7 @@ impl Viewer {
     fn back(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.return_point.take() {
             self.tabs = previous.tabs;
-            if previous.wide == Self::wide(window) {
+            if previous.wide == self.wide(window) {
                 self.pending_restore = Some((previous.pane, previous.offset));
                 self.pending_jump = None;
             } else {
@@ -236,6 +253,7 @@ impl Viewer {
         self.edit = Some(Edit {
             id: id.into(),
             expected,
+            initial_value: input.read(cx).value().to_string(),
             input,
             conflict: None,
         });
@@ -792,7 +810,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = Self::wide(window);
+        let wide = self.wide(window);
         self.geometry = Measurements::default();
         let theme = cx.theme();
         let file_name = self
@@ -969,22 +987,6 @@ impl Render for Viewer {
                 cx.listener(|this, _, _, cx| this.finish_drag(cx)),
             )
     }
-}
-
-pub(super) fn run(path: PathBuf) -> Result<()> {
-    let viewer = Viewer::open(path)?;
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
-            gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
-                window.set_window_title("fuzukue-client · Document");
-                cx.new(|_| viewer)
-            })
-            .expect("open document window");
-        });
-    Ok(())
 }
 
 fn issues(document: &Document) -> Vec<String> {

@@ -15,10 +15,11 @@ mod i18n;
 mod test_app;
 mod attachments;
 mod rich_document;
+mod tabs;
 mod transcript;
 mod wire;
 
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
@@ -35,12 +36,13 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, Focusable as _, ScrollHandle, Task, Window,
+    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, FocusHandle, Focusable as _, ScrollHandle, Task, Window,
     WindowBounds, WindowOptions,
 };
 
 use crate::{
     chat_ui::{composer_textarea, composing, style_user_bubble},
+    tabs::{CloseRequest, ClosedTabs, Tab, SIDEBAR_WIDTH},
     transcript::{Role, Transcript},
 };
 
@@ -65,6 +67,15 @@ struct Client {
     locale: Locale,
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
+    tabs: Vec<Tab>,
+    active_tab: Option<usize>,
+    closed_tabs: ClosedTabs,
+    open_first_thread: bool,
+    tab_focus: FocusHandle,
+    close_request: Option<CloseRequest>,
+    document_error: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    shot_document_selection: Option<tabs::FileSelection>,
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     title: Entity<InputState>,
@@ -81,7 +92,13 @@ struct Client {
 }
 
 impl Client {
-    fn new(address: SocketAddr, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        address: SocketAddr,
+        document: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::install_tab_handlers(window, cx);
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Thread title"));
         cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.create_thread(window, cx),
@@ -99,6 +116,15 @@ impl Client {
             title,
             threads: Vec::new(),
             selected: None,
+            tabs: Vec::new(),
+            active_tab: None,
+            closed_tabs: ClosedTabs::default(),
+            open_first_thread: document.is_none(),
+            tab_focus: cx.focus_handle(),
+            close_request: None,
+            document_error: None,
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            shot_document_selection: None,
             transcript: None,
             drafts: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -112,6 +138,9 @@ impl Client {
             attachment_images: HashMap::new(),
             opened_attachments: Vec::new(),
         };
+        if let Some(path) = document {
+            client.open_document(path, 0, window, cx);
+        }
         client.load_threads(None, window, cx);
         client
     }
@@ -170,30 +199,27 @@ impl Client {
                     Err(err) => this.list_error = Some(err.to_string()),
                 }
                 let target = created.map(|thread| thread.id).or_else(|| {
-                    if this
-                        .selected
-                        .as_ref()
-                        .is_some_and(|id| this.threads.iter().any(|t| &t.id == id))
-                    {
-                        None
-                    } else {
-                        this.threads.first().map(|thread| thread.id.clone())
-                    }
+                    this.threads
+                        .first()
+                        .filter(|_| this.open_first_thread)
+                        .map(|thread| thread.id.clone())
                 });
                 if let Some(id) = target {
-                    this.select(id, window, cx);
-                } else if this.threads.is_empty() && this.list_error.is_none() {
-                    this.watch = None;
-                    this.work_watch = None;
-                    this.open_work = serde_json::Value::Null;
-                    this.selected = None;
-                    this.transcript = None;
-                    this.stream_error = None;
+                    this.open_conversation(id, window, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn clear_conversation(&mut self) {
+        self.watch = None;
+        self.work_watch = None;
+        self.open_work = serde_json::Value::Null;
+        self.selected = None;
+        self.transcript = None;
+        self.stream_error = None;
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -639,15 +665,17 @@ impl Client {
         let muted = theme.muted_foreground;
         let sidebar = theme.sidebar;
         v_flex()
-            .w(px(245.))
+            .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
             .bg(sidebar)
             .border_r_1()
             .border_color(border)
+            .child(self.tab_list(cx))
             .child(
                 h_flex()
-                    .h(px(60.))
+                    .h(px(44.))
+                    .flex_shrink_0()
                     .px_4()
                     .justify_between()
                     .child(
@@ -689,9 +717,7 @@ impl Client {
                             .ghost()
                             .w_full()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.selected.as_ref() != Some(&id) {
-                                    this.select(id.clone(), window, cx);
-                                }
+                                this.open_conversation(id.clone(), window, cx);
                             }))
                     })),
             )
@@ -1064,7 +1090,12 @@ impl Client {
 impl Render for Client {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
+        let content = match self.active_tab.and_then(|index| self.tabs[index].viewer.clone()) {
+            Some(viewer) => viewer.into_any_element(),
+            None => self.conversation(cx).into_any_element(),
+        };
         h_flex()
+            .track_focus(&self.tab_focus)
             .size_full()
             .text_color(foreground)
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
@@ -1073,7 +1104,14 @@ impl Render for Client {
                 }
             }))
             .child(self.sidebar(cx))
-            .child(self.conversation(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w_0()
+                    .children(self.tab_notice(cx))
+                    .child(div().flex_1().min_h_0().w_full().child(content)),
+            )
     }
 }
 
@@ -1094,15 +1132,27 @@ fn unexpected(response: Response) -> anyhow::Error {
     }
 }
 
-fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1).peekable();
-    if args.next_if(|arg| arg == "--document").is_some() {
-        let path = args.next().context("Expected a local document path")?;
-        if args.next().is_some() {
-            bail!("Usage: fuzukue-client --document PATH");
+fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, Option<PathBuf>)> {
+    let mut args = args.into_iter();
+    let mut document = None;
+    let mut address = None;
+    while let Some(arg) = args.next() {
+        if arg == "--document" && document.is_none() {
+            document = Some(args.next().context("Expected a local document path")?.into());
+        } else if address.is_none() && !arg.to_string_lossy().starts_with('-') {
+            address = Some(arg.to_string_lossy().parse::<SocketAddr>()
+                .context("Expected a TCP address such as 127.0.0.1:7878")?);
+        } else {
+            bail!("Usage: fuzukue-client [ADDRESS] [--document PATH]");
         }
-        return rich_document::run(path.into());
     }
+    Ok((address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 7878))), document))
+}
+
+fn main() -> Result<()> {
+    let args = std::env::args_os().skip(1);
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    let mut args = args.peekable();
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     if args.next_if(|arg| arg == "--headless-document").is_some() {
         let path = args.next().context("Expected a local document path")?;
@@ -1121,20 +1171,13 @@ fn main() -> Result<()> {
         None
     };
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    if let Some((output, port)) = capture {
+    if let Some((output, address)) = capture {
         let attachments = args.next_if(|arg| arg == "--attachments").is_some();
-        return shot::run(output, port, attachments);
+        let (address, document) = launch_args(std::iter::once(address).chain(args))?;
+        return shot::run(output, address, attachments, document);
     }
 
-    let address = args
-        .next()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "127.0.0.1:7878".into())
-        .parse::<SocketAddr>()
-        .context("Expected a TCP address such as 127.0.0.1:7878")?;
-    if args.next().is_some() {
-        bail!("Usage: fuzukue-client [ADDRESS] or fuzukue-client --document PATH");
-    }
+    let (address, document) = launch_args(args)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -1142,7 +1185,7 @@ fn main() -> Result<()> {
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, window, cx))
+                cx.new(|cx| Client::new(address, document, window, cx))
             })
             .expect("open fuzukue-client window");
         });

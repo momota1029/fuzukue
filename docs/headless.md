@@ -8,6 +8,8 @@
 
 リッチ文書の試作は `bash scripts/shot.sh --rich-document <出力先>` で確認できます。専用 Xvfb で `fuzukue-client` を起動し、コピーした架空の文書を使って資料への移動、固定図、左右入替、狭幅表示、ノード位置の保存を検証します。
 
+文書と会話の縦タブは `bash scripts/shot.sh --fuzukue-client-tabs <出力先>` で確認できます。隔離した文書と会話を使い、`--document` での起動、ファイル選択、同じファイルの再オープン、未保存時の確認、Ctrl+Shift+T での復元を検証します。ファイル選択は Xvfb 上で選択結果を渡して検証します。
+
 Debian / Ubuntu では、通常の Rust・C ビルド環境に加えて次のパッケージが必要です。
 
 ```sh

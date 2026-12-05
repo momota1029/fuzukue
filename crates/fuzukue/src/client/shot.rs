@@ -1,6 +1,7 @@
+mod tabs;
+
 use std::{
     cell::RefCell,
-    ffi::OsString,
     net::SocketAddr,
     path::PathBuf,
     process::Command,
@@ -19,13 +20,13 @@ use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::{composing, unexpected, window_options, wire, Client, Role};
 
-pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Result<()> {
+pub(super) fn run(
+    output: PathBuf,
+    address: SocketAddr,
+    attachments: bool,
+    document: Option<PathBuf>,
+) -> Result<()> {
     use std::net::IpAddr;
-
-    let address = address
-        .to_str()
-        .context("Expected a fixture address")?
-        .parse::<SocketAddr>()?;
     ensure!(
         address.ip() == IpAddr::from([127, 0, 0, 1]),
         "Expected an IPv4 loopback fixture"
@@ -39,7 +40,7 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 window.set_window_title("fuzukue-client");
-                cx.new(|cx| Client::new(address, window, cx))
+                cx.new(|cx| Client::new(address, document.clone(), window, cx))
             })
             .expect("open fuzukue-client capture window");
             cx.spawn(async move |cx| {
@@ -48,7 +49,9 @@ pub(super) fn run(output: PathBuf, address: OsString, attachments: bool) -> Resu
                     view,
                     output,
                 };
-                let result = if attachments {
+                let result = if let Some(document) = document {
+                    runner.verify_tabs(address, &document, cx).await
+                } else if attachments {
                     runner.verify_attachments(address, cx).await
                 } else {
                     runner.verify(address, cx).await
@@ -487,7 +490,7 @@ impl Runner {
         }).await?;
         self.update(cx, |view, window, cx| {
             view.attachment_images.clear();
-            view.select(thread.clone(), window, cx);
+            view.open_conversation(thread.clone(), window, cx);
         })?;
         self.wait(cx, "image materialized from server history on reconnect", |view| {
             view.transcript.as_ref().is_some_and(|transcript| {
