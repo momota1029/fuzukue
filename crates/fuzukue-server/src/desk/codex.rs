@@ -128,6 +128,14 @@ impl CodexDesk {
         Ok(connection)
     }
 
+    pub async fn release_closed(&self, store: &crate::store::Store) -> Result<()> {
+        let instance = self.instance.lock().await;
+        if let Some(instance) = instance.as_ref() {
+            instance.connection.release_closed(store)?;
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(&self) {
         if let Some(instance) = self.instance.lock().await.take() {
             let mut driver = instance.driver;
@@ -285,6 +293,20 @@ impl Connection {
             .lock()
             .expect("idle threads")
             .insert(id, (Instant::now(), mode));
+    }
+
+    fn release_closed(&self, store: &crate::store::Store) -> Result<()> {
+        if self.idle.lock().expect("idle threads").is_empty() {
+            return Ok(());
+        }
+        store.release_closed_desk_threads(RUNTIME, |id| {
+            let mut idle = self.idle.lock().expect("idle threads");
+            if idle.contains_key(&id)
+                && self.commands.try_send(Command::Disconnect(id.clone())).is_ok()
+            {
+                idle.remove(&id);
+            }
+        })
     }
 
     pub async fn disconnect(&self, id: String) {
@@ -656,4 +678,114 @@ async fn send(rpc: &mut CodexTransport, frame: Value) -> Result<()> {
     rpc.send(frame)
         .await
         .map_err(|_| anyhow::anyhow!("Could not send to the Codex app-server"))
+}
+
+#[cfg(test)]
+mod tab_cleanup_tests {
+    use super::*;
+    use crate::store::{
+        Store,
+        tabs::{TabChange, TabOutcome},
+    };
+    use fuzukue_server_protocol::{DocumentLocator, EditorTab, EditorTabTarget, EventBody};
+
+    fn fixture_tab(store: &Store, key: &str, change: TabChange) -> Result<EditorTab> {
+        match store.change_editor_tab(key, change)? {
+            TabOutcome::Applied(Some(tab)) => Ok(tab),
+            _ => bail!("Expected fixture tab change"),
+        }
+    }
+
+    fn close(store: &Store, tab: EditorTab, key: &str) -> Result<()> {
+        fixture_tab(store, key, TabChange::Close(tab))?;
+        Ok(())
+    }
+
+    #[test]
+    fn editor_tab_cleanup_unsubscribes_only_after_views_and_reporting_finish() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(&home.path().join("conversation.sqlite3"))?;
+        let thread = store.create("Close this thread")?.id;
+        let other = store.create("Keep this thread")?.id;
+        let (commands, mut incoming) = mpsc::channel(1);
+        let connection = Connection {
+            commands,
+            idle: IdleThreads::default(),
+            disabled_mcp: Arc::default(),
+        };
+        for (thread, native_id) in [(&thread, "native-closed"), (&other, "native-open")] {
+            store.set_conversation(thread, &Conversation {
+                id: native_id.into(), runtime: RUNTIME.into(),
+                model: None, model_provider: None, effort: None,
+            })?;
+            connection.keep(native_id.into(), PermissionMode::Confirm);
+        }
+
+        let target = EditorTabTarget::Conversation { thread_id: thread.clone() };
+        let tab = fixture_tab(&store, "open", TabChange::Open(target.clone()))?;
+        let crate::store::documents::DocumentOutcome::Accepted(document) = store.register_document(
+            &DocumentLocator {
+                toryo_id: "fixture-pc".into(), root_id: "root".into(), relative_path: "test.md".into(),
+            },
+            "test.md",
+            Some(&thread),
+        )? else {
+            bail!("Expected fixture document");
+        };
+        let doc_tab = fixture_tab(&store, "open-document", TabChange::Open(
+            EditorTabTarget::Document { document_id: document.id },
+        ))?;
+
+        store.admit(&thread, "message", "Run a worker")?;
+        let turn = store.active_turn(&thread)?.context("Missing active fixture turn")?;
+        store.delegate(&thread, "fixture", &json!({"instruction": "Work"}), 1)?;
+        let worker = store.active_workers()?.pop().context("Missing fixture worker")?;
+        let finished = || EventBody::TurnFinished { outcome: "completed".into() };
+
+        close(&store, tab, "close")?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err());
+        let reopened = fixture_tab(&store, "restore", TabChange::Restore)?;
+        assert_eq!(reopened.target, target);
+
+        store.checkpoint(&turn, None, None, &[finished()])?;
+        close(&store, reopened, "close-after-reopen")?;
+        close(&store, doc_tab.clone(), "close-document")?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err(), "The worker is still running");
+
+        store.finish_worker(&worker, "completed", "Fixture report", None)?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err(), "The report is still queued");
+        assert!(store.admit_external_events()?);
+        let reporting = store.active_turn(&thread)?.context("Missing report turn")?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err(), "The report turn is still running");
+
+        let doc_tab = fixture_tab(&store, "reopen-document", TabChange::Open(doc_tab.target))?;
+        store.checkpoint(&reporting, None, None, &[finished()])?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err(), "The document view still uses its parent");
+
+        close(&store, doc_tab, "close-reopened-document")?;
+        let reopened = fixture_tab(&store, "reopen-conversation", TabChange::Open(target))?;
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err(), "The reopened conversation uses its session");
+
+        close(&store, reopened, "close-idle")?;
+        assert!(connection.commands.try_send(Command::Respond(Value::Null)).is_ok());
+        connection.release_closed(&store)?;
+        assert!(connection.idle.lock().unwrap().contains_key("native-closed"));
+        assert!(matches!(incoming.try_recv()?, Command::Respond(_)));
+
+        connection.release_closed(&store)?;
+        assert!(matches!(incoming.try_recv()?, Command::Disconnect(id) if id == "native-closed"));
+        connection.release_closed(&store)?;
+        assert!(incoming.try_recv().is_err());
+        let idle = connection.idle.lock().unwrap();
+        assert!(!idle.contains_key("native-closed"));
+        assert!(idle.contains_key("native-open"));
+        assert_eq!(store.conversation(&thread)?.unwrap().id, "native-closed");
+        Ok(())
+    }
 }

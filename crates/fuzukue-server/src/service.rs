@@ -3,11 +3,15 @@ use crate::{
     desk::{memory, Desk},
     jobs,
     settings::{self, Settings},
-    store::{documents::DocumentOutcome, Action, Admission, ExternalEventAdmission, Store, Turn},
+    store::{
+        documents::DocumentOutcome,
+        tabs::{TabChange, TabOutcome},
+        Action, Admission, ExternalEventAdmission, Store, Turn,
+    },
 };
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{
-    DocumentEditContext, DocumentLocator, DocumentRoute, EventBody, Request, Response,
+    DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab, EventBody, Request, Response,
 };
 use serde_json::Value;
 use std::{
@@ -17,11 +21,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-        TcpListener, TcpStream,
-    },
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpListener,
     sync::{watch, Notify},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
@@ -31,6 +32,8 @@ mod document_edits;
 
 #[cfg(test)]
 mod document_tests;
+#[cfg(test)]
+mod tab_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
@@ -106,7 +109,10 @@ impl Server {
                 client = listener.accept() => {
                     let (stream, _) = client?;
                     let server = Arc::clone(&self);
-                    connections.spawn(async move { server.client(stream).await });
+                    connections.spawn(async move {
+                        let (input, output) = stream.into_split();
+                        server.client(input, output).await
+                    });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 done = jobs.join_next(), if !jobs.is_empty() => {
@@ -133,6 +139,9 @@ impl Server {
                 _ = self.wake_jobs.notified() => {
                     if self.store.admit_external_events()? {
                         self.changed.send_replace(());
+                    }
+                    if let Err(error) = self.desk.release_closed(&self.store).await {
+                        eprintln!("fuzukue-server tab cleanup: {error:#}");
                     }
                     for turn in self.store.active_turns()? {
                         if running.insert(turn.thread_id.clone()) {
@@ -192,8 +201,11 @@ impl Server {
         Ok(())
     }
 
-    async fn client(&self, stream: TcpStream) -> Result<()> {
-        let (input, mut output) = stream.into_split();
+    async fn client(
+        &self,
+        input: impl AsyncRead + Unpin,
+        mut output: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut upload = None;
         loop {
@@ -227,11 +239,23 @@ impl Server {
                     send(&mut output, attachments::handle(self, request, &mut upload).await).await?;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
-                    return self.watch_open_work(&mut input, &mut output, thread_id).await;
+                    return self
+                        .stream(&mut input, &mut output, thread_id, None, None)
+                        .await;
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .subscribe(&mut input, &mut output, thread_id, after)
+                        .stream(&mut input, &mut output, thread_id, Some(after), None)
+                        .await;
+                }
+                Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
+                    return self
+                        .stream(&mut input, &mut output, thread_id, None, Some(tab))
+                        .await;
+                }
+                Ok(Request::SubscribeEditorTab { tab, thread_id, after }) => {
+                    return self
+                        .stream(&mut input, &mut output, thread_id, Some(after), Some(tab))
                         .await;
                 }
                 Ok(Request::GetResult {
@@ -336,6 +360,24 @@ impl Server {
             Action::Conflict => error("conflict", "The thread has no matching pending action"),
         };
         let response = match request {
+            Request::ListEditorTabs => Response::EditorTabs {
+                tabs: self.store.open_editor_tabs()?,
+            },
+            Request::OpenEditorTab {
+                target,
+                client_request_id,
+            } => {
+                return self.change_tab(&client_request_id, TabChange::Open(target));
+            }
+            Request::CloseEditorTab {
+                tab,
+                client_request_id,
+            } => {
+                return self.change_tab(&client_request_id, TabChange::Close(tab));
+            }
+            Request::RestoreEditorTab { client_request_id } => {
+                return self.change_tab(&client_request_id, TabChange::Restore);
+            }
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
@@ -469,39 +511,111 @@ impl Server {
             }
             Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
                 unreachable!("handled by client")
             }
         };
-        if matches!(response, Response::Accepted { .. }) {
-            self.changed.send_replace(());
-            self.wake_jobs.notify_one();
+        if matches!(
+            response,
+            Response::Accepted { .. } | Response::DocumentParentChanged { .. }
+        ) {
+            self.announce_changes();
         }
         Ok(response)
     }
 
-    async fn watch_open_work(
+    fn change_tab(&self, request_id: &str, change: TabChange) -> Result<Response> {
+        if !valid_request_id(request_id) {
+            return Ok(error(
+                "invalid_request",
+                "A client-generated request ID is required",
+            ));
+        }
+        let response = match self.store.change_editor_tab(request_id, change)? {
+            TabOutcome::Applied(tab) => {
+                self.announce_changes();
+                Response::EditorTabChanged { tab }
+            }
+            TabOutcome::Missing => error("not_found", "Unknown editor tab target"),
+            TabOutcome::Stale => error("tab_closed", "The editor tab opening has expired"),
+            TabOutcome::RequestConflict => error(
+                "conflict",
+                "The request ID was already used for a different editor tab action",
+            ),
+        };
+        Ok(response)
+    }
+
+    async fn stream(
         &self,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut OwnedWriteHalf,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
         id: String,
+        after: Option<u64>,
+        tab: Option<EditorTab>,
     ) -> Result<()> {
         let mut changed = self.changed.subscribe();
-        if self.store.last_cursor(&id)?.is_none() {
-            return send(writer, missing()).await;
+        if let Some(tab) = &tab {
+            if !self.store.editor_tab_has_thread(tab, &id)? {
+                return send(
+                    writer,
+                    error("tab_closed", "The editor view is no longer available"),
+                )
+                .await;
+            }
         }
+        tokio::select! {
+            biased;
+            result = self.wait_for_view_end(tab.as_ref(), &id) => result,
+            result = async {
+                let Some(last) = self.store.last_cursor(&id)? else {
+                    return send(writer, missing()).await;
+                };
+                match after {
+                    Some(after) if after > last => {
+                        send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
+                    }
+                    Some(after) => self.subscribe(reader, writer, &id, after, &mut changed).await,
+                    None => self.watch_open_work(reader, writer, &id, &mut changed).await,
+                }
+            } => result,
+        }
+    }
+
+    async fn wait_for_view_end(&self, tab: Option<&EditorTab>, thread: &str) -> Result<()> {
+        let Some(tab) = tab else {
+            return std::future::pending().await;
+        };
+        let mut changed = self.changed.subscribe();
+        loop {
+            changed.borrow_and_update();
+            if !self.store.editor_tab_has_thread(tab, thread)? {
+                return Ok(());
+            }
+            changed.changed().await?;
+        }
+    }
+
+    async fn watch_open_work(
+        &self,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        id: &str,
+        changed: &mut watch::Receiver<()>,
+    ) -> Result<()> {
         let mut previous = None;
         loop {
             changed.borrow_and_update();
-            let work = self.store.open_work(&id)?;
+            let work = self.store.open_work(id)?;
             if previous.as_ref() != Some(&work) {
-                send(writer, Response::OpenWork { thread_id: id.clone(), work: work.clone() }).await?;
+                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: work.clone() }).await?;
                 previous = Some(work);
             }
             tokio::select! {
-                result = changed.changed() => ensure!(result.is_ok(), "fuzukue-server is stopping"),
+                result = changed.changed() => result?,
                 _ = reader.fill_buf() => return Ok(()),
             }
         }
@@ -509,30 +623,20 @@ impl Server {
 
     async fn subscribe(
         &self,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut OwnedWriteHalf,
-        id: String,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
+        writer: &mut (impl AsyncWrite + Unpin),
+        id: &str,
         mut after: u64,
+        changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
-        // Observe changes before the first query. Any commit racing the query
-        // either appears in its rows or wakes the waiter for the next query.
-        let mut changed = self.changed.subscribe();
-        let Some(last) = self.store.last_cursor(&id)? else {
-            return send(writer, missing()).await;
-        };
-        if after > last {
-            return send(
-                writer,
-                error("invalid_cursor", "The cursor is ahead of history"),
-            )
-            .await;
-        }
+        // The receiver was installed before the first query, so a racing commit either
+        // appears in the rows or wakes the next query.
         loop {
             changed.borrow_and_update();
-            let events = self.store.events_after(&id, after)?;
+            let events = self.store.events_after(id, after)?;
             if events.is_empty() {
                 tokio::select! {
-                    changed = changed.changed() => ensure!(changed.is_ok(), "fuzukue-server is stopping"),
+                    result = changed.changed() => result?,
                     _ = reader.fill_buf() => return Ok(()),
                 }
             }
@@ -541,7 +645,7 @@ impl Server {
                 send(
                     writer,
                     Response::Event {
-                        thread_id: id.clone(),
+                        thread_id: id.to_owned(),
                         event,
                     },
                 )
@@ -551,7 +655,7 @@ impl Server {
     }
 }
 
-async fn send(output: &mut OwnedWriteHalf, response: Response) -> Result<()> {
+async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Result<()> {
     let mut frame = serde_json::to_vec(&response)?;
     frame.push(b'\n');
     output.write_all(&frame).await?;

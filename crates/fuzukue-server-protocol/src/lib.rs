@@ -87,11 +87,52 @@ pub enum DocumentRoute {
     Thread { thread_id: String },
 }
 
+/// Stable identity of a tab across close, restore, and restart.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EditorTabTarget {
+    Conversation { thread_id: String },
+    Document { document_id: DocumentId },
+}
+
+/// One opening of a stable tab. Old view subscriptions expire when it closes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditorTab {
+    pub target: EditorTabTarget,
+    pub generation: i64,
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     ListThreads,
+    /// The durable open tab set, in display order.
+    ListEditorTabs,
+    OpenEditorTab {
+        target: EditorTabTarget,
+        client_request_id: String,
+    },
+    /// A document client sends this after a successful save or resolved discard.
+    CloseEditorTab {
+        tab: EditorTab,
+        client_request_id: String,
+    },
+    /// Pop the newest closed tab for Ctrl+Shift+T.
+    RestoreEditorTab {
+        client_request_id: String,
+    },
+    /// Streams for a single tab opening. A document may stream its current parent.
+    SubscribeEditorTab {
+        tab: EditorTab,
+        thread_id: String,
+        after: u64,
+    },
+    /// Watch one tab opening's thread work until the view ends.
+    WatchEditorTabOpenWork {
+        tab: EditorTab,
+        thread_id: String,
+    },
     WatchOpenWork { thread_id: String },
     CreateThread {
         title: String,
@@ -338,6 +379,9 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Threads { threads: Vec<ThreadSummary> },
+    EditorTabs { tabs: Vec<EditorTab> },
+    /// The original transition result on retry. A null tab means restore found no closed tab.
+    EditorTabChanged { tab: Option<EditorTab> },
     OpenWork { thread_id: String, work: serde_json::Value },
     Attachments { attachments: Vec<Attachment> },
     AttachmentUploadReady,

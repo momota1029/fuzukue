@@ -9,6 +9,7 @@ use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionM
 mod attachments;
 pub(crate) mod documents;
 mod jobs;
+pub(crate) mod tabs;
 pub(crate) use jobs::WorkerJob;
 
 pub(crate) mod memory;
@@ -131,7 +132,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=12) => {}
+            (APPLICATION_ID, 2..=13) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -214,6 +215,9 @@ impl Store {
         }
         if version < 12 {
             documents::migrate(&tx)?;
+        }
+        if version < 13 {
+            tabs::migrate(&tx)?;
         }
         memory::init(&tx)?;
         tx.commit()?;
@@ -735,7 +739,10 @@ fn create_turn(
     tx: &Transaction<'_>, id: &str, request: &str, client_request: &str, text: &str,
     attachments: Vec<Attachment>,
 ) -> Result<i64> {
-    tx.execute("DELETE FROM thread_archives WHERE thread_id = ?1", [id])?;
+    // Background turns continue independently of the tab and its archive state.
+    if !["external:", "scheduled:"].iter().any(|prefix| request.starts_with(prefix)) {
+        tx.execute("DELETE FROM thread_archives WHERE thread_id = ?1", [id])?;
+    }
     let cursor = append(
         tx,
         id,
@@ -919,6 +926,7 @@ mod tests {
     }
 
     fn remove_worker_schema(conn: &Connection) -> Result<()> {
+        tabs::remove_schema(conn)?;
         documents::remove_schema(conn)?;
         conn.execute_batch(
             "DROP TABLE thread_todos;
