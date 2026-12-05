@@ -399,3 +399,44 @@ fn supervise_parent(command: &mut Command) {
         });
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_provider_tests {
+    use super::*;
+
+    #[test]
+    fn openrouter_process_receives_the_environment_not_a_key_argument() {
+        if std::env::var_os("TORYO_ROUTER_WINDOWS_MOCK").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent::codex::transport::windows_provider_tests::openrouter_process_receives_the_environment_not_a_key_argument"])
+                .env("TORYO_ROUTER_WINDOWS_MOCK", "1")
+                .env("OPENROUTER_API_KEY", "synthetic-value")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("mock.rs");
+        let executable = temp.path().join("mock-codex.exe");
+        std::fs::write(&source, r##"
+            fn main() {
+                let args: Vec<_> = std::env::args().collect();
+                if std::env::var("OPENROUTER_API_KEY").ok().as_deref() != Some("synthetic-value")
+                    || !args.iter().any(|arg| arg == "model_provider=\"openrouter\"")
+                    || args.iter().any(|arg| arg.contains("synthetic-value")) {
+                    std::process::exit(3);
+                }
+                println!("{}", r#"{"ready":true}"#);
+            }
+        "##).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&source).arg("-o")
+            .arg(&executable).status().unwrap().success());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let adapter = super::super::CodexAdapter::new(executable);
+            let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openrouter).unwrap();
+            assert_eq!(server.next().await.unwrap()["ready"], true);
+            server.shutdown().await.unwrap();
+        });
+    }
+}
