@@ -247,12 +247,61 @@ project_model = "fixture-worker"
             finish(new, post(new, "new"), reply="new")
             assert saved(new)[1:] == ("changed-front", "high")
             new_pid = int(replacement[0].split("-")[0])
+            watch_thread = create("Git watch")
             stop()
             dead(new_pid)
+
+            def git(repo, *args):
+                subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+
+            source, remote, watched = (home / name for name in ("source", "remote.git", "watched"))
+            git(home, "init", "-b", "reports", source)
+            git(home, "init", "--bare", "-b", "reports", remote)
+            git(home, "init", watched)
+            git(watched, "remote", "add", "fixture", remote)
+            git(source, "config", "user.name", "Synthetic")
+            git(source, "config", "user.email", "synthetic@example.invalid")
+
+            def publish(number):
+                (source / f"cycle-{number}.md").write_text("Synthetic report\n")
+                git(source, "add", ".")
+                git(source, "commit", "-m", f"Report {number}")
+                git(remote, "fetch", source, "refs/heads/reports:refs/heads/reports")
+
+            publish(1)
+            publish(2)
+            with config.open("a") as stream:
+                stream.write(f"""
+[[watch]]
+name = "synthetic"
+thread = "{watch_thread}"
+repo = '{watched}'
+remote = "fixture"
+branch = "reports"
+[[watch.files]]
+glob = "cycle-*.md"
+last_seen = 1
+""")
+
+            after = 0
+            for number in (2, 3):
+                if number == 3:
+                    publish(3)
+                start()
+                events = list(replay(address, watch_thread, after, terminal))
+                assert events[0]["type"] == "user_message", events
+                wake = events[0]["text"]
+                assert f"cycle-{number}.md" in wake, events
+                assert f"cycle-{number - 1}.md" not in wake, events
+                assert events[-1]["outcome"] == "completed", events
+                assert any(event["type"] == "reply_delta" and event["text"] == wake
+                           for event in events), events
+                after = events[-1]["cursor"]
+                stop()
         finally:
             stop()
 
-    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, shutdown passed")
+    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, Git watch replay, shutdown passed")
 
 
 if __name__ == "__main__":

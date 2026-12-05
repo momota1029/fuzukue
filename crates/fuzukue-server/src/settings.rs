@@ -16,6 +16,8 @@ pub struct Settings {
     default_workspace: Option<String>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
+    #[serde(default, rename = "watch")]
+    pub(crate) watches: Vec<crate::watch::Config>,
 }
 
 fn default_port() -> u16 {
@@ -133,6 +135,7 @@ impl Settings {
                 "Recurring jobs need distinct names, text, and a positive interval"
             );
         }
+        crate::watch::Config::validate_all(&settings.watches)?;
         Ok(settings)
     }
 

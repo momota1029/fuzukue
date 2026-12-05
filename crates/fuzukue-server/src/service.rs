@@ -77,7 +77,20 @@ impl Server {
     async fn serve(self: Arc<Self>) -> Result<()> {
         let listener =
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, self.settings.port)).await?;
+        self.store.configure_watches(&self.settings.watches)?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
+        let mut watches = JoinSet::new();
+        for (index, watch) in self.settings.watches.iter().enumerate() {
+            if !watch.paused {
+                let server = Arc::clone(&self);
+                watches.spawn(async move {
+                    let watch = &server.settings.watches[index];
+                    if let Err(error) = crate::watch::run(&server, watch).await {
+                        eprintln!("fuzukue-server watch {}: {error:#}", watch.name);
+                    }
+                });
+            }
+        }
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
@@ -93,6 +106,7 @@ impl Server {
                     connections.spawn(async move { server.client(stream).await });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
+                _ = watches.join_next(), if !watches.is_empty() => {}
                 done = jobs.join_next(), if !jobs.is_empty() => {
                     let thread = done.context("Missing fuzukue-server job")??;
                     running.remove(&thread);
@@ -110,6 +124,9 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = self.wake_jobs.notified() => {
+                    if !self.settings.watches.is_empty() && self.store.admit_watch_wakeups()? {
+                        self.changed.send_replace(());
+                    }
                     for turn in self.store.active_turns()? {
                         if turn.pending && !turn.cancel {
                             continue;
@@ -130,6 +147,10 @@ impl Server {
                 signal = &mut shutdown => return signal,
             }
         }
+    }
+
+    pub(crate) fn notify_jobs(&self) {
+        self.wake_jobs.notify_one();
     }
 
     pub fn checkpoint(

@@ -94,7 +94,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2 | 3) => {}
+            (APPLICATION_ID, 2..=4) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -118,6 +118,23 @@ impl Store {
                  ALTER TABLE desk_conversations ADD COLUMN model TEXT;
                  ALTER TABLE desk_conversations ADD COLUMN effort TEXT;
                  PRAGMA user_version = 3;",
+            )?;
+        }
+        if version < 4 {
+            tx.execute_batch(
+                "CREATE TABLE git_watches (
+                    name TEXT PRIMARY KEY,
+                    identity TEXT NOT NULL,
+                    thread_id TEXT NOT NULL REFERENCES threads(id),
+                    paused INTEGER NOT NULL,
+                    state TEXT NOT NULL
+                 );
+                 CREATE TABLE git_watch_wakeups (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL REFERENCES git_watches(name) ON DELETE CASCADE,
+                    text TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 4;",
             )?;
         }
         tx.commit()?;
@@ -288,6 +305,113 @@ impl Store {
                 return Ok(true);
             }
             Ok(false)
+        })
+    }
+
+    pub(crate) fn configure_watches(&self, watches: &[crate::watch::Config]) -> Result<()> {
+        self.write(|tx| {
+            let mut statement = tx.prepare("SELECT name FROM git_watches")?;
+            let existing = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for name in existing {
+                if !watches.iter().any(|watch| watch.name == name) {
+                    tx.execute("DELETE FROM git_watches WHERE name = ?1", [&name])?;
+                }
+            }
+            for watch in watches {
+                anyhow::ensure!(
+                    title(tx, &watch.thread)?.is_some(),
+                    "Watch {} refers to a missing thread",
+                    watch.name
+                );
+                let changed = tx.execute(
+                    "INSERT INTO git_watches VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(name) DO UPDATE SET paused = excluded.paused
+                     WHERE git_watches.identity = excluded.identity",
+                    params![
+                        watch.name,
+                        watch.identity()?,
+                        watch.thread,
+                        watch.paused,
+                        serde_json::to_string(&watch.initial_state())?,
+                    ],
+                )?;
+                anyhow::ensure!(
+                    changed == 1,
+                    "Watch {} changed its source or thread. Use a new name for the new watch.",
+                    watch.name
+                );
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn watch_state(&self, name: &str) -> Result<String> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT state FROM git_watches WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Keep the wakeup and the cursor that covers it in the same transaction.
+    pub(crate) fn save_watch(
+        &self,
+        name: &str,
+        previous: &str,
+        next: &str,
+        text: Option<&str>,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            let changed = tx.execute(
+                "UPDATE git_watches SET state = ?3 WHERE name = ?1 AND state = ?2 AND paused = 0",
+                params![name, previous, next],
+            )?;
+            if let Some(text) = text.filter(|_| changed == 1) {
+                tx.execute(
+                    "INSERT INTO git_watch_wakeups (name, text) VALUES (?1, ?2)",
+                    params![name, text],
+                )?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+
+    pub(crate) fn admit_watch_wakeups(&self) -> Result<bool> {
+        self.write(|tx| {
+            let mut admitted = false;
+            loop {
+                let wakeup: Option<(i64, String, String)> = tx
+                    .query_row(
+                        "SELECT wake.id, watch.thread_id, wake.text
+                         FROM git_watch_wakeups wake JOIN git_watches watch ON watch.name = wake.name
+                         WHERE NOT watch.paused AND NOT EXISTS (
+                             SELECT 1 FROM turns WHERE thread_id = watch.thread_id AND finished = 0
+                         )
+                         ORDER BY wake.id LIMIT 1",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((id, thread, text)) = wakeup else {
+                    return Ok(admitted);
+                };
+                let request: String = tx.query_row(
+                    "SELECT 'git-watch:' || lower(hex(randomblob(16)))",
+                    [],
+                    |row| row.get(0),
+                )?;
+                anyhow::ensure!(
+                    matches!(admit(tx, &thread, &request, &text)?, Admission::New(_)),
+                    "Could not admit Git watch wakeup"
+                );
+                tx.execute("DELETE FROM git_watch_wakeups WHERE id = ?1", [id])?;
+                admitted = true;
+            }
         })
     }
 
@@ -624,7 +748,12 @@ mod tests {
         let id = db.create("existing")?.id;
         drop(db);
         let conn = Connection::open(&path)?;
-        conn.execute_batch("DROP TABLE desk_conversations; PRAGMA user_version = 1;")?;
+        conn.execute_batch(
+            "DROP TABLE git_watch_wakeups;
+             DROP TABLE git_watches;
+             DROP TABLE desk_conversations;
+             PRAGMA user_version = 1;",
+        )?;
         drop(conn);
 
         let db = Store::open(&path)?;
@@ -642,7 +771,9 @@ mod tests {
         drop(db);
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "DROP TABLE desk_conversations;
+            "DROP TABLE git_watch_wakeups;
+             DROP TABLE git_watches;
+             DROP TABLE desk_conversations;
              CREATE TABLE codex_threads (thread_id TEXT PRIMARY KEY, codex_id TEXT NOT NULL);
              PRAGMA user_version = 2;",
         )?;
@@ -659,6 +790,30 @@ mod tests {
                 effort: None,
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn version_three_database_keeps_active_turns() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("existing")?.id;
+        assert_eq!(db.admit(&id, "request", "in flight")?, Admission::New(1));
+        drop(db);
+
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "DROP TABLE git_watch_wakeups;
+             DROP TABLE git_watches;
+             PRAGMA user_version = 3;",
+        )?;
+        drop(conn);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.active_turns()?[0].text, "in flight");
+        db.configure_watches(&[])?;
+        assert!(!db.admit_watch_wakeups()?);
         Ok(())
     }
 
