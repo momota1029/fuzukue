@@ -436,30 +436,7 @@ impl Runner {
     }
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let position = window
-                .shot_element_bounds(id)
-                .with_context(|| format!("Missing button {id}"))?
-                .center();
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    position,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    position,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            Ok(())
-        })?
+        click(cx, self.handle, id)
     }
 
     fn key(&self, cx: &mut AsyncApp, key: &str) -> Result<()> {
@@ -472,25 +449,53 @@ impl Runner {
     }
 
     fn capture(&self, cx: &mut AsyncApp, file: &str) -> Result<()> {
-        let xid = cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            window.present_if_needed();
-            match window.window_handle()?.as_raw() {
-                RawWindowHandle::Xcb(handle) => Ok(u64::from(handle.window.get())),
-                RawWindowHandle::Xlib(handle) => Ok(handle.window as u64),
-                _ => bail!("Expected an X11 window"),
-            }
-        })??;
-        let target = self.output.join(file);
-        let status = Command::new("import")
-            .args(["-window", &format!("0x{xid:x}")])
-            .arg(&target)
-            .status()
-            .context("Running ImageMagick import")?;
-        ensure!(status.success(), "Failed to capture {}", target.display());
-        println!("{}", target.display());
-        Ok(())
+        capture(cx, self.handle, &self.output.join(file))
     }
+}
+
+pub(super) fn click(cx: &mut AsyncApp, handle: AnyWindowHandle, id: &str) -> Result<()> {
+    cx.update_window(handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        let position = window.shot_element_bounds(id)
+            .with_context(|| format!("Missing button {id}"))?.center();
+        click_at(window, cx, position);
+        Ok(())
+    })?
+}
+
+pub(super) fn click_at(window: &mut Window, cx: &mut gpui_kit::App, position: gpui_kit::Point<gpui_kit::Pixels>) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position, click_count: 1, ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position, click_count: 1, ..Default::default()
+        }),
+        cx,
+    );
+}
+
+pub(super) fn capture(cx: &mut AsyncApp, handle: AnyWindowHandle, target: &std::path::Path) -> Result<()> {
+    let xid = cx.update_window(handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        window.present_if_needed();
+        match window.window_handle()?.as_raw() {
+            RawWindowHandle::Xcb(handle) => Ok(u64::from(handle.window.get())),
+            RawWindowHandle::Xlib(handle) => Ok(handle.window as u64),
+            _ => bail!("Expected an X11 window"),
+        }
+    })??;
+    let status = Command::new("import")
+        .args(["-window", &format!("0x{xid:x}")])
+        .arg(target)
+        .status()
+        .context("Running ImageMagick import")?;
+    ensure!(status.success(), "Failed to capture {}", target.display());
+    println!("{}", target.display());
+    Ok(())
 }
 
 fn rows_match(view: &Client, id: &str, expected: &[(Role, &str)]) -> bool {

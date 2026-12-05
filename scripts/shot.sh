@@ -6,6 +6,7 @@ usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
+    echo "       scripts/shot.sh --rich-document [out-dir]" >&2
     exit 2
 }
 
@@ -19,9 +20,9 @@ review_shot=
 workshop_fixture=false
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --fuzukue-client)
+        --fuzukue-client | --rich-document)
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
+            mode=${1#--}
             shift
             break
             ;;
@@ -44,9 +45,9 @@ while [[ $# -gt 0 ]]; do
         *) break ;;
     esac
 done
-if [[ $mode == fuzukue-client ]]; then
+if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     [[ $# -le 1 ]] || usage
-    stem=fuzukue-client
+    stem=$mode
 else
     if [[ ${1:-} == --url ]]; then
         [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
@@ -251,7 +252,7 @@ target_directory() {
 client_manifest=$root/crates/fuzukue/Cargo.toml
 client_bin=fuzukue
 client_features=headless-shot
-if [[ $mode == fuzukue-client ]]; then
+if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     client_bin=fuzukue-client
     client_features+=,fuzukue-client
     git_dir=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
@@ -330,11 +331,14 @@ fi
     export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
     capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp"
         sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display
-        "$client" --headless-shot)
-    if [[ $mode == fuzukue-client ]]; then
-        capture+=("$out" "$address")
+        "$client")
+    if [[ $mode == rich-document ]]; then
+        copy_fixture "$root/examples/rich-document" "$run/document"
+        capture+=(--headless-document "$run/document/drug-a.md" "$out")
+    elif [[ $mode == fuzukue-client ]]; then
+        capture+=(--headless-shot "$out" "$address")
     else
-        capture+=("$scenario" "$out" "$url" "$mode")
+        capture+=(--headless-shot "$scenario" "$out" "$url" "$mode")
     fi
     if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then
         "${capture[@]}" >"$FUZUKUE_SHOT_CLIENT_LOG" 2>&1

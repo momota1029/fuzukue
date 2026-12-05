@@ -29,7 +29,7 @@ pub(super) fn native(
     }
     super::init(cx);
     let rgba: Rgba = color.into();
-    let font = crate::appearance::ui_font(cx);
+    let font = super::ui_font(window, cx);
     let key = (
         (
             math.latex.clone(),

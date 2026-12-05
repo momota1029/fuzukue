@@ -69,7 +69,7 @@ fn hsla(color: Color) -> Hsla {
     .into()
 }
 
-pub(super) struct HostTextMeasure<'a> {
+pub(crate) struct HostTextMeasure<'a> {
     window: &'a Window,
     font: Font,
     font_size: f32,
@@ -77,7 +77,7 @@ pub(super) struct HostTextMeasure<'a> {
 }
 
 impl<'a> HostTextMeasure<'a> {
-    pub(super) fn new(window: &'a Window, font: Font, font_size: f32, color: Hsla) -> Self {
+    pub(crate) fn new(window: &'a Window, font: Font, font_size: f32, color: Hsla) -> Self {
         Self { window, font, font_size, color }
     }
 
@@ -174,7 +174,7 @@ enum GlyphPaint {
 }
 
 #[derive(Default)]
-pub(super) struct GlyphFonts(HashMap<String, GlyphFont>);
+pub(crate) struct GlyphFonts(HashMap<String, GlyphFont>);
 
 struct GlyphFont {
     font: Font,
@@ -312,14 +312,14 @@ impl ttf_parser::OutlineBuilder for GlyphOutline {
     }
 }
 
-pub(super) struct Formula {
+pub(crate) struct Formula {
     pub size: Size<Pixels>,
     pub baseline: Pixels,
     draw: Vec<Draw>,
 }
 
 impl Formula {
-    pub(super) fn from_sudare(
+    pub(crate) fn from_sudare(
         root: &sudare_math::BoxNode,
         text_measure: &HostTextMeasure<'_>,
         fonts: &mut GlyphFonts,
@@ -368,7 +368,7 @@ impl Formula {
     }
 
     /// Paint a Sudare formula into its reserved source footprint.
-    pub(super) fn paint_sudare(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(crate) fn paint_sudare(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if bounds.size == self.size {
             self.paint(bounds.origin, window, cx);
             return;

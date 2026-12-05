@@ -15,7 +15,7 @@ required-features = ["fuzukue-client"]
 
 [features]
 headless-shot = ["dep:gpui-shot"]
-fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol"]
+fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
@@ -97,6 +97,7 @@ tungstenite = "0.26"
 futures = "0.3"
 smol = { version = "2", optional = true }
 fuzukue-server-protocol = { path = "../fuzukue-server-protocol", optional = true }
+fuzukue-rich-document = { path = "../fuzukue-rich-document", optional = true }
 dirs = "6"
 sys-locale = "=0.3.2"
 chrono = "0.4"

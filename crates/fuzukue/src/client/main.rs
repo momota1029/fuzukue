@@ -2,6 +2,18 @@
 mod chat_ui;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 mod shot;
+#[path = "../math/render.rs"]
+#[allow(dead_code)] // The desktop editor uses the other math selection modes.
+mod math_render;
+#[cfg(test)]
+#[path = "../i18n.rs"]
+#[allow(dead_code)]
+mod i18n;
+#[cfg(test)]
+#[path = "../test_app.rs"]
+#[allow(dead_code)]
+mod test_app;
+mod rich_document;
 mod transcript;
 mod wire;
 
@@ -895,6 +907,19 @@ fn unexpected(response: Response) -> anyhow::Error {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--document").is_some() {
+        let path = args.next().context("Expected a local document path")?;
+        if args.next().is_some() {
+            bail!("Usage: fuzukue-client --document PATH");
+        }
+        return rich_document::run(path.into());
+    }
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    if args.next_if(|arg| arg == "--headless-document").is_some() {
+        let path = args.next().context("Expected a local document path")?;
+        let output = args.next().context("Expected capture output directory")?;
+        return rich_document::shot::run(path.into(), output.into());
+    }
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     let capture = if args.next_if(|arg| arg == "--headless-shot").is_some() {
         Some((
@@ -918,7 +943,7 @@ fn main() -> Result<()> {
         .parse::<SocketAddr>()
         .context("Expected a TCP address such as 127.0.0.1:7878")?;
     if args.next().is_some() {
-        bail!("Usage: fuzukue-client [ADDRESS]");
+        bail!("Usage: fuzukue-client [ADDRESS] or fuzukue-client --document PATH");
     }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

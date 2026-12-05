@@ -51,6 +51,15 @@ pub struct Document {
     pub source: String,
     pub elements: Vec<Element>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Source ranges the parser could not interpret. Render these verbatim.
+    pub opaque_ranges: Vec<Range<usize>>,
+}
+
+/// The text, raw source, and child elements in a contiguous document region.
+pub enum Part<'a> {
+    Markdown(Range<usize>),
+    Opaque(Range<usize>),
+    Element(&'a Element),
 }
 
 #[derive(Debug)]
@@ -197,6 +206,7 @@ fn parse_children(
     index: &mut usize,
     parent: Option<&str>,
     diagnostics: &mut Vec<Diagnostic>,
+    opaque_ranges: &mut Vec<Range<usize>>,
 ) -> (Vec<Element>, Option<usize>) {
     let mut elements = Vec::new();
     while *index < lines.len() {
@@ -224,6 +234,7 @@ fn parse_children(
                     line: line.number,
                     message: format!("unexpected closing tag: {name}"),
                 });
+                opaque_ranges.push(line.start..line.end);
                 *index += 1;
             }
             Some(TagLine::Invalid(message)) => {
@@ -231,6 +242,7 @@ fn parse_children(
                     line: line.number,
                     message,
                 });
+                opaque_ranges.push(line.start..line.end);
                 *index += 1;
             }
             Some(TagLine::Open(name, attributes, empty)) => {
@@ -246,7 +258,8 @@ fn parse_children(
                         line: line.number,
                     });
                 } else {
-                    let (children, close) = parse_children(lines, index, Some(&name), diagnostics);
+                    let (children, close) =
+                        parse_children(lines, index, Some(&name), diagnostics, opaque_ranges);
                     if let Some(close) = close {
                         elements.push(Element {
                             name,
@@ -261,6 +274,10 @@ fn parse_children(
                             line: lines[start].number,
                             message: format!("unclosed element: {name}"),
                         });
+                        let end = lines
+                            .get(*index)
+                            .map_or_else(|| lines.last().unwrap().end, |line| line.start);
+                        opaque_ranges.push(lines[start].start..end);
                     }
                 }
             }
@@ -280,7 +297,18 @@ impl Document {
         let source = source.into();
         let lines = lines(&source);
         let mut diagnostics = Vec::new();
-        let (elements, _) = parse_children(&lines, &mut 0, None, &mut diagnostics);
+        let mut opaque_ranges = Vec::new();
+        let (elements, _) =
+            parse_children(&lines, &mut 0, None, &mut diagnostics, &mut opaque_ranges);
+        opaque_ranges.sort_unstable_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
+        let mut end = 0;
+        opaque_ranges.retain(|range| {
+            if range.end <= end {
+                return false;
+            }
+            end = range.end;
+            true
+        });
         let mut all = Vec::new();
         walk(&elements, &mut all);
         let mut ids = BTreeSet::new();
@@ -298,6 +326,7 @@ impl Document {
             source,
             elements,
             diagnostics,
+            opaque_ranges,
         }
     }
     pub fn elements(&self) -> Vec<&Element> {
@@ -314,6 +343,33 @@ impl Document {
             Some(result)
         }
     }
+    pub fn parts<'a>(&self, range: Range<usize>, children: &'a [Element]) -> Vec<Part<'a>> {
+        let mut parts = Vec::new();
+        let mut start = range.start;
+        let mut opaque = self.opaque_ranges.iter().peekable();
+        for child in children.iter().map(Some).chain(std::iter::once(None)) {
+            let end = child.map_or(range.end, |child| child.range.start);
+            while let Some(raw) = opaque.peek().filter(|raw| raw.start < end) {
+                if raw.start >= start && raw.end <= end {
+                    if start < raw.start {
+                        parts.push(Part::Markdown(start..raw.start));
+                    }
+                    parts.push(Part::Opaque((*raw).clone()));
+                    start = raw.end;
+                }
+                opaque.next();
+            }
+            if start < end {
+                parts.push(Part::Markdown(start..end));
+            }
+            if let Some(child) = child {
+                parts.push(Part::Element(child));
+                start = child.range.end;
+            }
+        }
+        parts
+    }
+
     pub fn markdown_events(&self, range: Range<usize>) -> Vec<Event<'_>> {
         let mut opts = Options::empty();
         opts.insert(Options::ENABLE_TABLES | Options::ENABLE_MATH);
@@ -338,20 +394,82 @@ impl Document {
                     }
                 }
             }
-            if e.name == "markdown" {
-                for event in self.markdown_events(e.content_range.clone()) {
-                    if let Event::Start(Tag::Link { dest_url, .. }) = event {
-                        if let Some(id) = dest_url.strip_prefix('#') {
-                            if !ids.contains(id) {
-                                missing.push((e.line, id.into()));
+        }
+        self.missing_markdown_references(0..self.source.len(), &self.elements, &ids, &mut missing);
+        missing
+    }
+
+    fn missing_markdown_references(
+        &self,
+        range: Range<usize>,
+        children: &[Element],
+        ids: &BTreeSet<&str>,
+        missing: &mut Vec<(usize, String)>,
+    ) {
+        for part in self.parts(range, children) {
+            match part {
+                Part::Element(element) if element.known() => self.missing_markdown_references(
+                    element.content_range.clone(),
+                    &element.children,
+                    ids,
+                    missing,
+                ),
+                Part::Markdown(range) => {
+                    let line = 1 + self.source[..range.start]
+                        .bytes()
+                        .filter(|b| *b == b'\n')
+                        .count();
+                    let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+                    for (event, offset) in
+                        Parser::new_ext(&self.source[range.clone()], options).into_offset_iter()
+                    {
+                        if let Event::Start(Tag::Link { dest_url, .. }) = event {
+                            if let Some(id) = dest_url.strip_prefix('#') {
+                                if !ids.contains(id) {
+                                    let offset = range.start + offset.start;
+                                    let lines = self.source[range.start..offset]
+                                        .bytes()
+                                        .filter(|b| *b == b'\n')
+                                        .count();
+                                    missing.push((line + lines, id.into()));
+                                }
                             }
                         }
                     }
                 }
+                _ => {}
             }
         }
-        missing
     }
+    /// Save normalized coordinates by replacing just the node's opening line.
+    pub fn move_node(&self, id: &str, expected: &str, x: f32, y: f32) -> Result<String, String> {
+        if ![x, y].into_iter().all(|value| (0.0..=1.0).contains(&value)) {
+            return Err("node positions must be between 0 and 1".into());
+        }
+        let node = self
+            .by_id(id)
+            .filter(|element| element.name == "node")
+            .ok_or("missing or ambiguous node id")?;
+        let raw = node.raw(&self.source);
+        let first = raw.split_inclusive('\n').next().ok_or("empty node")?;
+        let tag = first.trim();
+        let suffix = if tag.ends_with("/>") { "/>" } else { ">" };
+        let mut attributes = node.attributes.clone();
+        attributes.insert("x".into(), format!("{x:.4}"));
+        attributes.insert("y".into(), format!("{y:.4}"));
+        let mut opening = String::from("<fuzukue:node");
+        for (key, value) in attributes {
+            let value = value
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('"', "&quot;");
+            opening.push_str(&format!(" {key}=\"{value}\""));
+        }
+        opening.push_str(suffix);
+        let replacement = first.replacen(tag, &opening, 1) + &raw[first.len()..];
+        self.replace(id, expected, &replacement)
+    }
+
     /// Replace one whole element after checking its old text and the resulting document.
     pub fn replace(&self, id: &str, expected: &str, replacement: &str) -> Result<String, String> {
         if !self.diagnostics.is_empty() {
@@ -390,6 +508,17 @@ impl Document {
         if !old_ids.is_subset(&new_ids) {
             return Err("replacement removes an existing id".into());
         }
+        for material in self.elements().into_iter().filter(|child| {
+            child.name == "materials" && element.content_range.contains(&child.range.start)
+        }) {
+            let unchanged = material
+                .id()
+                .and_then(|id| updated.by_id(id))
+                .is_some_and(|child| child.raw(&updated.source) == material.raw(&self.source));
+            if !unchanged {
+                return Err("replace the embedded material by its own id".into());
+            }
+        }
         if !updated.missing_references().is_empty() {
             return Err("replacement leaves missing references".into());
         }
@@ -426,6 +555,23 @@ mod tests {
     }
 
     #[test]
+    fn moved_node_round_trips_without_changing_other_elements() {
+        let source = include_str!("../../../examples/rich-document/drug-a.md");
+        let document = Document::parse(source);
+        let before = document.by_id("drug-a").unwrap();
+        let updated = document
+            .move_node("drug-a", before.raw(source), 0.25, 0.75)
+            .unwrap();
+        assert!(updated.starts_with(&source[..before.range.start]));
+        assert!(updated.ends_with(&source[before.range.end..]));
+        let reloaded = Document::parse(updated);
+        let node = reloaded.by_id("drug-a").unwrap();
+        assert_eq!(node.attributes["x"], "0.2500");
+        assert_eq!(node.attributes["y"], "0.7500");
+        assert!(reloaded.missing_references().is_empty());
+    }
+
+    #[test]
     fn nested_and_literal_content_round_trip() {
         let source = "before < &\n<fuzukue:grid id=\"g\">\n<fuzukue:markdown id=\"m\" label=\"A &amp; B &lt; &quot;x&quot;\">\n$c < 2$ & text\n```html\n<fuzukue:node id=\"fake\"/>\n```\n$$\n<fuzukue:node id=\"math\"/>\n$$\n</fuzukue:markdown>\n</fuzukue:grid>\n";
         let d = Document::parse(source);
@@ -459,6 +605,32 @@ mod tests {
         assert!(!d.by_id("unknown").unwrap().known());
         assert!(d.by_id("broken").is_none());
         assert!(d.diagnostics.len() >= 2);
+        let raw: Vec<_> = d
+            .opaque_ranges
+            .iter()
+            .map(|range| &source[range.clone()])
+            .collect();
+        assert_eq!(
+            raw,
+            [
+                "<fuzukue:cell id=\"broken\">\n<fuzukue:node id=\"lost\"/>\n",
+                "<fuzukue:node id=bad/>\n",
+            ]
+        );
+    }
+
+    #[test]
+    fn replacement_checks_links_in_document_prose_and_protects_nested_materials() {
+        let source = "[Original note](#ref)\n\n<fuzukue:cell id=\"parent\">\n<fuzukue:materials id=\"materials\">\n<fuzukue:markdown id=\"ref\">\nEvidence\n</fuzukue:markdown>\n</fuzukue:materials>\n</fuzukue:cell>\n";
+        let document = Document::parse(source);
+        let parent = document.by_id("parent").unwrap().raw(source);
+        assert!(document.missing_references().is_empty());
+        assert!(document
+            .replace("parent", parent, &parent.replace("Evidence", "Changed"))
+            .is_err());
+
+        let prose = Document::parse(source.replace("#ref)", "#missing)"));
+        assert_eq!(prose.missing_references(), [(1, "missing".into())]);
     }
 
     #[test]

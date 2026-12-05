@@ -1,0 +1,1010 @@
+mod diagram;
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+pub(super) mod shot;
+
+use std::{
+    cell::RefCell, collections::HashMap, fs, io::Write as _, ops::Range, path::PathBuf, rc::Rc,
+};
+
+use anyhow::{anyhow, ensure, Context as _, Result};
+use fuzukue_rich_document::{Document, Element, Part};
+use gpui_kit::{
+    base::{text::TextView, StyledExt as _},
+    canvas,
+    component::{
+        button::{Button, ButtonVariants as _},
+        input::{Textarea, TextareaState},
+        ActiveTheme as _, Sizable as _,
+    },
+    div,
+    prelude::*,
+    px, rgb, App, Bounds, Context, Div, Entity, Focusable as _, Hsla, MouseButton, Pixels, Point,
+    ScrollHandle, Window,
+};
+
+use self::diagram::Drag;
+
+const WIDE_WIDTH: f32 = 860.;
+const INSET: f32 = 20.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Body,
+    Materials,
+}
+
+#[derive(Default)]
+struct Geometry {
+    blocks: HashMap<usize, (Pane, Bounds<Pixels>)>,
+    diagrams: HashMap<usize, Bounds<Pixels>>,
+    sticky_grids: HashMap<usize, usize>,
+}
+
+type Measurements = Rc<RefCell<Geometry>>;
+
+struct ReturnPoint {
+    pane: Pane,
+    offset: Point<Pixels>,
+    anchor: usize,
+    wide: bool,
+}
+
+struct Edit {
+    id: String,
+    expected: String,
+    input: Entity<TextareaState>,
+    conflict: Option<String>,
+}
+
+enum Origin {
+    Text { name: String, text: String },
+    Pdf(Entity<gpui_pdf::PdfView>),
+}
+
+pub(super) struct Viewer {
+    path: PathBuf,
+    document: Document,
+    issues: Vec<String>,
+    notice: Option<String>,
+    body: ScrollHandle,
+    materials: ScrollHandle,
+    origin_scroll: ScrollHandle,
+    geometry: Measurements,
+    swapped: bool,
+    collapsed: bool,
+    selected: Option<String>,
+    pending_jump: Option<usize>,
+    return_point: Option<ReturnPoint>,
+    sticky: HashMap<usize, Pixels>,
+    focus: Vec<usize>,
+    edit: Option<Edit>,
+    drag: Option<Drag>,
+    origin: Option<Origin>,
+}
+
+#[derive(Clone, Copy)]
+struct Region {
+    pane: Pane,
+    wide: bool,
+    grid: Option<usize>,
+    material: bool,
+}
+
+impl Viewer {
+    pub(super) fn open(path: PathBuf) -> Result<Self> {
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("Opening {}", path.display()))?;
+        let document = Document::parse(fs::read_to_string(&path)?);
+        Ok(Self {
+            path,
+            issues: issues(&document),
+            document,
+            notice: None,
+            body: ScrollHandle::new(),
+            materials: ScrollHandle::new(),
+            origin_scroll: ScrollHandle::new(),
+            geometry: Measurements::default(),
+            swapped: false,
+            collapsed: false,
+            selected: None,
+            pending_jump: None,
+            return_point: None,
+            sticky: HashMap::new(),
+            focus: Vec::new(),
+            edit: None,
+            drag: None,
+            origin: None,
+        })
+    }
+
+    fn wide(window: &Window) -> bool {
+        window.viewport_size().width >= px(WIDE_WIDTH)
+    }
+
+    fn scroll(&self, pane: Pane) -> &ScrollHandle {
+        match pane {
+            Pane::Body => &self.body,
+            Pane::Materials => &self.materials,
+        }
+    }
+
+    fn jump(&mut self, id: &str, anchor: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(target) = self.document.by_id(id) else {
+            self.notice = Some(format!("Reference #{id} is missing or ambiguous"));
+            cx.notify();
+            return;
+        };
+        let pane = self
+            .geometry
+            .borrow()
+            .blocks
+            .get(&anchor)
+            .map_or(Pane::Body, |entry| entry.0);
+        let wide = Self::wide(window);
+        self.return_point = Some(ReturnPoint {
+            pane,
+            offset: self.scroll(pane).offset(),
+            anchor,
+            wide,
+        });
+        self.collapsed = false;
+        self.selected = Some(id.into());
+        self.pending_jump = Some(target.range.start);
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn back(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(previous) = self.return_point.take() {
+            if previous.wide == Self::wide(window) {
+                self.scroll(previous.pane).set_offset(previous.offset);
+                self.pending_jump = None;
+            } else {
+                self.pending_jump = Some(previous.anchor);
+            }
+        }
+        self.selected = None;
+        cx.notify();
+    }
+
+    fn update_document(&mut self, source: String) {
+        self.document = Document::parse(source);
+        self.issues = issues(&self.document);
+        self.selected = None;
+        self.pending_jump = None;
+        self.return_point = None;
+        self.focus.clear();
+        self.sticky.clear();
+    }
+
+    fn save(&mut self, replace: impl FnOnce(&Document) -> Result<String, String>) -> Result<()> {
+        let current = Document::parse(fs::read_to_string(&self.path)?);
+        let updated = replace(&current).map_err(|message| anyhow!(message))?;
+        let parent = self
+            .path
+            .parent()
+            .context("Document has no parent directory")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.as_file()
+            .set_permissions(fs::metadata(&self.path)?.permissions())?;
+        file.write_all(updated.as_bytes())?;
+        file.as_file().sync_all()?;
+        ensure!(
+            fs::read_to_string(&self.path)? == current.source,
+            "The file changed while saving"
+        );
+        file.persist(&self.path).context("Saving document")?;
+        self.update_document(updated);
+        Ok(())
+    }
+
+    fn edit_block(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(element) = self.document.by_id(id) else {
+            return;
+        };
+        let expected = element.raw(&self.document.source).to_owned();
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx);
+            input.set_value(expected.clone(), window, cx);
+            input
+        });
+        input.focus_handle(cx).focus(window, cx);
+        self.edit = Some(Edit {
+            id: id.into(),
+            expected,
+            input,
+            conflict: None,
+        });
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &self.edit else { return };
+        let id = edit.id.clone();
+        let expected = edit.expected.clone();
+        let mut replacement = edit.input.read(cx).value().to_string();
+        // The text input normalizes line endings and can omit the final newline.
+        if expected.contains("\r\n") {
+            replacement = replacement.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        if expected.ends_with('\n') && !replacement.ends_with('\n') {
+            replacement.push_str(if expected.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            });
+        }
+        let mut conflict = None;
+        let saved = self.save(|document| {
+            if let Some(element) = document.by_id(&id) {
+                let current = element.raw(&document.source);
+                if current != expected {
+                    conflict = Some(
+                        similar::TextDiff::from_lines(expected.as_str(), current)
+                            .unified_diff()
+                            .header("Opened block", "On disk")
+                            .to_string(),
+                    );
+                }
+            }
+            document.replace(&id, &expected, &replacement)
+        });
+        if let Some(edit) = &mut self.edit {
+            edit.conflict = conflict;
+        }
+        self.notice = match saved {
+            Ok(()) => {
+                self.edit = None;
+                Some(format!("Saved #{id}"))
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        cx.notify();
+    }
+
+    fn open_origin(&mut self, origin: &str, cx: &mut Context<Self>) {
+        match self.load_origin(origin, cx) {
+            Ok(origin) => {
+                self.origin = Some(origin);
+                self.origin_scroll.set_offset(Point::default());
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn load_origin(&self, origin: &str, cx: &mut Context<Self>) -> Result<Origin> {
+        let (file, fragment) = origin.split_once('#').unwrap_or((origin, ""));
+        let file = self.path.with_file_name(file);
+        ensure!(file.is_file(), "Original is unavailable: {origin}");
+        if gpui_pdf::is_pdf(&file.to_string_lossy()) {
+            let page = fragment
+                .strip_prefix("page=")
+                .and_then(|page| page.parse::<usize>().ok());
+            return Ok(Origin::Pdf(cx.new(|cx| {
+                let mut pdf = gpui_pdf::PdfView::new(
+                    file,
+                    Rc::new(gpui_pdf::PdfStyle::default),
+                    Rc::new(|| 1.),
+                    cx,
+                );
+                if let Some(page) = page {
+                    pdf.restore_reading_position(
+                        gpui_pdf::ReadingPosition {
+                            page: page.saturating_sub(1),
+                            x: 0.,
+                            y: 0.,
+                            zoom: None,
+                            fit_page: false,
+                        },
+                        cx,
+                    );
+                }
+                pdf
+            })));
+        }
+        let text = fs::read_to_string(file)?;
+        let (_, lines) = fuzukue_view::parse_file_ref(origin);
+        let text = if let Some(lines) = lines {
+            let first = lines.start().saturating_sub(1);
+            let count = lines.end().saturating_sub(first);
+            text.lines()
+                .skip(first)
+                .take(count)
+                .enumerate()
+                .map(|(index, line)| format!("{:>4}  {line}", first + index + 1))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            text
+        };
+        Ok(Origin::Text {
+            name: origin.into(),
+            text,
+        })
+    }
+
+    fn markdown(&self, range: Range<usize>, anchor: usize, cx: &Context<Self>) -> TextView {
+        let view = cx.weak_entity();
+        TextView::markdown(
+            format!("rich-markdown-{}", range.start),
+            self.document.source[range].to_owned(),
+        )
+        .markdown_extensions(crate::math_render::extensions().raw_html(false))
+        .on_link_click(move |url, _, window, cx| {
+            if let Some(id) = url.strip_prefix('#') {
+                view.update(cx, |view, cx| view.jump(id, anchor, window, cx))
+                    .ok();
+            } else {
+                cx.open_url(url);
+            }
+        })
+    }
+
+    fn block_id(&self, element: &Element) -> Option<String> {
+        element
+            .id()
+            .filter(|id| self.document.by_id(id).is_some())
+            .map(str::to_owned)
+    }
+
+    fn part(
+        &self,
+        part: Part<'_>,
+        region: Region,
+        anchor: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        match part {
+            Part::Element(element) => Some(self.element(element, region, cx)),
+            Part::Opaque(range) => Some(raw(&self.document.source[range], cx)),
+            Part::Markdown(range) if !self.document.source[range.clone()].trim().is_empty() => {
+                let key = range.start;
+                let body = div()
+                    .min_w_0()
+                    .child(self.markdown(range, anchor.unwrap_or(key), cx));
+                Some(measure(body, key, region.pane, &self.geometry))
+            }
+            Part::Markdown(_) => None,
+        }
+    }
+
+    fn children(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
+        column().children(
+            self.document
+                .parts(element.content_range.clone(), &element.children)
+                .into_iter()
+                .filter_map(|part| self.part(part, region, Some(element.range.start), cx)),
+        )
+    }
+
+    fn grid(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
+        let parts = self
+            .document
+            .parts(element.content_range.clone(), &element.children);
+        let cells = match element.children.as_slice() {
+            [left, right]
+                if region.wide
+                    && region.grid.is_none()
+                    && left.name == "cell"
+                    && right.name == "cell"
+                    && parts.into_iter().all(|part| match part {
+                        Part::Element(_) => true,
+                        Part::Markdown(range) => self.document.source[range].trim().is_empty(),
+                        Part::Opaque(_) => false,
+                    }) =>
+            {
+                [left, right]
+            }
+            _ => return self.children(element, region, cx),
+        };
+        let [left, right] = grid_weights(attr(element, "columns"));
+        let gap = attr(element, "gap")
+            .and_then(|value| value.strip_suffix("px"))
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| (0. ..=48.).contains(value))
+            .unwrap_or(12.);
+        let region = Region {
+            grid: Some(element.range.start),
+            ..region
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap(px(gap))
+            .child(
+                self.element(cells[0], region, cx)
+                    .flex_basis(px(0.))
+                    .flex_grow(left)
+                    .min_w(px(200.)),
+            )
+            .child(
+                self.element(cells[1], region, cx)
+                    .flex_basis(px(0.))
+                    .flex_grow(right)
+                    .min_w(px(180.)),
+            )
+    }
+
+    fn element(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
+        let key = element.range.start;
+        let id = self.block_id(element);
+        let selected = id.is_some() && id == self.selected;
+        let theme = cx.theme();
+        let mut block = match element.name.as_str() {
+            "markdown" => {
+                let source = attr(element, "origin");
+                let verification = attr(element, "verification");
+                let mut body = column().gap_2();
+                if region.material || source.is_some() || verification.is_some() {
+                    body = body
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(id.as_deref().unwrap_or("Material").to_owned()),
+                                )
+                                .when(verification == Some("unverified"), |row| {
+                                    row.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(diagram::evidence_color("unverified", cx))
+                                            .child("Conversion unverified"),
+                                    )
+                                }),
+                        );
+                }
+                body = body.child(self.children(element, region, cx));
+                if let Some(origin) = source {
+                    let origin = origin.to_owned();
+                    body =
+                        body.child(
+                            div().flex().child(
+                                Button::new(format!("origin-{key}"))
+                                    .label(format!("Original · {origin}"))
+                                    .outline()
+                                    .small()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_origin(&origin, cx)
+                                    })),
+                            ),
+                        );
+                }
+                if let Some(id) = id {
+                    body = body.child(
+                        div().flex().justify_end().child(
+                            Button::new(format!("edit-{id}"))
+                                .label("Edit block")
+                                .ghost()
+                                .small()
+                                .compact()
+                                .text_color(theme.muted_foreground)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_block(&id, window, cx)
+                                })),
+                        ),
+                    );
+                }
+                body
+            }
+            "grid" => self.grid(element, region, cx),
+            "focus" => self
+                .children(element, region, cx)
+                .border_l_2()
+                .pl_3()
+                .border_color(if self.focus.contains(&key) {
+                    accent(cx)
+                } else {
+                    theme.border
+                }),
+            "sticky" => {
+                let grid = attr(element, "within").and_then(|id| self.document.by_id(id));
+                let target = attr(element, "target").and_then(|id| self.document.by_id(id));
+                let mut offset = px(0.);
+                if let (Some(grid), Some(target)) = (grid, target) {
+                    if region.grid == Some(grid.range.start)
+                        && target.name == "mechanism"
+                        && element.content_range.contains(&target.range.start)
+                    {
+                        self.geometry
+                            .borrow_mut()
+                            .sticky_grids
+                            .insert(key, grid.range.start);
+                        offset = self.sticky.get(&key).copied().unwrap_or_default();
+                    }
+                }
+                div()
+                    .min_w_0()
+                    .child(self.children(element, region, cx).relative().top(offset))
+            }
+            "mechanism" => self.mechanism(element, region, cx),
+            "cell" | "materials" => self.children(element, region, cx),
+            _ => raw(element.raw(&self.document.source), cx),
+        };
+        if selected {
+            block = block.border_2().border_color(accent(cx)).rounded_md();
+        }
+        measure(block, key, region.pane, &self.geometry)
+    }
+
+    fn sync_layout(&mut self, rendered_jump: Option<usize>, cx: &mut Context<Self>) {
+        let geometry = self.geometry.borrow();
+        let mut redraw = false;
+        if let Some(key) = rendered_jump.filter(|key| self.pending_jump == Some(*key)) {
+            self.pending_jump = None;
+            if let Some((pane, bounds)) = geometry.blocks.get(&key) {
+                let scroll = self.scroll(*pane);
+                let mut offset = scroll.offset();
+                offset.y = (offset.y + scroll.bounds().top() + px(INSET) - bounds.top())
+                    .clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(offset);
+                redraw = true;
+            } else {
+                self.notice = Some("The referenced element has no visible location".into());
+                redraw = true;
+            }
+        }
+
+        let mut focus = Vec::new();
+        let mut sticky = HashMap::new();
+        for element in self.document.elements() {
+            let key = element.range.start;
+            let Some((pane, bounds)) = geometry.blocks.get(&key) else {
+                continue;
+            };
+            let viewport = self.scroll(*pane).bounds();
+            match element.name.as_str() {
+                "focus" if bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom() => {
+                    focus.push(key);
+                }
+                "sticky" => {
+                    if let Some((_, grid_bounds)) = geometry
+                        .sticky_grids
+                        .get(&key)
+                        .and_then(|grid| geometry.blocks.get(grid))
+                    {
+                        let limit = (grid_bounds.bottom() - bounds.bottom()).max(px(0.));
+                        sticky.insert(
+                            key,
+                            (viewport.top() + px(INSET) - bounds.top()).clamp(px(0.), limit),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        drop(geometry);
+        if self.focus != focus || self.sticky != sticky {
+            self.focus = focus;
+            self.sticky = sticky;
+            redraw = true;
+        }
+        if redraw {
+            cx.notify();
+        }
+    }
+
+    fn materials_toolbar(&self, wide: bool, cx: &Context<Self>) -> Div {
+        let collapsed = self.collapsed;
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(div().font_semibold().child("Materials"))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("materials-toggle")
+                            .label(if collapsed { "Expand" } else { "Collapse" })
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.collapsed = !this.collapsed;
+                                cx.notify();
+                            })),
+                    )
+                    .when(wide, |row| {
+                        row.child(
+                            Button::new("materials-swap")
+                                .label("Swap sides")
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.swapped = !this.swapped;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+    }
+
+    fn content(&self, wide: bool, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let mut body = column().p(px(INSET));
+        let mut materials = column().p(px(INSET));
+        let mut has_materials = false;
+
+        for part in self
+            .document
+            .parts(0..self.document.source.len(), &self.document.elements)
+        {
+            if let Part::Element(element) = &part {
+                if element.name == "materials" {
+                    let region = Region {
+                        pane: if wide { Pane::Materials } else { Pane::Body },
+                        wide,
+                        grid: None,
+                        material: true,
+                    };
+                    if !has_materials {
+                        if !wide {
+                            body = body.child(self.materials_toolbar(wide, cx));
+                        }
+                    }
+                    has_materials = true;
+                    if !self.collapsed {
+                        let mut section = column();
+                        if let Some(title) = attr(element, "title") {
+                            section = section.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(title.to_owned()),
+                            );
+                        }
+                        let section = section.child(self.element(element, region, cx));
+                        if wide {
+                            materials = materials.child(section);
+                        } else {
+                            body = body.child(section);
+                        }
+                    }
+                    continue;
+                }
+            }
+            let region = Region {
+                pane: Pane::Body,
+                wide,
+                grid: None,
+                material: false,
+            };
+            body = body.children(self.part(part, region, None, cx));
+        }
+        let body = div()
+            .id("rich-body")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.body)
+            .child(body);
+        if !wide || !has_materials {
+            return div().flex().flex_1().min_h_0().child(body);
+        }
+        let materials = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(315.))
+            .min_h_0()
+            .h_full()
+            .bg(theme.muted)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(INSET))
+                    .pt(px(INSET))
+                    .child(self.materials_toolbar(wide, cx)),
+            )
+            .child(
+                div()
+                    .id("rich-materials")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.materials)
+                    .child(materials),
+            );
+        let divider = div().w(px(1.)).h_full().bg(theme.border);
+        let row = div().flex().flex_1().min_h_0();
+        if self.swapped {
+            row.child(materials).child(divider).child(body)
+        } else {
+            row.child(body).child(divider).child(materials)
+        }
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = Self::wide(window);
+        self.geometry = Measurements::default();
+        let theme = cx.theme();
+        let file_name = self
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let viewer = cx.weak_entity();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .p_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().font_semibold().overflow_hidden().child(file_name))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap_2()
+                    .when(
+                        self.return_point.is_some() && self.origin.is_none(),
+                        |row| {
+                            row.child(
+                                Button::new("rich-back")
+                                    .label("Back to reference")
+                                    .outline()
+                                    .small()
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.back(window, cx)),
+                                    ),
+                            )
+                        },
+                    )
+                    .when(self.origin.is_some(), |row| {
+                        row.child(
+                            Button::new("close-original")
+                                .label("Close original")
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.origin = None;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        let rendered_jump = self.pending_jump;
+        let geometry = self.geometry.clone();
+        let mut root = div()
+            .on_children_prepainted(move |_, window, cx| {
+                let viewer = viewer.clone();
+                let geometry = geometry.clone();
+                window.defer(cx, move |_, cx| {
+                    viewer
+                        .update(cx, |this, cx| {
+                            if Rc::ptr_eq(&this.geometry, &geometry) {
+                                this.sync_layout(rendered_jump, cx);
+                            }
+                        })
+                        .ok();
+                });
+            })
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(header);
+        if let Some(notice) = &self.notice {
+            root = root.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .bg(theme.muted)
+                    .text_sm()
+                    .child(notice.clone()),
+            );
+        }
+        if !self.issues.is_empty() {
+            root = root.child(
+                div()
+                    .id("rich-diagnostics")
+                    .max_h(px(100.))
+                    .overflow_y_scroll()
+                    .px_3()
+                    .py_2()
+                    .bg(theme.muted)
+                    .text_sm()
+                    .children(self.issues.iter().cloned().map(|issue| div().child(issue))),
+            );
+        }
+        if let Some(edit) = &self.edit {
+            root = root.child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .child(div().font_semibold().child(format!("Edit #{}", edit.id)))
+                    .when_some(edit.conflict.as_deref(), |panel, diff| {
+                        panel.child(
+                            div()
+                                .id("rich-edit-conflict")
+                                .max_h(px(180.))
+                                .overflow_y_scroll()
+                                .child(raw(diff, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(Textarea::new(&edit.input).h_full()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("save-rich-block")
+                                    .label("Save block")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
+                            )
+                            .child(
+                                Button::new("cancel-rich-edit")
+                                    .label("Cancel")
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.edit = None;
+                                        this.notice = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        } else if let Some(origin) = &self.origin {
+            root = root.child(match origin {
+                Origin::Pdf(view) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(view.clone())
+                    .into_any_element(),
+                Origin::Text { name, text } => div()
+                    .id("original-text")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.origin_scroll)
+                    .p_4()
+                    .child(div().font_semibold().mb_3().child(name.clone()))
+                    .child(raw(text, cx))
+                    .into_any_element(),
+            });
+        } else {
+            root = root.child(self.content(wide, cx));
+        }
+
+        root.id("rich-document")
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                    this.drag_node(event.position, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+            )
+    }
+}
+
+pub(super) fn run(path: PathBuf) -> Result<()> {
+    let viewer = Viewer::open(path)?;
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+            gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
+                window.set_window_title("fuzukue-client · Document");
+                cx.new(|_| viewer)
+            })
+            .expect("open document window");
+        });
+    Ok(())
+}
+
+fn issues(document: &Document) -> Vec<String> {
+    document
+        .diagnostics
+        .iter()
+        .map(|issue| format!("Line {} · {}", issue.line, issue.message))
+        .chain(
+            document
+                .missing_references()
+                .into_iter()
+                .map(|(line, id)| format!("Line {line} · Missing reference #{id}")),
+        )
+        .collect()
+}
+
+fn attr<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    element.attributes.get(name).map(String::as_str)
+}
+
+fn accent(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0x8cc5ff
+    } else {
+        0x2368a2
+    })
+    .into()
+}
+
+fn column() -> Div {
+    div().flex().flex_col().min_w_0().gap_4()
+}
+
+fn measure(content: Div, key: usize, pane: Pane, geometry: &Measurements) -> Div {
+    let geometry = geometry.clone();
+    div().relative().min_w_0().child(content).child(
+        canvas(
+            move |bounds, _, _| {
+                geometry.borrow_mut().blocks.insert(key, (pane, bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn raw(text: &str, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .p_2()
+        .bg(cx.theme().muted)
+        .font_family("monospace")
+        .text_sm()
+        .children(
+            text.lines()
+                .map(|line| div().child(if line.is_empty() { " " } else { line }.to_owned())),
+        )
+}
+
+fn grid_weights(value: Option<&str>) -> [f32; 2] {
+    let mut parts = value.unwrap_or("").split_whitespace();
+    let valid_weight = |part: &str| {
+        part.strip_suffix("fr")?
+            .parse::<f32>()
+            .ok()
+            .filter(|weight| (0.1..=10.).contains(weight))
+    };
+    match (
+        parts.next().and_then(valid_weight),
+        parts.next().and_then(valid_weight),
+        parts.next(),
+    ) {
+        (Some(left), Some(right), None) => [left, right],
+        _ => [2., 1.],
+    }
+}

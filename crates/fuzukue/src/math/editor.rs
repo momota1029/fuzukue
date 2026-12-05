@@ -30,7 +30,7 @@ use sudare_math::{
     source_selection_rects, BoxNode,
 };
 
-use super::{glyphs::HostTextMeasure, Formula, FormulaCache};
+use super::render::{glyphs::{Formula, HostTextMeasure}, text_size, FormulaCache};
 #[cfg(test)]
 use sudare_math::core::SourceEdit;
 
@@ -362,7 +362,7 @@ fn provider<M: InputModeKind>(
         }
         super::init(cx);
         let cache = cx.global::<FormulaCache>();
-        let font_size = super::text_size(window);
+        let font_size = text_size(window);
         let color = window.text_style().color;
         let font = crate::appearance::ui_font(cx);
         let measure = HostTextMeasure::new(window, font.clone(), font_size, color);
@@ -643,7 +643,7 @@ fn render_formula(
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(crate) fn benchmark_formula_costs(window: &Window, cx: &mut App) {
     super::init(cx);
-    let font_size = super::text_size(window);
+    let font_size = text_size(window);
     let measure = HostTextMeasure::new(
         window,
         crate::appearance::ui_font(cx),
