@@ -6,6 +6,8 @@ mod model;
 mod session;
 
 pub use claude::{ClaudeLaunch, ClaudePermissionMode, ClaudeStreamDecoder, ClaudeStreamEvent};
+#[cfg(any(unix, windows))]
+pub use claude::ClaudeProcess;
 pub use codex::CodexAdapter;
 #[cfg(any(unix, windows))]
 pub use codex::CodexTransport;

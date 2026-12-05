@@ -43,6 +43,7 @@ pub struct ClaudeLaunch {
     pub resume: Option<String>,
     /// None leaves the user's Claude Code permission setting in effect.
     pub permission_mode: Option<ClaudePermissionMode>,
+    pub no_session_persistence: bool,
     pub mcp: Option<AgentMcpConnection>,
 }
 
@@ -52,6 +53,7 @@ impl std::fmt::Debug for ClaudeLaunch {
             .field("model", &self.model)
             .field("resume", &self.resume)
             .field("permission_mode", &self.permission_mode)
+            .field("no_session_persistence", &self.no_session_persistence)
             .field("mcp", &self.mcp.as_ref().map(|_| "[redacted]"))
             .finish()
     }
@@ -71,6 +73,9 @@ impl ClaudeLaunch {
             "--verbose", "--include-partial-messages", "--strict-mcp-config",
             "--model", &self.model,
         ]);
+        if self.no_session_persistence {
+            command.arg("--no-session-persistence");
+        }
         if let Some(id) = &self.resume {
             command.args(["--resume", id]);
         }
@@ -99,6 +104,7 @@ mod tests {
             model: "haiku".into(),
             resume: Some("session-id".into()),
             permission_mode: None,
+            no_session_persistence: false,
             mcp: Some(AgentMcpConnection {
                 url: "http://127.0.0.1:1234/mcp".into(),
                 bearer: "synthetic-value".into(),
