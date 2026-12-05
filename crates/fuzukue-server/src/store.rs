@@ -443,6 +443,45 @@ impl Store {
     }
 
     /// Update an active turn's checkpoint and publish its events in one transaction.
+    /// Admit both workers and their parent checkpoint in one transaction.
+    pub fn start_parallel(
+        &self,
+        turn: &Turn,
+        jobs: [(String, Value); 2],
+        parent_work: impl FnOnce([String; 2]) -> Result<Value>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let parent = title(tx, &turn.thread_id)?.context("Missing supervisor thread")?;
+            let mut children = Vec::with_capacity(2);
+            for (index, (text, work)) in jobs.into_iter().enumerate() {
+                let name = format!("{parent} · Job {}", index + 1);
+                let child = create(tx, &name)?;
+                let Admission::New(cursor) = admit(tx, &child.id, "supervisor", &text)? else {
+                    bail!("Could not admit the delegated work");
+                };
+                tx.execute(
+                    "UPDATE turns SET work = ?3 WHERE thread_id = ?1 AND cursor = ?2",
+                    params![child.id, cursor as i64, serde_json::to_string(&work)?],
+                )?;
+                children.push(child.id);
+                append(tx, &turn.thread_id, &EventBody::Progress {
+                    text: format!("Delegated to {name}"),
+                })?;
+            }
+            let ids = children.try_into().expect("exactly two delegated threads");
+            let work = serde_json::to_string(&parent_work(ids)?)?;
+            let updated = tx.execute(
+                "UPDATE turns SET work = ?3 WHERE thread_id = ?1 AND cursor = ?2
+                 AND finished = 0 AND cancel_cursor IS NULL",
+                params![turn.thread_id, turn.cursor, work],
+            )?;
+            if updated != 1 {
+                bail!("The supervisor turn can no longer start jobs");
+            }
+            Ok(())
+        })
+    }
+
     pub fn checkpoint(
         &self,
         turn: &Turn,
@@ -535,6 +574,10 @@ impl Store {
 
     /// Persist cancellation intent. A worker confirms the terminal outcome.
     pub fn cancel(&self, id: &str) -> Result<Action> {
+        self.cancel_turn(id, None)
+    }
+
+    pub fn cancel_turn(&self, id: &str, expected: Option<u64>) -> Result<Action> {
         self.write(|tx| {
             if title(tx, id)?.is_none() {
                 return Ok(Action::Missing);
@@ -542,6 +585,9 @@ impl Store {
             let Some((turn, _, previous)) = active(tx, id)? else {
                 return Ok(Action::Conflict);
             };
+            if expected.is_some_and(|cursor| cursor != turn as u64) {
+                return Ok(Action::Conflict);
+            }
             if let Some(cursor) = previous {
                 return Ok(Action::Accepted(cursor as u64));
             }

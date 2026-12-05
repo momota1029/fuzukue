@@ -2,7 +2,7 @@ use super::{finish, Event, Server, Turn};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Output, Stdio},
     time::Duration,
 };
@@ -77,6 +77,12 @@ impl Integration {
         ensure!(
             self.repo.is_absolute(),
             "The integration clone path must be absolute"
+        );
+        ensure!(
+            Path::new(&self.destination).is_absolute()
+                || self.destination.contains("://")
+                || self.destination.split_once(':').is_some_and(|(host, _)| host.contains('@')),
+            "The integration destination must be a Git URL or an absolute path"
         );
         ensure!(
             self.git(&["check-ref-format", &self.reference()])

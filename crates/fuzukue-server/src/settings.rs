@@ -80,7 +80,10 @@ pub struct Toryo {
     _desk_snapshot: Option<String>,
     pub project_workspace: String,
     pub project_model: String,
+    pub project_effort: Option<String>,
     pub project_skills: Option<PathBuf>,
+    #[serde(default)]
+    pub allow_network: bool,
     #[serde(default)]
     pub writable: bool,
     pub test: Option<ProjectTest>,
@@ -199,6 +202,7 @@ impl Toryo {
                 "Specify a WSL distro, user and absolute bridge and socket paths"
             );
         }
+        ensure!(!route.allow_network || route.writable, "A networked project route must be writable");
         if let Some(test) = &route.test {
             ensure!(
                 route.writable,

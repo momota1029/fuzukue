@@ -153,6 +153,15 @@ impl Server {
         self.wake_jobs.notify_one();
     }
 
+    pub(crate) fn subscribe_changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub(crate) fn announce_changes(&self) {
+        self.changed.send_replace(());
+        self.notify_jobs();
+    }
+
     pub fn checkpoint(
         &self,
         turn: &Turn,
@@ -228,7 +237,19 @@ impl Server {
                                 None => None,
                             };
                             match result {
-                                Some(result) => Response::Result { result },
+                                Some(mut result) => {
+                                    if result["job"]["changed"] == true {
+                                        if let Some(route) = self.settings.host(&host) {
+                                            if let Ok(git) = route.agent(
+                                                serde_json::json!({"op":"git_result", "job":job}),
+                                                "git_result",
+                                            ).await {
+                                                result["git_result"] = git;
+                                            }
+                                        }
+                                    }
+                                    Response::Result { result }
+                                }
                                 None => error("toryo_unavailable", "Toryo result is unavailable"),
                             }
                         }

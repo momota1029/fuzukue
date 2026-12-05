@@ -9,7 +9,7 @@ pub(super) struct NativePrompt {
     pub(super) id: u64,
     kind: Kind,
     #[serde(default)]
-    sent: bool,
+    pub(super) sent: bool,
 }
 
 #[derive(Deserialize, Serialize)]

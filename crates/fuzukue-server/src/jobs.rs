@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, VecDeque}, time::Duration};
 
 mod native;
+mod parallel;
 mod push;
 use native::NativePrompt;
 pub(crate) use push::Integration;
@@ -22,7 +23,8 @@ Use the user's original request, conversation context and available skills to de
 You plan the project work. You do not do that work or call Toryo yourself.
 When project_result is provided, review the completed unit and return a reply or a question.
 Return exactly one JSON object, with no Markdown:
-{"action":"work","instruction":"one executable unit, including the expected result","skills":["selected-name"]}
+{"action":"work","instruction":"one executable unit, including the expected result","skills":["selected-name"],"model":"requested model","effort":"requested effort"}
+For two explicitly requested independent units, use {"action":"parallel","jobs":[{"instruction":"first unit","model":"requested model","effort":"requested effort"},{"instruction":"second unit","model":"requested model","effort":"requested effort"}]}. Each unit accepts skills and an optional workspace name from workspaces. Omit unspecified model and effort and use the configured defaults.
 {"action":"reply","text":"a short handoff to the front desk"}
 {"action":"question","text":"one question for the user"}"#;
 
@@ -32,13 +34,13 @@ Respond in the user's language. Use the conversation and any supplied history.
 If the input has a handoff field, use the project command handoff and project result to answer.
 Preserve the result and any caveats. Keep conversational style out of artifacts.
 If question is true, ask the handoff question directly. For any handoff, return only the user-facing text.
+When integration_branch is set, a request to push a full commit SHA to that branch must return {"action":"push","commit":"full commit SHA"}. This action shows an approval card. If the user asks for approval before pushing, still return the action and let the server show the card. Ask for the full SHA if it is missing.
 For other inputs, return one JSON object with no Markdown:
 {"action":"reply","text":"your answer to the user"}
 {"action":"work","text":"your short acknowledgment before project work begins","workspace":"configured workspace name"}
 Greetings, conversation, and questions you can answer from the supplied context are ordinary replies.
 For project work, select a name from workspaces when the user's words specify the workspace or host. Omit workspace to use default_workspace. If the intended workspace is unclear, ask in a reply.
-Acknowledge the specific request briefly without claiming it is done.
-If integration_branch is set and the user asks to push an exact full commit SHA to that configured integration branch, return {"action":"push","commit":"full commit SHA"}. Ask for the exact SHA if it is missing. Never infer a SHA or use a branch name as the source."#;
+Acknowledge the specific request briefly without claiming it is done."#;
 
 const WORKER: &str = r#"You are the project worker. Execute the single unit assigned by the project command role.
 Use the project workspace and the selected skill snapshots. Report the actual work and outcome in English.
@@ -58,12 +60,19 @@ enum Phase {
     #[default]
     Intake,
     Push(push::Plan),
+    Parallel { children: [String; 2] },
     Command {
         project_result: Option<String>,
     },
     Project {
         instruction: String,
         skills: Vec<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        direct_report: bool,
     },
     Front {
         report: String,
@@ -76,6 +85,7 @@ impl Phase {
     fn label(&self) -> &str {
         match self {
             Self::Push(_) => "Integration push",
+            Self::Parallel { .. } => "Parallel project work",
             Self::Command { .. } => "Project command",
             Self::Project { .. } => "Project worker",
             Self::Intake | Self::Front { .. } => "Front desk",
@@ -84,6 +94,15 @@ impl Phase {
 
     fn uses_desk(&self) -> bool {
         !matches!(self, Self::Project { .. })
+    }
+
+    fn report(&self) -> Option<&str> {
+        match self {
+            Self::Command { project_result } | Self::Front { project_result, .. } => {
+                project_result.as_deref()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -170,6 +189,11 @@ enum Decision {
         instruction: String,
         #[serde(default)]
         skills: Vec<String>,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Parallel {
+        jobs: [parallel::Unit; 2],
     },
     Reply {
         text: String,
@@ -189,12 +213,22 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if turn.waiting_for_desk_answer() {
         return Ok(());
     }
+    if let Phase::Parallel { children } = &work.phase {
+        return parallel::collect(server, &turn, children).await;
+    }
     if work.remote.is_none() {
         if turn.cancel {
             return finish(server, &turn, "cancelled", Vec::new());
         }
         if let Phase::Push(plan) = &work.phase {
             return push::run(server, &turn, plan).await;
+        }
+        if matches!(work.phase, Phase::Intake) {
+            let mut words = turn.text.split_whitespace();
+            if words.next() == Some("/push") {
+                let commit = words.next().filter(|_| words.next().is_none()).unwrap_or("");
+                return push::prepare(server, &turn, commit.to_owned()).await;
+            }
         }
         if work.phase.uses_desk() {
             return run_desk(server, &turn, work).await;
@@ -354,6 +388,10 @@ pub async fn run(server: &Server, turn: Turn) -> Result<()> {
     if remote.test_outcome == Some(TestOutcome::Passed) {
         output = format!("Toryo recorded a passing run_tests result (Exit(0)).\n\n{output}");
     }
+    if matches!(work.phase, Phase::Project { direct_report: true, .. }) && !output.trim().is_empty() {
+        events.push(Event::ReplyDelta { text: output });
+        return finish(server, &turn, "completed", events);
+    }
     advance(server, &turn, work, output, Some(&remote.request), events).await
 }
 
@@ -369,7 +407,7 @@ async fn run_desk(server: &Server, turn: &Turn, work: Work) -> Result<()> {
     match result {
         Ok(Some(output)) => advance(server, turn, work, output, None, Vec::new()).await,
         Ok(None) => finish(server, turn, "cancelled", Vec::new()),
-        Err(error) => failed(server, turn, format!("{}: {error:#}", work.phase.label())),
+        Err(error) => desk_failed(server, turn, &work.phase, format!("{}: {error:#}", work.phase.label())),
     }
 }
 
@@ -429,11 +467,13 @@ async fn desk_reply(server: &Server, turn: &Turn, work: &Work) -> Result<Option<
                 &models.command,
                 None,
                 json!({"original_request":turn.text,"workspace":route.name(),"host":route.host,
-                    "available_skills":descriptions,"project_result":project_result}),
+                    "available_skills":descriptions,"project_result":project_result,
+                    "workspaces":server.settings.workspaces().iter().map(Toryo::name).collect::<Vec<_>>() }),
             )
         }
-        Phase::Project { .. } => unreachable!("project work is routed to Toryo"),
-        Phase::Push(_) => unreachable!("integration pushes run on the server host"),
+        Phase::Project { .. } | Phase::Push(_) | Phase::Parallel { .. } => {
+            unreachable!("server-managed phase")
+        }
     };
     let developer = settings::role_instructions(&server.home, role, instructions)?;
     server
@@ -463,10 +503,11 @@ async fn advance(
     mut events: Vec<Event>,
 ) -> Result<()> {
     if output.trim().is_empty() {
-        events.push(progress(format!(
-            "{} returned an empty result",
-            work.phase.label()
-        )));
+        let message = format!("{} returned an empty result", work.phase.label());
+        if let Some(report) = work.phase.report() {
+            events.push(Event::ReplyDelta { text: report.to_owned() });
+        }
+        events.push(progress(message));
         return finish(server, turn, "failed", events);
     }
     work.phase = match work.phase {
@@ -502,11 +543,19 @@ async fn advance(
                 Ok(Decision::Work {
                     instruction,
                     skills,
+                    model,
+                    effort,
                 }) if project_result.is_none() && !instruction.trim().is_empty() => {
                     Phase::Project {
                         instruction,
                         skills,
+                        model,
+                        effort,
+                        direct_report: false,
                     }
+                }
+                Ok(Decision::Parallel { jobs }) if project_result.is_none() => {
+                    return parallel::start(server, turn, work.workspace.as_deref(), jobs);
                 }
                 Ok(Decision::Reply { text }) if !text.trim().is_empty() => Phase::Front {
                     report: text,
@@ -519,15 +568,17 @@ async fn advance(
                     project_result,
                 },
                 _ => {
-                    return failed(
+                    let phase = Phase::Command { project_result };
+                    return desk_failed(
                         server,
                         turn,
+                        &phase,
                         "Project command did not return a valid handoff".into(),
                     )
                 }
             }
         }
-        Phase::Push(_) => unreachable!("integration pushes run on the server host"),
+        Phase::Push(_) | Phase::Parallel { .. } => unreachable!("server-managed phase"),
         Phase::Project { .. } => Phase::Command {
             project_result: Some(output),
         },
@@ -579,6 +630,9 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     let Phase::Project {
         instruction,
         skills,
+        model,
+        effort,
+        ..
     } = phase
     else {
         unreachable!("only project work is submitted to Toryo");
@@ -610,14 +664,15 @@ async fn prepare(server: &Server, turn: &Turn, phase: &Phase, route: &Toryo) -> 
     }
     let message = json!({"command":instruction,"original_request":turn.text});
     let workspace = &route.project_workspace;
-    let model = &route.project_model;
+    let model = model.as_deref().unwrap_or(&route.project_model);
+    let effort = effort.as_ref().or(route.project_effort.as_ref());
     let writable = route.writable;
     let snapshot = observe(route, workspace).await?;
     let input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":"codex",
-        "model":model, "instruction":message.to_string(), "developer_instructions":developer,
+        "model":model, "effort":effort, "instruction":message.to_string(), "developer_instructions":developer,
         "codex_approval":if writable {"on_request"} else {"elicitation_only"},
-        "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":false},
+        "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":route.allow_network},
     });
     ensure!(
         serde_json::to_vec(&input)?.len() < 1024 * 1024 - 4096,
@@ -756,7 +811,11 @@ fn project_event(remote: &mut Remote, event: &Value, label: &str) -> Result<Vec<
             let closed = remote.prompts.remove(index).expect("known prompt");
             let mut events = Vec::new();
             if index == 0 {
-                events.push(Event::PromptClosed { prompt_id: closed.card_id(&remote.request) });
+                if !closed.sent {
+                    events.push(Event::PromptClosed {
+                        prompt_id: closed.card_id(&remote.request),
+                    });
+                }
                 if let Some(reason) = event["reason"].as_str() {
                     events.push(progress(reason.to_owned()));
                 }
@@ -820,6 +879,14 @@ fn save(server: &Server, turn: &Turn, work: &Work, events: &[Event]) -> Result<(
         _ => None,
     });
     server.checkpoint(turn, Some(&serde_json::to_value(work)?), pending, events)
+}
+
+fn desk_failed(server: &Server, turn: &Turn, phase: &Phase, message: String) -> Result<()> {
+    let mut events = vec![progress(message)];
+    if let Some(report) = phase.report() {
+        events.push(Event::ReplyDelta { text: report.to_owned() });
+    }
+    finish(server, turn, "failed", events)
 }
 
 fn failed(server: &Server, turn: &Turn, message: String) -> Result<()> {
