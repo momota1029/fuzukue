@@ -14,6 +14,37 @@ use toryo_core::{ClaudeLaunch, ClaudePermissionMode, ClaudeProcess};
 
 pub(super) const RUNTIME: &str = "claude";
 
+pub(super) async fn consult(server: &Server, question: &str, instruction: &str) -> Result<String> {
+    let executable = std::env::var_os("FUZUKUE_SERVER_CLAUDE").unwrap_or_else(|| OsString::from("claude"));
+    let launch = ClaudeLaunch {
+        model: server.settings.consult_model().to_owned(),
+        permission_mode: Some(ClaudePermissionMode::DontAsk),
+        restricted: true,
+        unattended: true,
+        no_session_persistence: true,
+        mcp_only: true,
+        ..Default::default()
+    };
+    let mut process = ClaudeProcess::start(&executable, &server.home, &launch).map_err(|error| anyhow!(error))?;
+    process.send(&format!("{instruction}\n\n{question}")).await.map_err(|error| anyhow!(error))?;
+    let output = tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            let frame = process.next().await.map_err(|error| anyhow!(error))?
+                .context("Claude consultation closed without a result")?;
+            match (frame["type"].as_str(), frame["subtype"].as_str()) {
+                (Some("result"), Some("success")) if frame["is_error"] != true => {
+                    return Ok::<String, anyhow::Error>(frame["result"].as_str().context("Claude consultation omitted its result")?.to_owned());
+                }
+                (Some("result"), _) => bail!("Claude consultation failed"),
+                (Some("control_request"), _) => bail!("Claude consultation requested an unavailable tool"),
+                _ => {}
+            }
+        }
+    }).await.context("Claude consultation timed out")??;
+    process.finish().await.map_err(|error| anyhow!(error))?;
+    Ok(output)
+}
+
 pub(super) async fn reply(
     server: &Server,
     turn: &Turn,

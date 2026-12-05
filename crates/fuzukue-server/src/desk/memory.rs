@@ -151,11 +151,18 @@ async fn handle(
                     "content":[{"type":"text","text":"This tool requires a mode that permits changes"}],"isError":true
                 }})).into_response();
             }
-            let (failed, message) = match if name.starts_with("memory_") {
+            let result = if name == "consult" {
+                match (turn.as_ref(), args["question"].as_str()) {
+                    (Some(turn), Some(question)) if !question.trim().is_empty() && question.len() <= 65536 =>
+                        server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
+                    _ => Err(anyhow::anyhow!("Supply a question of 1 to 65536 bytes during an active turn")),
+                }
+            } else if name.starts_with("memory_") {
                 call(&server, name, args)
             } else {
                 jobs::tools::call(&server, &thread, name, args)
-            } {
+            };
+            let (failed, message) = match result {
                 Ok(result) => (false, result.to_string()),
                 Err(error) => (true, error.to_string()),
             };

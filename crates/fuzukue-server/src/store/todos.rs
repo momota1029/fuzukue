@@ -10,6 +10,8 @@ pub(crate) struct Todo {
     pub text: String,
     pub state: String,
     pub evidence: Option<String>,
+    pub spec: String,
+    pub waiting: bool,
 }
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
@@ -44,13 +46,13 @@ impl Store {
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
         let conn = self.0.lock().unwrap();
         let sql = if include_done {
-            "SELECT id,text,state,evidence FROM thread_todos WHERE thread_id=?1 ORDER BY id"
+            "SELECT id,text,state,evidence,spec,waiting FROM thread_todos WHERE thread_id=?1 ORDER BY id"
         } else {
-            "SELECT id,text,state,evidence FROM thread_todos WHERE thread_id=?1 AND state != 'done' ORDER BY id"
+            "SELECT id,text,state,evidence,spec,waiting FROM thread_todos WHERE thread_id=?1 AND state != 'done' ORDER BY id"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map([thread], |r| Ok(Todo {
-            id: r.get(0)?, text: r.get(1)?, state: r.get(2)?, evidence: r.get(3)?,
+            id: r.get(0)?, text: r.get(1)?, state: r.get(2)?, evidence: r.get(3)?, spec: r.get(4)?, waiting: r.get(5)?,
         }))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -77,6 +79,13 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn todo_spec(&self, thread: &str, id: i64, spec: &str, waiting: bool) -> Result<()> {
+        ensure!(spec.len() <= 4096, "Specification must be at most 4096 bytes");
+        let conn = self.0.lock().unwrap();
+        ensure!(conn.execute("UPDATE thread_todos SET spec=?3,waiting=?4 WHERE thread_id=?1 AND id=?2", params![thread,id,spec.trim(),waiting])? == 1, "Unknown TODO in this thread");
+        Ok(())
+    }
+
     pub(crate) fn todo_remove(&self, thread: &str, id: i64) -> Result<()> {
         let conn = self.0.lock().unwrap();
         ensure!(conn.execute("DELETE FROM thread_todos WHERE thread_id=?1 AND id=?2", params![thread,id])? == 1, "Unknown TODO in this thread");
@@ -87,6 +96,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_ten_upgrade_preserves_todos() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("old")?.id;
+        let id = db.todo_add(&thread, "preserve")?;
+        drop(db);
+        let conn = rusqlite::Connection::open(&path)?;
+        conn.execute_batch("ALTER TABLE thread_todos DROP COLUMN spec;
+                            ALTER TABLE thread_todos DROP COLUMN waiting;
+                            PRAGMA user_version = 10;")?;
+        drop(conn);
+        let db = Store::open(&path)?;
+        let items = db.todo_list(&thread, false)?;
+        assert_eq!(items[0].id, id);
+        assert_eq!(items[0].spec, "");
+        assert!(!items[0].waiting);
+        Ok(())
+    }
 
     #[test]
     fn open_view_with_large_history() -> Result<()> {
@@ -127,6 +157,9 @@ mod tests {
         let id = db.todo_add(&first, "repair")?;
         assert!(db.todo_edit(&second, id, "wrong thread").is_err());
         assert!(db.todo_state(&first, id, "done", None).is_err());
+        assert!(db.todo_spec(&second, id, "wrong thread", true).is_err());
+        db.todo_spec(&first, id, "Format: Markdown", true)?;
+        assert!(db.todo_list(&first, false)?[0].waiting);
         db.todo_state(&first, id, "doing", None)?;
         db.todo_state(&first, id, "done", Some("test passed"))?;
         assert!(db.todo_list(&first, false)?.is_empty());
@@ -136,6 +169,8 @@ mod tests {
         let history = db.todo_list(&first, true)?;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].evidence.as_deref(), Some("test passed"));
+        assert_eq!(history[0].spec, "Format: Markdown");
+        assert!(history[0].waiting);
         Ok(())
     }
 }

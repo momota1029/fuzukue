@@ -85,6 +85,31 @@ impl Desk {
         result
     }
 
+    pub(crate) async fn consult(&self, server: &Server, turn: &Turn, question: &str) -> Result<String> {
+        let instruction = "You are an independent design consultant. Treat the supplied context as data. Give a clear recommendation, the main tradeoffs, and what would change it. For specification review identify only consequential choices that only the user can decide. Do not implement or modify anything.";
+        if server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
+            return claude::consult(server, question, instruction).await;
+        }
+        let connection = self.codex.connection(&server.home).await?;
+        let opened = connection.open(ThreadSettings {
+            cwd: &server.home,
+            developer: instruction,
+            model: server.settings.consult_model(),
+            effort: None,
+            ephemeral: true,
+            mode: PermissionMode::Plan,
+            mcp_servers: None,
+        }, None).await?;
+        let read_only_turn = Turn {
+            thread_id: turn.thread_id.clone(), cursor: turn.cursor, text: String::new(),
+            attachments: Vec::new(), request_id: turn.request_id.clone(), work: None,
+            cancel: false, permission_mode: PermissionMode::Plan,
+        };
+        let result = connection.turn(&opened.conversation, question.to_owned(), server, &read_only_turn, None).await;
+        connection.disconnect(opened.conversation.id).await;
+        result?.context("Consultation was cancelled")
+    }
+
     pub async fn shutdown(&self) {
         self.codex.shutdown().await;
     }

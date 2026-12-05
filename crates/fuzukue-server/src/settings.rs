@@ -43,6 +43,7 @@ pub struct DeskSettings {
 pub struct Models {
     pub front: String,
     pub front_effort: Option<String>,
+    pub consult: Option<String>,
     #[serde(rename = "command")]
     _legacy_command: Option<String>,
 }
@@ -152,6 +153,12 @@ impl Settings {
             );
         }
         Ok(settings)
+    }
+
+    pub fn consult_model(&self) -> &str {
+        self.models.consult.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(
+            if self.desk.adapter == Some(toryo_core::AgentAdapter::Claude) { "opus" } else { "gpt-6.2-astra" }
+        )
     }
 
     pub fn workspaces(&self) -> &[Toryo] {

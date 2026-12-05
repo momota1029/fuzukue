@@ -130,7 +130,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=10) => {}
+            (APPLICATION_ID, 2..=11) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -205,6 +205,11 @@ impl Store {
         }
         if version < 10 {
             todos::migrate(&tx)?;
+        }
+        if version < 11 {
+            tx.execute_batch("ALTER TABLE thread_todos ADD COLUMN spec TEXT NOT NULL DEFAULT '';
+                              ALTER TABLE thread_todos ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
+                              PRAGMA user_version = 11;")?;
         }
         memory::init(&tx)?;
         tx.commit()?;

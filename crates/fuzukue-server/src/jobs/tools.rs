@@ -39,6 +39,9 @@ struct TodoState { id: i64, state: String, evidence: Option<String> }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TodoList { #[serde(default)] include_done: bool }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TodoSpec { id: i64, spec: String, waiting: bool }
 
 pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Result<Value> {
     let store = &server.store;
@@ -62,6 +65,12 @@ pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Re
         "todo_set_state" => {
             let input: TodoState = serde_json::from_value(args)?;
             store.todo_state(thread, input.id, &input.state, input.evidence.as_deref())?;
+            server.announce_changes();
+            Ok(json!({"updated": true}))
+        }
+        "todo_set_spec" => {
+            let input: TodoSpec = serde_json::from_value(args)?;
+            store.todo_spec(thread, input.id, &input.spec, input.waiting)?;
             server.announce_changes();
             Ok(json!({"updated": true}))
         }
@@ -154,10 +163,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         })
     };
     vec![
+        tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),
         tool("todo_edit", "Edit a TODO in this thread.", json!({"id":{"type":"integer"},"text":string}), &["id","text"], false),
         tool("todo_set_state", "Set a TODO to todo, doing, or done. Mark done only after verification and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","doing","done"]},"evidence":string}), &["id","state"], false),
+        tool("todo_set_spec", "Store the short agreed specification and whether the item awaits the user's answer.", json!({"id":{"type":"integer"},"spec":string,"waiting":{"type":"boolean"}}), &["id","spec","waiting"], false),
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
