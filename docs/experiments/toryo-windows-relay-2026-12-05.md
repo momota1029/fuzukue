@@ -1,0 +1,9 @@
+# Native Windows Codex sandbox relay investigation
+
+2026-12-05. Preliminary experiment; no product integration.
+
+An elevated `codex sandbox -P :workspace` launched a PowerShell child which read inherited stdin. Five input lines each caused the child to start `cmd.exe /c exit 0` and report elapsed time: 67, 51, 52, 37, and 38 ms. All commands and the sandbox exited zero. These are in-process stopwatch times, not end-to-end relay round trips. The test used a fresh disposable directory under `LOCALAPPDATA`, which was removed afterward. This does not establish cancellation, process cleanup, output framing, policy isolation, or suitability for production.
+
+Two separate elevated sandbox invocations ran a PowerShell TCP probe. Both connected to `1.1.1.1:443`; an attempt to `127.0.0.1:443` timed out in both, but no listener was established there, so that observation does not establish loopback isolation. The second invocation added `-c sandbox_workspace_write.network_access=false` to the requested `-P :workspace` command and still connected externally. Each probe used and removed a fresh disposable directory. The probes demonstrate outbound TCP connectivity on this host under these invocations, not the full network policy or its cause. They did not inspect or modify Codex configuration, credentials, firewall, or accounts. A runner must disclose and enforce its actual network behavior; these results do not establish that it can preserve Toryo's existing network restrictions.
+
+The relay's cargo behavior, per-command cancellation and descendant cleanup, writable-root coverage, state leakage, and failure handling remain untested. The requested whole-Toryo variant remains untested, including client connectivity, model access, nested sandboxes, repository integration, management-data exposure, and build network access. No recommendation between those variants is supported by this limited evidence.
