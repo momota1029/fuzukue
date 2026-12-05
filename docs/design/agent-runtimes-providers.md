@@ -41,7 +41,7 @@ toryo は同時ジョブごとに process tree を所有し、終了と孤児回
 
 Claude の permission mode と Codex sandbox/approval は同等ではない。Claude の sandbox は Bash 用で、ファイルツール・MCP・hooks は外側で動く。**決定: native Windows の Claude Code は Claude 自身の permission 設定で使用でき、WSL2 を必須としない。** Windows ではコマンド sandbox がないことを能力表と API に明示する。Linux の実効保護も能力として正確に示し、承認を自動許可に置き換えない（[sandbox 公式](https://code.claude.com/docs/en/sandboxing)、[permission modes](https://code.claude.com/docs/en/permission-modes)）。
 
-ジョブごとにホストが発行する限定 MCP を渡す。CLI の `--strict-mcp-config --mcp-config <JSON>` は通常の user/project/plugin MCP を除外する公式手段で、ユーザー設定を編集しない。managed MCP は別途優先規則があり、実際に一覧を検証して余分なサーバーや必須サーバー欠落時に停止する（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[MCP](https://code.claude.com/docs/en/mcp)）。接続情報を引数やジョブ可視ファイルに秘密のまま渡せるかは未検証。できなければ既存の安全な接続経路を使えるまで提供しない。MCP 自体の tool allowlist と承認はサーバー側でも強制する。
+ジョブごとにホストが発行する限定 MCP を渡す。CLI の `--strict-mcp-config --mcp-config <JSON>` は通常の user/project/plugin MCP を除外する公式手段で、ユーザー設定を編集しない。managed MCP には提供元の優先規則があり、実効構成と能力をその規則に従って扱う（[CLI reference](https://code.claude.com/docs/en/cli-reference)、[MCP](https://code.claude.com/docs/en/mcp)）。接続情報を引数やジョブ可視ファイルに秘密のまま渡せるかは未検証。できなければ既存の安全な接続経路を使えるまで提供しない。MCP 自体の tool allowlist と承認はサーバー側でも強制する。
 
 skills はホストが選んだ本文・参照ファイルを明示的に提供し、runtime が理解する形式と探索パスに変換する。Codex の指示と Claude の skill 自動探索は同一視せず、ユーザー/プロジェクトの既存 skills・hooks・memory の混入と、必要な標準機能を止めない設定を検証する（[Claude skills](https://code.claude.com/docs/en/skills)、[SDK skills](https://code.claude.com/docs/en/agent-sdk/skills)）。読み込み専用配置はジョブ可視でよいが秘密は置かない。設定ソース抑止や bare mode は実効範囲を試験し、厳密 MCP と同一視しない。
 
