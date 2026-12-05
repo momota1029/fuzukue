@@ -22,7 +22,7 @@ use super::{
 
 const CHAT: &[u8] = include_bytes!("../../assets/icons/message-square.svg");
 const PAPER: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
-const FILE: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
+const FILE: &[u8] = include_bytes!("../../assets/icons/file-pen-line.svg");
 const NEW_CHAT: &[u8] = include_bytes!("../../assets/icons/sidebar-chat-plus.svg");
 const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.svg");
 const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
@@ -658,5 +658,15 @@ impl Client {
                 |editor| memo::title(&editor.input.read(cx).value(), self.locale).to_owned(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::{FILE, PAPER};
+
+    #[test]
+    fn memo_and_document_icons_are_distinct() {
+        assert_ne!(PAPER, FILE);
     }
 }
