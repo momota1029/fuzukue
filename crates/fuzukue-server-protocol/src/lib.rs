@@ -40,6 +40,48 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
+/// A server-issued opaque document identity.
+pub type DocumentId = String;
+
+/// A canonical relative path supplied by the Toryo that owns the authorized root.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentLocator {
+    pub toryo_id: String,
+    pub root_id: String,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Document {
+    pub id: DocumentId,
+    pub locator: DocumentLocator,
+    pub display_name: String,
+    pub parent: Option<DocumentParent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentParent {
+    pub thread_id: String,
+    pub title: String,
+    pub archived: bool,
+}
+
+/// The parent the client displayed when the user confirmed or sent the request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DocumentParentExpectation {
+    Unassigned,
+    Thread { thread_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DocumentRoute {
+    Parent { expected_parent: DocumentParentExpectation },
+    /// An instruction from an existing conversation leaves the document's parent alone.
+    Thread { thread_id: String },
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -66,6 +108,39 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_ids: Vec<String>,
+    },
+    /// Register a Toryo file. Only a newly registered file can inherit an origin.
+    RegisterDocument {
+        locator: DocumentLocator,
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_thread_id: Option<String>,
+    },
+    GetDocument {
+        document_id: DocumentId,
+    },
+    /// Accepted identifies the actual thread and turn cursor.
+    /// Keep the draft until accepted and resend the same request after a lost acknowledgement.
+    PostDocumentInstruction {
+        document_id: DocumentId,
+        client_request_id: String,
+        route: DocumentRoute,
+        text: String,
+    },
+    ReconnectDocument {
+        document_id: DocumentId,
+        client_request_id: String,
+        expected_parent: DocumentParentExpectation,
+        thread_id: String,
+    },
+    NewDocumentConversation {
+        document_id: DocumentId,
+        client_request_id: String,
+        expected_parent: DocumentParentExpectation,
+    },
+    SetThreadArchived {
+        thread_id: String,
+        archived: bool,
     },
     ListAttachments {
         thread_id: String,
@@ -239,6 +314,9 @@ pub enum Response {
     AttachmentChunk { data: String, end: bool },
     AttachmentRemoved,
     Thread { thread: Thread },
+    Document { document: Document },
+    /// A retry returns the original result. GetDocument reads the current association.
+    DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
     ExternalEventAccepted { thread_id: String },
