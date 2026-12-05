@@ -393,6 +393,20 @@ fn ui_source_has_no_new_japanese_literals() {
 }
 
 #[test]
+fn project_labels_use_localized_copy() {
+    let mut args = FluentArgs::new();
+    args.set("location", "host / My Project");
+    for (tag, expected_job, expected_result) in [
+        ("en", "Project job on host / My Project", "Project result"),
+        ("ja", "host / My Project のプロジェクトの仕事", "プロジェクトの結果"),
+    ] {
+        let locale = Locale::supported(tag).unwrap();
+        assert_eq!(locale.format("fuzukue-client-project-job-on", &args), expected_job);
+        assert_eq!(locale.text("fuzukue-client-project-result"), expected_result);
+    }
+}
+
+#[test]
 fn pdf_page_count_uses_locale_plural_rules() {
     let en = Locale::supported("en").unwrap();
     let ja = Locale::supported("ja").unwrap();

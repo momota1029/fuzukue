@@ -232,12 +232,14 @@ impl Transcript {
 #[cfg(test)]
 #[test]
 fn project_labels_follow_locale_for_live_events() {
-    for (tag, expected_job, expected_result) in [
-        ("en", "Project job on host / My Project", "Project result"),
-        ("ja", "host / My Project のプロジェクトの仕事", "プロジェクトの結果"),
-    ] {
+    for tag in ["en", "ja"] {
+        let locale = Locale::supported(tag).unwrap();
+        let mut args = FluentArgs::new();
+        args.set("location", "host / My Project");
+        let expected_job = locale.format("fuzukue-client-project-job-on", &args);
+        let expected_result = locale.text("fuzukue-client-project-result");
         let mut transcript = Transcript {
-            locale: Locale::supported(tag),
+            locale: Some(locale),
             ..Transcript::default()
         };
         transcript.apply(Event {
