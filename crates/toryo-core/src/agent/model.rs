@@ -1,0 +1,143 @@
+//! Runtime and provider selection, independent of model identifiers.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The executable responsible for the agent's tool loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRuntime {
+    Codex,
+    ClaudeCode,
+}
+
+/// The service receiving inference requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvider {
+    Openai,
+    Anthropic,
+    Openrouter,
+}
+
+/// A resolved model choice. Credentials are deliberately not part of this value.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentModel {
+    pub runtime: AgentRuntime,
+    pub provider: ModelProvider,
+    pub model: String,
+}
+
+impl AgentModel {
+    /// Preserve the meaning of requests that supplied only a model identifier.
+    pub fn legacy(model: impl Into<String>) -> Self {
+        Self {
+            runtime: AgentRuntime::Codex,
+            provider: ModelProvider::Openai,
+            model: model.into(),
+        }
+    }
+
+    /// Reject model identifiers that cannot be passed to a runtime.
+    pub fn validate(&self) -> Result<(), crate::Error> {
+        if self.model.trim().is_empty() || self.model.contains('\0') {
+            return Err(crate::Error::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+/// Availability of a feature or model combination in this Toryo version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityStatus {
+    Available,
+    Unavailable,
+    Unknown,
+}
+
+/// Capabilities reported independently of a model's own, possibly unknown limits.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentCapabilities {
+    pub runtime: AgentRuntime,
+    pub provider: ModelProvider,
+    pub availability: CapabilityStatus,
+    /// Whether the runtime supplies a command sandbox. None means not established.
+    pub command_sandbox: Option<bool>,
+}
+
+/// Describe what this build implements; a model's own abilities still require discovery.
+pub fn agent_capabilities(runtime: AgentRuntime, provider: ModelProvider) -> AgentCapabilities {
+    let availability = match (runtime, provider) {
+        (AgentRuntime::Codex, ModelProvider::Openai) => CapabilityStatus::Available,
+        _ => CapabilityStatus::Unavailable,
+    };
+    AgentCapabilities {
+        runtime,
+        provider,
+        availability,
+        command_sandbox: if cfg!(windows) && runtime == AgentRuntime::ClaudeCode {
+            Some(false)
+        } else {
+            None
+        },
+    }
+}
+
+/// Named choices can be loaded by an embedding host and resolved before submission.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentModels {
+    pub models: BTreeMap<String, AgentModel>,
+}
+
+impl AgentModels {
+    pub fn resolve(&self, name: &str) -> Result<AgentModel, crate::Error> {
+        let model = self.models.get(name).ok_or_else(|| {
+            crate::Error::AgentSettings("unknown named agent model".into())
+        })?;
+        model.validate()?;
+        Ok(model.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_do_not_advertise_unimplemented_runtimes() {
+        assert_eq!(
+            agent_capabilities(AgentRuntime::Codex, ModelProvider::Openai).availability,
+            CapabilityStatus::Available
+        );
+        let claude = agent_capabilities(AgentRuntime::ClaudeCode, ModelProvider::Anthropic);
+        assert_eq!(claude.availability, CapabilityStatus::Unavailable);
+        if cfg!(windows) {
+            assert_eq!(claude.command_sandbox, Some(false));
+        }
+    }
+
+    #[test]
+    fn legacy_model_keeps_codex_openai() {
+        let model = AgentModel::legacy("example");
+        assert_eq!(model.runtime, AgentRuntime::Codex);
+        assert_eq!(model.provider, ModelProvider::Openai);
+        assert!(model.validate().is_ok());
+    }
+
+    #[test]
+    fn named_models_are_validated_and_do_not_contain_credentials() {
+        let mut models = AgentModels::default();
+        models.models.insert("router".into(), AgentModel {
+            runtime: AgentRuntime::Codex,
+            provider: ModelProvider::Openrouter,
+            model: "vendor/model".into(),
+        });
+        let resolved = models.resolve("router").unwrap();
+        assert_eq!(resolved.model, "vendor/model");
+        assert!(models.resolve("missing").is_err());
+        let wire = serde_json::to_string(&resolved).unwrap();
+        assert_eq!(wire, r#"{"runtime":"codex","provider":"openrouter","model":"vendor/model"}"#);
+        assert!(AgentModel { model: " ".into(), ..resolved }.validate().is_err());
+    }
+}

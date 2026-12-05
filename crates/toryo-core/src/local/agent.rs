@@ -10,6 +10,10 @@ use tokio::io::AsyncWrite;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
+    Capabilities {
+        runtime: crate::AgentRuntime,
+        provider: crate::ModelProvider,
+    },
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
@@ -87,6 +91,9 @@ pub(super) async fn serve(
     call: AgentCall,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
+            crate::agent_capabilities(runtime, provider),
+        )),
         AgentCall::GitResult { job } => session
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await

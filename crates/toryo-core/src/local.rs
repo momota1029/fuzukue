@@ -124,6 +124,7 @@ pub enum Response {
     Log(Vec<u8>),
     SavedFile(Vec<u8>),
     AgentModel(String),
+    AgentCapabilities(crate::AgentCapabilities),
     Queue(Vec<crate::QueueItem>),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),

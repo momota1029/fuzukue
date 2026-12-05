@@ -1,9 +1,14 @@
 //! Durable agent jobs. Native harness integration lives in the Codex adapter.
 
 mod codex;
+mod model;
 mod session;
 
 pub use codex::CodexAdapter;
+pub use model::{
+    agent_capabilities, AgentCapabilities, AgentModel, AgentModels, AgentRuntime, CapabilityStatus,
+    ModelProvider,
+};
 
 pub use session::AgentSubscription;
 
