@@ -23,6 +23,8 @@ def codex_fixture():
     state_file = Path("mock-codex.json")
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     held = {}
+    approvals = {}
+    mcp_threads = set()
     sequence = 0
 
     def emit(**message):
@@ -40,18 +42,36 @@ def codex_fixture():
 
     for line in sys.stdin:
         message = json.loads(line)
-        method, params = message["method"], message.get("params", {})
+        method, params = message.get("method"), message.get("params", {})
         if method == "initialized":
             continue
         identifier = message["id"]
+        if method is None:
+            thread, turn = approvals.pop(identifier)
+            result = message["result"]
+            action = result["action"]
+            assert result["content"] == ({} if action == "accept" else None)
+            answer(thread, turn, json.dumps({"action": "reply", "text": action}))
+            continue
         if method == "initialize":
             result = {"userAgent": "fixture"}
         elif method == "config/read":
             result = {"config": {"mcp_servers": {"registered": {}}}}
         elif method in {"thread/start", "thread/resume"}:
-            assert params["config"]["mcp_servers"] == {"registered": {"enabled": False}}
+            configured = params["config"]["mcp_servers"].copy()
+            approval_server = configured.pop("approval_fixture", None)
+            assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
-            assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"
+            assert params["sandbox"] == "read-only"
+            if approval_server is None:
+                assert params["approvalPolicy"] == "never"
+            else:
+                assert approval_server == {"command": "mock-mcp", "enabled": True}
+                assert params["approvalPolicy"] == {"granular": {
+                    "mcp_elicitations": True, "sandbox_approval": False, "rules": False,
+                    "request_permissions": False, "skill_approval": False,
+                }}
+                assert params["approvalsReviewer"] == "user"
             assert Path(params["cwd"]) == Path.cwd()
             assert "RESIDENT-FIXTURE" in params["developerInstructions"]
             model_and_effort = [params["model"], params["config"]["model_reasoning_effort"]]
@@ -64,14 +84,18 @@ def codex_fixture():
                 emit(id=identifier, error={"code": -1, "message": "Missing rollout"})
                 continue
             assert state[thread] == model_and_effort
+            if approval_server is not None:
+                mcp_threads.add(thread)
             result = {
                 "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
                 "reasoningEffort": model_and_effort[1],
                 "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
-                "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False},
+                "approvalPolicy": params["approvalPolicy"], "sandbox": {"type": "readOnly", "networkAccess": False},
             }
         elif method == "mcpServerStatus/list":
             result = {"data": [{"name": "registered", "runtimeStatus": "disabled", "tools": {}}]}
+            if params["threadId"] in mcp_threads:
+                result["data"].append({"name": "approval_fixture", "tools": {}})
         elif method == "turn/start":
             thread = params["threadId"]
             received = json.loads(params["input"][0]["text"])
@@ -80,6 +104,16 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if original.startswith("mcp-"):
+                assert thread in mcp_threads
+                prompt = f"fixture-{turn}"
+                approvals[prompt] = thread, turn
+                emit(id=prompt, method="mcpServer/elicitation/request", params={
+                    "threadId": thread, "turnId": turn, "serverName": "approval_fixture",
+                    "mode": "form", "message": "Approve fixture action",
+                    "requestedSchema": {"type": "object", "properties": {}},
+                })
+                continue
             if original == "crash":
                 os._exit(9)
             if original.startswith("parallel-") or original == "cancel":
@@ -247,61 +281,51 @@ project_model = "fixture-worker"
             finish(new, post(new, "new"), reply="new")
             assert saved(new)[1:] == ("changed-front", "high")
             new_pid = int(replacement[0].split("-")[0])
-            watch_thread = create("Git watch")
+            event_thread = create("External events")
+            busy = post(event_thread, "cancel")
+            event = dict(op="external_event", thread_id=event_thread,
+                         idempotency_key="fixture-one", text="Wake this thread")
+            for _ in range(2):
+                assert request(address, **event)["type"] == "external_event_accepted"
             stop()
             dead(new_pid)
 
-            def git(repo, *args):
-                subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
-
-            source, remote, watched = (home / name for name in ("source", "remote.git", "watched"))
-            git(home, "init", "-b", "reports", source)
-            git(home, "init", "--bare", "-b", "reports", remote)
-            git(home, "init", watched)
-            git(watched, "remote", "add", "fixture", remote)
-            git(source, "config", "user.name", "Synthetic")
-            git(source, "config", "user.email", "synthetic@example.invalid")
-
-            def publish(number):
-                (source / f"cycle-{number}.md").write_text("Synthetic report\n")
-                git(source, "add", ".")
-                git(source, "commit", "-m", f"Report {number}")
-                git(remote, "fetch", source, "refs/heads/reports:refs/heads/reports")
-
-            publish(1)
-            publish(2)
             with config.open("a") as stream:
-                stream.write(f"""
-[[watch]]
-name = "synthetic"
-thread = "{watch_thread}"
-repo = '{watched}'
-remote = "fixture"
-branch = "reports"
-[[watch.files]]
-glob = "cycle-*.md"
-last_seen = 1
-""")
+                stream.write('\n[desk.mcp_servers.approval_fixture]\ncommand = "mock-mcp"\n')
+            start()
+            request(address, op="cancel", thread_id=event_thread)
+            cancelled = list(replay(address, event_thread, busy - 1, terminal))
+            assert cancelled[-1]["outcome"] == "cancelled", cancelled
+            events = list(replay(address, event_thread, cancelled[-1]["cursor"], terminal))
+            assert events[0]["text"] == event["text"], events
+            assert events[-1]["outcome"] == "completed", events
+            assert request(address, **event)["type"] == "external_event_accepted"
+            all_events = request(address, op="get_thread", thread_id=event_thread)["thread"]["events"]
+            assert sum(row.get("text") == event["text"] and row["type"] == "user_message"
+                       for row in all_events) == 1, all_events
 
-            after = 0
-            for number in (2, 3):
-                if number == 3:
-                    publish(3)
-                start()
-                events = list(replay(address, watch_thread, after, terminal))
-                assert events[0]["type"] == "user_message", events
-                wake = events[0]["text"]
-                assert f"cycle-{number}.md" in wake, events
-                assert f"cycle-{number - 1}.md" not in wake, events
-                assert events[-1]["outcome"] == "completed", events
-                assert any(event["type"] == "reply_delta" and event["text"] == wake
-                           for event in events), events
-                after = events[-1]["cursor"]
-                stop()
+            approval_thread = create("Native MCP approval")
+            for approved in (True, False):
+                cursor = post(approval_thread, f"mcp-{approved}")
+                cards = list(replay(address, approval_thread, cursor - 1, lambda row: row["type"] == "approval"))
+                card = cards[-1]
+                assert card["text"] == "approval_fixture\nApprove fixture action", cards
+                decision = request(address, op="approve", thread_id=approval_thread,
+                                   prompt_id=card["prompt_id"], approved=approved)
+                assert decision["type"] == "accepted", decision
+                finish(approval_thread, decision["cursor"] + 1, reply="accept" if approved else "decline")
+
+            cursor = post(approval_thread, "mcp-restart")
+            list(replay(address, approval_thread, cursor - 1, lambda row: row["type"] == "approval"))
+            stop()
+            start()
+            events = list(replay(address, approval_thread, cursor - 1, terminal))
+            assert events[-1]["outcome"] == "failed", events
+            assert sum(row["type"] == "approval" for row in events) == 1, events
         finally:
             stop()
 
-    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, Git watch replay, shutdown passed")
+    print("Resident desk: concurrent replies, cancel, crash, restart, history fallback, external event replay, native MCP decisions and recovery, shutdown passed")
 
 
 if __name__ == "__main__":

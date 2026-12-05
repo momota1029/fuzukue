@@ -382,6 +382,10 @@ $($routes.windows)
 [desk.mcp_servers.git_watch]
 command = $watchCommand
 args = $watchArgs
+tool_timeout_sec = 3600
+
+[desk.mcp_servers.git_watch.tools.push]
+approval_mode = "approve"
 "@
     }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)

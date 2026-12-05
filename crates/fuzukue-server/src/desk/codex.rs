@@ -165,9 +165,20 @@ impl Connection {
             }
             mcp.insert(name.clone(), config);
         }
+        let approval_policy = if mcp.values().any(|config| config["enabled"] == true) {
+            json!({"granular":{
+                "mcp_elicitations":true,
+                "sandbox_approval":false,
+                "rules":false,
+                "request_permissions":false,
+                "skill_approval":false
+            }})
+        } else {
+            json!("never")
+        };
         let mut params = json!({
             "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
-            "approvalPolicy":"never", "sandbox":"read-only",
+            "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":"read-only",
             "developerInstructions":settings.developer,
             "config":{
                 "mcp_servers":mcp,
@@ -211,7 +222,7 @@ impl Connection {
             ensure!(
                 opened["cwd"] == json!(settings.cwd)
                     && opened["runtimeWorkspaceRoots"] == json!([settings.cwd])
-                    && opened["approvalPolicy"] == "never"
+                    && opened["approvalPolicy"] == approval_policy
                     && opened["sandbox"]["type"] == "readOnly"
                     && opened["sandbox"]["networkAccess"] == false,
                 "Codex did not confirm the read-only desk working directory and policy"
