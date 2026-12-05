@@ -9,16 +9,18 @@
 </style>
 </head>
 <body>
-<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。軽い編集の範囲、各ビューの開き方、送信先表示や配置の細部は未確認の提案。</p></header>
+<header class="intro"><h1>エディタと縦タブ — 画面案</h1><p>静的モック。画面構成の例であり、操作はできない。各ビューの開き方、送信先表示や配置の細部は未確認の提案。</p></header>
 <main class="wrap">
 <h2>1. 軽い編集ビューと資料</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
 <div class="workspace">
 <aside class="sidebar"><div class="group">⌄　研究ノート</div><div class="tab"><span>◯</span><span class="name">序論の下書き</span><span class="close">×</span></div><div class="tab selected"><span>▤</span><span class="name">introduction.md</span><span class="close">×</span></div><div class="tab"><span>▤</span><span class="name">notes.md</span><span class="close">×</span></div><div class="section-label">ファイル</div><div class="tree">⌄　paper</div><div class="tree">　　introduction.md</div><div class="tree">　　notes.md</div><div class="tree">　　reference.pdf</div></aside>
-<section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</p></article></section>
+<section class="editor"><div class="bar"><span>introduction.md</span><span>保存済み</span></div><article class="paper"><h3>序論</h3><p>この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。</p><p>まず先行研究の観点を確認し、次に本稿で扱う問いを<span style="border-left:2px solid #346a9b">述べる</span>。</p><p>数式の例：<code style="background:#e9eef4">$aaa$</code></p><div style="border:1px solid #aaa;padding:8px;text-align:center">図：研究の構成（ダブルクリックでソースを編集）</div></article></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div><p>2. Perspective</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
-</div></div></div><p class="note">左は軽い編集の画面例、右は読むための資料。編集できる範囲は未決定。会話タブを閉じても文書から親会話へ指示する。</p>
+</div></div></div><p class="note">左は本文にカーソルを置いて書き込む軽い編集、右は資料。数式や環境にカーソルが入るとソースを手で修正できる。図などはダブルクリックでソースに切り替え、Enter で確定する。会話タブを閉じても文書から親会話へ指示する。</p>
+<p class="note">未確認の提案：単一行のソースは Enter で確定し、複数行では Enter で改行、Ctrl+Enter または外側のクリックで確定する。日本語 IME の変換確定だけの Enter は編集を確定しない。数式はカーソルが離れると描画表示に戻る。</p>
+<p class="note">チャットは別の書き手として共有文書に変更をマージする。依頼後に利用者が触れていない箇所には直接適用し、重ならない編集は両方を残す。同じ箇所の利用者の文章は保持し、チャットの変更案を差分として示して採否を委ねる。</p>
 <h2>2. ソース表示と資料</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
@@ -28,9 +30,13 @@
 
 この研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。
 
-まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。</pre></section>
+まず先行研究の観点を確認し、次に本稿で扱う問いを述べる。
+
+数式の例：$aaa$
+
+![研究の構成](figure.png)</pre></section>
 <section class="reference"><div class="bar"><span>reference.pdf</span><span>1 / 8　　資料 ▾</span></div><div class="pdf-wrap"><div class="pdf"><h3>Related work</h3><p>References and notes for the introduction</p><div class="lines"></div><p>1. Background</p><div class="lines"></div></div></div><div class="input"><small>送信先：序論の下書き · 対象：introduction.md</small><span class="placeholder">文書について指示する</span><span class="arrow">↑</span></div></section>
-</div></div></div><p class="note">ソースそのものを表示する独立した画面例。軽い編集とは別のビューであり、それぞれを開く導線は未決定。</p>
+</div></div></div><p class="note">ソース全体を表示する別のビュー。軽い編集と一つの文書状態を共有するため、ビュー間の上書きや競合は生じない。各ビューを開く導線は未決定。</p>
 <h2>3. 軽い編集ビューで指示欄にフォーカスした状態</h2>
 <div class="scroll"><div class="window">
 <div class="top"><span>☰</span><span>⌕　⚙</span></div>
