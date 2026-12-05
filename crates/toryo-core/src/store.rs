@@ -190,7 +190,14 @@ impl State {
         self.requests
             .entry(actor.clone())
             .or_default()
-            .insert(request.clone(), RequestEntry { operation, record });
+            .insert(
+                request.clone(),
+                RequestEntry {
+                    operation,
+                    record,
+                    document_rename_file: None,
+                },
+            );
         receipt
     }
 
@@ -209,6 +216,18 @@ impl State {
             return Err(Error::RequestExpired);
         }
         Ok(entry)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn request_entry_mut(
+        &mut self,
+        actor: &ActorId,
+        request: &RequestId,
+    ) -> &mut RequestEntry {
+        self.requests
+            .get_mut(actor)
+            .and_then(|requests| requests.get_mut(request))
+            .expect("the request has already been recorded")
     }
 
     pub(crate) fn replay(
@@ -304,6 +323,8 @@ pub(crate) struct JobEntry {
 pub(crate) struct RequestEntry {
     pub(crate) operation: Operation,
     pub(crate) record: RequestRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) document_rename_file: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -328,6 +349,12 @@ pub(crate) enum Operation {
     AgentInput(JobId, AgentInput),
     AgentPermissions(JobId, AgentPermissions),
     Cancel(JobId),
+    RenameDocument {
+        workspace: WorkspaceId,
+        source: String,
+        destination: String,
+        expected_revision: String,
+    },
 }
 
 #[cfg(test)]
