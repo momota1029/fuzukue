@@ -181,7 +181,7 @@ impl Runner {
             })?,
             "The draft check must hold both the dirty file and the unsent conversation"
         );
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.capture(cx, "stage1-unsaved-close.png")?;
         self.click(cx, "keep-editing")?;
         ensure!(
@@ -216,7 +216,7 @@ impl Runner {
             wire::command(address, &restore).await?,
             Response::EditorTabChanged { tab: Some(_) }
         ));
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.click(cx, "discard-and-close")?;
         self.wait(cx, "stale close reconciled", |view| {
             !view.tab_busy
@@ -241,7 +241,7 @@ impl Runner {
         let (resume, allow_reply) = futures::channel::oneshot::channel();
         let proxy = smol::spawn(replay_close(listener, address, committed, allow_reply));
         self.update(cx, |view, _, _| view.address = proxy_address)?;
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.click(cx, "discard-and-close")?;
         self.update(cx, |view, _, _| view.address = address)?;
         smol::future::race(async { Ok(receipt_lost.await?) }, async {
@@ -282,7 +282,7 @@ impl Runner {
         );
 
         // Close the first conversation. The shortcut should restore it before the document.
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "first conversation closed", |view| {
             !view.tab_busy && view.tabs.len() == 1
         })
@@ -359,7 +359,7 @@ impl Runner {
             "Canceling the file picker changed the tab list"
         );
         let open = open_tabs(address).await?;
-        self.click(cx, "close-tab-3")?;
+        self.close_sidebar_tab(cx, 3).await?;
         self.wait(cx, "picker document closed", |view| {
             !view.tab_busy && view.tabs.len() == 3
         })
@@ -381,7 +381,7 @@ impl Runner {
             "Restore duplicated an explicitly reopened tab"
         );
 
-        self.click(cx, "close-tab-0")?;
+        self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "startup document closed for restart", |view| {
             !view.tab_busy && view.tabs.len() == 3
         })
@@ -455,7 +455,7 @@ impl Runner {
             let index = view.tab_index(file).expect("startup file tab");
             (index, view.tab_label(&view.tabs[index], cx))
         })?;
-        self.click(cx, &format!("close-tab-{file_index}"))?;
+        self.close_sidebar_tab(cx, file_index).await?;
         self.wait(cx, "file closed before search", |view| {
             !view.tab_busy && view.tab_index(file).is_none()
         }).await?;
@@ -500,11 +500,11 @@ impl Runner {
         let EditorTabTarget::Conversation { thread_id } = &chat.target else {
             anyhow::bail!("Expected a conversation in the open list");
         };
-        self.rename_tab(cx, chat_index, "Updated conversation", true)?;
+        self.rename_tab(cx, chat_index, "Updated conversation", true).await?;
         self.wait(cx, "conversation title updated from its menu", |view| {
             !view.fetching
                 && view.threads.iter().any(|thread| &thread.id == thread_id && thread.title == "Updated conversation")
-                && view.active_tab == Some(file_index)
+                && view.active_tab == Some(chat_index)
         }).await?;
         ensure!(
             matches!(
@@ -538,7 +538,7 @@ impl Runner {
                 !memo.saving && memo.saved_text() == text
             })
         }).await?;
-        self.rename_tab(cx, memo_index, "Updated research notes", false)?;
+        self.rename_tab(cx, memo_index, "Updated research notes", false).await?;
         let text = "Updated research notes\n\nA fragment to find later.";
         self.wait(cx, "memo renamed without changing its body", |view| {
             view.tabs[memo_index].memo.as_ref().is_some_and(|memo| {
@@ -565,7 +565,7 @@ impl Runner {
             })?,
             "A pending save and a dirty memo must each hold a background tab"
         );
-        self.click(cx, &format!("close-tab-{memo_index}"))?;
+        self.close_sidebar_tab(cx, memo_index).await?;
         self.wait(cx, "memo closed", |view| !view.tab_busy && view.tabs.len() == count).await?;
         self.search(cx, "fragment to find").await?;
         self.click(cx, &format!("memo-result-{memo_id}"))?;
@@ -576,7 +576,7 @@ impl Runner {
             view.tabs[view.active_tab.unwrap()].memo.as_ref().unwrap().input.read(cx).value().as_ref() == text
         })?, "Reopened memo lost its saved text");
 
-        self.click(cx, &format!("close-tab-{chat_index}"))?;
+        self.close_sidebar_tab(cx, chat_index).await?;
         self.wait(cx, "conversation closed before search", |view| {
             !view.tab_busy && view.tab_index(&chat.target).is_none()
         }).await?;
@@ -591,7 +591,25 @@ impl Runner {
         Ok(())
     }
 
-    fn rename_tab(&self, cx: &mut AsyncApp, index: usize, title: &str, enter: bool) -> Result<()> {
+    async fn select_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+        if !self.update(cx, |view, _, _| {
+            view.active_tab == Some(index) && !view.sidebar_search.visible
+        })? {
+            self.click(cx, &format!("tab-{index}"))?;
+        }
+        self.wait(cx, "sidebar tab selected", |view| {
+            view.active_tab == Some(index) && !view.sidebar_search.visible && !view.tab_busy
+        })
+        .await
+    }
+
+    async fn close_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+        self.select_sidebar_tab(cx, index).await?;
+        self.click(cx, &format!("close-tab-{index}"))
+    }
+
+    async fn rename_tab(&self, cx: &mut AsyncApp, index: usize, title: &str, enter: bool) -> Result<()> {
+        self.select_sidebar_tab(cx, index).await?;
         self.click(cx, &format!("tab-menu-{index}"))?;
         self.click(cx, "tab-menu-rename")?;
         self.update(cx, |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(title.into())))?;
@@ -629,11 +647,59 @@ impl Runner {
         let (address, opening, count) = self.update(cx, |view, _, _| {
             (view.address, view.tabs[index].opening.clone(), view.tabs.len())
         })?;
+        let menu = format!("tab-menu-{index}");
         let close = cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
-            window.shot_element_bounds(&format!("close-tab-{index}")).expect("Close button")
+            window.shot_element_bounds(&format!("close-tab-{index}"))
+                .context("Selected tab has no close button")
+        })??;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            use gpui_kit::px;
+
+            window.draw(cx).clear(cx);
+            let row_bounds = |row| window.shot_element_bounds(&format!("tab-{row}"));
+            let selected = row_bounds(index).expect("Selected tab");
+            close.size.width >= px(44.)
+                && close.size.height >= px(44.)
+                && selected.size.height >= px(44.)
+                && (0..count).filter(|&row| row != index).all(|row| {
+                    row_bounds(row).is_some_and(|bounds| {
+                        bounds.size.height >= px(44.)
+                            && bounds.size.width >= selected.size.width + close.size.width
+                    }) && window.shot_element_bounds(&format!("tab-menu-{row}")).is_none()
+                        && window.shot_element_bounds(&format!("close-tab-{row}")).is_none()
+                })
+        })?, "Unselected tabs exposed menu or close controls, or tab hit areas were too small");
+        self.capture(cx, "sidebar-selected-en.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
+            cx.notify();
         })?;
-        let menu = format!("tab-menu-{index}");
+        self.capture(cx, "sidebar-selected-ja.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            cx.notify();
+        })?;
+        self.search(cx, "drug-a.md").await?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            (0..count).all(|row| {
+                window.shot_element_bounds(&format!("tab-menu-{row}")).is_none()
+                    && window.shot_element_bounds(&format!("close-tab-{row}")).is_none()
+            })
+        })?, "Search left a tab menu or close button visible");
+        self.capture(cx, "sidebar-unselected-en.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
+            cx.notify();
+        })?;
+        self.capture(cx, "sidebar-unselected-ja.png")?;
+        self.update(cx, |view, _, cx| {
+            view.locale = fuzukue_i18n::Locale::supported("en").expect("English locale");
+            cx.notify();
+        })?;
+        self.select_sidebar_tab(cx, index).await?;
+
         self.tap_tab_action(cx, &menu)?;
         ensure!(cx.update_window(self.handle, |_, window, cx| {
             use gpui_kit::px;
@@ -677,11 +743,31 @@ impl Runner {
                 && window.shot_element_bounds(&format!("close-tab-{index}")).is_none()
                 && window.shot_element_bounds("tab-menu-pin").is_none()
         })?, "The pinned tab did not place the pin in the close button slot");
-        self.capture(cx, "sidebar-open-tabs.png")?;
+        self.capture(cx, "sidebar-selected-pin-en.png")?;
+        let other = (0..count).find(|&row| row != index).expect("Another tab");
+        self.tap_tab_action(cx, &format!("tab-{other}"))?;
+        self.wait(cx, "another tab selected by touch", |view| {
+            !view.tab_busy && view.active_tab == Some(other)
+        }).await?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.shot_element_bounds(&format!("unpin-tab-{index}")).is_some()
+                && window.shot_element_bounds(&menu).is_none()
+                && window.shot_element_bounds(&format!("close-tab-{index}")).is_none()
+                && window.shot_element_bounds(&format!("tab-menu-{other}")).is_some()
+                && window.shot_element_bounds(&format!("close-tab-{other}")).is_some()
+        })?, "Unselected pinned tab must retain its pin but hide its menu");
+        self.capture(cx, "sidebar-unselected-pin-en.png")?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
             cx.notify();
         })?;
+        self.capture(cx, "sidebar-unselected-pin-ja.png")?;
+        self.tap_tab_action(cx, &format!("tab-{index}"))?;
+        self.wait(cx, "pinned tab selected by touch", |view| {
+            !view.tab_busy && view.active_tab == Some(index)
+        }).await?;
+        self.capture(cx, "sidebar-selected-pin-ja.png")?;
         self.click(cx, &menu)?;
         self.capture(cx, "sidebar-tab-menu-ja.png")?;
         self.key(cx, "escape")?;

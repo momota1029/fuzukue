@@ -1,9 +1,9 @@
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{DocumentSummary, EditorTab, EditorTabTarget, Memo, Request, Response};
 use gpui_kit::{
-    base::{Disableable as _, Selectable as _},
+    base::{Button as BaseButton, Disableable as _},
     component::{
-        button::{Button, ButtonVariants as _},
+        button::{Button, ButtonCustomVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
         popover::Popover,
@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
+    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, FontWeight, Window,
 };
 
 use super::{
@@ -89,14 +89,21 @@ fn icon(data: &'static [u8]) -> Icon {
     Icon::default().data(data)
 }
 
-fn icon_button(id: impl Into<ElementId>, name: &str, data: &'static [u8]) -> Button {
-    Button::new(id)
-        .ghost()
-        .with_size(px(28.))
+fn icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    data: &'static [u8],
+    cx: &Context<Client>,
+) -> BaseButton {
+    let foreground = cx.theme().sidebar_foreground;
+    BaseButton::new(id)
         .size(px(TOUCH_SIZE))
-        .icon(icon(data))
+        .flex_none()
+        .text_color(foreground.opacity(0.8))
+        .hover(move |style| style.text_color(foreground))
+        .focus_visible(move |style| style.text_color(foreground))
+        .child(icon(data).with_size(px(16.)))
         .accessibility_label(name.to_owned())
-        .tooltip(name.to_owned())
 }
 
 fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
@@ -325,6 +332,7 @@ impl Client {
                             "new-thread",
                             locale.text("fuzukue-client-new-thread"),
                             NEW_CHAT,
+                            cx,
                         )
                         .disabled(!available)
                         .on_click(
@@ -332,15 +340,17 @@ impl Client {
                         ),
                     )
                     .child(
-                        icon_button("new-memo", locale.text("fuzukue-client-new-memo"), NEW_MEMO)
-                            .disabled(!available)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.create_memo(window, cx)),
-                            ),
+                        icon_button(
+                            "new-memo",
+                            locale.text("fuzukue-client-new-memo"),
+                            NEW_MEMO,
+                            cx,
+                        )
+                        .disabled(!available)
+                        .on_click(cx.listener(|this, _, window, cx| this.create_memo(window, cx))),
                     )
                     .child(
-                        icon_button("search-tabs", locale.text("fuzukue-client-search"), SEARCH)
-                            .selected(self.sidebar_search.visible)
+                        icon_button("search-tabs", locale.text("fuzukue-client-search"), SEARCH, cx)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.toggle_search(window, cx)),
                             ),
@@ -391,15 +401,14 @@ impl Client {
             &args,
         );
         let control = if pinned {
-            icon_button(format!("unpin-tab-{index}"), &pin_name, PIN)
-                .selected(true)
+            icon_button(format!("unpin-tab-{index}"), &pin_name, PIN, cx)
                 .disabled(!available)
                 .on_click(cx.listener({
                     let opening = opening.clone();
                     move |this, _, window, cx| this.set_tab_pinned(opening.clone(), false, window, cx)
                 }))
         } else {
-            icon_button(format!("close-tab-{index}"), &close_name, CLOSE)
+            icon_button(format!("close-tab-{index}"), &close_name, CLOSE, cx)
                 .disabled(!can_close)
                 .on_click(cx.listener({
                     let opening = opening.clone();
@@ -414,6 +423,7 @@ impl Client {
                 format!("tab-menu-{index}"),
                 &locale.format("fuzukue-client-tab-menu", &args),
                 MORE,
+                cx,
             ))
             .content(move |_, _, cx| {
                 let rename = opening.clone();
@@ -459,30 +469,45 @@ impl Client {
                             })),
                     )
             });
+        let foreground = cx.theme().sidebar_foreground;
         h_flex()
             .flex_none()
-            .rounded_md()
-            .when(active, |row| row.bg(cx.theme().secondary))
             .child(
                 Button::new(format!("tab-{index}"))
-                    .ghost()
+                    .custom(ButtonCustomVariant::new(cx).foreground(foreground))
                     .small()
                     .h(px(TOUCH_SIZE))
-                    .selected(active)
                     .min_w_0()
                     .flex_1()
-                    .icon(icon(icon_for(&target)))
                     .accessibility_label(label.clone())
                     .tooltip(tooltip)
-                    .child(div().w_full().truncate().text_left().child(label))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                icon(icon_for(&target))
+                                    .with_size(px(16.))
+                                    .flex_none()
+                                    .text_color(if active { foreground } else { foreground.opacity(0.7) }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_left()
+                                    .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
+                                    .child(label),
+                            ),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tab_index(&target) {
                             this.activate_tab(index, window, cx);
                         }
                     })),
             )
-            .child(menu)
-            .child(control)
+            .when(active, |row| row.child(menu))
+            .when(active || pinned, |row| row.child(control))
     }
 
     fn open_tab_rename(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
