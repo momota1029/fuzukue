@@ -2,7 +2,7 @@
 
 use crate::AgentMcpConnection;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
 
 /// A Claude Code permission mode, using the CLI's own terminology.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -35,8 +35,7 @@ impl ClaudePermissionMode {
 }
 
 /// Options for one CLI process. Connection credentials are transient.
-/// Inline MCP environment expansion has been checked on WSL but not Windows;
-/// this builder is not connected to Toryo job execution.
+/// Claude expands the scoped MCP connection from the process environment.
 #[derive(Clone, Default)]
 pub struct ClaudeLaunch {
     pub model: String,
@@ -50,6 +49,10 @@ pub struct ClaudeLaunch {
     pub effort: Option<String>,
     pub no_session_persistence: bool,
     pub mcp: Option<AgentMcpConnection>,
+    /// Fully qualified MCP tools approved by the host for this launch.
+    pub allowed_mcp_tools: Vec<String>,
+    /// Additional trusted instructions for the current job.
+    pub system_prompt_file: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ClaudeLaunch {
@@ -63,6 +66,8 @@ impl std::fmt::Debug for ClaudeLaunch {
             .field("effort", &self.effort)
             .field("no_session_persistence", &self.no_session_persistence)
             .field("mcp", &self.mcp.as_ref().map(|_| "[redacted]"))
+            .field("allowed_mcp_tools", &self.allowed_mcp_tools)
+            .field("system_prompt_file", &self.system_prompt_file)
             .finish()
     }
 }
@@ -99,10 +104,20 @@ impl ClaudeLaunch {
         if let Some(effort) = &self.effort {
             command.args(["--effort", effort]);
         }
+        if !self.allowed_mcp_tools.is_empty() {
+            command.arg("--allowedTools").arg(self.allowed_mcp_tools.join(","));
+        }
+        if let Some(path) = &self.system_prompt_file {
+            command.arg("--append-system-prompt-file").arg(path);
+        }
+        // Rebuild on explicit resume so a new job gets its own host instructions.
+        if self.system_prompt_file.is_some() || self.resume.is_some() {
+            command.args(["--system-prompt-snapshot", "off"]);
+        }
         let config = if let Some(mcp) = &self.mcp {
             command.env("TORYO_CLAUDE_MCP_URL", &mcp.url);
             command.env("TORYO_CLAUDE_MCP_AUTH", format!("Bearer {}", mcp.bearer));
-            r#"{"mcpServers":{"toryo":{"type":"http","url":"${TORYO_CLAUDE_MCP_URL}","headers":{"Authorization":"${TORYO_CLAUDE_MCP_AUTH}"}}}}"#
+            r#"{"mcpServers":{"toryo":{"type":"http","alwaysLoad":true,"url":"${TORYO_CLAUDE_MCP_URL}","headers":{"Authorization":"${TORYO_CLAUDE_MCP_AUTH}"}}}}"#
         } else {
             r#"{"mcpServers":{}}"#
         };

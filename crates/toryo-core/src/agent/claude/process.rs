@@ -77,8 +77,12 @@ impl ClaudeProcess {
 
     /// Send one user message; delivery is confirmed only by later CLI events.
     pub async fn send(&mut self, text: &str) -> Result<(), String> {
+        self.send_content(&Value::String(text.to_owned())).await
+    }
+
+    pub(crate) async fn send_content(&mut self, content: &Value) -> Result<(), String> {
         let mut frame = serde_json::to_vec(&json!({
-            "type":"user", "message":{"role":"user","content":text}, "parent_tool_use_id":null
+            "type":"user", "message":{"role":"user","content":content}, "parent_tool_use_id":null
         })).map_err(|error| error.to_string())?;
         frame.push(b'\n');
         let stdin = self.stdin.as_mut().ok_or("Claude stdin is closed")?;

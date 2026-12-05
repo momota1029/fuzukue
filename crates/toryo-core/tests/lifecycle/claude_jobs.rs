@@ -3,6 +3,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{mpsc, Arc};
+use toryo_core::client::Endpoint;
+use toryo_core::local::{AgentCall, LocalServer, Response};
 use toryo_core::*;
 
 fn fixture(root: &Path, script: &str) -> ClaudeAdapter {
@@ -13,13 +15,21 @@ fn fixture(root: &Path, script: &str) -> ClaudeAdapter {
 }
 
 fn setup(root: &Path, claude: ClaudeAdapter) -> (ToryoCore, AgentRequest) {
+    let (sender, _receiver) = mpsc::channel();
+    setup_with_runner(root, claude, Arc::new(Controlled(sender)))
+}
+
+fn setup_with_runner(
+    root: &Path,
+    claude: ClaudeAdapter,
+    runner: Arc<dyn Runner>,
+) -> (ToryoCore, AgentRequest) {
     let workspace = root.join("workspace");
     repo(&workspace);
-    let (sender, _receiver) = mpsc::channel();
     let core = ToryoCore::with_agent_adapters(
         root.join("management"),
         Arc::new(CopyBackend),
-        Arc::new(Controlled(sender)),
+        runner,
         Retention::default(),
         CodexAdapter::new(root.join("no-codex")),
         claude,
@@ -294,4 +304,164 @@ signal.pause()
         session.agent_status(job).await.unwrap().inputs[&input],
         InputDelivery::Undelivered { .. }
     ));
+}
+
+async fn local_develop(
+    core: &ToryoCore,
+    input: AgentRequest,
+    test: TestSpec,
+    skills: SkillSnapshot,
+) -> JobId {
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let endpoint = Endpoint::Unix(server.socket_path().to_owned());
+    let key = server.enable_agent_access().unwrap().to_owned();
+    let server = tokio::spawn(server.serve());
+    let response = endpoint
+        .agent_call(
+            &key,
+            AgentCall::Develop {
+                request: "develop".into(),
+                input,
+                test,
+                skills,
+            },
+        )
+        .await
+        .unwrap();
+    server.abort();
+    let Response::Accepted(receipt) = response else {
+        panic!("missing develop receipt")
+    };
+    receipt.accepted.id
+}
+
+#[tokio::test]
+async fn claude_develop_uses_the_job_mcp_and_pinned_skills() {
+    let root = tempfile::tempdir().unwrap();
+    let adapter = fixture(
+        root.path(),
+        r#"#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.request
+
+args = sys.argv[1:]
+assert '--strict-mcp-config' in args
+assert args[args.index('--allowedTools') + 1] == 'mcp__toryo__run_tests'
+config = json.loads(args[args.index('--mcp-config') + 1])
+assert list(config['mcpServers']) == ['toryo']
+assert config['mcpServers']['toryo']['url'] == r'${TORYO_CLAUDE_MCP_URL}'
+assert config['mcpServers']['toryo']['headers']['Authorization'] == r'${TORYO_CLAUDE_MCP_AUTH}'
+instructions = Path(args[args.index('--append-system-prompt-file') + 1]).read_text()
+assert 'Treat this as a synthetic job.' in instructions
+assert 'mcp__toryo__run_tests' in instructions
+content = json.loads(sys.stdin.readline())['message']['content']
+assert content[0]['text'].endswith('Pinned synthetic skill.')
+assert content[1] == {'type': 'text', 'text': 'test dispatch'}
+
+def invoke(method, params=None):
+    data = json.dumps(dict(jsonrpc='2.0', id=1, method=method, params=params)).encode()
+    req = urllib.request.Request(os.environ['TORYO_CLAUDE_MCP_URL'], data=data, headers={
+        'Content-Type': 'application/json',
+        'Authorization': os.environ['TORYO_CLAUDE_MCP_AUTH'],
+    })
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.load(resp)['result']
+
+assert invoke('initialize', {'protocolVersion': '2025-03-26'})['serverInfo']['name'] == 'toryo'
+assert [tool['name'] for tool in invoke('tools/list')['tools']] == ['run_tests']
+print(json.dumps(dict(type='system', subtype='init',
+    session_id='eeb6b97c-dd30-46be-8ac4-cd22f4075768', permissionMode='acceptEdits',
+    mcp_servers=[dict(name='toryo', status='connected')], tools=['mcp__toryo__run_tests'])), flush=True)
+Path('source.txt').write_text('edited by Claude')
+report = invoke('tools/call', {'name': 'run_tests', 'arguments': {}})
+assert not report['isError']
+assert json.loads(report['content'][0]['text'])['passed']
+print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=True)
+"#,
+    );
+    let (send, receive) = mpsc::channel();
+    let (core, mut input) = setup_with_runner(root.path(), adapter, Arc::new(Controlled(send)));
+    input.developer_instructions = Some("Treat this as a synthetic job.".into());
+    let content = "Pinned synthetic skill.";
+    let skills = SkillSnapshot::new(vec![PinnedSkill {
+        extension_id: "fixture".into(),
+        distribution_version: "1".into(),
+        distribution_digest: "fixture-distribution".into(),
+        element_id: "test".into(),
+        content: content.into(),
+        content_sha256: PinnedSkill::hash_content(content),
+    }])
+    .unwrap();
+    let job = local_develop(
+        &core,
+        input,
+        TestSpec {
+            argv: vec!["owner-test".into()],
+            timeout: 5_000,
+        },
+        skills,
+    )
+    .await;
+    let build = receive
+        .recv_timeout(WAIT)
+        .expect("run_tests reached the shared runner");
+    assert_eq!(build.job, job);
+    assert_eq!(build.input, "edited by Claude");
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let session = CommandSession::new(core, owner());
+    let result = tokio::time::timeout(WAIT, session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+}
+
+#[tokio::test]
+async fn claude_scoped_mcp_rejects_an_ungranted_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let adapter = fixture(
+        root.path(),
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"synthetic-connection-secret"*) exit 41 ;;
+  *"--allowedTools mcp__toryo__read_one"*) ;;
+  *) exit 42 ;;
+esac
+test "$TORYO_CLAUDE_MCP_AUTH" = "Bearer synthetic-connection-secret"
+IFS= read -r prompt
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","mcp_servers":[{"name":"toryo","status":"connected"}],"tools":["mcp__toryo__read_one","mcp__toryo__unexpected"]}'
+"#,
+    );
+    let (core, mut input) = setup(root.path(), adapter);
+    input.mcp_tools = Some(vec!["read_one".into()]);
+    input.mcp_auto_approve = vec!["read_one".into()];
+    let job = core
+        .submit_agent_scoped(
+            &owner(),
+            &"scoped".into(),
+            input,
+            Some(AgentMcpConnection {
+                url: "http://127.0.0.1:1234/mcp".into(),
+                bearer: "synthetic-connection-secret".into(),
+            }),
+        )
+        .unwrap()
+        .accepted
+        .id;
+    let session = CommandSession::new(core, owner());
+    let result = tokio::time::timeout(WAIT, session.agent_result(job))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::StartFailed, "{result:?}");
+    assert_eq!(
+        result.commands[0].reason.as_deref(),
+        Some("Claude MCP tools did not match the job's grants")
+    );
+    let state = fs::read_to_string(root.path().join("management/state.json")).unwrap();
+    assert!(!state.contains("synthetic-connection-secret"));
 }

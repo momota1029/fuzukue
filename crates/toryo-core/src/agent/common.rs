@@ -94,7 +94,7 @@ impl CommonAgentEvent {
                 Some(Self::ToolCompleted { command, id, is_error: Some(is_error) }),
             ClaudeStreamEvent::Usage {
                 input_tokens, output_tokens, cache_read_input_tokens,
-                cache_creation_input_tokens, total_cost_usd,
+                cache_creation_input_tokens, total_cost_usd, ..
             } => Some(Self::Usage {
                 command, input_tokens, output_tokens, cache_read_input_tokens,
                 cache_creation_input_tokens, total_cost_usd: total_cost_usd.and_then(Number::from_f64),

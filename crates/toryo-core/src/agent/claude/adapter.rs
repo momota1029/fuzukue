@@ -44,7 +44,7 @@ impl ClaudeAdapter {
         if request.model.contains('\0') {
             return Err(Error::InvalidInput);
         }
-        if request.fast || request.codex_approval.is_some() || request.mcp_tools.is_some() {
+        if request.fast || request.codex_approval.is_some() {
             return Err(Error::AgentSettings(
                 "unsupported Claude Code job settings".into(),
             ));
@@ -169,6 +169,65 @@ impl ClaudeAdapter {
             return Ok(JobEnd::Interrupted);
         }
         let (request, model) = run.settings();
+        let test = run
+            .entry
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.shared_test.as_ref());
+        let shared = if let Some(test) = test {
+            Some(
+                crate::build_mcp::Server::bind(run, command, test)
+                    .await
+                    .map_err(start_failure)?,
+            )
+        } else {
+            None
+        };
+        let builtin = ["run_tests".to_owned()];
+        let (mcp, tools, approved) = if let Some(server) = &shared {
+            (
+                Some(server.connection.clone()),
+                builtin.as_slice(),
+                builtin.as_slice(),
+            )
+        } else if let Some(tools) = &request.mcp_tools {
+            let connection = run
+                .inner
+                .lock()
+                .map_err(state_failure)?
+                .agent_mcp
+                .get(&run.entry.job.id)
+                .cloned()
+                .ok_or_else(|| start_failure("Scoped MCP connection is unavailable".into()))?;
+            (
+                Some(connection),
+                tools.as_slice(),
+                request.mcp_auto_approve.as_slice(),
+            )
+        } else {
+            (None, &[][..], &[][..])
+        };
+        let instructions = [
+            run.investigation,
+            shared.as_ref().map(|_| {
+                "Use mcp__toryo__run_tests to run the owner-selected tests on your current changes."
+            }),
+            request.developer_instructions.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        let prompt = if instructions.is_empty() {
+            None
+        } else {
+            let mut file = tempfile::NamedTempFile::new_in(run.inner.store.job(run.entry))
+                .map_err(|error| start_failure(error.to_string()))?;
+            file.write_all(instructions.as_bytes())
+                .map_err(|error| start_failure(error.to_string()))?;
+            Some(file)
+        };
         let grant = command.grant.permissions;
         let launch = ClaudeLaunch {
             model: model.to_owned(),
@@ -180,17 +239,40 @@ impl ClaudeAdapter {
             restricted: !grant.allow_network,
             unattended: true,
             effort: request.effort.clone(),
+            mcp,
+            allowed_mcp_tools: approved
+                .iter()
+                .map(|tool| format!("mcp__toryo__{tool}"))
+                .collect(),
+            system_prompt_file: prompt.as_ref().map(|file| file.path().to_owned()),
             ..Default::default()
         };
         let mut process = ClaudeProcess::start(&self.executable, cwd, &launch)
             .map_err(|reason| (JobEnd::StartFailed, reason))?;
         turn.started = true;
         let result = async {
-            process
-                .send(&command.text)
-                .await
-                .map_err(|reason| (JobEnd::StartFailed, reason))?;
-            turn.follow(run, &mut process, resume).await
+            let skills = run.entry.skills.skills();
+            if skills.is_empty() {
+                process.send(&command.text).await.map_err(start_failure)?;
+            } else {
+                use serde_json::json;
+                let mut content: Vec<_> = skills
+                    .iter()
+                    .map(|skill| {
+                        json!({
+                            "type": "text",
+                            "text": format!("Selected job skill ({}/{}):\n\n{}",
+                                skill.extension_id, skill.element_id, skill.content),
+                        })
+                    })
+                    .collect();
+                content.push(json!({"type":"text","text":command.text}));
+                process
+                    .send_content(&serde_json::Value::Array(content))
+                    .await
+                    .map_err(start_failure)?;
+            }
+            turn.follow(run, &mut process, &launch, tools).await
         }
         .await;
         process
@@ -216,7 +298,8 @@ impl Turn<'_> {
         &mut self,
         run: &AgentRun<'_>,
         process: &mut ClaudeProcess,
-        resume: Option<&str>,
+        launch: &ClaudeLaunch,
+        tools: &[String],
     ) -> Result<JobEnd, (JobEnd, String)> {
         let mut decoder = ClaudeStreamDecoder::default();
         let mut stopping = None;
@@ -259,7 +342,10 @@ impl Turn<'_> {
                 match event {
                     ClaudeStreamEvent::Session { id } => {
                         if !super::launch::valid_session_id(&id)
-                            || resume.is_some_and(|expected| expected != id)
+                            || launch
+                                .resume
+                                .as_ref()
+                                .is_some_and(|expected| *expected != id)
                             || self.session.as_ref().is_some_and(|current| *current != id)
                         {
                             return Err((
@@ -267,6 +353,7 @@ impl Turn<'_> {
                                 "Claude returned an unexpected session ID".into(),
                             ));
                         }
+                        verify_launch(&frame, launch, tools).map_err(start_failure)?;
                         self.result.effective.model = frame["model"].as_str().map(str::to_owned);
                         self.session = Some(id);
                     }
@@ -314,4 +401,51 @@ impl Turn<'_> {
 #[cfg(any(unix, windows))]
 fn state_failure(error: Error) -> (JobEnd, String) {
     (JobEnd::Unknown, error.to_string())
+}
+
+#[cfg(any(unix, windows))]
+fn start_failure(reason: String) -> (JobEnd, String) {
+    (JobEnd::StartFailed, reason)
+}
+
+#[cfg(any(unix, windows))]
+fn verify_launch(
+    frame: &serde_json::Value,
+    launch: &ClaudeLaunch,
+    tools: &[String],
+) -> Result<(), String> {
+    if let (Some(actual), Some(expected)) =
+        (frame["permissionMode"].as_str(), launch.permission_mode)
+    {
+        if actual != expected.argument() {
+            return Err("Claude initialized in an unexpected permission mode".into());
+        }
+    }
+    let servers = frame["mcp_servers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if launch.mcp.is_none() {
+        if !servers.is_empty() {
+            return Err("Claude initialized with an ungranted MCP server".into());
+        }
+        return Ok(());
+    }
+    if servers.len() != 1 || servers[0]["name"] != "toryo" || servers[0]["status"] != "connected" {
+        return Err("Claude did not connect exclusively to the job's MCP server".into());
+    }
+    let actual: std::collections::BTreeSet<_> = frame["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().filter(|name| name.starts_with("mcp__")))
+        .collect();
+    if actual.len() != tools.len()
+        || tools
+            .iter()
+            .any(|name| !actual.contains(format!("mcp__toryo__{name}").as_str()))
+    {
+        return Err("Claude MCP tools did not match the job's grants".into());
+    }
+    Ok(())
 }
