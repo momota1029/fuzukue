@@ -1,3 +1,5 @@
+# Automation should open the Start menu shortcut through the unelevated Explorer
+# shell, so the supervisor and server run in the user's normal Windows session.
 param(
     [switch]$InstallShortcut,
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood')
@@ -48,11 +50,45 @@ function Invoke-Dogfood([hashtable]$Request) {
     }
 }
 
+function Get-ProcessImagePath([int]$ProcessId) {
+    # Process.Path can be empty when an unelevated launcher inspects an elevated server.
+    if (!('DogfoodProcessImage' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class DogfoodProcessImage {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public static string GetPath(int processId) {
+        IntPtr process = OpenProcess(0x1000, false, processId);
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var path = new StringBuilder(32768);
+            int size = path.Capacity;
+            if (!QueryFullProcessImageName(process, 0, path, ref size))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return path.ToString();
+        } finally { CloseHandle(process); }
+    }
+}
+'@
+    }
+    [DogfoodProcessImage]::GetPath($ProcessId)
+}
+
 function Get-ReadyServer {
     $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
     if (!$listeners.Count) { throw "Waiting for fuzukue-server on $address." }
     $server = Get-Process -Id $listeners[0].OwningProcess
-    if ($server.Path -ne $serverExe) { throw "Port $port is owned by a different process (PID $($server.Id))." }
+    if ((Get-ProcessImagePath $server.Id) -ne $serverExe) { throw "Port $port is owned by a different process (PID $($server.Id))." }
 
     $reply = Invoke-Dogfood @{ op = 'list_document_roots' }
     foreach ($hostId in 'dogfood-wsl', 'dogfood-windows') {
