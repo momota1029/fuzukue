@@ -899,6 +899,18 @@ impl Runner {
         ensure!(clipboard(cx)?.as_deref().map(str::trim_end) == Some(CODE), "Code copy included the fence");
         self.capture(cx, "chat-copy.png")?;
 
+        let before = self.update(cx, |view, _, _| view.transcript.as_ref().unwrap().cursor)?;
+        self.click(cx, "regenerate-reply")?;
+        self.wait(cx, "regenerated reply replaced the previous one", |view| {
+            view.transcript.as_ref().is_some_and(|transcript| {
+                !transcript.active && transcript.cursor > before
+                    && transcript.hidden_replies.contains(&reply_index)
+                    && transcript.lines.iter().filter(|line| line.role == Role::User && line.text == MARKDOWN).count() == 1
+            })
+        }).await?;
+        smol::Timer::after(Duration::from_millis(180)).await;
+        self.capture(cx, "chat-regenerated.png")?;
+
         let source = oversized_dir.path().join("large-screen.png");
         image.save(&source)?;
         let original_len = fuzukue_server_protocol::MAX_ATTACHMENT_SIZE + 1024;
@@ -1022,6 +1034,7 @@ impl Runner {
                         client_request_id: format!("message-{pair}"),
                         text: format!("Review heading {pair} and the related notes."),
                         attachments: Vec::new(),
+                        regenerates: None,
                     },
                 });
                 transcript.apply(Event {
@@ -1112,6 +1125,7 @@ impl Runner {
                     client_request_id: "new-tail-message".into(),
                     text: "A new message at the end.".into(),
                     attachments: Vec::new(),
+                    regenerates: None,
                 },
             }, cx);
             cx.notify();

@@ -217,6 +217,7 @@ fn handle(s: &mut State, q: Q) -> R {
                             client_request_id,
                             text: text.clone(),
                             attachments: Vec::new(),
+                            regenerates: None,
                         },
                     );
                     t.active = true;

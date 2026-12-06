@@ -38,6 +38,7 @@ impl Connection {
             negotiation::DOCUMENT_EVENTS,
             negotiation::DURABLE_REPLAY,
             negotiation::CONVERSATION_MODEL_CHOICES,
+            negotiation::REGENERATE_REPLY,
         ]);
         match connection
             .exchange(&Request::Hello {

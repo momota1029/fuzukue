@@ -269,6 +269,8 @@ pub enum Request {
         thread_id: String,
         result_id: String,
     },
+    /// Repeat the latest completed desk request if its observed event cursor is still current.
+    RegenerateReply { thread_id: String, expected_cursor: u64 },
     PostMessage {
         thread_id: String,
         client_request_id: String,
@@ -550,6 +552,9 @@ pub enum EventBody {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// The first user message for this request, when this turn replaces its reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regenerates: Option<u64>,
     },
     ReplyDelta {
         text: String,

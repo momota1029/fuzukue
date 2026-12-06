@@ -14,7 +14,7 @@ impl ReplayCache {
         let key = Sha256::digest(format!("{address}/{thread}"));
         let directory = super::client_profile()
             .or_else(|| dirs::cache_dir().map(|path| path.join("fuzukue-client")))?;
-        Some(Self { path: directory.join("replay").join(format!("{key:x}.json")) })
+        Some(Self { path: directory.join("replay-v2").join(format!("{key:x}.json")) })
     }
 
     pub(super) async fn load(&self, thread: &str) -> Option<Thread> {

@@ -50,6 +50,10 @@ pub(crate) struct Transcript {
     pub(crate) progress: Option<String>,
     locale: Option<Locale>,
     reply: Option<usize>,
+    regenerate_current_turn: bool,
+    replacing_reply: Option<usize>,
+    pub(super) regeneratable_reply: Option<usize>,
+    pub(super) hidden_replies: HashSet<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
@@ -81,16 +85,23 @@ impl Transcript {
         }
         self.cursor = event.cursor;
         match event.body {
-            EventBody::UserMessage { text, attachments, .. } => {
+            EventBody::UserMessage { text, attachments, client_request_id, regenerates } => {
                 self.active = true;
+                self.regenerate_current_turn = !["worker:", "external:", "scheduled:"].iter()
+                    .any(|prefix| client_request_id.starts_with(prefix));
+                let previous_reply = self.regeneratable_reply.take();
+                self.replacing_reply = regenerates.and(previous_reply);
                 self.reply = None;
                 self.progress = None;
                 self.automatic_summary = None;
                 self.desk_progress.pending.clear();
-                self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
+                if regenerates.is_none() {
+                    self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
+                }
             }
             EventBody::ReplyDelta { text, document_edit } => {
                 if let Some(reference) = document_edit {
+                    self.regenerate_current_turn = false;
                     self.document_edits.insert(self.reply.unwrap_or(self.lines.len()), reference);
                 }
                 if let Some(index) = self.reply {
@@ -221,6 +232,8 @@ impl Transcript {
             }
             EventBody::WorkerEvent { status, text, .. } => {
                 self.active = true;
+                self.regeneratable_reply = None;
+                self.regenerate_current_turn = false;
                 self.reply = None;
                 self.progress = None;
                 self.automatic_summary = None;
@@ -231,7 +244,15 @@ impl Transcript {
             EventBody::TurnFinished { outcome } => {
                 self.active = false;
                 self.pending = None;
-                self.reply = None;
+                let reply = self.reply.take().filter(|&row| !self.lines[row].text.is_empty());
+                let replaced = self.replacing_reply.take();
+                if outcome == "completed" && reply.is_some() {
+                    if let Some(row) = replaced {
+                        self.hidden_replies.insert(row);
+                        self.changed_row = Some(row);
+                    }
+                    self.regeneratable_reply = reply.filter(|_| self.regenerate_current_turn);
+                }
                 let progress = self.progress.take();
                 if outcome != "completed" {
                     let role = if outcome == "failed" { Role::Error } else { Role::Status };
@@ -248,6 +269,7 @@ impl Transcript {
                 }
             }
             EventBody::DocumentCreated { creation } => {
+                self.regenerate_current_turn = false;
                 if self.creation_ids.insert(creation.event_id.clone()) {
                     self.generated_documents.extend(creation.documents.iter().filter(|document| {
                         !self.generated_document_ids.contains(&document.id)
@@ -441,6 +463,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
                 client_request_id: "request".into(),
                 text: "hello".into(),
                 attachments: Vec::new(),
+                regenerates: None,
             },
         },
         Event {

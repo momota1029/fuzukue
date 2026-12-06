@@ -321,6 +321,7 @@ impl Server {
                         negotiation::DURABLE_REPLAY,
                         negotiation::UPDATE_STATUS,
                         negotiation::CONVERSATION_MODEL_CHOICES,
+                        negotiation::REGENERATE_REPLY,
                     ]);
                     let Some(ack) = local.negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
@@ -628,6 +629,13 @@ impl Server {
                     model: route.project_model.clone(),
                 }).collect(),
             },
+            Request::RegenerateReply { thread_id, expected_cursor } => {
+                match self.store.regenerate_reply(&thread_id, expected_cursor)? {
+                    Action::Accepted(cursor) => Response::Accepted { thread_id, cursor },
+                    Action::Missing => missing(),
+                    Action::Conflict => error("conflict", "The latest reply cannot be regenerated. Check the current conversation."),
+                }
+            }
             Request::PostMessage {
                 thread_id,
                 client_request_id,
@@ -1227,7 +1235,7 @@ impl FixtureEditorTabs {
 }
 
 fn valid_request_id(id: &str) -> bool {
-    !id.is_empty() && !["worker:", "external:", "scheduled:"].iter().any(|prefix| id.starts_with(prefix))
+    !id.is_empty() && !["worker:", "external:", "scheduled:", "regenerate:"].iter().any(|prefix| id.starts_with(prefix))
 }
 
 fn valid_locator(locator: &DocumentLocator) -> bool {

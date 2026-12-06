@@ -198,24 +198,36 @@ pub(super) async fn ask(
 }
 
 pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
-    let mut history: Vec<_> = store
-        .get(&turn.thread_id)?
-        .context("Missing active thread")?
-        .events
-        .into_iter()
-        .rev()
-        .filter(|event| {
-            event.cursor as i64 != turn.cursor
-                && matches!(
-                    event.body,
-                    EventBody::UserMessage { .. }
-                        | EventBody::ReplyDelta { .. }
-                        | EventBody::Question { .. }
-                        | EventBody::Answered { .. }
-                )
-        })
-        .take(24)
-        .collect();
-    history.reverse();
-    Ok(history)
+    let events = store.get(&turn.thread_id)?.context("Missing active thread")?.events;
+    let mut history: Vec<Event> = Vec::new();
+    let mut replacement: Option<(u64, Vec<Event>)> = None;
+    for event in events {
+        if event.cursor as i64 >= turn.cursor {
+            if let EventBody::UserMessage { regenerates: Some(source), .. } = event.body {
+                history.truncate(history.partition_point(|event| event.cursor < source));
+            }
+            break;
+        }
+        match event.body {
+            EventBody::UserMessage { regenerates: Some(source), .. } => {
+                replacement = Some((source, Vec::new()));
+            }
+            EventBody::TurnFinished { ref outcome } => {
+                if let Some((source, replies)) = replacement.take().filter(|_| outcome == "completed") {
+                    history.truncate(history.partition_point(|event| event.cursor <= source));
+                    history.extend(replies);
+                }
+            }
+            EventBody::UserMessage { .. } | EventBody::ReplyDelta { .. }
+            | EventBody::Question { .. } | EventBody::Answered { .. } => {
+                if let Some((_, replies)) = &mut replacement {
+                    replies.push(event);
+                } else {
+                    history.push(event);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(history.split_off(history.len().saturating_sub(24)))
 }

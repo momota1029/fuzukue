@@ -460,6 +460,57 @@ impl Store {
         self.write(|tx| admit_message(tx, id, request, text, attachment_ids))
     }
 
+    pub(crate) fn regenerate_reply(&self, id: &str, expected_cursor: u64) -> Result<Action> {
+        self.write(|tx| {
+            if title(tx, id)?.is_none() {
+                return Ok(Action::Missing);
+            }
+            let request_id = format!("regenerate:{expected_cursor}");
+            if let Some(cursor) = tx.query_row(
+                "SELECT cursor FROM turns WHERE thread_id = ?1 AND request_id = ?2",
+                params![id, request_id], |row| row.get::<_, i64>(0),
+            ).optional()? {
+                return Ok(Action::Accepted(cursor as u64));
+            }
+            if active(tx, id)?.is_some() || last_cursor(tx, id)? as u64 != expected_cursor {
+                return Ok(Action::Conflict);
+            }
+            let Some((previous, previous_request)) = tx.query_row(
+                "SELECT cursor, request_id FROM turns WHERE thread_id = ?1 ORDER BY cursor DESC LIMIT 1",
+                [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            ).optional()? else {
+                return Ok(Action::Conflict);
+            };
+            if ["worker:", "external:", "scheduled:"].iter().any(|prefix| previous_request.starts_with(prefix)) {
+                return Ok(Action::Conflict);
+            }
+            let events = events_after(tx, id, previous - 1, i64::MAX)?;
+            let Some(EventBody::UserMessage { text, attachments, regenerates, .. }) = events.first().map(|event| &event.body)
+                else { return Ok(Action::Conflict) };
+            let completed = events.iter().any(|event| {
+                matches!(&event.body, EventBody::TurnFinished { outcome } if outcome == "completed")
+            });
+            let has_reply = events.iter().any(|event| {
+                matches!(&event.body, EventBody::ReplyDelta { text, document_edit: None } if !text.is_empty())
+            });
+            let edited_document = events.iter().any(|event| matches!(event.body,
+                EventBody::ReplyDelta { document_edit: Some(_), .. } | EventBody::DocumentCreated { .. }));
+            if !completed || !has_reply || edited_document {
+                return Ok(Action::Conflict);
+            }
+            let cursor = append(tx, id, &EventBody::UserMessage {
+                client_request_id: request_id.clone(),
+                text: text.clone(),
+                attachments: attachments.clone(),
+                regenerates: Some(regenerates.unwrap_or(previous as u64)),
+            })?;
+            record_turn(tx, id, cursor, &request_id, text)?;
+            // The previous model session includes the answer being replaced.
+            tx.execute("DELETE FROM desk_conversations WHERE thread_id = ?1", [id])?;
+            Ok(Action::Accepted(cursor as u64))
+        })
+    }
+
     pub fn enqueue_external_event(
         &self,
         thread: &str,
@@ -831,6 +882,7 @@ fn create_turn(
             client_request_id: client_request.to_owned(),
             text: text.to_owned(),
             attachments,
+            regenerates: None,
         },
     )?;
     record_turn(tx, id, cursor, request, text)?;
@@ -1085,6 +1137,34 @@ mod tests {
             })?;
             assert_eq!(kept, (2, 0, 0));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn regeneration_reuses_input_and_replaces_reply_in_model_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("test.sqlite3"))?;
+        let id = store.create("regeneration")?.id;
+        store.admit(&id, "original", "same input")?;
+        let original = store.active_turn(&id)?.unwrap();
+        let complete = |turn: &Turn, text: &str| store.checkpoint(turn, None, None, &[
+            EventBody::ReplyDelta { text: text.into(), document_edit: None },
+            EventBody::TurnFinished { outcome: "completed".into() },
+        ]);
+        assert_eq!(store.regenerate_reply(&id, 1)?, Action::Conflict);
+        complete(&original, "previous answer")?;
+        assert_eq!(store.regenerate_reply(&id, 2)?, Action::Conflict);
+        assert_eq!(store.regenerate_reply(&id, 3)?, Action::Accepted(4));
+        assert_eq!(store.regenerate_reply(&id, 3)?, Action::Accepted(4));
+        let regeneration = store.active_turn(&id)?.unwrap();
+        assert_eq!(regeneration.text, "same input");
+        assert!(crate::desk::history(&store, &regeneration)?.is_empty());
+        complete(&regeneration, "replacement")?;
+        store.admit(&id, "next", "another question")?;
+        let history = crate::desk::history(&store, &store.active_turn(&id)?.unwrap())?;
+        assert_eq!(history.len(), 2);
+        assert!(matches!(&history[0].body, EventBody::UserMessage { text, .. } if text == "same input"));
+        assert!(matches!(&history[1].body, EventBody::ReplyDelta { text, .. } if text == "replacement"));
         Ok(())
     }
 
