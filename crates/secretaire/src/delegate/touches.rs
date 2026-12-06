@@ -287,6 +287,7 @@ mod tests {
         let crate_dir = root.path().join("crates/secretaire");
         std::fs::create_dir_all(crate_dir.join("src"))?;
         std::fs::write(crate_dir.join("Cargo.toml"), "")?;
+        std::fs::write(root.path().join("chat.rs"), "")?;
         let guess =
             |prompt| WriteSet::new(root.path(), None, prompt, || Some(vec!["README.md".into()]));
         let job = guess("In secretaire, add crates/secretaire/src/admission.rs.")?;
@@ -301,7 +302,7 @@ mod tests {
         );
         assert_eq!(
             guess("Edit chat.rs")?.globs(),
-            Some(vec!["**/chat.rs".into()])
+            Some(vec!["chat.rs".into()])
         );
         assert_eq!(
             guess("Continue the previous work")?.source,

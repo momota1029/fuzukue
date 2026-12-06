@@ -6510,6 +6510,7 @@ async fn delegation_admission_from_one_thread_with_write_sets_backends_and_desk_
         let root = project.path();
         let state = root.join(".fuzukue");
         fs::create_dir_all(&state)?;
+        fs::write(root.join("chat.rs"), "")?;
         fs::write(root.join("fuzukue.toml"), "[delegate]\nmax_parallel = 4\nmax_parallel_hard = 12\nmax_load_per_cpu = 0\nmin_available_memory_mib = 0\n")?;
         let gate = state.join("release");
         let mut app = if paced {
@@ -6605,7 +6606,7 @@ for line in sys.stdin:
                 assert_eq!(waiting["wait"]["limit"], 2);
             } else {
                 assert_eq!(waiting["wait"]["kind"], "overlap");
-                assert_eq!(waiting["wait"]["path"], "**/chat.rs");
+                assert_eq!(waiting["wait"]["path"], "chat.rs");
                 assert!(jobs.iter().any(|job| job["id"] == waiting["waiting_for"] && job["state"] == "running"));
             }
         }
@@ -6634,6 +6635,7 @@ for line in sys.stdin:
 async fn front_desk_cancels_queued_and_running_delegates_through_approval() -> Result<()> {
     use std::time::Duration;
     let project = TempProject::new()?;
+    fs::write(project.path().join("chat.rs"), "")?;
     let mut app = mcp_app(&project);
     Arc::get_mut(&mut app).unwrap().claude_program = Some(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/claude"),
