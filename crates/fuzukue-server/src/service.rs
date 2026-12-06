@@ -320,6 +320,7 @@ impl Server {
                         negotiation::DOCUMENT_EVENTS,
                         negotiation::DURABLE_REPLAY,
                         negotiation::UPDATE_STATUS,
+                        negotiation::CONVERSATION_MODEL_CHOICES,
                     ]);
                     let Some(ack) = local.negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
@@ -588,6 +589,23 @@ impl Server {
                 match action {
                     Action::Conflict => error("busy", "Change permissions between desk turns"),
                     action => action_response(thread_id, action),
+                }
+            }
+            Request::GetConversationModelChoices { thread_id } => {
+                if self.store.get(&thread_id)?.is_none() {
+                    missing()
+                } else {
+                    let default = self.settings.models.front.clone();
+                    // Both values are configured for the desk adapter; worker routes use a different adapter.
+                    let mut models = vec![default.clone()];
+                    if let Some(consult) = self.settings.models.consult.as_deref().filter(|v| !v.trim().is_empty()) {
+                        if !models.iter().any(|model| model == consult) {
+                            models.push(consult.to_owned());
+                        }
+                    }
+                    Response::ConversationModelChoices {
+                        models, model: self.store.conversation_model(&thread_id)?, default,
+                    }
                 }
             }
             Request::GetConversationModel { thread_id } => Response::ConversationModel {

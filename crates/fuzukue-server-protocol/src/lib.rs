@@ -162,6 +162,8 @@ pub struct EditorTabProtection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// Read configured desk-model choices and the thread's override.
+    GetConversationModelChoices { thread_id: String },
     GetConversationModel { thread_id: String },
     SetConversationModel { thread_id: String, model: Option<String> },
     AddDevelopmentEnvironment { environment: DevelopmentEnvironment },
@@ -634,6 +636,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ConversationModelChoices { models: Vec<String>, model: Option<String>, default: String },
     ConversationModel { model: Option<String>, default: String },
     DevelopmentEnvironmentAdded,
     ReferenceFolders { folders: Vec<ReferenceFolder> },
