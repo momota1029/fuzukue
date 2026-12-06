@@ -1,16 +1,20 @@
 use std::time::{Duration, Instant};
 
-use fuzukue_server_protocol::{EditorTabTarget, Request, Response};
+use std::collections::{HashMap, HashSet};
+
+use fuzukue_server_protocol::{DocumentRoot, DocumentSummary, EditorTabTarget, Request, Response};
 use gpui_kit::{
     assets::IconName,
-    base::{Disableable as _, Selectable as _},
+    base::{Button as BaseButton, Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
-        v_flex, ActiveTheme as _, Sizable as _,
+        h_flex,
+        popover::Popover,
+        v_flex, ActiveTheme as _, Icon, Sizable as _,
     },
     div,
     prelude::*,
-    px, AnyElement, Context, Window,
+    px, Anchor, AnyElement, Context, Window,
 };
 
 use super::Client;
@@ -85,25 +89,34 @@ impl Client {
                         }))
                 }),
             )
-            .child(
-                Button::new("chat-settings")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::component::Icon::new(IconName::Settings)
-                        .data(include_bytes!("../../assets/icons/settings.svg")))
-                    .selected(self.chat_settings_open)
-                    .tooltip(self.locale.text("chat-settings-title"))
-                    .accessibility_label(self.locale.text("chat-settings-title"))
-                    .disabled(self.selected.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.chat_settings_open {
-                            this.chat_settings_open = false;
-                            cx.notify();
-                        } else {
-                            this.open_chat_settings(window, cx);
-                        }
-                    })),
-            )
+            .child(self.chat_settings_button(cx))
+    }
+
+    fn chat_settings_button(&self, cx: &Context<Self>) -> Popover {
+        let view = cx.weak_entity();
+        let label = self.locale.text("fuzukue-client-conversation-model");
+        Popover::new("chat-model-popover")
+            .anchor(Anchor::TopRight)
+            .open(self.chat_settings_open)
+            .trigger(Button::new("chat-settings")
+                .ghost().small()
+                .icon(Icon::default().path("icons/cpu.svg"))
+                .tooltip(label)
+                .accessibility_label(label)
+                .disabled(self.selected.is_none()))
+            .on_open_change(cx.listener(|this, &open, window, cx| {
+                if open {
+                    this.open_chat_settings(window, cx);
+                } else {
+                    this.chat_settings_open = false;
+                    cx.notify();
+                }
+            }))
+            .content(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.chat_settings_panel(cx).map(IntoElement::into_any_element)
+                }).ok().flatten().unwrap_or_else(|| div().into_any_element())
+            })
     }
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
@@ -127,6 +140,15 @@ impl Client {
                     }
                 })
                 .detach();
+                self.reference_roots = None;
+                self.reference_roots_task = Some(cx.spawn(async move |view, cx| {
+                    let roots = super::document_browser::document_roots(address).await;
+                    let _ = view.update(cx, |this, cx| {
+                        this.reference_roots = Some(roots.map_err(|error| error.to_string()));
+                        this.reference_roots_task = None;
+                        cx.notify();
+                    });
+                }));
             }
             Some(RightArea::History) => self.load_commits(true, cx),
             Some(RightArea::Inbox) => {
@@ -145,81 +167,15 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let area = self.right_area?;
-        let (border, background, muted) = {
+        let (border, background) = {
             let theme = cx.theme();
-            (theme.border, theme.background, theme.muted_foreground)
+            (theme.border, theme.background)
         };
         let panel = match area {
             RightArea::Progress => self.render_work_pane(cx).into_any_element(),
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
             RightArea::History => self.history_panel(cx),
-            RightArea::References => v_flex()
-                .id("reference-materials")
-                .h_full()
-                .overflow_y_scroll()
-                .gap_1()
-                .p_3()
-                .when(
-                    self.sidebar_search.documents.is_empty() && self.reference_folders.is_empty(),
-                    |panel| {
-                        panel.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(self.locale.text("fuzukue-client-references-empty")),
-                        )
-                    },
-                )
-                .children(
-                    self.reference_folders
-                        .iter()
-                        .enumerate()
-                        .map(|(index, folder)| {
-                            let folder = folder.clone();
-                            let name = if folder.path.is_empty() {
-                                folder.toryo_id.clone()
-                            } else {
-                                format!("{} / {}", folder.toryo_id, folder.path)
-                            };
-                            Button::new(format!("reference-folder-{index}"))
-                                .ghost()
-                                .small()
-                                .label(name)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let view = cx.weak_entity();
-                                    super::document_browser::DocumentBrowser::open_saved_folder(
-                                        this.address,
-                                        this.locale,
-                                        folder.clone(),
-                                        window,
-                                        cx,
-                                        move |file, window, cx| {
-                                            let _ = view.update(cx, |this, cx| {
-                                                this.open_document_id(file.id, window, cx)
-                                            });
-                                        },
-                                    );
-                                }))
-                        }),
-                )
-                .children(self.sidebar_search.documents.iter().map(|document| {
-                    let document_id = document.id.clone();
-                    Button::new(format!("reference-{}", document.id))
-                        .ghost()
-                        .small()
-                        .label(document.display_name.clone())
-                        .tooltip(document.locator.relative_path.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_search_result(
-                                EditorTabTarget::Document {
-                                    document_id: document_id.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        }))
-                }))
-                .into_any_element(),
+            RightArea::References => self.references_panel(cx).into_any_element(),
         };
         Some(
             div()
@@ -234,6 +190,95 @@ impl Client {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+
+    fn references_panel(&self, cx: &Context<Self>) -> impl IntoElement {
+        let locale = self.locale;
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().muted;
+        let roots = self.reference_roots.as_ref().and_then(|roots| roots.as_ref().ok());
+        let groups = reference_groups(&self.sidebar_search.documents, roots.map_or(&[], Vec::as_slice));
+        let status = match (&self.reference_roots, &self.sidebar_search.error) {
+            (Some(Err(error)), _) | (_, Some(error)) => Some(error.as_str()),
+            (None, _) => Some(locale.text("fuzukue-client-references-loading")),
+            (_, _) if self.sidebar_search.loading => Some(locale.text("fuzukue-client-references-loading")),
+            (_, _) if groups.is_empty() => Some(locale.text("fuzukue-client-references-empty")),
+            _ => None,
+        };
+        v_flex()
+            .id("reference-materials")
+            .h_full()
+            .overflow_y_scroll()
+            .gap_2()
+            .p_3()
+            .child(div().font_semibold().child(locale.text("fuzukue-client-references")))
+            .child(h_flex().justify_between().gap_1()
+                .child(div().text_xs().text_color(muted).child(locale.text("fuzukue-client-reference-folders")))
+                .child(Button::new("reference-add-folder")
+                    .ghost().small()
+                    .label(locale.text("fuzukue-client-add-folder"))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_reference_folder(window, cx)))))
+            .children(
+                self.reference_folders
+                    .iter()
+                    .enumerate()
+                    .map(|(index, folder)| {
+                        let folder = folder.clone();
+                        let name = if folder.path.is_empty() {
+                            folder.toryo_id.clone()
+                        } else {
+                            format!("{} / {}", folder.toryo_id, folder.path)
+                        };
+                        Button::new(format!("reference-folder-{index}"))
+                            .ghost()
+                            .small()
+                            .justify_start()
+                            .label(name)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let view = cx.weak_entity();
+                                super::document_browser::DocumentBrowser::open_saved_folder(
+                                    this.address,
+                                    this.locale,
+                                    folder.clone(),
+                                    window,
+                                    cx,
+                                    move |file, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.open_document_id(file.id, window, cx)
+                                        });
+                                    },
+                                );
+                            }))
+                    }),
+            )
+            .child(div().pt_2().text_xs().text_color(muted).child(locale.text("fuzukue-client-reference-files")))
+            .children(status.map(|status| div().text_sm().text_color(muted).child(status.to_owned())))
+            .children(groups.into_iter().map(|(root, documents)| {
+                let location = format!("{} · {}", root.name, root.toryo_id);
+                v_flex()
+                    .gap_1()
+                    .child(div().min_w_0().truncate().text_sm().child(location.clone()))
+                    .children(documents.into_iter().map(|document| {
+                        let id = document.id.clone();
+                        let path = document.locator.relative_path.clone();
+                        BaseButton::new(format!("reference-{id}"))
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .hover(move |style| style.bg(hover))
+                            .text_sm()
+                            .accessibility_label(format!("{location} / {path}"))
+                            .child(div().w_full().truncate().child(path))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_search_result(
+                                    EditorTabTarget::Document { document_id: id.clone() },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }))
+            }))
     }
 
     pub(super) fn minor_notice(
@@ -297,4 +342,24 @@ impl Client {
                 .into_any_element(),
         )
     }
+}
+
+fn reference_groups<'a>(
+    documents: &'a [DocumentSummary],
+    roots: &'a [DocumentRoot],
+) -> Vec<(&'a DocumentRoot, Vec<&'a DocumentSummary>)> {
+    let mut groups: HashMap<_, Vec<_>> = HashMap::new();
+    let mut seen = HashSet::new();
+    for document in documents {
+        let locator = &document.locator;
+        let root = (locator.toryo_id.as_str(), locator.root_id.as_str());
+        if seen.insert((root, locator.relative_path.as_str())) {
+            groups.entry(root).or_default().push(document);
+        }
+    }
+    // Historic and legacy local-client roots have no entry in the configured workspace list.
+    roots.iter().filter_map(|root| {
+        groups.remove(&(root.toryo_id.as_str(), root.root_id.as_str()))
+            .map(|documents| (root, documents))
+    }).collect()
 }

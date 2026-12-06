@@ -15,7 +15,7 @@ use std::{
 use anyhow::{bail, ensure, Context as _, Result};
 use fuzukue_server_protocol::{EventBody, Request, Response};
 use gpui_kit::{
-    px, AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _,
+    px, AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _, Focusable as _,
     Keystroke, MouseDownEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
     WindowingModes,
 };
@@ -63,7 +63,6 @@ pub(super) fn run(
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                window.set_window_title("fuzukue-client");
                 let startup = if rename == Some(true) { None } else { document.clone() };
                 cx.new(|cx| Client::new(address, startup, window, cx))
             })
@@ -122,7 +121,7 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
-        self.click(cx, "sidebar-search")?;
+        self.click(cx, "search-tabs")?;
         ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
         self.click(cx, "search-tabs")?;
         ensure!(!self.update(cx, |view, _, _| view.sidebar_search.visible)?);
@@ -142,6 +141,28 @@ impl Runner {
         })?;
         self.click(cx, "title-add")?;
         self.capture(cx, "dogfood-title-add-menu.png")?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "title-add-menu", false)?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "search-tabs")?;
+        self.assert_visible(cx, "title-add-menu", false)?;
+        ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
+        self.click(cx, "search-tabs")?;
+        self.click(cx, "title-github")?;
+        self.capture(cx, "dogfood-github-account.png")?;
+        self.assert_visible(cx, "github-account-menu", true)?;
+        self.click(cx, "title-settings")?;
+        self.assert_visible(cx, "github-account-menu", false)?;
+        ensure!(self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.has_active_dialog(cx)
+        })?);
+        self.key(cx, "escape")?;
+        ensure!(!self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.has_active_dialog(cx)
+        })?);
+        self.click(cx, "title-add")?;
         self.click(cx, "add-environment-address")?;
         self.capture(cx, "dogfood-development-environment.png")?;
         self.update(cx, |_, window, cx| {
@@ -209,14 +230,7 @@ impl Runner {
         self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
-        self.click(cx, "reference-toggle")?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            ensure!(window.shot_element_bounds("reference-materials").is_some());
-            ensure!(window.shot_element_bounds("work-pane").is_none());
-            Ok::<_, anyhow::Error>(())
-        })??;
-        self.capture(cx, "fuzukue-client-references.png")?;
+        self.verify_references(address, cx).await?;
         self.click(cx, "inbox")?;
         self.capture(cx, "fuzukue-client-inbox.png")?;
         self.update(cx, |view, _, cx| {
@@ -310,21 +324,50 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
+        self.assert_visible(cx, "sidebar-new-chat", false)?;
+        self.assert_visible(cx, "sidebar-new-memo", false)?;
+        self.assert_visible(cx, "sidebar-search", false)?;
+        self.assert_visible(cx, "client-title-bar", true)?;
         self.click(cx, "title-main-menu")?;
+        self.assert_visible(cx, "main-menu-bar", true)?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("open-tabs").is_some());
             ensure!(window.shot_element_bounds("tab-0").is_some());
             ensure!(window.shot_element_bounds("tab-1").is_some());
-            let title = window.shot_element_bounds("chat-title").context("Missing compact chat title")?;
-            ensure!(title.size.height <= px(24.));
+            ensure!(window.shot_element_bounds("chat-title").is_none());
+            let menu = window.shot_element_bounds("main-menu-bar").context("Missing menu bar")?;
+            let history = window.shot_element_bounds("history").context("Missing conversation")?;
+            ensure!(history.top() == menu.bottom(), "Unexpected gap above the conversation");
             ensure!(window.shot_element_bounds("right-area-switch").is_some());
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "dogfood-menu-tabs-visible.png")?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "main-menu-bar", false)?;
+        self.click(cx, "tab-menu-1")?;
+        self.assert_visible(cx, "tab-menu-rename", true)?;
+        self.click(cx, "title-settings")?;
+        self.assert_visible(cx, "tab-menu-rename", false)?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "tab-menu-rename", false)?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            let title = bounds("client-title-bar")?;
+            let buttons = ["search-tabs", "title-github", "title-settings", "minimize", "maximize", "close"]
+                .map(bounds).into_iter().collect::<Result<Vec<_>>>()?;
+            ensure!(buttons.windows(2).all(|pair| pair[0].right() <= pair[1].left()));
+            ensure!(buttons.iter().all(|button| f32::from(title.center().y - button.center().y).abs() <= 1.));
+            let gap = bounds("history")?.top() - title.bottom();
+            ensure!(f32::from(gap).abs() <= 1., "Conversation did not move up: {gap:?}");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-unified-title-bar.png")?;
 
         self.update(cx, |view, window, cx| {
             let input = &view.drafts[&review].input;
+            input.read(cx).focus_handle(cx).focus(window, cx);
             input.update(cx, |input, cx| {
                 let end = MESSAGE.encode_utf16().count();
                 input.replace_and_mark_text_in_range(None, MESSAGE, Some(end..end), window, cx);
@@ -363,6 +406,7 @@ impl Runner {
                 "Sending must show an activity indicator before the server can reply");
             Ok::<_, anyhow::Error>(())
         })??;
+        self.assert_visible(cx, "tab-menu-rename", false)?;
         self.capture(cx, "fuzukue-client-thinking-before-reply.png")?;
 
         let initial_reply = format!("Fixture reply: {REVIEW}");
@@ -762,7 +806,15 @@ impl Runner {
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         self.key(cx, "escape")?;
-        self.click(cx, "sidebar-new-memo")?;
+        self.assert_visible(cx, "chat-settings-content", true)?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "chat-settings-content", false)?;
+        self.click(cx, "chat-settings")?;
+        self.click(cx, "work-toggle")?;
+        self.assert_visible(cx, "chat-settings-content", false)?;
+        self.click(cx, "work-toggle")?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-memo")?;
         self.wait(cx, "new memo opened", |view| view.active_tab
             .and_then(|index| view.tabs[index].memo.as_ref()).is_some()).await?;
         const MEMO: &str = "Release notes\n\nKeep the violet revision for the next review.";
@@ -850,7 +902,8 @@ impl Runner {
             let history = wire::command(address, &Request::GetThread { thread_id: thread.clone() }).await;
             return Err(error.context(format!("Fixture server history: {history:?}")));
         }
-        self.click(cx, "sidebar-new-chat")?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-thread")?;
         self.wait(cx, "another conversation selected", |view| {
             view.selected.as_ref().is_some_and(|selected| selected != &thread)
         }).await?;
@@ -1253,6 +1306,55 @@ impl Runner {
             cx.notify();
         })?;
         Ok(())
+    }
+
+    async fn verify_references(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
+        let roots = super::document_browser::document_roots(address).await?;
+        let root = roots.first().context("Missing reference fixture root")?;
+        let entries = super::document_browser::list_folder(address, &root.toryo_id, "").await?;
+        let visible: Vec<_> = entries.iter().filter_map(|entry| entry.document_id.as_ref()).collect();
+        ensure!(visible.len() == 3, "Expected three current files, got {entries:?}");
+
+        let mut historical = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.document_id.is_some()) {
+            let response = wire::command(address, &Request::RegisterDocument {
+                locator: fuzukue_server_protocol::DocumentLocator {
+                    toryo_id: root.toryo_id.clone(),
+                    root_id: "previous-root".into(),
+                    relative_path: entry.name.clone(),
+                },
+                display_name: entry.name.clone(),
+                origin_thread_id: None,
+            }).await?;
+            let Response::Document { document } = response else { return Err(unexpected(response)) };
+            historical.push(document.id);
+        }
+
+        self.click(cx, "reference-toggle")?;
+        self.wait(cx, "references roots and documents loaded", |view| {
+            view.reference_roots.as_ref().is_some_and(Result::is_ok)
+                && !view.sidebar_search.loading
+                && historical.iter().all(|id| view.sidebar_search.documents.iter().any(|doc| &doc.id == id))
+        }).await?;
+        self.assert_visible(cx, "reference-materials", true)?;
+        self.assert_visible(cx, "work-pane", false)?;
+        for id in visible {
+            self.assert_visible(cx, &format!("reference-{id}"), true)?;
+        }
+        for id in historical {
+            self.assert_visible(cx, &format!("reference-{id}"), false)?;
+        }
+        self.capture(cx, "fuzukue-client-references.png")?;
+        Ok(())
+    }
+
+    fn assert_visible(&self, cx: &mut AsyncApp, id: &str, visible: bool) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds(id).is_some() == visible,
+                "Unexpected visibility for {id}, expected {visible}");
+            Ok(())
+        })?
     }
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {

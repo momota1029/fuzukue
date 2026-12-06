@@ -451,18 +451,11 @@ impl Viewer {
             .id("document-toolbar")
             .h(px(44.))
             .flex_none()
-            .justify_between()
+            .justify_end()
             .gap_2()
             .px_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .child(crate::tabs::file_name(&self.path)),
-            )
             .child(
                 h_flex()
                     .flex_none()

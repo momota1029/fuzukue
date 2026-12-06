@@ -97,7 +97,6 @@ fuzukue-client-document-invalid-chunk = Toryo が無効なファイルデータ�
 fuzukue-client-original-invalid-path = 元のファイルは、この Toryo ワークスペース内にある必要があります。
 
 fuzukue-client-document-command = 文書の編集を指示
-fuzukue-client-document-command-target = 対象：{ $document }
 fuzukue-client-document-command-destination = 送信先：{ $conversation }
 fuzukue-client-document-command-archived = 送信先：{ $conversation }（アーカイブ中）
 fuzukue-client-document-command-new = 送信すると新しい会話を開始
@@ -136,8 +135,11 @@ fuzukue-client-outcome-unreported = ワーカーの結果: 報告なし
 fuzukue-client-outcome-needs-user = ワーカーの結果: ユーザーの判断待ち
 fuzukue-client-outcome-unknown = ワーカーの結果: 不明
 
-fuzukue-client-references = 参考資料
-fuzukue-client-references-empty = 参考資料がありません
+fuzukue-client-references = 作業環境の参考資料
+fuzukue-client-references-empty = 現在の作業環境には登録済みのファイルがありません。
+fuzukue-client-reference-folders = 保存したフォルダー
+fuzukue-client-reference-files = 作業環境の登録済みファイル
+fuzukue-client-references-loading = 参考資料を読み込み中…
 fuzukue-client-progress = 進捗
 fuzukue-client-history = 履歴
 
@@ -196,3 +198,7 @@ fuzukue-client-reduce-attachment = 縮小して添付
 fuzukue-client-notification-sounds = 通知音
 fuzukue-client-notification-sounds-on = オン
 fuzukue-client-notification-sounds-off = オフ
+
+fuzukue-client-github-account = GitHub アカウント
+fuzukue-client-github-profile-settings = プロフィール設定を開く
+fuzukue-client-conversation-model = 会話のモデル

@@ -3,16 +3,17 @@ use fuzukue_server_protocol::{
 };
 use gpui_kit::{
     assets::IconName,
-    base::{Disableable as _, Selectable as _},
+    base::{Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
-        v_flex, ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, WindowExt as _,
+        popover::{Popover, PopoverState},
+        v_flex, ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     },
     div,
     prelude::*,
-    px, Context, Entity, Window,
+    px, Anchor, Context, Entity, WeakEntity, Window,
 };
 
 use super::{
@@ -30,208 +31,196 @@ enum EnvironmentKind {
 impl Client {
     pub(super) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        h_flex()
-            .id("client-title-bar")
+        let view = cx.weak_entity();
+        TitleBar::new()
             .h(px(44.))
-            .flex_none()
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(
-                title_icon(
-                    "title-main-menu",
-                    self.locale.text("fuzukue-client-menu"),
-                    IconName::Menu,
-                    include_bytes!("../../assets/icons/menu.svg"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.title_add_open = false;
-                    cx.notify();
-                })),
-            )
-            .child(
-                title_icon(
-                    "title-add",
-                    self.locale.text("fuzukue-client-add"),
-                    IconName::Plus,
-                    include_bytes!("../../assets/icons/plus.svg"),
-                )
-                .selected(self.title_add_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.title_add_open = !this.title_add_open;
-                    cx.notify();
-                })),
-            )
-            .child(div().flex_1())
-            .child(
-                title_icon(
-                    "search-tabs",
-                    self.locale.text("fuzukue-client-search"),
-                    IconName::Search,
-                    include_bytes!("../../assets/icons/search.svg"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
-            )
-            .child(
-                title_icon(
-                    "title-github",
-                    self.locale.text("workbench-open-on-github"),
-                    IconName::GitBranch,
-                    include_bytes!("../../assets/icons/git-branch.svg"),
-                )
-                    .on_click(cx.listener(|this, _, _, cx| this.open_github(cx))),
-            )
-            .child(
-                title_icon(
-                    "title-settings",
-                    self.locale.text("fuzukue-client-global-settings"),
-                    IconName::Settings,
-                    include_bytes!("../../assets/icons/settings.svg"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.global_settings(window, cx))),
-            )
-    }
-
-    pub(super) fn title_add_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        self.title_add_open.then(|| {
-            let theme = cx.theme();
-            let locale = self.locale;
-            v_flex()
-                .id("title-add-menu")
-                .absolute()
-                .top(px(43.))
-                .left(px(45.))
-                .occlude()
-                .w(px(258.))
-                .p_2()
-                .gap_1()
-                .rounded_lg()
-                .shadow_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(
-                    Button::new("add-folder")
-                        .ghost()
-                        .small()
-                        .label(locale.text("fuzukue-client-add-folder"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.title_add_open = false;
-                            this.pick_reference_folder(window, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .px_2()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(locale.text("fuzukue-client-add-environment")),
-                )
-                .children(
-                    [
-                        (
-                            EnvironmentKind::ThisPc,
-                            "add-environment-local",
-                            "fuzukue-client-environment-local",
-                        ),
-                        (
-                            EnvironmentKind::Wsl,
-                            "add-environment-wsl",
-                            "fuzukue-client-environment-wsl",
-                        ),
-                        (
-                            EnvironmentKind::Address,
-                            "add-environment-address",
-                            "fuzukue-client-environment-address",
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(kind, id, label)| {
-                        Button::new(id)
-                            .ghost()
-                            .small()
-                            .label(locale.text(label))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.title_add_open = false;
-                                this.environment_dialog(kind, window, cx);
-                                cx.notify();
-                            }))
-                    }),
-                )
-                .child(
-                    Button::new("new-memo")
-                        .ghost()
-                        .small()
-                        .label(locale.text("fuzukue-client-new-memo"))
-                        .disabled(!self.tabs_available())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.title_add_open = false;
-                            this.create_memo(window, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("open-file")
-                        .ghost()
-                        .small()
-                        .label(locale.text("fuzukue-client-open-file"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.title_add_open = false;
-                            this.pick_document(window, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("new-thread")
-                        .ghost()
-                        .small()
-                        .label(locale.text("fuzukue-client-new-thread"))
-                        .disabled(!self.tabs_available())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.title_add_open = false;
-                            this.create_thread(window, cx);
-                            cx.notify();
-                        })),
-                )
-        })
-    }
-
-    fn open_github(&mut self, cx: &mut Context<Self>) {
-        let address = self.address;
-        cx.spawn(async move |view, cx| {
-            let response = wire::command(
-                address,
-                &Request::ListGitHistory {
-                    skip: 0,
-                    head: None,
-                },
-            )
-            .await;
-            let _ = view.update(cx, |this, cx| {
-                match response {
-                    Ok(Response::GitHistory {
-                        github_url: Some(url),
-                        ..
-                    }) if url.starts_with("https://github.com/") => {
-                        cx.open_url(&url);
-                    }
-                    _ => {
-                        this.document_error =
-                            Some(this.locale.text("fuzukue-client-github-unavailable").into())
-                    }
+            .border_color(theme.border)
+            .on_close_window(move |_, window, cx| {
+                if view.update(cx, |this, cx| this.window_can_close(cx)).unwrap_or(false) {
+                    window.remove_window();
                 }
-                cx.notify();
-            });
+            })
+            .child(h_flex()
+                .id("client-title-bar")
+                .h_full()
+                .min_w_0()
+                .flex_1()
+                .justify_between()
+                .child(h_flex().h_full().gap_1().occlude()
+                    .child(title_icon(
+                        "title-main-menu",
+                        self.locale.text("fuzukue-client-menu"),
+                        Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/menu.svg")),
+                    )
+                    .selected(self.main_menu_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.main_menu_open = !this.main_menu_open;
+                        cx.notify();
+                    })))
+                    .child(self.title_add(cx)))
+                .child(h_flex().h_full().gap_1().pr_1().occlude()
+                    .child(title_icon(
+                        "search-tabs",
+                        self.locale.text("fuzukue-client-search"),
+                        Icon::new(IconName::Search).data(include_bytes!("../../assets/icons/search.svg")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
+                    .child(self.github_account())
+                    .child(title_icon(
+                        "title-settings",
+                        self.locale.text("fuzukue-client-global-settings"),
+                        Icon::default().path("icons/sun.svg"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.global_settings(window, cx))))))
+    }
+
+    pub(super) fn main_menu_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        self.main_menu_open.then(|| {
+            div()
+                .id("main-menu-bar")
+                .h(px(28.))
+                .flex_none()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().sidebar)
         })
-        .detach();
+    }
+
+    fn title_add(&self, cx: &Context<Self>) -> Popover {
+        let view = cx.weak_entity();
+        Popover::new("title-add-popover")
+            .trigger(title_icon(
+                "title-add",
+                self.locale.text("fuzukue-client-add"),
+                Icon::new(IconName::Plus).data(include_bytes!("../../assets/icons/plus.svg")),
+            ))
+            .content(move |_, _, cx| {
+                let popup = cx.weak_entity();
+                view.update(cx, |this, cx| this.title_add_menu(&popup, cx).into_any_element())
+                    .unwrap_or_else(|_| div().into_any_element())
+            })
+    }
+
+    fn github_account(&self) -> Popover {
+        let locale = self.locale;
+        Popover::new("title-github-account")
+            .anchor(Anchor::TopRight)
+            .trigger(title_icon(
+                "title-github",
+                locale.text("fuzukue-client-github-account"),
+                Icon::default().path("icons/github.svg"),
+            ).rounded_full())
+            .content(move |_, _, cx| {
+                v_flex().id("github-account-menu").w(px(240.)).gap_2()
+                    .child(div().text_sm().font_semibold().child(locale.text("fuzukue-client-github-account")))
+                    .child(Button::new("github-profile-settings").ghost().small()
+                        .label(locale.text("fuzukue-client-github-profile-settings"))
+                        .on_click(cx.listener(|menu, _, window, cx| {
+                            menu.dismiss(window, cx);
+                            cx.open_url("https://github.com/settings/profile");
+                        })))
+            })
+    }
+
+    fn title_add_menu(
+        &self, popup: &WeakEntity<PopoverState>, cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let muted = cx.theme().muted_foreground;
+        v_flex().id("title-add-menu").w(px(238.)).gap_1()
+            .child(
+                Button::new("add-folder")
+                    .ghost()
+                    .small()
+                    .label(locale.text("fuzukue-client-add-folder"))
+                    .on_click(self.add_action(popup, cx, |this, window, cx| {
+                        this.pick_reference_folder(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(locale.text("fuzukue-client-add-environment")),
+            )
+            .children(
+                [
+                    (
+                        EnvironmentKind::ThisPc,
+                        "add-environment-local",
+                        "fuzukue-client-environment-local",
+                    ),
+                    (
+                        EnvironmentKind::Wsl,
+                        "add-environment-wsl",
+                        "fuzukue-client-environment-wsl",
+                    ),
+                    (
+                        EnvironmentKind::Address,
+                        "add-environment-address",
+                        "fuzukue-client-environment-address",
+                    ),
+                ]
+                .into_iter()
+                .map(|(kind, id, label)| {
+                    Button::new(id)
+                        .ghost()
+                        .small()
+                        .label(locale.text(label))
+                        .on_click(self.add_action(popup, cx, move |this, window, cx| {
+                            this.environment_dialog(kind, window, cx);
+                        }))
+                }),
+            )
+            .child(
+                Button::new("new-memo")
+                    .ghost()
+                    .small()
+                    .label(locale.text("fuzukue-client-new-memo"))
+                    .disabled(!self.tabs_available())
+                    .on_click(self.add_action(popup, cx, |this, window, cx| {
+                        this.create_memo(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("open-file")
+                    .ghost()
+                    .small()
+                    .label(locale.text("fuzukue-client-open-file"))
+                    .on_click(self.add_action(popup, cx, |this, window, cx| {
+                        this.pick_document(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("new-thread")
+                    .ghost()
+                    .small()
+                    .label(locale.text("fuzukue-client-new-thread"))
+                    .disabled(!self.tabs_available())
+                    .on_click(self.add_action(popup, cx, |this, window, cx| {
+                        this.create_thread(window, cx);
+                    })),
+            )
+    }
+
+    fn add_action(
+        &self,
+        popup: &WeakEntity<PopoverState>,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Client, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static {
+        let popup = popup.clone();
+        let view = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = popup.update(cx, |menu, cx| menu.dismiss(window, cx));
+            let _ = view.update(cx, |this, cx| action(this, window, cx));
+        }
     }
 
     fn global_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.title_add_open = false;
         let address = self.address;
         let locale = self.locale;
         let sounds = self.sound_setting.clone();
@@ -420,7 +409,7 @@ impl Client {
         .detach();
     }
 
-    fn pick_reference_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_reference_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         DocumentBrowser::open_folder_picker(
             self.address,
@@ -453,11 +442,11 @@ impl Client {
     }
 }
 
-fn title_icon(id: &'static str, label: &'static str, icon: IconName, svg: &'static [u8]) -> Button {
+fn title_icon(id: &'static str, label: &'static str, icon: Icon) -> Button {
     Button::new(id)
         .ghost()
         .small()
-        .icon(Icon::new(icon).data(svg))
+        .icon(icon)
         .tooltip(label)
         .accessibility_label(label)
 }

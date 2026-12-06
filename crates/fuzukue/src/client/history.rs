@@ -1,6 +1,9 @@
 use fuzukue_server_protocol::{HistoryCommit, Request, Response};
 use gpui_kit::{
-    component::{v_flex, ActiveTheme as _},
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+    },
     div, list,
     prelude::*,
     px, AnyElement, Context, FollowMode, ListAlignment, ListState, WeakEntity,
@@ -230,11 +233,16 @@ impl Client {
                     .border_b_1()
                     .border_color(border)
                     .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .child(self.locale.text("fuzukue-client-git-history")),
+                        h_flex().justify_between().gap_1().px_2().py_1().text_sm()
+                            .child(self.locale.text("fuzukue-client-git-history"))
+                            .children(self.history.github.as_ref()
+                                .filter(|url| url.starts_with("https://github.com/"))
+                                .map(|url| {
+                                    let url = url.clone();
+                                    Button::new("github-open-repository").ghost().xsmall()
+                                        .label(self.locale.text("workbench-open-on-github"))
+                                        .on_click(move |_, _, cx| cx.open_url(&url))
+                                })),
                     )
                     .when(
                         self.history.commits.is_empty() && !self.history.loading,
