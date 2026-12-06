@@ -542,7 +542,7 @@ impl Client {
                 .child(
                     Input::new(&input)
                         .id("tab-rename-name")
-                        .with_size(px(TOUCH_SIZE))
+                        .h(px(TOUCH_SIZE))
                         .aria_label(locale.text("fuzukue-client-tab-name")),
                 )
                 .footer(
