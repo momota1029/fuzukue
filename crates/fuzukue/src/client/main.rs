@@ -16,6 +16,7 @@ mod test_app;
 mod alerts;
 mod attachments;
 mod chat_settings;
+mod connections;
 mod document_browser;
 mod document_commands;
 mod document_content;
@@ -101,6 +102,7 @@ struct Post {
 
 struct Client {
     address: SocketAddr,
+    connection_file: PathBuf,
     locale: Locale,
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
@@ -138,7 +140,6 @@ struct Client {
     work_items_page: usize,
     work_details_page: usize,
     work_overview: gpui_kit::ListState,
-    chat_settings_open: bool,
     chat_models: Option<Result<chat_settings::ChatModels, String>>,
     chat_models_task: Option<Task<()>>,
     supports_regeneration: bool,
@@ -158,16 +159,12 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::install_tab_handlers(window, cx);
-        let locale = cfg!(feature = "headless-shot")
-            .then(|| std::env::var("FUZUKUE_HARNESS_LANG").ok())
-            .flatten()
-            .and_then(|tag| Locale::supported(&tag))
-            .or_else(|| sys_locale::get_locales().find_map(|tag| Locale::supported(&tag)))
-            .unwrap_or_else(|| Locale::supported("en").expect("English locale"));
+        let locale = client_locale();
         let sidebar_search = sidebar::Search::new(locale, window, cx);
 
         let mut client = Self {
             address,
+            connection_file: client_state_dir().join(connections::FILE_NAME),
             locale,
             sidebar_search,
             sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
@@ -205,7 +202,6 @@ impl Client {
             work_items_page: 0,
             work_details_page: 0,
             work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
-            chat_settings_open: false,
             chat_models: None,
             chat_models_task: None,
             supports_regeneration: false,
@@ -289,14 +285,13 @@ impl Client {
         self.watch = None;
         self.work_watch = None;
         self.open_work = serde_json::Value::Null;
-        if self.right_area == Some(RightArea::Inbox) {
+        if matches!(self.right_area, Some(RightArea::Inbox | RightArea::ChatSettings)) {
             self.right_area = None;
         }
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_details_page = 0;
         self.work_overview.reset(0);
-        self.chat_settings_open = false;
         self.selected = None;
         self.chat_models_task = None;
         self.chat_models = None;
@@ -348,7 +343,6 @@ impl Client {
         self.work_items_page = 0;
         self.work_details_page = 0;
         self.work_overview.reset(0);
-        self.chat_settings_open = false;
         self.chat_models = None;
         self.load_chat_models(window, cx);
         let work_id = id.clone();
@@ -1351,7 +1345,16 @@ fn unexpected(response: Response) -> anyhow::Error {
 
 mod update_operator;
 
-fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, Option<PathBuf>)> {
+fn client_locale() -> Locale {
+    cfg!(feature = "headless-shot")
+        .then(|| std::env::var("FUZUKUE_HARNESS_LANG").ok())
+        .flatten()
+        .and_then(|tag| Locale::supported(&tag))
+        .or_else(|| sys_locale::get_locales().find_map(|tag| Locale::supported(&tag)))
+        .unwrap_or_else(|| Locale::supported("en").expect("English locale"))
+}
+
+fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(Option<SocketAddr>, Option<PathBuf>)> {
     let mut args = args.into_iter();
     let mut document = None;
     let mut address = None;
@@ -1365,7 +1368,7 @@ fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, 
             bail!("Usage: fuzukue-client [ADDRESS] [--document PATH]");
         }
     }
-    Ok((address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 7878))), document))
+    Ok((address, document))
 }
 
 fn client_profile() -> Option<PathBuf> {
@@ -1411,7 +1414,7 @@ fn main() -> Result<()> {
             None => None,
         };
         let (address, document) = launch_args(std::iter::once(address).chain(args))?;
-        return shot::run(output, address, attachments, editor, rename, document);
+        return shot::run(output, address.context("Expected fixture address")?, attachments, editor, rename, document);
     }
 
     let (address, document) = launch_args(args)?;
@@ -1421,7 +1424,9 @@ fn main() -> Result<()> {
             gpui_kit::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                cx.new(|cx| Client::new(address, document, window, cx))
+                cx.new(|cx| connections::Launcher::new(
+                    client_state_dir().join(connections::FILE_NAME), address, document, window, cx,
+                ))
             })
             .expect("open fuzukue-client window");
         });

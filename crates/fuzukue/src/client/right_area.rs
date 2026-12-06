@@ -9,12 +9,11 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
-        popover::Popover,
         v_flex, ActiveTheme as _, Icon, Sizable as _,
     },
     div,
     prelude::*,
-    px, Anchor, AnyElement, Context, Window,
+    px, AnyElement, Context, Window,
 };
 
 use super::Client;
@@ -25,6 +24,7 @@ pub(super) enum RightArea {
     Progress,
     History,
     Inbox,
+    ChatSettings,
 }
 
 impl Client {
@@ -92,31 +92,22 @@ impl Client {
             .child(self.chat_settings_button(cx))
     }
 
-    fn chat_settings_button(&self, cx: &Context<Self>) -> Popover {
-        let view = cx.weak_entity();
+    fn chat_settings_button(&self, cx: &Context<Self>) -> Button {
         let label = self.locale.text("fuzukue-client-conversation-model");
-        Popover::new("chat-model-popover")
-            .anchor(Anchor::TopRight)
-            .open(self.chat_settings_open)
-            .trigger(Button::new("chat-settings")
-                .ghost().small()
-                .icon(Icon::default().path("icons/cpu.svg"))
-                .tooltip(label)
-                .accessibility_label(label)
-                .disabled(self.selected.is_none()))
-            .on_open_change(cx.listener(|this, &open, window, cx| {
-                if open {
-                    this.open_chat_settings(window, cx);
+        Button::new("chat-settings")
+            .ghost().small()
+            .icon(Icon::default().path("icons/cpu.svg"))
+            .tooltip(label)
+            .accessibility_label(label)
+            .selected(self.right_area == Some(RightArea::ChatSettings))
+            .disabled(self.selected.is_none())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.right_area == Some(RightArea::ChatSettings) {
+                    this.select_right_area(None, cx);
                 } else {
-                    this.chat_settings_open = false;
-                    cx.notify();
+                    this.open_chat_settings(window, cx);
                 }
             }))
-            .content(move |_, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.chat_settings_panel(cx).map(IntoElement::into_any_element)
-                }).ok().flatten().unwrap_or_else(|| div().into_any_element())
-            })
     }
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
@@ -176,6 +167,7 @@ impl Client {
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
             RightArea::History => self.history_panel(cx),
             RightArea::References => self.references_panel(cx).into_any_element(),
+            RightArea::ChatSettings => self.chat_settings_panel(cx)?.into_any_element(),
         };
         Some(
             div()

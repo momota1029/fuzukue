@@ -10,7 +10,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Context, Window,
+    Context, Window,
 };
 
 use super::{unexpected, wire::Connection, Client};
@@ -54,9 +54,6 @@ impl ChatModels {
 impl Client {
     pub(super) fn chat_settings_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let id = self.selected.as_ref()?;
-        if !self.chat_settings_open {
-            return None;
-        }
         let theme = cx.theme();
         let draft = &self.drafts[id];
         let disabled = self.chat_models_task.is_some()
@@ -100,7 +97,7 @@ impl Client {
             None => v_flex().child(self.locale.text("fuzukue-client-models-loading")),
         };
         Some(v_flex().id("chat-settings-content")
-            .w(px(276.)).max_w_full().gap_2().text_sm()
+            .h_full().overflow_y_scroll().p_3().gap_2().text_sm()
             .child(div().font_semibold().child(self.locale.text("fuzukue-client-conversation-model")))
             .children(self.permission_menu(id, cx))
             .child(models)
@@ -143,13 +140,12 @@ impl Client {
     }
 
     pub(super) fn open_chat_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chat_settings_open && self.chat_models_task.is_none()
+        if self.right_area != Some(super::RightArea::ChatSettings) && self.chat_models_task.is_none()
             && self.selected.as_ref().is_some_and(|id| !self.drafts[id].action_pending)
         {
             self.load_chat_models(window, cx);
         }
-        self.chat_settings_open = true;
-        cx.notify();
+        self.select_right_area(Some(super::RightArea::ChatSettings), cx);
     }
 }
 

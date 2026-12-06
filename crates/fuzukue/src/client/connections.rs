@@ -1,0 +1,495 @@
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Write as _},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context as _, Result};
+use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::{Request, Response};
+use gpui_kit::{
+    base::{Disableable as _, StyledExt as _},
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputState},
+        v_flex, ActiveTheme as _, TitleBar,
+    },
+    div,
+    prelude::*,
+    px, App, Context, Entity, Task, Window,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{client_locale, unexpected, wire, Client};
+
+pub(super) const FILE_NAME: &str = "connections.toml";
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Destination {
+    name: String,
+    address: SocketAddr,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Connections {
+    default: Option<SocketAddr>,
+    connections: Vec<Destination>,
+}
+
+impl Connections {
+    fn load(path: &Path) -> Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(content) => {
+                toml::from_str(&content).with_context(|| format!("Reading {}", path.display()))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).with_context(|| format!("Reading {}", path.display())),
+        }
+    }
+
+    fn save_destination(path: &Path, entry: Destination, make_default: bool) -> Result<Self> {
+        Self::update(path, entry, make_default)
+            .with_context(|| format!("Saving {}", path.display()))
+    }
+
+    fn update(path: &Path, entry: Destination, make_default: bool) -> Result<Self> {
+        let directory = path
+            .parent()
+            .context("Missing connection settings directory")?;
+        fs::create_dir_all(directory)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock()?;
+
+        let mut file = Self::load(path)?;
+        if make_default {
+            file.default = Some(entry.address);
+        }
+        if let Some(saved) = file
+            .connections
+            .iter_mut()
+            .find(|saved| saved.address == entry.address)
+        {
+            *saved = entry;
+        } else {
+            file.connections.push(entry);
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        temp.write_all(toml::to_string_pretty(&file)?.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(file)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ConnectionForm {
+    pub(super) name: Entity<InputState>,
+    address: Entity<InputState>,
+}
+
+impl ConnectionForm {
+    pub(super) fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx)),
+            address: cx.new(|cx| InputState::new(window, cx).placeholder("100.x.y.z:49964")),
+        }
+    }
+
+    pub(super) fn name_field(&self, locale: Locale) -> impl IntoElement {
+        connection_field(
+            "connection-name",
+            locale.text("fuzukue-client-environment-name"),
+            &self.name,
+        )
+    }
+
+    pub(super) fn address_field(&self, locale: Locale) -> impl IntoElement {
+        connection_field(
+            "connection-address",
+            locale.text("fuzukue-client-connection-address"),
+            &self.address,
+        )
+    }
+
+    fn destination(&self, locale: Locale, cx: &App) -> Result<Destination, String> {
+        let address: SocketAddr = self.address.read(cx).value().trim().parse().map_err(|_| {
+            locale
+                .text("fuzukue-client-connection-invalid-address")
+                .to_owned()
+        })?;
+        let name = self.name.read(cx).value();
+        let name = name.trim();
+        let name = if name.is_empty() {
+            address.to_string()
+        } else {
+            name.to_owned()
+        };
+        Ok(Destination { name, address })
+    }
+
+    pub(super) fn save(&self, path: &Path, locale: Locale, cx: &App) -> Result<(), String> {
+        let destination = self.destination(locale, cx)?;
+        Connections::save_destination(path, destination, false)
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+    }
+}
+
+fn connection_field(
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<InputState>,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(div().text_sm().child(label))
+        .child(div().id(id).child(Input::new(input)))
+}
+
+pub(super) struct Launcher {
+    path: PathBuf,
+    document: Option<PathBuf>,
+    locale: Locale,
+    saved: Connections,
+    form: ConnectionForm,
+    config_error: Option<String>,
+    error: Option<String>,
+    pending: Option<Task<()>>,
+    client: Option<Entity<Client>>,
+}
+
+impl Launcher {
+    pub(super) fn new(
+        path: PathBuf,
+        address: Option<SocketAddr>,
+        document: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut launcher = Self {
+            path,
+            document,
+            locale: client_locale(),
+            saved: Connections::default(),
+            form: ConnectionForm::new(window, cx),
+            config_error: None,
+            error: None,
+            pending: None,
+            client: None,
+        };
+        launcher.reload();
+        if let Some(address) = address.or(launcher.saved.default) {
+            launcher.connect(address, None, window, cx);
+        }
+        launcher
+    }
+
+    fn reload(&mut self) {
+        match Connections::load(&self.path) {
+            Ok(saved) => {
+                self.saved = saved;
+                self.config_error = None;
+            }
+            Err(error) => self.config_error = Some(format!("{error:#}")),
+        }
+    }
+
+    fn connect(
+        &mut self,
+        address: SocketAddr,
+        destination: Option<Destination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.error = None;
+        self.pending = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match wire::command(address, &Request::ListThreads).await {
+                Ok(Response::Threads { .. }) => Ok(()),
+                Ok(response) => Err(unexpected(response)),
+                Err(error) => Err(error),
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.pending = None;
+                if let Err(error) = result {
+                    this.error = Some(format!(
+                        "{} · {address}\n{}",
+                        this.locale.text("fuzukue-client-connection-failed"),
+                        error.root_cause(),
+                    ));
+                } else {
+                    if let Some(destination) = destination {
+                        match Connections::save_destination(&this.path, destination, true) {
+                            Ok(saved) => {
+                                this.saved = saved;
+                                this.config_error = None;
+                            }
+                            Err(error) => {
+                                this.error = Some(format!("{error:#}"));
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
+                    let document = this.document.take();
+                    this.client = Some(cx.new(|cx| {
+                        let mut client = Client::new(address, document, window, cx);
+                        client.connection_file = this.path.clone();
+                        client
+                    }));
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.form.destination(self.locale, cx) {
+            Ok(destination) => self.connect(destination.address, Some(destination), window, cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for Launcher {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(client) = &self.client {
+            return client.clone().into_any_element();
+        }
+        let locale = self.locale;
+        let theme = cx.theme();
+        let connecting = self.pending.is_some();
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                TitleBar::new()
+                    .h(px(44.))
+                    .bg(theme.sidebar)
+                    .border_color(theme.border),
+            )
+            .child(
+                v_flex()
+                    .id("client-connection-screen")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .items_center()
+                    .p_5()
+                    .pt_8()
+                    .child(
+                        v_flex()
+                            .w(px(400.))
+                            .max_w_full()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_semibold()
+                                    .child(locale.text("fuzukue-client-connection-title")),
+                            )
+                            .children(self.config_error.iter().chain(self.error.iter()).map(
+                                |error| {
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.danger)
+                                        .child(error.clone())
+                                },
+                            ))
+                            .children(self.saved.connections.iter().enumerate().map(
+                                |(index, destination)| {
+                                    let destination = destination.clone();
+                                    Button::new(("saved-connection", index))
+                                        .outline()
+                                        .label(format!(
+                                            "{} · {}",
+                                            destination.name, destination.address
+                                        ))
+                                        .disabled(connecting)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.connect(
+                                                destination.address,
+                                                Some(destination.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                },
+                            ))
+                            .child(self.form.name_field(locale))
+                            .child(self.form.address_field(locale))
+                            .child(
+                                h_flex().justify_end().child(
+                                    Button::new("connect-client")
+                                        .primary()
+                                        .label(locale.text(if connecting {
+                                            "fuzukue-client-connecting"
+                                        } else {
+                                            "fuzukue-client-connect"
+                                        }))
+                                        .disabled(connecting)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(window, cx)
+                                        })),
+                                ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_updates_keep_saved_connections_and_default_from_hand_edits() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let first = "100.94.101.24:49964".parse()?;
+        let second = "[::1]:7878".parse()?;
+        fs::write(&path, "default = \"100.94.101.24:49964\"\n\n[[connections]]\nname = \"Remote\"\naddress = \"100.94.101.24:49964\"\n")?;
+        let state = Connections::save_destination(
+            &path,
+            Destination {
+                name: "Local".into(),
+                address: second,
+            },
+            false,
+        )?;
+        assert_eq!(state.default, Some(first));
+        assert_eq!(state.connections.len(), 2);
+        Connections::save_destination(
+            &path,
+            Destination {
+                name: "Desk".into(),
+                address: second,
+            },
+            true,
+        )?;
+        let state = Connections::load(&path)?;
+        assert_eq!(state.default, Some(second));
+        assert_eq!(state.connections.len(), 2);
+        assert_eq!(state.connections[1].name, "Desk");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_hand_edits_are_not_overwritten() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(FILE_NAME);
+        let malformed = "default = \"not an address\"";
+        fs::write(&path, malformed)?;
+        let entry = Destination {
+            name: "Desk".into(),
+            address: "127.0.0.1:7878".parse()?,
+        };
+        assert!(Connections::save_destination(&path, entry, true).is_err());
+        assert_eq!(fs::read_to_string(path)?, malformed);
+        Ok(())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+pub(super) async fn verify_startup(
+    address: SocketAddr,
+    output: &Path,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    use anyhow::ensure;
+    use gpui_kit::AnyWindowHandle;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(FILE_NAME);
+    let open = |path: PathBuf,
+                cx: &mut gpui_kit::AsyncApp|
+     -> Result<(AnyWindowHandle, Entity<Launcher>)> {
+        Ok(cx.update(|cx| {
+            gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
+                cx.new(|cx| Launcher::new(path, None, None, window, cx))
+            })
+        })?)
+    };
+    let (handle, view) = open(path.clone(), cx)?;
+    ensure!(view.update(cx, |view, _| view.pending.is_none()
+        && view.client.is_none()));
+    super::shot::capture(
+        cx,
+        handle,
+        &output.join("fuzukue-client-connection-startup.png"),
+    )?;
+    super::shot::click(cx, handle, "connect-client")?;
+    ensure!(view.update(cx, |view, _| view.error.is_some()));
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+
+    let unavailable = "127.0.0.1:0".parse()?;
+    Connections::save_destination(
+        &path,
+        Destination {
+            name: "Offline fixture".into(),
+            address: unavailable,
+        },
+        true,
+    )?;
+    let (handle, view) = open(path.clone(), cx)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |view, _| view.pending.is_some()) {
+        ensure!(Instant::now() < deadline, "Startup probe did not finish");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    ensure!(view.update(cx, |view, _| view.error.is_some() && view.client.is_none()));
+    super::shot::capture(
+        cx,
+        handle,
+        &output.join("fuzukue-client-connection-failed.png"),
+    )?;
+    cx.update_window(handle, |_, window, cx| {
+        let form = view.read(cx).form.clone();
+        form.name.update(cx, |input, cx| {
+            input.set_value("Fixture server", window, cx)
+        });
+        form.address.update(cx, |input, cx| {
+            input.set_value(address.to_string(), window, cx)
+        });
+    })?;
+    super::shot::click(cx, handle, "connect-client")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |view, _| view.pending.is_some()) {
+        ensure!(
+            Instant::now() < deadline,
+            "Manual connection did not finish"
+        );
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    ensure!(view.update(cx, |view, _| view.client.is_some()));
+    let saved = Connections::load(&path)?;
+    ensure!(saved.default == Some(address) && saved.connections.len() == 2);
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+
+    let (handle, view) = open(path, cx)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |view, _| view.pending.is_some()) {
+        ensure!(Instant::now() < deadline, "Saved connection did not finish");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    ensure!(view.update(cx, |view, _| view.client.is_some()));
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(())
+}

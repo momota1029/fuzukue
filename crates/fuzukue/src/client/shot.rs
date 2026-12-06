@@ -92,7 +92,10 @@ pub(super) fn run(
                 } else if attachments {
                     runner.verify_attachments(address, cx).await
                 } else {
-                    runner.verify(address, cx).await
+                    async {
+                        super::connections::verify_startup(address, &runner.output, cx).await?;
+                        runner.verify(address, cx).await
+                    }.await
                 };
                 *completed.borrow_mut() = Some(result);
                 cx.update(|cx| cx.quit());
@@ -163,12 +166,29 @@ impl Runner {
             window.has_active_dialog(cx)
         })?);
         self.click(cx, "title-add")?;
-        self.click(cx, "add-environment-address")?;
+        self.click(cx, "add-development-environment")?;
         self.capture(cx, "dogfood-development-environment.png")?;
-        self.update(cx, |_, window, cx| {
-            use gpui_kit::component::WindowExt as _;
-            window.close_dialog(cx);
-        })?;
+        self.assert_visible(cx, "add-environment-address", false)?;
+        self.click(cx, "development-environment-details")?;
+        self.click(cx, "add-environment-address")?;
+        self.capture(cx, "dogfood-development-environment-details.png")?;
+        self.click(cx, "development-environment-details")?;
+        let connection_profile = tempfile::tempdir()?;
+        let connection_file = connection_profile.path().join(super::connections::FILE_NAME);
+        // Reopen the dialog with an isolated connection profile before submitting it.
+        self.key(cx, "escape")?;
+        self.update(cx, |view, _, _| view.connection_file = connection_file.clone())?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "add-development-environment")?;
+        self.click(cx, "connection-name")?;
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Fixture server".into())))?;
+        self.key(cx, "ctrl-v")?;
+        self.click(cx, "connection-address")?;
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.to_string())))?;
+        self.key(cx, "ctrl-v")?;
+        self.click(cx, "confirm-development-environment")?;
+        let saved = std::fs::read_to_string(connection_file)?;
+        ensure!(saved.contains("Fixture server") && saved.contains(&address.to_string()));
         self.click(cx, "title-settings")?;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
         self.click(cx, "notification-sounds")?;
@@ -780,7 +800,7 @@ impl Runner {
             self.conversation_baseline(cx).await?;
         }
         self.click(cx, "chat-settings")?;
-        self.wait(cx, "configured chat models", |view| view.chat_settings_open
+        self.wait(cx, "configured chat models", |view| view.right_area == Some(super::RightArea::ChatSettings)
             && view.chat_models_task.is_none()
             && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
                 .is_some_and(|models| models.current() == "fixture-model" && models.choices.is_some())).await?;
@@ -813,7 +833,7 @@ impl Runner {
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "chat-settings-content", true)?;
-        self.key(cx, "escape")?;
+        self.click(cx, "chat-settings")?;
         self.assert_visible(cx, "chat-settings-content", false)?;
         self.click(cx, "chat-settings")?;
         self.click(cx, "work-toggle")?;
