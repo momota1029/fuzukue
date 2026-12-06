@@ -95,24 +95,43 @@ impl Client {
         let view = cx.weak_entity();
         let window_id = window.window_handle().window_id();
         cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != window_id {
+                return;
+            }
             let key = &event.keystroke;
             let mods = key.modifiers;
-            if window.window_handle().window_id() == window_id
-                && key.key.eq_ignore_ascii_case("t")
-                && mods.control
-                && mods.shift
-                && !mods.alt
-                && !mods.platform
-                && !window.has_active_dialog(cx)
-                && view
-                    .update(cx, |this, cx| this.restore_tab(window, cx))
-                    .unwrap_or(false)
-            {
+            let command = if cfg!(target_os = "macos") {
+                mods.platform && !mods.control
+            } else {
+                mods.control && !mods.platform
+            };
+            let available = !mods.alt && !window.has_active_dialog(cx);
+            let consumed = view.update(cx, |this, cx| {
+                if available {
+                    if command && !mods.shift && this.close_request.is_none() {
+                        match key.key.as_str() {
+                            "k" => {
+                                this.toggle_search(window, cx);
+                                return true;
+                            }
+                            "o" => {
+                                this.pick_document(window, cx);
+                                return true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if mods.control && mods.shift && !mods.platform
+                        && key.key.eq_ignore_ascii_case("t") && this.restore_tab(window, cx)
+                    {
+                        return true;
+                    }
+                }
+                this.record_active_tab_use(cx);
+                false
+            }).unwrap_or(false);
+            if consumed {
                 cx.stop_propagation();
-            } else if window.window_handle().window_id() == window_id {
-                let _ = view.update(cx, |this, cx| {
-                    this.record_active_tab_use(cx);
-                });
             }
         })
         .detach();

@@ -126,6 +126,20 @@ impl Runner {
         ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
         self.click(cx, "search-tabs")?;
         ensure!(!self.update(cx, |view, _, _| view.sidebar_search.visible)?);
+        self.key(cx, "ctrl-k")?;
+        ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
+        self.capture(cx, "search-shortcut.png")?;
+        self.key(cx, "ctrl-k")?;
+        self.key(cx, "ctrl-o")?;
+        ensure!(self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.has_active_dialog(cx)
+        })?);
+        self.capture(cx, "open-file-shortcut.png")?;
+        self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+        })?;
         self.click(cx, "title-add")?;
         self.capture(cx, "dogfood-title-add-menu.png")?;
         self.click(cx, "add-environment-address")?;
