@@ -707,7 +707,7 @@ impl Runner {
         self.click(cx, "work-close")?;
         self.capture(cx, "fuzukue-client-job-completed.png")?;
         if std::env::var_os("FUZUKUE_SHOT_LONG_CONVERSATION").is_some() {
-            self.conversation_baseline(cx)?;
+            self.conversation_baseline(cx).await?;
         }
         self.click(cx, "chat-settings")?;
         self.wait(cx, "configured chat models", |view| view.chat_settings_open
@@ -919,7 +919,7 @@ impl Runner {
         Ok(())
     }
 
-    fn conversation_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
+    async fn conversation_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
         use fuzukue_server_protocol::{Event, EventBody};
 
         const ROWS: usize = 5_000;
@@ -952,10 +952,12 @@ impl Runner {
             (saved, scroll)
         })?;
         let mut times = Vec::with_capacity(FRAMES);
-        cx.update_window(self.handle, |_, window, cx| {
+        let initial_height = cx.update_window(self.handle, |_, window, cx| {
             let start = Instant::now();
             window.draw(cx).clear(cx);
             eprintln!("conversation {ROWS} rows, initial draw: {:?}", start.elapsed());
+            let initial_height = self.view.read(cx).scroll.bounds_for_item(ROWS - 1)
+                .context("Missing the original tail row")?.size.height;
             for frame in 0..FRAMES {
                 let start = Instant::now();
                 self.view.update(cx, |view, cx| {
@@ -973,7 +975,8 @@ impl Runner {
                 window.draw(cx).clear(cx);
                 times.push(start.elapsed());
             }
-        })?;
+            Ok::<_, anyhow::Error>(initial_height)
+        })??;
         times.sort_unstable();
         eprintln!("conversation {ROWS} rows, {FRAMES} streamed paragraphs median update and draw: {:?}", times[FRAMES / 2]);
         cx.update_window(self.handle, |_, window, cx| {
@@ -984,6 +987,26 @@ impl Runner {
             ensure!(stats.laid_out > 0 && stats.laid_out <= 48);
             Ok::<_, anyhow::Error>(())
         })??;
+        // The Markdown parser commits asynchronously. Check the visible tail after
+        // the streamed paragraphs have increased its measured height.
+        let start = Instant::now();
+        loop {
+            let settled = cx.update_window(self.handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let scroll = &self.view.read(cx).scroll;
+                scroll.bounds_for_item(ROWS - 1).is_some_and(|row| {
+                    let difference = row.bottom() - scroll.viewport_bounds().bottom();
+                    row.size.height >= initial_height + px(150.)
+                        && difference.abs() <= px(1.)
+                })
+            })?;
+            if settled {
+                break;
+            }
+            ensure!(start.elapsed() < Duration::from_secs(5),
+                "The list did not follow the last reply as the streamed Markdown increased its height");
+            smol::Timer::after(Duration::from_millis(20)).await;
+        }
         self.capture(cx, "conversation-5000-tail.png")?;
         let anchor = gpui_kit::ListOffset { item_ix: 2500, offset_in_item: px(0.) };
         self.update(cx, |view, _, cx| {
