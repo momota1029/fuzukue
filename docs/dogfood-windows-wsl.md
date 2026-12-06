@@ -110,6 +110,8 @@ Copy-Item .\scripts\dogfood-windows.ps1 "$env:LOCALAPPDATA\Fuzukue-Dogfood\dogfo
 .\scripts\start-dogfood-windows.ps1 -InstallShortcut -Tailscale
 ```
 
+署名済み更新の対象は実行ファイルであり、インストール先の `dogfood-windows.ps1` やスタートメニュー用スクリプトは更新されません。上記のコピーとショートカット作成は、対応するソースと実行ファイルを用意した後に必要です。`Start-Dogfood.cmd` は引数を転送しないため、`Start-Dogfood.cmd -Tailscale` では有効になりません。リモート更新用の `-RemoteUpdateAddress` は別の operator のアドレスです。
+
 既存の Dogfood セッションを停止してからショートカットを起動します。server、接続確認、Git watcher、同じ PC のクライアントは `100.94.101.24:49964` を使用します。管理者権限の portproxy は必要ありません。別の Tailscale 接続済み PC からは、その PC にあるクライアントを次のように起動します。
 
 ```powershell
