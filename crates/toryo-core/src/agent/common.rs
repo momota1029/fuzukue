@@ -102,7 +102,8 @@ impl CommonAgentEvent {
             ClaudeStreamEvent::Completed { success, subtype } => Some(Self::Finished {
                 command, success, end: None, reason: if success { None } else { subtype }, original: None,
             }),
-            ClaudeStreamEvent::Session { .. } | ClaudeStreamEvent::FileEdited { .. } => None,
+            ClaudeStreamEvent::Session { .. } | ClaudeStreamEvent::FileEdited { .. }
+                | ClaudeStreamEvent::CommandRan { .. } => None,
         }
     }
 }

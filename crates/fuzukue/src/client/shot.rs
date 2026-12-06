@@ -597,7 +597,7 @@ impl Runner {
             });
             let transcript = view.transcript.as_mut().unwrap();
             let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),
-                completed: None, total_steps: None, completed_steps: None };
+                tool_id: Some("fixture-tool".into()), completed: None, total_steps: None, completed_steps: None };
             let command = WorkerReport::AllowedCommand { job_id: "job-a7b1c83d".into(), command: "cargo test".into() };
             let cursor = transcript.cursor;
             for report in [report, command] {

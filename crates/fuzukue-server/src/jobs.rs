@@ -870,8 +870,9 @@ fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
     let item = &details["item"];
     let method = event["method"].as_str();
     let mut reports = Vec::new();
+    let tool_id = item["id"].as_str().or_else(|| details["id"].as_str());
     let activity = |tool, completed, completed_steps, total_steps| WorkerReport::Activity {
-        job_id: job.into(), tool, completed, total_steps, completed_steps,
+        job_id: job.into(), tool, tool_id: tool_id.map(str::to_owned), completed, total_steps, completed_steps,
     };
     match method {
         Some("item/started") => {
@@ -887,6 +888,7 @@ fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
             }
         }
         Some("item/completed") if item["type"] == "fileChange" && item["status"] == "completed" => {
+            reports.push(activity(None, Some(true), None, None));
             let paths = item["changes"].as_array().into_iter().flatten()
                 .filter_map(|change| change["path"].as_str())
                 .map(str::to_owned).collect::<Vec<_>>();
@@ -895,6 +897,7 @@ fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
             }
         }
         Some("item/completed") if item["type"] == "commandExecution" => {
+            reports.push(activity(None, Some(true), None, None));
             // A command that ran has either been allowed by policy or approved by the user.
             if matches!(item["status"].as_str(), Some("completed" | "failed"))
                 && !item["exitCode"].is_null()
@@ -903,6 +906,9 @@ fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
                     reports.push(WorkerReport::AllowedCommand { job_id: job.into(), command: command.into() });
                 }
             }
+        }
+        Some("item/completed") if matches!(item["type"].as_str(), Some("mcpToolCall" | "webSearch" | "fileChange")) => {
+            reports.push(activity(None, Some(true), None, None));
         }
         Some("turn/plan/updated") => {
             if let Some(plan) = details["plan"].as_array().filter(|plan| !plan.is_empty()) {
@@ -918,6 +924,12 @@ fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
             Some("tool_started") => {
                 if let Some(name) = details["name"].as_str() {
                     reports.push(activity(Some(name.into()), None, None, None));
+                }
+            }
+            Some("tool_completed") => reports.push(activity(None, Some(true), None, None)),
+            Some("command_ran") => {
+                if let Some(command) = details["command"].as_str() {
+                    reports.push(WorkerReport::AllowedCommand { job_id: job.into(), command: command.into() });
                 }
             }
             Some("file_edited") => {

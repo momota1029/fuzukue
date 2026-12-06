@@ -458,6 +458,7 @@ pub enum WorkerReport {
     Activity {
         job_id: String,
         tool: Option<String>,
+        tool_id: Option<String>,
         completed: Option<bool>,
         total_steps: Option<u64>,
         completed_steps: Option<u64>,

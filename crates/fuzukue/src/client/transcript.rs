@@ -286,12 +286,14 @@ impl Transcript {
                         self.file_edits.extend(paths.into_iter().map(|path| (job_id.clone(), path)));
                         return;
                     }
-                    Some(WorkerReport::Activity { job_id, tool, total_steps, completed_steps, .. }) => {
+                    Some(WorkerReport::Activity { job_id, tool, tool_id, completed, total_steps, completed_steps }) => {
                         let job = self.job_progress.entry(job_id).or_default();
                         if total_steps.is_some() {
                             job.milestone(tool, completed_steps, total_steps);
+                        } else if completed == Some(true) {
+                            job.finish_tool(tool_id.as_deref());
                         } else if let Some(tool) = tool {
-                            job.tool(tool);
+                            job.tool(tool_id, tool);
                         }
                         return;
                     }

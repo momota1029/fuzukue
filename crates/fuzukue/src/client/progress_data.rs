@@ -6,6 +6,7 @@ pub(super) struct JobProgress {
     pub(super) milestone: Option<String>,
     pub(super) activity: Option<String>,
     pub(super) tools: Vec<String>,
+    active_tools: Vec<(Option<String>, String)>,
     pub(super) commands: Vec<String>,
     pub(super) denied: Vec<String>,
     pub(super) pending: HashMap<String, PendingApproval>,
@@ -29,8 +30,16 @@ impl JobProgress {
         }
     }
 
-    pub(super) fn tool(&mut self, name: String) {
+    pub(super) fn tool(&mut self, id: Option<String>, name: String) {
+        self.active_tools.push((id, name.clone()));
         self.activity = Some(name.clone());
         self.tools.push(name);
+    }
+
+    pub(super) fn finish_tool(&mut self, id: Option<&str>) {
+        if let Some(index) = self.active_tools.iter().rposition(|(active, _)| active.as_deref() == id) {
+            self.active_tools.remove(index);
+            self.activity = self.active_tools.last().map(|(_, name)| name.clone());
+        }
     }
 }
