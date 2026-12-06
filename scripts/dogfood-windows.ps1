@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Start', 'Stop', 'Promote')]
+    [ValidateSet('Start', 'Stop', 'Promote', 'Update', 'Revert')]
     [string]$Action = 'Start',
     [switch]$NoClient,
     [switch]$EnableGitWatch,
@@ -43,9 +43,21 @@ if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER
     }
 }
 $root = [IO.Path]::GetFullPath($root)
+$updateInstall = Join-Path $root 'update-install'
+$updateToryo = Join-Path $root 'update-bootstrap\toryo.exe'
+$updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) { $env:FUZUKUE_DOGFOOD_FEED } else { Join-Path $root 'update-feed' }
+$managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
+$updateWslArgs = @('--distribution', $Distro, '--user', $WslUser, '--exec',
+    'bash', $WslScript, '--state', $WslState)
+if ($WslWorkspace) { $updateWslArgs += @('--workspace', $WslWorkspace) }
+if ($updateFeed -match '^https?://') { $updateWslArgs += @('--update-feed', $updateFeed) }
+
 $defaultRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 $approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $defaultRoot)
 $bin = Join-Path $root 'bin'
+$toryoBin = if ($env:FUZUKUE_UPDATE_TORYO_DIR) { $env:FUZUKUE_UPDATE_TORYO_DIR } else { $bin }
+$serverBin = if ($env:FUZUKUE_UPDATE_SERVER_DIR) { $env:FUZUKUE_UPDATE_SERVER_DIR } else { $bin }
+$clientBin = if ($env:FUZUKUE_UPDATE_CLIENT_DIR) { $env:FUZUKUE_UPDATE_CLIENT_DIR } else { $bin }
 $serverHome = Join-Path $root 'server'
 $watchState = Join-Path $root 'git-watch'
 $lockPath = Join-Path $root 'session.lock'
@@ -95,7 +107,7 @@ function Stop-LoggedProcess($Process) {
 function Invoke-Toryo([string]$Scope, [hashtable]$Request) {
     $OutputEncoding = $encoding
     $json = ConvertTo-Json -InputObject $Request -Depth 10 -Compress
-    $response = $json | & (Join-Path $bin 'toryo.exe') $management $key $Scope
+    $response = $json | & (Join-Path $toryoBin 'toryo.exe') $management $key $Scope
     if ($LASTEXITCODE -ne 0) { throw "Native Toryo request failed: $($Request.op)." }
     $reply = $response | ConvertFrom-Json
     if ($reply.type -eq 'error') { throw "Native Toryo rejected $($Request.op)." }
@@ -183,6 +195,62 @@ function Invoke-Promotion([string]$JobId) {
     }
 }
 
+if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !$env:FUZUKUE_UPDATE_INSTALL)) {
+    if (!$managed -or !(Test-Path -LiteralPath $updateToryo -PathType Leaf)) {
+        throw 'Initialize the Windows update installation and its native Toryo bootstrap first.'
+    }
+    $session = Get-FileLock (Join-Path $root 'session.lock')
+    if (!$session) { throw 'Dogfood is running. The update is waiting for it to stop.' }
+    try {
+        if ($Action -eq 'Revert') {
+            & wsl.exe @updateWslArgs idle
+            if ($LASTEXITCODE -ne 0) { throw 'WSL Dogfood rollback is waiting for the installation to stop.' }
+            $workerProtocol = & wsl.exe @updateWslArgs protocol
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the WSL Toryo protocol window.' }
+            & $updateToryo update revert $updateInstall server $workerProtocol
+            if ($LASTEXITCODE -ne 0) { throw 'Windows Dogfood rollback is deferred.' }
+            $serverProtocol = & $updateToryo update protocol $updateInstall server
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the reverted Windows server protocol window.' }
+            & wsl.exe @updateWslArgs revert $serverProtocol
+            if ($LASTEXITCODE -ne 0) { throw 'WSL Dogfood rollback is deferred. Run Revert again to resume.' }
+            return
+        }
+        & $updateToryo update idle $updateInstall
+        $workerReady = $LASTEXITCODE -eq 0
+        if ($workerReady) {
+            $serverProtocol = & $updateToryo update protocol $updateInstall server
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the Windows server protocol window.' }
+            & wsl.exe @updateWslArgs update $serverProtocol
+            $workerReady = $LASTEXITCODE -eq 0
+        }
+        if ($workerReady) {
+            $workerProtocol = & wsl.exe @updateWslArgs protocol
+            $workerReady = $LASTEXITCODE -eq 0
+        }
+        if ($workerReady) {
+            & $updateToryo update apply $updateInstall $updateFeed dogfood server $workerProtocol
+            $workerReady = $LASTEXITCODE -eq 0
+        }
+        if (!$workerReady) {
+            if ($Action -eq 'Update') { throw 'Dogfood update is deferred. Check the native update status.' }
+            Write-Warning 'Dogfood update is deferred. Starting the current installations.'
+        }
+    } finally {
+        $session.Dispose()
+    }
+    if ($Action -eq 'Update') { return }
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($parameter in $PSBoundParameters.GetEnumerator()) {
+        if ($parameter.Value -is [System.Management.Automation.SwitchParameter]) {
+            if ($parameter.Value.IsPresent) { $arguments += "-$($parameter.Key)" }
+        } else {
+            $arguments += @("-$($parameter.Key)", [string]$parameter.Value)
+        }
+    }
+    & $updateToryo update run $updateInstall (Join-Path $PSHOME 'powershell.exe') @arguments
+    exit $LASTEXITCODE
+}
+
 if ($Action -eq 'Promote') {
     Invoke-Promotion $Job
     exit
@@ -225,25 +293,9 @@ $endpoint = Join-Path $management 'endpoint'
 
 try {
     if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
-    $next = Join-Path $root 'bin-next'
-    if (Test-Path -LiteralPath $next -PathType Container) {
-        foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo-server.exe', 'toryo.exe') {
-            if (!(Test-Path -LiteralPath (Join-Path $next $name) -PathType Leaf)) {
-                throw "Incomplete bin-next: missing $name."
-            }
-        }
-        $previous = Join-Path $root "bin-previous-$run"
-        if (Test-Path -LiteralPath $bin) { Move-Item -LiteralPath $bin -Destination $previous }
-        try {
-            Move-Item -LiteralPath $next -Destination $bin
-        } catch {
-            if (Test-Path -LiteralPath $previous) { Move-Item -LiteralPath $previous -Destination $bin }
-            throw
-        }
-    }
-    $serverExe = Join-Path $bin 'fuzukue-server.exe'
-    $clientExe = Join-Path $bin 'fuzukue-client.exe'
-    $watchExe = Join-Path $bin 'fuzukue-git-watch.exe'
+    $serverExe = Join-Path $serverBin 'fuzukue-server.exe'
+    $clientExe = Join-Path $clientBin 'fuzukue-client.exe'
+    $watchExe = Join-Path $serverBin 'fuzukue-git-watch.exe'
     if ($EnableGitWatch -and !(Test-Path -LiteralPath $watchExe -PathType Leaf)) { throw "Missing $watchExe" }
     if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Missing $serverExe" }
     if (!$NoClient -and !(Test-Path -LiteralPath $clientExe -PathType Leaf)) { throw "Missing $clientExe" }
@@ -280,7 +332,7 @@ try {
         foreach ($path in $key, $endpoint) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
-        $nativeExe = Join-Path $bin 'toryo-server.exe'
+        $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
         $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
         $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
         for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
@@ -303,7 +355,7 @@ try {
                 if ($ready.run -eq $run) {
                     $wslReady = $ready
                     [IO.File]::WriteAllText($wslCache, (ConvertTo-Json @{
-                        share = $wslShare; workspace = $ready.workspace; test = $ready.test
+                        share = $wslShare; workspace = $ready.workspace; test = $ready.test; bridge = $ready.bridge
                     } -Depth 6 -Compress), $encoding)
                     break
                 }
@@ -336,13 +388,14 @@ try {
     $routes = @{}
     if ($wslReady) {
         $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
+        $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
         $routes.wsl = @"
 [[toryo]]
 name = "wsl"
 host = "dogfood-wsl"
 distro = "$Distro"
 user = "$WslUser"
-bridge = "$WslState/bin/toryo-server"
+bridge = "$bridge"
 socket = "$WslState/socket"
 owner_key_file = '$wslShare\owner-key'
 project_workspace = "$($wslReady.workspace)"
@@ -437,7 +490,10 @@ approval_mode = "approve"
     }
 } finally {
     try {
-        if ($client -and !$client.HasExited) { $null = $client.CloseMainWindow() }
+        if ($client -and !$client.HasExited) {
+            $null = $client.CloseMainWindow()
+            if ($managed) { $client.WaitForExit() }
+        }
         Stop-LoggedProcess $gitWatch
         Stop-LoggedProcess $server
         if ($native) {

@@ -1,0 +1,32 @@
+param(
+    [Parameter(Mandatory = $true)][string]$Repository,
+    [Parameter(Mandatory = $true)][string]$Revision,
+    [Parameter(Mandatory = $true)][string]$BuildRoot,
+    [Parameter(Mandatory = $true)][string]$Toryo
+)
+
+$ErrorActionPreference = 'Stop'
+$commit = & git.exe -C $Repository rev-parse --verify "${Revision}^{commit}"
+if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the build revision.' }
+$main = & git.exe -C $Repository rev-list --first-parent refs/heads/main
+if ($LASTEXITCODE -ne 0 -or $commit -cnotin $main) { throw 'The revision is outside the first-parent history of local main.' }
+$root = [IO.Path]::GetFullPath($BuildRoot)
+$job = Join-Path $root ("source-" + [guid]::NewGuid().ToString('N'))
+$bundle = Join-Path $job 'source.tar'
+$source = Join-Path $job 'tree'
+$bin = Join-Path $job 'bin'
+$null = New-Item -ItemType Directory -Force -Path $source
+$packaged = $false
+try {
+    & git.exe -C $Repository archive --format=tar "--output=$bundle" $commit
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot export the promoted revision.' }
+    & tar.exe -xf $bundle -C $source
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
+    & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild
+    & $Toryo update package $source $commit $bin (Join-Path $root "windows-x64-$commit")
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
+    $packaged = $true
+} finally {
+    if ($packaged) { Remove-Item -LiteralPath $job -Recurse -Force }
+    else { Write-Warning "Build source retained at $job." }
+}

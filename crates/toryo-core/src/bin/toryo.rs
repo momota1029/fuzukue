@@ -15,7 +15,11 @@ async fn main() -> anyhow::Result<()> {
 
     let usage = format!("usage: toryo {ENDPOINT} <owner-key-file|-> <owner|agent>\n\
         Read one JSON request from stdin. With '-', read the owner key from its first line.");
-    let mut args = std::env::args_os().skip(1);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "update") {
+        return toryo_core::update_channel::run(&args[1..]);
+    }
+    let mut args = args.into_iter();
     let (Some(address), Some(key_path), Some(kind), None) =
         (args.next(), args.next(), args.next(), args.next())
     else {

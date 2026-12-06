@@ -12,6 +12,9 @@ $address = "127.0.0.1:$port"
 $bin = Join-Path $root 'bin'
 $clientExe = Join-Path $bin 'fuzukue-client.exe'
 $serverExe = Join-Path $bin 'fuzukue-server.exe'
+$updateInstall = Join-Path $root 'update-install'
+$updateToryo = Join-Path $root 'update-bootstrap\toryo.exe'
+$managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
 $supervisor = Join-Path $root 'dogfood-windows.ps1'
 $launcher = Join-Path $root 'start-dogfood-windows.ps1'
 $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -88,7 +91,12 @@ function Get-ReadyServer {
     $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
     if (!$listeners.Count) { throw "Waiting for fuzukue-server on $address." }
     $server = Get-Process -Id $listeners[0].OwningProcess
-    if ((Get-ProcessImagePath $server.Id) -ne $serverExe) { throw "Port $port is owned by a different process (PID $($server.Id))." }
+    $expected = if ($managed) {
+        $image = & $updateToryo update server-path $updateInstall
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the managed server executable.' }
+        $image
+    } else { $serverExe }
+    if ((Get-ProcessImagePath $server.Id) -ne $expected) { throw "Port $port is owned by a different process (PID $($server.Id))." }
 
     $reply = Invoke-Dogfood @{ op = 'list_document_roots' }
     foreach ($hostId in 'dogfood-wsl', 'dogfood-windows') {
@@ -106,7 +114,8 @@ function Get-ReadyServer {
     $server
 }
 
-foreach ($path in $supervisor, $clientExe) {
+$clientLauncher = if ($managed) { $updateToryo } else { $clientExe }
+foreach ($path in $supervisor, $clientLauncher) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path." }
 }
 
@@ -161,8 +170,9 @@ try {
 
     $mode = if ($started) { 'Started' } else { 'Reused' }
     Write-LaunchLog "$mode fuzukue-server PID $($server.Id); both Toryo workspaces listed."
-    $client = Start-Process $clientExe -ArgumentList $address -WorkingDirectory $root -PassThru
-    Write-LaunchLog "Opened client PID $($client.Id) at $clientExe."
+    $arguments = if ($managed) { 'update launch-client "{0}" {1}' -f $updateInstall, $address } else { $address }
+    $client = Start-Process $clientLauncher -ArgumentList $arguments -WorkingDirectory $root -PassThru
+    Write-LaunchLog "Started the client launcher (PID $($client.Id))."
 } catch {
     Write-LaunchLog "Launch failed. $($_.Exception.Message)"
     Add-Type -AssemblyName System.Windows.Forms

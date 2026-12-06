@@ -63,3 +63,17 @@ Git の dogfood 統合成功を契機に固定 commit の候補を作り、必�
 - 初回導入手順、鍵の保護方法の OS 別詳細と、鍵喪失時の本人確認手順。
 - 対象ごとの component 一覧、配布領域の具体的な容量・中間 release のサポート期限、既存 kyogo の配布・更新範囲。
 - 複数マシンの全体復帰を依頼・再開する UI と、protocol 互換を満たす切替順の具体的な算出方法。
+
+## ファイルチャネルの初期実装
+
+`toryo update` は利用者領域の bootstrap と、Windows x64・WSL/Linux x64 のネイティブ成果物を使う。bootstrap は各 OS で一度配置する。配布元はディレクトリまたは同じファイル構成を読み取り専用で返す HTTP(S) URL。Windows と WSL はそれぞれネイティブ領域へ取得し、共有フォルダを実行ファイルの置き場にしない。
+
+1. `scripts/build-update-linux.sh REPOSITORY SHA BUILD_ROOT TORYO` と `scripts/build-update-windows.ps1 -Repository REPOSITORY -Revision SHA -BuildRoot BUILD_ROOT -Toryo TORYO` を各 OS で実行する。両方が同じローカル `main` の first-parent 上の commit を指すようにする。Windows client の HLSL は SDK でコンパイルして組み込む。
+2. 公開機で一度だけ `toryo update keygen PRIVATE PUBLIC` を実行し、鍵をリポジトリや配布領域の外に保管する。各 OS の package を公開機に集約し、`toryo update publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE dogfood SEQUENCE PRIVATE` を実行する。公開時に commit と必須の成果物を照合し、release を配置してから署名済み channel manifest を置換する。
+3. 初回導入時に信頼経路で受け取った公開鍵を使い、各 OS で `toryo update init INSTALL FEED PUBLIC dogfood` を実行する。Dogfood では Windows の root・WSL の state ディレクトリそれぞれに `update-install` を置き、各 OS の bootstrap を `update-bootstrap/toryo.exe` または `update-bootstrap/toryo` に置く。既存の作業状態は従来のディレクトリに残す。
+4. `dogfood-windows.ps1 -Action Update` または次回起動前の自動確認が、まず WSL の Toryo、次に Windows の Toryo を呼ぶ。既定の配布元は各 OS 内の `update-feed`。同じ HTTP(S) 配布元を使う場合は Windows 側で `FUZUKUE_DOGFOOD_FEED` に URL を渡す。実行中は起動側の共有ロックが更新を保留し、更新のためにプロセスを終了させない。
+5. Dogfood では停止中に `dogfood-windows.ps1 -Action Revert` を実行すると、Windows、WSL の順に直前の組へ戻る。更新・復帰とも OS 間で Toryo と server の protocol window を照合してから切り替える。単独導入では `toryo update revert INSTALL` を使う。復帰前の版も保持する。同じ公開 revision は再適用せず、新しい revision で更新を再開する。取得・検証に失敗した一時ディレクトリは `INSTALL/inbox` に残る。成功時は一時ディレクトリが versioned install に移動する。
+
+通常の適用順は Toryo、server、client。適用の途中で中断した場合は journal を使って次回の適用または復帰から再開する。protocol version 2 の hello で `update_status` を選んだ接続は、`{"op":"update_status"}` で server と同じ OS の適用状態を取得できる。OS ごとの状態は `toryo update status INSTALL` でも読める。起動確認による自動復帰や機能の健全性による自動復帰は行わない。
+
+この段階では supervisor が停止し、管理下のプロセスが共有ロックを解放した間を idle とする。起動中の個々のプロセスを drain して差し替える機能、配布サーバへの組み込み、鍵のローテーション、macOS 用ビルドは後続の対象とする。

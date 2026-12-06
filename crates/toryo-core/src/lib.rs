@@ -47,6 +47,7 @@ pub use shared_build::{BuildReport, TestSpec, WindowsTestCapabilities, WindowsTe
 mod startup_probe;
 mod store;
 mod types;
+pub mod update_channel;
 #[cfg(windows)]
 mod windows;
 mod workspaces;

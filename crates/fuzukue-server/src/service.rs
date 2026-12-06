@@ -83,6 +83,7 @@ pub struct Server {
 }
 
 pub fn run() -> Result<()> {
+    let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let home = std::path::absolute(settings::home_from_args()?)?;
     let settings = Settings::load(&home)?;
     let store = Store::open(&home.join("conversations.sqlite3"))?;
@@ -243,6 +244,7 @@ impl Server {
         let mut upload = None;
         let mut first = true;
         let mut durable_replay = false;
+        let mut update_status = false;
         let mut negotiated_documents = None;
         loop {
             let mut frame = Vec::new();
@@ -268,16 +270,35 @@ impl Server {
             let can_negotiate = std::mem::replace(&mut first, false);
             match serde_json::from_slice::<Request>(&frame) {
                 Ok(Request::Hello { offer }) if can_negotiate => {
-                    let local = Hello::local(&[negotiation::DOCUMENT_EVENTS, negotiation::DURABLE_REPLAY]);
+                    let local = Hello::local(&[
+                        negotiation::DOCUMENT_EVENTS,
+                        negotiation::DURABLE_REPLAY,
+                        negotiation::UPDATE_STATUS,
+                    ]);
                     let Some(ack) = local.negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
                     };
                     durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
+                    update_status = ack.supports(negotiation::UPDATE_STATUS);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
                 Ok(Request::Hello { .. }) => {
                     return send(&mut output, error("invalid_request", "Hello must be the first request")).await;
+                }
+                Ok(Request::UpdateStatus) => {
+                    let response = if update_status {
+                        match std::env::var_os("FUZUKUE_UPDATE_INSTALL")
+                            .map(|root| toryo_core::update_channel::status(std::path::Path::new(&root)))
+                            .transpose()
+                        {
+                            Ok(status) => Response::UpdateStatus { status },
+                            Err(_) => error("update_status_unavailable", "Could not read the local update state"),
+                        }
+                    } else {
+                        error("unsupported_capability", "Negotiate update_status before requesting it")
+                    };
+                    send(&mut output, response).await?;
                 }
                 Ok(request @ (Request::ListAttachments { .. }
                     | Request::BeginAttachment { .. }
@@ -595,7 +616,7 @@ impl Server {
             | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
-            Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }

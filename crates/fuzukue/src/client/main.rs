@@ -1319,6 +1319,7 @@ fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, 
 }
 
 fn main() -> Result<()> {
+    let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let args = std::env::args_os().skip(1);
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     let mut args = args.peekable();

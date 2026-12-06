@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(bridge(&socket)?);
     }
+    let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     serve(args)
 }
 

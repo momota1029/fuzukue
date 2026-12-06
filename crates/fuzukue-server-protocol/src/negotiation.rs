@@ -8,6 +8,7 @@ pub const CURRENT: u32 = 2;
 pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";
+pub const UPDATE_STATUS: &str = "update_status";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Hello {

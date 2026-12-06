@@ -3,14 +3,20 @@ set -euo pipefail
 
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
+update_feed=
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --state) state=${2:?Missing state directory} ;;
         --workspace) repo=${2:?Missing workspace directory} ;;
+        --update-feed) update_feed=${2:?Missing update feed} ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift 2
 done
+update_root="$state/update-install"
+updater="$state/update-bootstrap/toryo"
+update_feed=${update_feed:-"$state/update-feed"}
+bin=${FUZUKUE_UPDATE_TORYO_DIR:-"$state/bin"}
 management="$state/toryo"
 key="$state/owner-key"
 socket="$state/socket"
@@ -21,7 +27,7 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 call_toryo() {
     local result
-    result=$("$state/bin/toryo" "$socket" "$key" "$1") || return
+    result=$("$bin/toryo" "$socket" "$key" "$1") || return
     if jq -e '.type == "error"' >/dev/null <<<"$result"; then
         jq -c '.value' >&2 <<<"$result"
         return 1
@@ -53,7 +59,7 @@ start_worker() {
     TORYO_RUST_TOOLCHAIN=$(dirname "$(dirname "$(rustup which rustc)")")
     export TORYO_RUST_TOOLCHAIN
     unset CODEX_HOME OPENAI_API_KEY CODEX_API_KEY
-    "$state/bin/toryo-server" "$management" fuzukue-dogfood \
+    "$bin/toryo-server" "$management" fuzukue-dogfood \
         --agent-owner --owner-key-file "$key" >"$state/toryo.endpoint" 9>&- &
     worker=$!
     trap 'kill -TERM "$worker" 2>/dev/null || true; wait "$worker" || true;
@@ -111,8 +117,8 @@ start_worker() {
             git clone --quiet --mirror --no-hardlinks "$source" "$destination"
         fi
     done
-    jq -n --arg run "$run_id" --arg workspace "$workspace" --slurpfile test "$test_file" \
-        '{run:$run,workspace:$workspace,test:$test[0]}' >"$state/ready.json.new"
+    jq -n --arg run "$run_id" --arg workspace "$workspace" --arg bridge "$bin/toryo-server" \
+        --slurpfile test "$test_file" '{run:$run,workspace:$workspace,bridge:$bridge,test:$test[0]}' >"$state/ready.json.new"
     mv -- "$state/ready.json.new" "$state/ready.json"
     while [[ ! -e $state/stop-worker ]]; do
         kill -0 "$worker"
@@ -147,8 +153,23 @@ promote() {
 }
 
 case "${1:-}" in
-    start) start_worker "${2:?Missing launch ID}" ;;
+    start)
+        if [[ -f $update_root/state.json && -z ${FUZUKUE_UPDATE_INSTALL:-} ]]; then
+            exec "$updater" update run "$update_root" bash "$0" --state "$state" --workspace "$repo" "$@"
+        fi
+        start_worker "${2:?Missing launch ID}" ;;
     stop) if [[ -d $state ]]; then touch "$state/stop-worker"; fi ;;
     promote) promote "${2:?Missing Toryo job ID}" ;;
-    *) echo 'Usage: dogfood-wsl.sh start LAUNCH_ID | stop | promote JOB_ID' >&2; exit 2 ;;
+    update)
+        if [[ $# -gt 1 ]]; then
+            exec "$updater" update apply "$update_root" "$update_feed" dogfood toryo "$2"
+        fi
+        exec "$updater" update apply "$update_root" "$update_feed" dogfood ;;
+    protocol)
+        exec "$updater" update protocol "$update_root" toryo ;;
+    idle)
+        exec "$updater" update idle "$update_root" ;;
+    revert)
+        exec "$updater" update revert "$update_root" toryo "${2:?Missing Windows server protocol window}" ;;
+    *) echo 'Usage: dogfood-wsl.sh start LAUNCH_ID | stop | promote JOB_ID | update | protocol | idle | revert PEER' >&2; exit 2 ;;
 esac

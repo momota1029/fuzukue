@@ -3326,6 +3326,7 @@ dependencies = [
  "fuzukue-server-protocol",
  "libc",
  "rand 0.8.8",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
@@ -3334,6 +3335,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
+ "ureq",
  "url",
  "windows-sys 0.61.2",
 ]
