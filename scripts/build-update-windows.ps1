@@ -22,7 +22,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot export the promoted revision.' }
     & tar.exe -xf $bundle -C $source
     if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
-    $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild
     & $Toryo update package $source $commit $bin (Join-Path $root "windows-x64-$commit")
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
