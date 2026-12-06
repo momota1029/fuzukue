@@ -13,11 +13,10 @@ pub(crate) fn composer_textarea(
 ) -> Textarea {
     Textarea::new(input)
         .appearance(false)
-        .xsmall()
+        .small()
         .pl_0()
         .pr(px(6.))
         .aria_label(label.into())
-        .text_base()
 }
 
 pub(crate) fn composing<I: EntityInputHandler>(

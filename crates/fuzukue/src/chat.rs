@@ -5507,6 +5507,8 @@ impl Workbench {
 
     fn render_composer_input(&self, cx: &Context<Self>) -> impl IntoElement {
         let input = composer_textarea(&self.input, tr!("chat-enter-a-message"))
+            .xsmall()
+            .text_base()
             .on_paste({
                 let workbench = cx.weak_entity();
                 move |item, _, cx| workbench.update(cx, |this, cx| this.paste_attachment(item, cx)).unwrap_or(false)
