@@ -90,27 +90,27 @@ server は永続 event log の各 stream に単調増加 cursor を付け、保�
 
 ## 自動統合と再作業
 
-`succeeded` かつ commit/branch を生成した job は、toryo が保存した不変 commit ID と完全な Git bundle の artifact ID、到達可能な job ref、base commit を結果に含める。bundle と参照は統合・再作業・レビュー完了まで保持し、消える作業ディレクトリを参照しない。存在・hash・到達性を検証できなければ統合せず needs_user。各 project は設定で integration branch、明示的な test command（作業ディレクトリ、timeout、環境の参照を含む）、protected paths を持つ。設定不足は needs_user。実際の秘密値はイベントやログに載せない。
+`succeeded` かつ commit/branch を生成した job は、toryo が保存した不変 commit ID と完全な Git bundle の artifact ID、到達可能な job ref、base commit を結果に含める。bundle/job-ref package は失敗・needs_user・再作業中だけ保持し、成功反映後（main 昇格は確認後）に削除する。結果 commit は repository に残す。消える作業ディレクトリを参照しない。存在・hash・到達性を検証できなければ統合せず needs_user。各 project は設定で integration branch、明示的な test command（worker と同じ環境、作業ディレクトリ、timeout）、protected paths を持つ。integration branch は任意設定で、未設定なら main を対象にする。設定不足は needs_user。実際の秘密値はイベントやログに載せない。
 
-toryo は project/統合先ごとに永続 FIFO queue を設け、投入順を固定し、同じ統合先は一件ずつ処理する。再起動時は checkpoint と operation ID で照合して再開し、二重適用しない。隔離された候補で integration branch の現在 head に job commit を適用し、設定テストを走らせる。合格した候補のみ integration branch を比較更新する。main へ直接反映しない。main への昇格は別の明示的操作とし、その対象 commit に合格した実行が必要。更新中に head が変われば再取得し候補とテストをやり直す。force 更新や競合の機械的な強制解消はしない。
+toryo は project/統合先ごとに永続 FIFO queue を設け、投入順を固定し、同じ統合先は一件ずつ処理する。再起動時は checkpoint と operation ID で照合して再開し、二重適用しない。隔離候補を main の現 head に適用して設定テストを走らせる。合格後 toryo 自身が main をローカルで compare-and-swap 更新し、直前の main head も記録する。project 設定の integration branch は任意の staging 段階とし、main の検証・昇格を省略しない。テスト後に main が動けば再適用・再テストする。force 更新は禁止。競合は agent 解決 loop へ戻し、試行上限で needs_user。protected paths に触れる候補は停止して needs_user とする。main 昇格は常にローカルのみで、push しない。
 
-toryo は `integration.queued / integration.started / integration.conflict / integration.test_started / integration.outcome` を永続化し、server は同じ ID と証拠を client に中継する。第2の構造化結果は `integrated / conflict / tests_failed / tests_passed`、summary、base/candidate/result commit、test log artifact、試行番号を含む。`tests_passed` は候補の試験合格、`integrated` は branch 更新完了を表す。conflict と tests_failed は試行の結果であり自動修復中は最終終了ではない。
+toryo は `integration.queued / integration.started / integration.conflict / integration.test_started / integration.outcome` を永続化し、server は同じ ID と証拠を client に中継する。第2の構造化結果は `integrated / promoted / conflict / tests_failed / tests_passed`、summary、base/candidate/result commit、test log artifact、試行番号を含む。`tests_passed` は候補の試験合格、`integrated` は integration branch 更新、`promoted` は main 更新完了を表し、旧 main head・新 head・test evidence を含む。conflict と tests_failed は試行の結果であり自動修復中は最終終了ではない。
 
-失敗時は同じ worker/thread を可能な限り再利用し、新しい job/attempt として自動起動する。元の task、前回結果と commit、対象 integration head、過去の試行要約、テストコマンドと失敗出力の永続 artifact、または競合ファイルと conflict markers を入力として固定する。競合解決にはさらに元 job の task/summary と integration branch の最近の commit とその意図を渡す。agent は解決理由と変更ファイルを報告し、両側の変更に対する解決を独立したレビュー可能な commit として作る。toryo はその commit と説明、差分、ログへの参照を `integration.resolution` で配信し、その候補で通常のテストを行う。client は「競合を agent が解決、試行 2/3」などと経過と判断内容へのリンクを表示する。テスト失敗も同じ再作業ループに戻る。
+失敗時は同じ worker/thread を可能な限り再利用し、新しい job/attempt として自動起動する。元の task、前回結果と commit、対象 integration head、過去の試行要約、テストコマンドと失敗出力（末尾約200行、secret-looking 値を mask）の artifact、または競合ファイルと conflict markers を入力に固定する。worker を再利用できなければ同種の新しい agent job を起動する。競合解決にはさらに元 job の task/summary と integration branch の最近の commit とその意図を渡す。agent は解決理由と変更ファイルを報告し、両側の変更に対する解決を独立したレビュー可能な commit として作る。toryo はその commit と説明、差分、ログへの参照を `integration.resolution` で配信し、その候補で通常のテストを行う。client は要約と完全な log への link、「競合を agent が解決、試行 2/3」などの経過を表示する。テスト失敗も同じ再作業ループに戻る。
 
 初回を含め最大3回の統合候補を試す。各再作業の `job.milestone` と `job.outcome`、`integration.rework_started`（parent job、attempt、原因、入力 artifact）、`integration.resolution`、統合結果を順に記録する。上限、必要な証拠の欠落、報告なし、または解決が project の protected paths に触れる場合は自動反映を止め、`needs_user` と試行履歴・理由・差分/ログ参照を表示する。protected paths は候補の差分で検査し、解決 agent の出力も同様に検査する。人間への通知は通常の競合では progress、上記停止時は notice とする。
+
+push はユーザーの approval card/decision 後に server が toryo へ送る `push(request_id, repo, remote, branch, commit, force=false)` command とする。agent 自身の `git push` と main 昇格から分離し、既存 git-watch push MCP もこの command に収束させる。同じ `request_id` は一度だけ実行する。指定 commit が branch 上にない場合、non-fast-forward は拒否し、force は別途承認された要求だけ許可する。`PushOutcome` は `pushed / rejected / failed`、remote ref、要求 commit と remote 前後の commit IDs、理由を持ち、server が永続化して client に中継する。
 
 ## 実装順と検証案
 
 1. worker MCP の milestone と必須 outcome、unreported、server/client 中継を追加。実 worker の報告・未報告・切断後再送を試す。
 2. 両接続の version/capability 交渉と durable cursor/重複排除を実装。隣接旧新版の組、通信断・再起動・保持切れを試す。
-3. 結果 artifact と永続 queue、単一 integration branch、設定テストを追加。並行完了、再起動、失敗時に main が進まないことを試す。
+3. 結果 artifact、永続 queue、任意 integration branch、設定テスト、main の CAS 昇格と push command を追加。並行完了、再起動、再送、失敗時の非更新を試す。
 4. conflict resolution と test failure の再作業を追加。両側の意図、別 commit、3回上限、protected paths、証拠の欠落を試す。
 5. 文書競合、prompt/draft、notice、update status を同じ契約につなぐ。未保存編集と外部変更、承認再送、更新中の再接続を試す。
 
 ## 未決事項
-
-- event と bundle/log artifact の保持期間、サイズ上限、失効後の snapshot 保証。
-- project ごとの protected paths の管理主体と、停止後の人間による解除・再開権限。
-- main 昇格の主体、レビューと承認の具体的 UI。統合 branch の結果と main の昇格は別操作。
-- test command の移植性、失敗出力の秘匿・表示範囲、worker/thread を再利用できないときの代替 runtime。
+- event/log の保持期間と容量上限（期間は30日を提案）。
+- protected paths の管理主体と停止後の解除権限、revert UX、promoted / push 通知文言。
+- test command の移植性と、worker/thread を再利用できないときの runtime。
