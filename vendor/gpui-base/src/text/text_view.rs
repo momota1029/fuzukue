@@ -1037,6 +1037,7 @@ impl Element for TextView {
     ) -> Self::PrepaintState {
         let state = request_layout.state.clone();
         state.read(cx).selection_adapter.clear_selection_regions();
+        state.read(cx).keyboard_link_occurrences.borrow_mut().clear();
         let max_lines_active = state.read(cx).max_lines.is_some();
         if max_lines_active {
             if let Ok(mut line_spans) = state.read(cx).line_spans.lock() {

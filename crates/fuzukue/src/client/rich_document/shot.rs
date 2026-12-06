@@ -802,7 +802,7 @@ impl Runner {
         const SOURCE: &str = r#"<fuzukue:reader title="Proof and code" controls="review" width="wide">
 
 <fuzukue:markdown id="links">
-[First](#example) · [Second](#following)
+[**First** differently styled link](#example)[Separate link](#example) · [Second](#following)
 </fuzukue:markdown>
 
 <fuzukue:markdown id="example">
@@ -835,12 +835,15 @@ Continue the proof with the next step.
             for _ in 0..10 {
                 window.focus_next(cx);
             }
-            let first = window.focused(cx).context("First Markdown link could not be focused")?;
+            let first = window.focused(cx).context("Formatted Markdown link could not be focused")?;
             window.focus_next(cx);
-            let second = window.focused(cx).context("Second Markdown link could not be focused")?;
+            let adjacent = window.focused(cx).context("Adjacent Markdown link could not be focused")?;
+            ensure!(adjacent != first, "Two links to the same target shared a Tab stop");
+            window.focus_next(cx);
+            let second = window.focused(cx).context("Following Markdown link could not be focused")?;
             ensure!(second != first, "Adjacent Markdown links shared a Tab stop");
             window.focus_prev(cx);
-            ensure!(window.focused(cx).as_ref() == Some(&first), "Shift+Tab did not return to the first Markdown link");
+            ensure!(window.focused(cx).as_ref() == Some(&adjacent), "Shift+Tab did not return to the adjacent Markdown link");
             window.focus_next(cx);
             Ok::<_, anyhow::Error>(second)
         })??;

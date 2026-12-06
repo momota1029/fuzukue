@@ -1085,6 +1085,8 @@ pub struct LinkMark {
     /// Optional identifier for footnotes.
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
+    /// Byte position of the link occurrence, shared by its styled text runs.
+    pub(super) source_start: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -3166,7 +3168,10 @@ impl NodeContext {
             .and_then(|identifier| self.link_refs.get(identifier))
             .unwrap_or(link);
         let Some(hook) = &self.link_hook else {
-            return Some(resolved.clone());
+            return Some(LinkMark {
+                source_start: link.source_start,
+                ..resolved.clone()
+            });
         };
         let replaced = hook(
             &Link {
@@ -3179,6 +3184,7 @@ impl NodeContext {
             url: replaced.url,
             identifier: None,
             title: replaced.title,
+            source_start: link.source_start,
         })
     }
 

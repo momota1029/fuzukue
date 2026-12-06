@@ -801,7 +801,7 @@ impl Inline {
 
     pub(super) fn new(
         state: Arc<Mutex<InlineState>>,
-        links: Vec<(Range<usize>, LinkMark)>,
+        mut links: Vec<(Range<usize>, LinkMark)>,
         highlights: Vec<(Range<usize>, InlineHighlight)>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> Self {
@@ -810,6 +810,7 @@ impl Inline {
             .map(|state| state.text.clone())
             .unwrap_or_default();
 
+        coalesce_link_fragments(&mut links);
         Self {
             links: Rc::new(links),
             highlights,
@@ -1233,10 +1234,10 @@ impl Inline {
         if self.links.is_empty() {
             return Vec::new();
         }
-        let Some(scroll) = GlobalState::global(cx)
-            .text_view_state()
-            .and_then(|view| view.read(cx).keyboard_link_scroll.clone())
-        else {
+        let Some(view) = GlobalState::global(cx).text_view_state() else {
+            return Vec::new();
+        };
+        let Some(scroll) = view.read(cx).keyboard_link_scroll.clone() else {
             return Vec::new();
         };
         let layout = self.styled_text.layout();
@@ -1269,6 +1270,11 @@ impl Inline {
             };
             let width = if start.y == end.y { end.x - start.x } else { bounds.right() - start.x };
             let rect = Bounds::new(start, size(width.max(px(1.)), line_height));
+            if let Some(occurrence) = link.source_start
+                && !view.read(cx).keyboard_link_occurrences.borrow_mut().insert(occurrence)
+            {
+                continue;
+            }
             let label = state.text[source_range].to_owned();
             let (focus, was_focused) = state.keyboard_links.entry(source_start)
                 .or_insert_with(|| (cx.focus_handle().tab_stop(true), false));
@@ -1322,6 +1328,17 @@ impl Inline {
         }
         elements
     }
+}
+
+/// A link with a mix of plain and styled text is one hit target.
+pub(super) fn coalesce_link_fragments(links: &mut Vec<(Range<usize>, LinkMark)>) {
+    links.dedup_by(|(next, next_link), (previous, previous_link)| {
+        if next_link.source_start.is_none() || next_link != previous_link || next.start != previous.end {
+            return false;
+        }
+        previous.end = next.end;
+        true
+    });
 }
 
 fn reveal_keyboard_link(scroll: &ScrollHandle, rect: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
