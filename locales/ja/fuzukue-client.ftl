@@ -135,3 +135,8 @@ fuzukue-client-outcome-cancelled = ワーカーの結果: キャンセル
 fuzukue-client-outcome-unreported = ワーカーの結果: 報告なし
 fuzukue-client-outcome-needs-user = ワーカーの結果: ユーザーの判断待ち
 fuzukue-client-outcome-unknown = ワーカーの結果: 不明
+
+fuzukue-client-references = 参考資料
+fuzukue-client-references-empty = 参考資料がありません
+fuzukue-client-progress = 進捗
+fuzukue-client-history = 履歴

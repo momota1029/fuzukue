@@ -26,7 +26,6 @@ use std::{
 #[derive(Default)]
 pub(super) struct Attachments {
     pub(super) pending: Vec<PendingFile>,
-    inbox_visible: bool,
     pub(super) inbox: Vec<Attachment>,
     inbox_request: u64,
 }
@@ -187,7 +186,7 @@ impl Client {
                             }
                         }
                     }
-                    if draft.attachments.inbox_visible {
+                    if this.right_area == Some(super::RightArea::Inbox) && this.selected.as_deref() == Some(&thread) {
                         this.refresh_inbox(&thread, cx);
                     }
                     cx.notify();
@@ -205,23 +204,7 @@ impl Client {
         }
     }
 
-    pub(super) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected.clone() else {
-            return;
-        };
-        let inbox = &mut self
-            .drafts
-            .get_mut(&thread)
-            .expect("inbox draft")
-            .attachments;
-        inbox.inbox_visible = !inbox.inbox_visible;
-        if inbox.inbox_visible {
-            self.refresh_inbox(&thread, cx);
-        }
-        cx.notify();
-    }
-
-    fn refresh_inbox(&mut self, thread: &str, cx: &mut Context<Self>) {
+    pub(super) fn refresh_inbox(&mut self, thread: &str, cx: &mut Context<Self>) {
         let inbox = &mut self
             .drafts
             .get_mut(thread)
@@ -426,21 +409,15 @@ impl Client {
 
     pub(super) fn inbox_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let draft = self.drafts.get(self.selected.as_ref()?)?;
-        if !draft.attachments.inbox_visible {
-            return None;
-        }
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let open = self.locale.text("fuzukue-client-open-attachment");
         let remove = self.locale.text("fuzukue-client-remove-attachment");
         Some(
             v_flex()
                 .id("attachment-inbox")
-                .max_h(px(145.))
+                .h_full()
                 .overflow_y_scroll()
-                .border_b_1()
-                .border_color(border)
-                .px_6()
+                .px_3()
                 .py_2()
                 .gap_1()
                 .when(draft.attachments.inbox.is_empty(), |panel| {

@@ -135,3 +135,8 @@ fuzukue-client-outcome-cancelled = Worker outcome: Cancelled
 fuzukue-client-outcome-unreported = Worker outcome: Unreported
 fuzukue-client-outcome-needs-user = Worker outcome: Needs user
 fuzukue-client-outcome-unknown = Worker outcome: Unknown
+
+fuzukue-client-references = Reference materials
+fuzukue-client-references-empty = No reference materials
+fuzukue-client-progress = Progress
+fuzukue-client-history = History

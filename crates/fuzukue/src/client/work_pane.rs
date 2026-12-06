@@ -5,7 +5,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, Context, Div, Stateful,
+    Context, Div, Stateful,
 };
 
 use super::{transcript::WorkKind, Client};
@@ -27,40 +27,10 @@ pub(super) enum WorkSelection {
 impl Client {
     pub(super) fn show_work(&mut self, selection: Option<WorkSelection>, cx: &mut Context<Self>) {
         self.work_selection = selection;
-        self.work_visible = true;
-        cx.notify();
+        self.select_right_area(Some(super::RightArea::Progress), cx);
     }
 
-    pub(super) fn render_work_sheet(&self, cx: &Context<Self>) -> Stateful<Div> {
-        div()
-            .id("work-sheet")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .child(
-                div()
-                    .id("work-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::rgba(0x00000060))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.work_visible = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(relative(0.75))
-                    .occlude()
-                    .child(self.render_work_pane(true, cx)),
-            )
-    }
-
-    pub(super) fn render_work_pane(&self, sheet: bool, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_work_pane(&self, cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let items: Vec<_> = ["todos", "jobs"]
             .into_iter()
@@ -131,8 +101,7 @@ impl Client {
             .flex_none()
             .bg(theme.background)
             .border_color(theme.border)
-            .when(sheet, |pane| pane.w_full().border_t_1())
-            .when(!sheet, |pane| pane.w(px(320.)).border_l_1())
+            .w_full()
             .child(
                 h_flex()
                     .p_2()
@@ -152,8 +121,7 @@ impl Client {
                             .label("×")
                             .accessibility_label(self.locale.text("fuzukue-client-close"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.work_visible = false;
-                                cx.notify();
+                                this.select_right_area(None, cx);
                             })),
                     ),
             )

@@ -35,9 +35,9 @@ pub(super) struct Search {
     pub(super) visible: bool,
     pub(super) input: Entity<InputState>,
     pub(super) loading: bool,
-    documents: Vec<DocumentSummary>,
+    pub(super) documents: Vec<DocumentSummary>,
     memos: Vec<Memo>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl Search {
@@ -134,15 +134,19 @@ impl Client {
             .focus_handle(cx)
             .focus(window, cx);
         self.load_threads(None, window, cx);
+        self.load_sidebar_items(cx);
+    }
+
+    pub(super) fn load_sidebar_items(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_search.loading {
             return;
         }
         self.sidebar_search.loading = true;
         self.sidebar_search.error = None;
         let address = self.address;
-        cx.spawn_in(window, async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             let response = wire::command(address, &Request::ListSidebarItems).await;
-            let _ = view.update_in(cx, |client, _, cx| {
+            let _ = view.update(cx, |client, cx| {
                 let search = &mut client.sidebar_search;
                 search.loading = false;
                 match response {
@@ -159,7 +163,7 @@ impl Client {
         .detach();
     }
 
-    fn open_search_result(
+    pub(super) fn open_search_result(
         &mut self,
         target: EditorTabTarget,
         window: &mut Window,

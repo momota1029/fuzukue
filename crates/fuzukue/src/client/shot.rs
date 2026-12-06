@@ -159,7 +159,7 @@ impl Runner {
             });
             cx.notify();
         })?;
-        ensure!(!self.update(cx, |view, _, _| view.work_visible)?, "Work must be closed by default");
+        ensure!(self.update(cx, |view, _, _| view.right_area.is_none())?, "Work must be closed by default");
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("work-item-0").is_none(),
@@ -168,9 +168,32 @@ impl Runner {
         })??;
         self.capture(cx, "fuzukue-client-work-closed.png")?;
         self.click(cx, "work-toggle")?;
-        self.wait(cx, "open work pane", |view| view.work_visible).await?;
+        self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
+        self.click(cx, "reference-toggle")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("reference-materials").is_some());
+            ensure!(window.shot_element_bounds("work-pane").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-references.png")?;
+        self.click(cx, "inbox")?;
+        self.capture(cx, "fuzukue-client-inbox.png")?;
+        self.update(cx, |view, _, cx| {
+            view.document_error = Some("Fixture notice".into());
+            cx.notify();
+        })?;
+        self.capture(cx, "fuzukue-client-notice.png")?;
+        smol::Timer::after(Duration::from_millis(3600)).await;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("minor-notice").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| { view.document_error = None; cx.notify(); })?;
+        self.click(cx, "work-toggle")?;
         let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>()});
@@ -501,7 +524,7 @@ impl Runner {
             view.transcript.as_ref().and_then(|t| t.work_links.keys().copied().max())
         })?.context("Approval details were not linked from the conversation")?;
         self.click(cx, &format!("work-detail-{approval_row}"))?;
-        self.wait(cx, "approval details in Work", |view| view.work_visible).await?;
+        self.wait(cx, "approval details in Work", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-approval-details.png")?;
         self.click(cx, "decline")?;
@@ -549,7 +572,7 @@ impl Runner {
         }).await?;
         self.capture(cx, "fuzukue-client-job-running.png")?;
         self.click(cx, "work-toggle")?;
-        self.wait(cx, "work pane with milestone", |view| view.work_visible).await?;
+        self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         self.capture(cx, "fuzukue-client-worker-milestone.png")?;
         self.update(cx, |view, window, cx| {
             view.drafts[&delegated].input.update(cx, |input, cx| {

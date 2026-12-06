@@ -674,37 +674,23 @@ impl Client {
                             cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
                         ),
                 )
-        } else if self.tab_busy {
-            if self
-                .active_tab
-                .is_some_and(|index| self.closing_tab.as_ref() == Some(&self.tabs[index].opening))
-            {
-                return None;
-            }
-            h_flex().child(self.locale.text("fuzukue-client-updating-tabs"))
         } else {
-            h_flex()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(self.document_error.clone()?))
-                .child(
-                    Button::new("dismiss-document-error")
-                        .label(self.locale.text("fuzukue-client-dismiss"))
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.document_error = None;
-                            cx.notify();
-                        })),
-                )
+            return None;
         };
-        Some(
-            notice
-                .px_4()
-                .py_2()
-                .text_sm()
-                .border_b_1()
-                .border_color(border),
-        )
+        Some(notice
+            .absolute()
+            .top_4()
+            .right_4()
+            .max_w(px(640.))
+            .occlude()
+            .px_4()
+            .py_2()
+            .text_sm()
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().background)
+            .shadow_md())
     }
 }
 
