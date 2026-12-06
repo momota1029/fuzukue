@@ -156,6 +156,7 @@ fuzukue-client-activity-waiting = Waiting for activity
 fuzukue-client-tools-used = Tools used
 fuzukue-client-allowed-commands = Allowed commands
 fuzukue-client-approval-denied = Approval denied
+fuzukue-client-job-draft = Draft job
 fuzukue-client-job-queued = Queued job
 fuzukue-client-job-cancelling = Cancelling job
 fuzukue-client-job-history = Job approval

@@ -129,7 +129,8 @@ async fn handle(
     let completion = turn.as_ref().and_then(jobs::tools::CompletionNotice::from_turn);
     let allowed = |tool: &Value| !plan
         || tool["annotations"]["readOnlyHint"] == true
-        || tool["name"] == "delegate";
+        || tool["name"] == "delegate"
+        || tool["name"] == "start_job";
     let result = match input["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion":input["params"]["protocolVersion"],

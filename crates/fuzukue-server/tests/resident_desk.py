@@ -81,7 +81,8 @@ def codex_fixture():
             expected_tools = {
                 "memory_save", "memory_list", "memory_read", "memory_update",
                 "memory_delete", "memory_condense", "memory_restore", "memo_read", "memo_search",
-                "delegate", "list_jobs", "job_status", "message_worker", "answer_worker", "cancel_job", "push",
+                "delegate", "start_job", "list_jobs", "job_status", "message_worker",
+                "answer_worker", "cancel_job", "push",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult",
             }
@@ -138,6 +139,20 @@ def codex_fixture():
                 assert received["request_source"] == "worker_event"
                 assert "original_request" not in received
                 answer(thread, turn, "Worker update: " + event["status"] + " " + event["text"])
+                continue
+            if original.startswith("Fixture draft "):
+                task = original.removeprefix("Fixture draft ")
+                result = call_tool(thread, "delegate", instruction=task, start=False)
+                jobs = call_tool(thread, "list_jobs")
+                job = next(job for job in jobs if job["job_id"] == result["job_id"])
+                assert job == result["job"]
+                assert (job["status"], job["instruction"], job["workspace"]) == ("draft", task, "synthetic")
+                answer(thread, turn, job["job_id"])
+                continue
+            if original.startswith("Fixture start "):
+                result = call_tool(thread, "start_job", job_id=original.split()[-1])
+                assert result["status"] == "queued"
+                answer(thread, turn, "Started")
                 continue
             if original.startswith("Fixture delegate "):
                 for task in original.removeprefix("Fixture delegate ").split(","):

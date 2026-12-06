@@ -260,13 +260,18 @@ impl Client {
 
     fn work_job_card(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let jobs = self.work_jobs();
-        let transcript = self.transcript.as_ref();
         let job = &jobs[index];
-        let id = job["id"].as_str().unwrap_or("");
         let title = job["text"].as_str().unwrap_or("");
-        let progress = transcript.and_then(|t| t.job_progress.get(id));
+        let state = job["state"].as_str();
+        if state == Some("draft") {
+            return self
+                .progress_card(None, title, "fuzukue-client-job-draft", None, cx)
+                .id(format!("work-item-{index}"));
+        }
+        let id = job["id"].as_str().unwrap_or("");
+        let progress = self.transcript.as_ref().and_then(|t| t.job_progress.get(id));
         let empty = JobProgress::default();
-        let key = match job["state"].as_str() {
+        let key = match state {
             Some("queued") => "fuzukue-client-job-queued",
             Some("cancelling") => "fuzukue-client-job-cancelling",
             _ => "fuzukue-client-job",

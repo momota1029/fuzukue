@@ -193,7 +193,8 @@ impl Runner {
             view.open_work = serde_json::json!({
                 "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
                          {"id":2,"text":"ログの確認","state":"doing"}],
-                "jobs":[{"id":"job-fixture","text":"ログの確認","state":"running"}]
+                "jobs":[{"id":"job-fixture","text":"ログの確認","state":"running"},
+                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft"}]
             });
             cx.notify();
         })?;

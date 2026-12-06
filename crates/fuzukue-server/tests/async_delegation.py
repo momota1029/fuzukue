@@ -37,8 +37,8 @@ def bridge(root):
         if op in {"submit", "develop", "reconcile_submission", "reconcile_development"}:
             job = call["request"]
             command = json.loads(call["input"]["instruction"])["command"]
-            task = re.search(r"WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
-            if task in {"NATIVE_APPROVAL", "PLAN_JOB"}:
+            task = re.search(r"DRAFT_JOB|WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
+            if task in {"DRAFT_JOB", "NATIVE_APPROVAL", "PLAN_JOB"}:
                 worker = call["input"]
                 plan = task == "PLAN_JOB"
                 assert worker["permissions"] == {"mode": "ReadOnly" if plan else "Writable",
@@ -100,13 +100,16 @@ def bridge(root):
             if cursor > after:
                 emit("agent_progress", {"cursor": cursor, "event": value})
 
-        if task == "NATIVE_APPROVAL":
-            for prompt_id, method, details in [
+        if task in {"DRAFT_JOB", "NATIVE_APPROVAL"}:
+            prompts = [
                 (1, "item/fileChange/requestApproval", {"reason": "Write fixture file"}),
                 (2, "item/commandExecution/requestApproval",
                  {"command": "printf fixture", "availableDecisions": ["decline", "acceptForSession"]}),
                 (3, "claude/requestApproval", {"command": "Edit fixture file"}),
-            ]:
+            ]
+            if task == "DRAFT_JOB":
+                prompts = prompts[:1]
+            for prompt_id, method, details in prompts:
                 event(type="question", question={"id": prompt_id, "method": method, "details": details})
                 while True:
                     cancelled, response = status()
@@ -165,7 +168,7 @@ def run(args):
         fixture = home / "desk-fixture"
         fixture.write_text("#!/bin/sh\nexec " + shlex.join([
             sys.executable, str(Path(__file__).with_name("resident_desk.py").resolve()), "--fixture",
-        ]) + "\n")
+        ]) + " 2>>" + shlex.quote(str(home / "desk-fixture.log")) + "\n")
         fixture.chmod(0o700)
         env["FUZUKUE_SERVER_CODEX"] = str(fixture)
         (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
@@ -239,6 +242,32 @@ timeout = 10000
 
     try:
         start()
+        if mock_desk:
+            thread = request(address, op="create_thread", title="Draft test")["thread"]["id"]
+            request(address, op="set_permission_mode", thread_id=thread, mode="plan")
+            draft_id = ask("draft", "Fixture draft DRAFT_JOB", "").strip()
+            assert draft_id.startswith("job-"), draft_id
+            time.sleep(1)
+            assert not (gate / "DRAFT_JOB").exists(), "Draft was submitted before start"
+            stop()
+            start()
+            time.sleep(1)
+            assert not (gate / "DRAFT_JOB").exists(), "Draft was submitted after restart"
+            request(address, op="set_permission_mode", thread_id=thread, mode="confirm")
+            ask("start-draft", f"Fixture start {draft_id}", "")
+            job = wait_for(lambda: (gate / "DRAFT_JOB").read_text() if (gate / "DRAFT_JOB").exists() else None,
+                           "started draft")
+            assert job == draft_id
+            approval = wait_for(
+                lambda: next((e for e in snapshot()["events"] if e["type"] == "worker_prompt"
+                              and e.get("job_id") == draft_id and e["kind"] == "approval"), None),
+                "started draft approval",
+            )
+            assert not completed("completed", job)
+            request(address, op="approve", thread_id=thread, prompt_id=approval["prompt_id"], approved=True)
+            wait_for(lambda: completed("completed", job), "draft execution")
+            print("fixture: draft stayed idle after restart and completed after explicit start and approval")
+
         created = request(address, op="create_thread", title="Asynchronous test")["thread"]
         thread = created["id"]
         assert created["permission_mode"] == snapshot()["permission_mode"] == "accept_edits"
@@ -286,7 +315,10 @@ timeout = 10000
             assert not snapshot()["active"]
             ask("answer", f"Fixture answer {prompt['prompt_id']}", "")
             wait_for(lambda: completed("completed", job), "completion after worker answer")
-            assert any(e.get("text") == "Selected answer from desk" for e in snapshot()["events"])
+            assert any(e["type"] == "worker_event" and e.get("job_id") == job
+                       and e.get("status") == "completed"
+                       and e["text"].splitlines()[0] == "Selected answer from desk"
+                       for e in snapshot()["events"])
             request(address, op="set_permission_mode", thread_id=thread, mode="confirm")
             ask("approvals", "Fixture delegate NATIVE_APPROVAL", "")
             job = wait_for(lambda: (gate / "NATIVE_APPROVAL").read_text()
