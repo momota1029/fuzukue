@@ -3,6 +3,7 @@ param(
     [string]$Action = 'Start',
     [switch]$NoClient,
     [switch]$EnableGitWatch,
+    [switch]$Tailscale,
     [switch]$WindowsReadOnly,
     [switch]$ApproveWindowsIsolation,
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -30,6 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$listenAddress = if ($Tailscale) { '100.94.101.24' } else { '127.0.0.1' }
 $DeskAdapter = $DeskAdapter.ToLowerInvariant()
 if (!$FrontModel) { $FrontModel = if ($DeskAdapter -eq 'claude') { 'sonnet' } else { $Model } }
 if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER_CLAUDE) {
@@ -303,7 +305,7 @@ try {
     if ($EnableGitWatch -and !(Test-Path -LiteralPath $watchExe -PathType Leaf)) { throw "Missing $watchExe" }
     if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Missing $serverExe" }
     if (!$NoClient -and !(Test-Path -LiteralPath $clientExe -PathType Leaf)) { throw "Missing $clientExe" }
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($listenAddress), $port)
     $probe.Server.ExclusiveAddressUse = $true
     try { $probe.Start() } finally { $probe.Stop() }
 
@@ -440,6 +442,7 @@ timeout = $($test.timeout)
     $default = if ($routes.ContainsKey('wsl')) { 'wsl' } else { 'windows' }
     $config = @"
 port = $port
+listen_address = "$listenAddress"
 default_workspace = "$default"
 
 [desk]
@@ -478,16 +481,16 @@ approval_mode = "approve"
         if (Test-Path -LiteralPath $stopPath) { return }
         if ($server.HasExited -or $i -ge 120) { throw "fuzukue-server did not start. See $root\server.err" }
         $tcp = [Net.Sockets.TcpClient]::new()
-        try { $tcp.Connect('127.0.0.1', $port); break }
+        try { $tcp.Connect($listenAddress, $port); break }
         catch [Net.Sockets.SocketException] { Start-Sleep -Milliseconds 250 }
         finally { $tcp.Dispose() }
     }
 
     if ($EnableGitWatch) {
-        $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --port {1}' -f $watchState, $port) git-watch $root
+        $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --address {1}:{2}' -f $watchState, $listenAddress, $port) git-watch $root
     }
-    if (!$NoClient) { $client = Start-LoggedProcess $clientExe "127.0.0.1:$port" client $root }
-    Write-Host "fuzukue dogfood is running on 127.0.0.1:$port (default workspace: $default)."
+    if (!$NoClient) { $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root }
+    Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
     $draining = $false
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {
