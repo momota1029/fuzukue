@@ -125,7 +125,9 @@ try {
 
     $mode = if ($started) { 'Started' } else { 'Reused' }
     Write-LaunchLog "$mode fuzukue-server PID $($server.Id); both Toryo workspaces listed."
-    $client = Start-Process $clientExe -ArgumentList $address -WorkingDirectory $root -PassThru
+    # The debug client is a console executable. Reuse this hidden launcher's
+    # console so Windows does not place a new console over the client window.
+    $client = Start-Process $clientExe -ArgumentList $address -WorkingDirectory $root -NoNewWindow -PassThru
     Write-LaunchLog "Opened client PID $($client.Id) at $clientExe."
 } catch {
     Write-LaunchLog "Launch failed. $($_.Exception.Message)"
