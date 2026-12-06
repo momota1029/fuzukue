@@ -1,7 +1,7 @@
 use fuzukue_rich_document::{Document, Element};
 use gpui_kit::{
-    Context, Div, Role, Window,
-    base::{Disableable as _, Selectable as _, StyledExt as _},
+    App, Context, Div, FocusHandle, Role, Window,
+    base::{Disableable as _, ElementExt as _, Selectable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -10,7 +10,11 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use std::collections::HashSet;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 use super::Origin;
@@ -21,6 +25,29 @@ pub(super) struct Settings {
     size: u8,
     wide: bool,
     alternate_paper: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Comparison {
+    saved: HashSet<String>,
+    draft: Option<HashSet<String>>,
+    pub(super) enabled: bool,
+}
+
+impl Comparison {
+    fn save(&mut self) {
+        if let Some(draft) = self.draft.take() {
+            self.saved = draft;
+            self.enabled = !self.saved.is_empty();
+        }
+    }
+}
+
+pub(super) type ControlFocusMap = RefCell<HashMap<String, Rc<ControlFocus>>>;
+
+pub(super) struct ControlFocus {
+    pub(super) handle: FocusHandle,
+    was_focused: Cell<bool>,
 }
 
 pub(super) fn foldable(element: &Element) -> bool {
@@ -219,7 +246,51 @@ impl Viewer {
             })
     }
 
-    fn fold_button(&self, element: &Element, cx: &Context<Self>) -> Button {
+    fn reader_control_focus(&self, id: &str, cx: &App) -> Rc<ControlFocus> {
+        self.reader_control_focus
+            .borrow_mut()
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                Rc::new(ControlFocus {
+                    handle: cx.focus_handle(),
+                    was_focused: Cell::new(false),
+                })
+            })
+            .clone()
+    }
+
+    fn scrollable_reader_control(&self, id: String, button: Button, cx: &Context<Self>) -> Div {
+        let focus = self.reader_control_focus(&id, cx);
+        let scroll = self.body.clone();
+        div()
+            .relative()
+            .min_w_0()
+            .max_w_full()
+            .child(button.track_focus(&focus.handle))
+            .on_prepaint(move |bounds, window, cx| {
+                let focused = focus.handle.is_focused(window);
+                let was_focused = focus.was_focused.replace(focused);
+                if !focused || was_focused {
+                    return;
+                }
+                let viewport = scroll.bounds();
+                let delta = if bounds.top() < viewport.top() {
+                    viewport.top() - bounds.top()
+                } else if bounds.bottom() > viewport.bottom() {
+                    viewport.bottom() - bounds.bottom()
+                } else {
+                    return;
+                };
+                window.defer(cx, move |window, _| {
+                    let mut offset = scroll.offset();
+                    offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+                    scroll.set_offset(offset);
+                    window.refresh();
+                });
+            })
+    }
+
+    fn fold_button(&self, element: &Element, cx: &Context<Self>) -> Div {
         let key = element.range.start;
         let open = self.opened_details.contains(&key);
         let action = self.locale().text(if open {
@@ -228,7 +299,8 @@ impl Viewer {
             "editor-reader-show"
         });
         let title = attr(element, "title").unwrap_or_default();
-        Button::new(format!("reader-details-{key}"))
+        let id = format!("reader-details-{key}");
+        let button = Button::new(id.clone())
             .label(action)
             .accessibility_label(format!("{action} · {title}"))
             .selected(open)
@@ -239,7 +311,8 @@ impl Viewer {
                     this.opened_details.insert(key);
                 }
                 cx.notify();
-            }))
+            }));
+        self.scrollable_reader_control(id, button, cx)
     }
 
     pub(super) fn reader_details(
@@ -316,7 +389,8 @@ impl Viewer {
                         .filter_map(|view| {
                             let title = attr(view, "label")?.to_owned();
                             let active = attr(view, "current") == Some("true");
-                            let button = Button::new(format!("reader-view-{}", view.range.start))
+                            let id = format!("reader-view-{}", view.range.start);
+                            let button = Button::new(id.clone())
                                 .label(title)
                                 .small()
                                 .selected(active);
@@ -325,80 +399,193 @@ impl Viewer {
                             }
                             let target = attr(view, "target")?.to_owned();
                             let anchor = element.range.start;
-                            Some(button.outline().on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_reader_target(&target, anchor, window, cx);
-                                },
-                            )))
+                            let focus = self.reader_control_focus(&id, cx);
+                            Some(
+                                button
+                                    .track_focus(&focus.handle)
+                                    .outline()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        focus.handle.focus(window, cx);
+                                        this.open_reader_target(&target, anchor, window, cx);
+                                    })),
+                            )
                         }),
                 ),
         )
     }
 
     pub(super) fn reader_matches(&self, element: &Element) -> bool {
-        self.reader_filters.is_empty()
-            || attr(element, "tags").is_none_or(|value| value.trim().is_empty())
-            || tags(element).any(|tag| self.reader_filters.contains(tag))
+        let has_tags = tags(element).next().is_some();
+        !has_tags
+            || ((self.reader_filters.is_empty()
+                || tags(element).any(|tag| self.reader_filters.contains(tag)))
+                && (!self.comparison.enabled
+                    || tags(element).any(|tag| self.comparison.saved.contains(tag))))
+    }
+
+    pub(super) fn reader_tag_highlighted(&self, element: &Element) -> bool {
+        (self.comparison.enabled || !self.reader_filters.is_empty())
+            && tags(element).next().is_some()
+            && self.reader_matches(element)
     }
 
     pub(super) fn reader_filter_controls(&self, element: &Element, cx: &Context<Self>) -> Div {
-        let elements: Vec<_> = self
-            .document
-            .elements()
-            .into_iter()
-            .filter(|element| tags(element).next().is_some())
-            .collect();
-        let matching = elements
+        let locale = self.locale();
+        let comparison_text = |english, japanese| {
+            if locale == fuzukue_i18n::Locale::JAPANESE {
+                japanese
+            } else {
+                english
+            }
+        };
+        let key = element.range.start;
+        let draft = self.comparison.draft.as_ref();
+        let controls = div().flex().flex_wrap().min_w_0().gap_2().children(
+            element
+                .children
+                .iter()
+                .filter(|child| child.name == "filter")
+                .filter_map(|child| {
+                    let tag = attr(child, "tag")?.to_owned();
+                    let label = attr(child, "label").unwrap_or(&tag).to_owned();
+                    let selected = draft.unwrap_or(&self.reader_filters).contains(&tag);
+                    let display = if selected {
+                        format!("✓ {label}")
+                    } else {
+                        label.clone()
+                    };
+                    let id = format!("reader-filter-{}", child.range.start);
+                    let button = Button::new(id.clone())
+                        .accessibility_label(label)
+                        .small()
+                        .outline()
+                        .h_auto()
+                        .min_h(px(24.))
+                        .max_w_full()
+                        .py_1()
+                        .child(div().min_w_0().whitespace_normal().child(display))
+                        .selected(selected)
+                        .toggled(selected)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let selection = this
+                                .comparison
+                                .draft
+                                .as_mut()
+                                .unwrap_or(&mut this.reader_filters);
+                            if !selection.remove(&tag) {
+                                selection.insert(tag.clone());
+                            }
+                            cx.notify();
+                        }));
+                    Some(self.scrollable_reader_control(id, button, cx))
+                }),
+        );
+        let clear_id = format!("reader-filter-clear-{key}");
+        let clear = Button::new(clear_id.clone())
+            .label(locale.text("editor-reader-clear-filters"))
+            .small()
+            .ghost()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.comparison
+                    .draft
+                    .as_mut()
+                    .unwrap_or(&mut this.reader_filters)
+                    .clear();
+                cx.notify();
+            }));
+        let visible_tags: HashSet<_> = element
+            .children
             .iter()
-            .filter(|element| self.reader_matches(element))
-            .count();
-        let mut args = fuzukue_i18n::FluentArgs::new();
-        args.set("matching", matching);
-        args.set("total", elements.len());
-        let controls = div()
+            .filter(|child| child.name == "filter")
+            .filter_map(|child| attr(child, "tag").map(str::to_owned))
+            .collect();
+        let edit_id = format!("reader-comparison-edit-{key}");
+        let edit_focus = self.reader_control_focus(&edit_id, cx);
+        let edit = Button::new(edit_id.clone())
+            .label(if draft.is_some() {
+                comparison_text("Save comparison", "比較セットを保存")
+            } else {
+                comparison_text("Edit comparison", "比較セットを編集")
+            })
+            .small()
+            .outline()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.comparison.draft.is_some() {
+                    this.comparison.save();
+                } else {
+                    this.comparison.draft = Some(this.comparison.saved.clone());
+                }
+                cx.notify();
+            }));
+        let actions = div()
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(
-                element
-                    .children
-                    .iter()
-                    .filter(|child| child.name == "filter")
-                    .filter_map(|child| {
-                        let tag = attr(child, "tag")?.to_owned();
-                        let label = attr(child, "label").unwrap_or(&tag).to_owned();
-                        Some(
-                            Button::new(format!("reader-filter-{}", child.range.start))
-                                .accessibility_label(label.clone())
-                                .small()
-                                .h_auto()
-                                .min_h(px(24.))
-                                .max_w_full()
-                                .py_1()
-                                .child(div().min_w_0().whitespace_normal().child(label))
-                                .outline()
-                                .selected(self.reader_filters.contains(&tag))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.reader_filters.remove(&tag) {
-                                        this.reader_filters.insert(tag.clone());
-                                    }
+            .child(self.scrollable_reader_control(clear_id, clear, cx))
+            .child(self.scrollable_reader_control(edit_id, edit, cx))
+            .when(draft.is_some(), |actions| {
+                actions
+                    .child(
+                        Button::new(format!("reader-comparison-all-{key}"))
+                            .label(comparison_text("Select all", "すべて選択"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(draft) = &mut this.comparison.draft {
+                                    draft.extend(visible_tags.iter().cloned());
                                     cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .child(
-                Button::new(format!("reader-filter-clear-{}", element.range.start))
-                    .label(self.locale().text("editor-reader-clear-filters"))
-                    .small()
-                    .ghost()
-                    .disabled(self.reader_filters.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_filters.clear();
-                        cx.notify();
-                    })),
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("reader-comparison-cancel-{key}"))
+                            .label(comparison_text("Cancel", "取消"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.comparison.draft = None;
+                                edit_focus.handle.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+            })
+            .when(
+                draft.is_none() && !self.comparison.saved.is_empty(),
+                |actions| {
+                    let enabled = self.comparison.enabled;
+                    actions.child(
+                        Button::new(format!("reader-comparison-show-{key}"))
+                            .label(if enabled {
+                                comparison_text("✓ Show comparison", "✓ 比較セットを表示")
+                            } else {
+                                comparison_text("Show comparison", "比較セットを表示")
+                            })
+                            .small()
+                            .outline()
+                            .selected(enabled)
+                            .toggled(enabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.comparison.enabled = !this.comparison.enabled;
+                                cx.notify();
+                            })),
+                    )
+                },
             );
+        let elements = self.document.elements();
+        let tagged = elements
+            .into_iter()
+            .filter(|element| tags(element).next().is_some());
+        let (matching, total) = tagged.fold((0, 0), |(matching, total), element| {
+            (
+                matching + usize::from(self.reader_matches(element)),
+                total + 1,
+            )
+        });
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("matching", matching);
+        args.set("total", total);
         column()
+            .min_w_0()
             .gap_2()
             .p_3()
             .border_1()
@@ -407,11 +594,19 @@ impl Viewer {
             .when_some(attr(element, "title"), |panel, title| {
                 panel.child(div().font_semibold().child(title.to_owned()))
             })
+            .when(draft.is_some(), |panel| {
+                panel.child(
+                    div()
+                        .font_semibold()
+                        .child(comparison_text("Comparison set", "比較セット")),
+                )
+            })
             .child(controls)
+            .child(actions)
             .child(
                 div()
                     .text_sm()
-                    .child(self.locale().format("editor-reader-filter-count", &args)),
+                    .child(locale.format("editor-reader-filter-count", &args)),
             )
     }
 
@@ -425,6 +620,9 @@ impl Viewer {
                     let label = attr(tag, "label")?;
                     Some(
                         div()
+                            .min_w_0()
+                            .max_w_full()
+                            .whitespace_normal()
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -432,7 +630,9 @@ impl Viewer {
                             .bg(cx.theme().muted)
                             .text_color(cx.theme().foreground)
                             .when(attr(tag, "line") == Some("dashed"), |tag| {
-                                tag.border_b_1().border_dashed().border_color(cx.theme().foreground)
+                                tag.border_b_1()
+                                    .border_dashed()
+                                    .border_color(cx.theme().foreground)
                             })
                             .child(label.to_owned()),
                     )
@@ -541,6 +741,7 @@ impl Viewer {
             cx.notify();
             return;
         };
+        self.origin_focus = window.focused(cx);
         self.origin_offset = Some(self.body.offset());
         self.origin = Some(Origin::Remote(cx.new(|cx| {
             let mut next = Self::from_source(path, self.horizontal_inset, source);

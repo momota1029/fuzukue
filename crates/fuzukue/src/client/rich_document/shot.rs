@@ -394,10 +394,14 @@ impl Runner {
             (view.path.clone(), format!("reader-details-{key}"))
         })?;
         let before = fs::read(&path)?;
-        ensure!(self.read(cx, |view| !view.is_editable_text())?, "Reader permits editing");
+        ensure!(
+            self.read(cx, |view| !view.is_editable_text())?,
+            "Reader permits editing"
+        );
         self.wait(cx, "reader body and collapsed proof", |view| {
             bounds(view, "overview").is_some() && bounds(view, "expansion").is_none()
-        }).await?;
+        })
+        .await?;
         capture(cx, self.handle, &self.output.join("rich-reader-wide.png"))?;
 
         click(cx, self.handle, "reader-outline-proof")?;
@@ -406,19 +410,27 @@ impl Runner {
         })
         .await?;
         click(cx, self.handle, &disclosure)?;
-        self.wait(cx, "expanded proof", |view| bounds(view, "expansion").is_some())
-            .await?;
+        self.wait(cx, "expanded proof", |view| {
+            bounds(view, "expansion").is_some()
+        })
+        .await?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
-            ensure!(window.shot_element_bounds("edit-expansion").is_none(), "Reader exposed a block editor");
+            ensure!(
+                window.shot_element_bounds("edit-expansion").is_none(),
+                "Reader exposed a block editor"
+            );
             Ok::<_, anyhow::Error>(())
         })??;
         capture(cx, self.handle, &self.output.join("rich-reader-proof.png"))?;
         click(cx, self.handle, &disclosure)?;
-        self.wait(cx, "collapsed proof", |view| bounds(view, "expansion").is_none())
-            .await?;
+        self.wait(cx, "collapsed proof", |view| {
+            bounds(view, "expansion").is_none()
+        })
+        .await?;
         click(cx, self.handle, "rich-back")?;
-        self.wait(cx, "return to start", |view| view.body.offset().y == px(0.)).await?;
+        self.wait(cx, "return to start", |view| view.body.offset().y == px(0.))
+            .await?;
 
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -429,85 +441,207 @@ impl Runner {
         })?;
         self.wait(cx, "link reveals a hidden proof step", |view| {
             reader_target_visible(view, "expansion")
-        }).await?;
+        })
+        .await?;
         click(cx, self.handle, "rich-back")?;
         self.wait(cx, "return restores disclosure and scroll", |view| {
             bounds(view, "expansion").is_none() && view.body.offset().y == px(0.)
-        }).await?;
+        })
+        .await?;
 
         cx.update_window(self.handle, |_, window, _| {
             window.resize(size(px(420.), px(900.)));
         })?;
         self.wait(cx, "narrow reader layout", |view| {
             view.body.bounds().size.width <= px(420.)
-        }).await?;
+        })
+        .await?;
         cx.update_window(self.handle, |_, window, cx| {
             let focus = self.view.read(cx).outline_focus.clone().unwrap();
             focus.focus(window, cx);
             window.draw(cx).clear(cx);
             let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
-            window.dispatch_event(PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            }), cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
             window.dispatch_event(PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }), cx);
         })?;
-        self.wait(cx, "keyboard opens compact outline", |view| view.outline_open).await?;
+        self.wait(cx, "keyboard opens compact outline", |view| {
+            view.outline_open
+        })
+        .await?;
         capture(cx, self.handle, &self.output.join("rich-reader-narrow.png"))?;
         click(cx, self.handle, "reader-outline-appendix")?;
         self.wait(cx, "compact outline closes after jump", |view| {
             !view.outline_open && reader_target_visible(view, "appendix")
-        }).await?;
+        })
+        .await?;
         let returned_focus = cx.update_window(self.handle, |_, window, cx| {
-            self.view.read(cx).outline_focus.as_ref().unwrap().is_focused(window)
+            self.view
+                .read(cx)
+                .outline_focus
+                .as_ref()
+                .unwrap()
+                .is_focused(window)
         })?;
-        ensure!(returned_focus, "Compact outline did not restore focus after a jump");
+        ensure!(
+            returned_focus,
+            "Compact outline did not restore focus after a jump"
+        );
         click(cx, self.handle, "rich-back")?;
-        self.wait(cx, "return before testing the filters", |view| view.body.offset().y == px(0.)).await?;
-        let (filter, clear, view_link) = self.read(cx, |view| {
+        self.wait(cx, "return before testing the filters", |view| {
+            view.body.offset().y == px(0.)
+        })
+        .await?;
+        let (filter, last_filter, clear, view_link, panel) = self.read(cx, |view| {
             let elements = view.document.elements();
-            let filter = elements.iter().find(|e| attr(e, "tag") == Some("statement")).unwrap();
+            let filter = elements
+                .iter()
+                .find(|e| attr(e, "tag") == Some("statement"))
+                .unwrap();
             let filters = elements.iter().find(|e| e.name == "filters").unwrap();
-            let sibling = elements.iter().find(|e| attr(e, "target") == Some("reader-linked.md#extra-example")).unwrap();
-            (format!("reader-filter-{}", filter.range.start),
+            let sibling = elements
+                .iter()
+                .find(|e| attr(e, "target") == Some("reader-linked.md#extra-example"))
+                .unwrap();
+            (
+                format!("reader-filter-{}", filter.range.start),
+                format!(
+                    "reader-filter-{}",
+                    filters.children.last().unwrap().range.start
+                ),
                 format!("reader-filter-clear-{}", filters.range.start),
-                format!("reader-view-{}", sibling.range.start))
+                format!("reader-view-{}", sibling.range.start),
+                filters.range.start,
+            )
         })?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             let body = self.view.read(cx).body.clone();
             let viewport = body.bounds();
-            let button = window.shot_element_bounds(filter.as_str())
+            let button = window
+                .shot_element_bounds(filter.as_str())
                 .context("Long filter label is missing")?;
-            ensure!(button.right() <= viewport.right(), "Long filter button overflows the reading pane");
-            ensure!(button.size.height > px(24.), "Long filter button did not wrap its label");
+            ensure!(
+                button.right() <= viewport.right(),
+                "Long filter button overflows the reading pane"
+            );
+            ensure!(
+                button.size.height > px(24.),
+                "Long filter button did not wrap its label"
+            );
             let before = body.offset();
-            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
-                position: viewport.center(),
-                delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
-                ..Default::default()
-            }), cx);
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: viewport.center(),
+                    delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
             window.draw(cx).clear(cx);
-            ensure!(body.offset() == before, "A horizontal gesture moved the reading pane");
+            ensure!(
+                body.offset() == before,
+                "A horizontal gesture moved the reading pane"
+            );
             Ok::<_, anyhow::Error>(())
         })??;
-        click(cx, self.handle, &filter)?;
+        self.tab_to(cx, &filter)?;
+        self.key(cx, "tab")?;
+        ensure!(
+            self.control_focused(cx, &last_filter)?,
+            "Tab skipped the last tag"
+        );
+        self.key(cx, "shift-tab")?;
+        ensure!(
+            self.control_focused(cx, &filter)?,
+            "Shift+Tab skipped the first tag"
+        );
+        self.key(cx, "enter")?;
         self.wait(cx, "filter hides the example", |view| {
             view.reader_filters.contains("statement") && bounds(view, "appendix").is_none()
-        }).await?;
-        click(cx, self.handle, &clear)?;
-        self.wait(cx, "clear restores the example", |view| bounds(view, "appendix").is_some()).await?;
+        })
+        .await?;
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-tag-focus.png"),
+        )?;
+        self.key(cx, "tab")?;
+        self.key(cx, "tab")?;
+        ensure!(self.control_focused(cx, &clear)?, "Tab skipped Clear");
+        self.key(cx, "space")?;
+        self.wait(cx, "clear restores the example", |view| {
+            bounds(view, "appendix").is_some()
+        })
+        .await?;
+        click(cx, self.handle, &filter)?;
+        ensure!(
+            self.read(cx, |view| view.reader_filters.contains("statement"))?,
+            "Mouse did not select the tag"
+        );
+        click(cx, self.handle, &filter)?;
+        ensure!(
+            self.read(cx, |view| view.reader_filters.is_empty())?,
+            "Mouse did not deselect the tag"
+        );
+
+        let edit = format!("reader-comparison-edit-{panel}");
+        let all = format!("reader-comparison-all-{panel}");
+        let cancel = format!("reader-comparison-cancel-{panel}");
+        let show = format!("reader-comparison-show-{panel}");
+        click(cx, self.handle, &edit)?;
+        click(cx, self.handle, &all)?;
+        click(cx, self.handle, &last_filter)?;
+        ensure!(
+            self.read(cx, |view| bounds(view, "appendix").is_some())?,
+            "Draft changed the displayed list"
+        );
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-comparison-edit.png"),
+        )?;
+        click(cx, self.handle, &edit)?;
+        self.wait(cx, "saved comparison filters the list", |view| {
+            view.comparison.enabled && bounds(view, "appendix").is_none()
+        })
+        .await?;
+        click(cx, self.handle, &edit)?;
+        click(cx, self.handle, &all)?;
+        click(cx, self.handle, &cancel)?;
+        ensure!(
+            self.read(cx, |view| view.comparison.enabled
+                && bounds(view, "appendix").is_none())?,
+            "Cancel changed the saved comparison"
+        );
+        click(cx, self.handle, &show)?;
+        self.wait(cx, "hide comparison restores the list", |view| {
+            bounds(view, "appendix").is_some()
+        })
+        .await?;
 
         click(cx, self.handle, "reader-font-size")?;
         click(cx, self.handle, "reader-width")?;
         click(cx, self.handle, "reader-paper")?;
         click(cx, self.handle, "reader-fold-all")?;
-        self.wait(cx, "open all reveals the proof", |view| bounds(view, "expansion").is_some()).await?;
+        self.wait(cx, "open all reveals the proof", |view| {
+            bounds(view, "expansion").is_some()
+        })
+        .await?;
         click(cx, self.handle, "reader-fold-all")?;
-        self.wait(cx, "close all hides the proof", |view| bounds(view, "expansion").is_none()).await?;
+        self.wait(cx, "close all hides the proof", |view| {
+            bounds(view, "expansion").is_none()
+        })
+        .await?;
 
-        click(cx, self.handle, &view_link)?;
+        self.tab_to(cx, &view_link)?;
+        self.key(cx, "enter")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             let view = self.view.read(cx);
@@ -515,13 +649,147 @@ impl Runner {
                 bail!("View link did not open the linked document");
             };
             let sibling = sibling.read(cx);
-            ensure!(sibling.selected.as_deref() == Some("extra-example"), "Linked view did not select the fragment");
-            ensure!(bounds(sibling, "extra-example").is_some(), "Linked view did not reveal the fragment");
+            ensure!(
+                sibling.selected.as_deref() == Some("extra-example"),
+                "Linked view did not select the fragment"
+            );
+            ensure!(
+                bounds(sibling, "extra-example").is_some(),
+                "Linked view did not reveal the fragment"
+            );
             Ok::<_, anyhow::Error>(())
         })??;
         click(cx, self.handle, "close-original")?;
-        self.wait(cx, "return to the source document", |view| view.origin.is_none()).await?;
-        ensure!(fs::read(path)? == before, "Reader interactions changed the fixture");
+        self.wait(cx, "return to the source document", |view| {
+            view.origin.is_none()
+        })
+        .await?;
+        ensure!(
+            self.control_focused(cx, &view_link)?,
+            "Back after a linked view lost the link's focus"
+        );
+        ensure!(
+            fs::read(path)? == before,
+            "Reader interactions changed the fixture"
+        );
+        self.verify_reader_nodes(cx).await
+    }
+
+    fn key(&self, cx: &mut AsyncApp, key: &'static str) -> Result<()> {
+        let keystroke = gpui_kit::Keystroke::parse(key).expect("valid fixture key");
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }), cx);
+        })?;
+        Ok(())
+    }
+
+    fn control_focused(&self, cx: &mut AsyncApp, id: &str) -> Result<bool> {
+        Ok(cx.update_window(self.handle, |_, window, cx| {
+            self.view
+                .read(cx)
+                .reader_control_focus
+                .borrow()
+                .get(id)
+                .is_some_and(|focus| focus.handle.is_focused(window))
+        })?)
+    }
+
+    fn tab_to(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        for _ in 0..32 {
+            if self.control_focused(cx, id)? {
+                return Ok(());
+            }
+            self.key(cx, "tab")?;
+        }
+        bail!("Could not reach {id} with Tab")
+    }
+
+    async fn verify_reader_nodes(&self, cx: &mut AsyncApp) -> Result<()> {
+        let source = r##"<fuzukue:reader title="Reading a directed graph">
+<fuzukue:views>
+<fuzukue:view label="Read the proof" target="#argument" />
+</fuzukue:views>
+<fuzukue:section id="graph" title="The graph">
+<fuzukue:mechanism id="diagram" title="Endpoints">
+<fuzukue:node id="start" label="Start" />
+<fuzukue:node id="end" label="End" />
+<fuzukue:edge id="arrow" from="start" to="end" evidence="supported" />
+</fuzukue:mechanism>
+</fuzukue:section>
+<fuzukue:details id="proof" title="Proof">
+<fuzukue:markdown id="argument">
+A directed edge has a start and an end.
+</fuzukue:markdown>
+</fuzukue:details>
+</fuzukue:reader>
+"##;
+        let source = source.replace(
+            "A directed edge has a start and an end.",
+            &"A directed edge has a start and an end.\n\n".repeat(45),
+        );
+        cx.update_window(self.handle, |_, window, cx| {
+            window.blur(cx);
+            self.view.update(cx, |view, cx| {
+                *view = Viewer::from_source(view.path.clone(), view.horizontal_inset, source);
+                cx.notify();
+            });
+        })?;
+        self.wait(cx, "structured diagram", |view| {
+            bounds(view, "diagram").is_some()
+        })
+        .await?;
+        click(cx, self.handle, "diagram-highlight-start")?;
+        click(cx, self.handle, "diagram-highlight-end")?;
+        ensure!(
+            self.read(cx, |view| view.highlighted_nodes.len() == 2)?,
+            "Selecting the second node cleared the first"
+        );
+        click(cx, self.handle, "diagram-highlight-start")?;
+        ensure!(
+            self.read(cx, |view| view.highlighted_nodes.len() == 1
+                && view.highlighted_nodes.contains("end"))?,
+            "Deselecting the first node changed another node's highlight"
+        );
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-node-highlight.png"),
+        )?;
+
+        let link = self.read(cx, |view| {
+            let key = view
+                .document
+                .elements()
+                .into_iter()
+                .find(|element| element.name == "view")
+                .unwrap()
+                .range
+                .start;
+            format!("reader-view-{key}")
+        })?;
+        click(cx, self.handle, &link)?;
+        self.wait(cx, "same-document link opens hidden proof", |view| {
+            reader_target_visible(view, "argument") && view.body.offset().y < px(0.)
+        })
+        .await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "same-document Back restores the origin", |view| {
+            view.body.offset().y == px(0.) && bounds(view, "argument").is_none()
+        })
+        .await?;
+        ensure!(
+            self.control_focused(cx, &link)?,
+            "Same-document Back lost the link's focus"
+        );
         Ok(())
     }
 

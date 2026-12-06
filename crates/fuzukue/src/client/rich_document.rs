@@ -56,6 +56,8 @@ struct ReturnPoint {
     tabs: HashMap<String, String>,
     opened_details: HashSet<usize>,
     reader_filters: HashSet<String>,
+    comparison_enabled: bool,
+    focus: Option<gpui_kit::FocusHandle>,
 }
 
 struct Edit {
@@ -120,6 +122,10 @@ pub(super) struct Viewer {
     outline_focus: Option<gpui_kit::FocusHandle>,
     reader_settings: reader::Settings,
     reader_filters: HashSet<String>,
+    comparison: reader::Comparison,
+    reader_control_focus: reader::ControlFocusMap,
+    highlighted_nodes: HashSet<String>,
+    origin_focus: Option<gpui_kit::FocusHandle>,
     figures: HashMap<String, figures::Figure>,
     zoomed_figure: Option<usize>,
     pending_restore: Option<(Pane, Point<Pixels>)>,
@@ -169,6 +175,10 @@ impl Viewer {
             outline_focus: None,
             reader_settings: Default::default(),
             reader_filters: HashSet::new(),
+            comparison: Default::default(),
+            reader_control_focus: Default::default(),
+            highlighted_nodes: HashSet::new(),
+            origin_focus: None,
             figures: HashMap::new(),
             zoomed_figure: None,
             pending_restore: None,
@@ -240,6 +250,8 @@ impl Viewer {
                 tabs: self.tabs.clone(),
                 opened_details: self.opened_details.clone(),
                 reader_filters: self.reader_filters.clone(),
+                comparison_enabled: self.comparison.enabled,
+                focus: window.focused(cx),
             });
         }
         let target_start = target.range.start;
@@ -247,6 +259,7 @@ impl Viewer {
             container.range.contains(&target_start) && !self.reader_matches(container)
         }) {
             self.reader_filters.clear();
+            self.comparison.enabled = false;
         }
         for container in self.document.elements() {
             if reader::foldable(container) && container.content_range.contains(&target_start) {
@@ -278,11 +291,15 @@ impl Viewer {
         cx.notify();
     }
 
-    fn back(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.return_point.take() {
             self.tabs = previous.tabs;
             self.opened_details = previous.opened_details;
             self.reader_filters = previous.reader_filters;
+            self.comparison.enabled = previous.comparison_enabled;
+            if let Some(focus) = previous.focus {
+                focus.focus(window, cx);
+            }
             if previous.wide == self.wide(window) {
                 self.pending_restore = Some((previous.pane, previous.offset));
                 self.pending_jump = None;
@@ -302,6 +319,10 @@ impl Viewer {
         self.return_point = None;
         self.opened_details = reader::default_open(&self.document);
         self.reader_filters.clear();
+        self.comparison = Default::default();
+        self.reader_control_focus.get_mut().clear();
+        self.highlighted_nodes.clear();
+        self.origin_focus = None;
         self.figures.clear();
         self.zoomed_figure = None;
         self.focus.clear();
@@ -364,6 +385,9 @@ impl Viewer {
         if let Some(offset) = self.origin_offset.take() {
             self.pending_restore = Some((Pane::Body, offset));
         }
+        if let Some(focus) = self.origin_focus.take() {
+            focus.focus(window, cx);
+        }
         match self.origin.take() {
             Some(Origin::Remote(view)) => view.update(cx, |view, cx| view.release_tab(window, cx)),
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -380,6 +404,7 @@ impl Viewer {
             return;
         }
         self.close_origin(window, cx);
+        self.origin_focus = window.focused(cx);
         self.origin_offset = Some(self.body.offset());
         let remote = self.remote.as_ref().unwrap();
         let mut locator = remote.file.locator.clone();
