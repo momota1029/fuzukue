@@ -284,6 +284,12 @@ impl Store {
                         append(tx, &job.thread_id, &EventBody::AutoApproved {
                             text: format!("Worker · {text}"), prompt_id: Some(prompt_id.clone()),
                         })?;
+                        append(tx, &job.thread_id, &EventBody::Progress {
+                            text: String::new(),
+                            worker_report: Some(fuzukue_server_protocol::WorkerReport::AllowedCommand {
+                                job_id: job.id.clone(), command: text.clone(),
+                            }),
+                        })?;
                     }
                     EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
                         let status = match kind {

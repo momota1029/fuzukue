@@ -30,6 +30,7 @@ mod wire;
 mod work_pane;
 mod right_area;
 mod history;
+mod progress_data;
 
 use right_area::RightArea;
 
@@ -124,7 +125,6 @@ struct Client {
     notice: Option<(String, std::time::Instant)>,
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
-    work_details_page: usize,
     chat_settings_open: bool,
     chat_models: Option<(String, Vec<fuzukue_server_protocol::WorkerModel>)>,
     chat_models_loading: bool,
@@ -182,7 +182,6 @@ impl Client {
             notice: None,
             work_selection: None,
             work_items_page: 0,
-            work_details_page: 0,
             chat_settings_open: false,
             chat_models: None,
             chat_models_loading: false,
@@ -271,7 +270,6 @@ impl Client {
         }
         self.work_selection = None;
         self.work_items_page = 0;
-        self.work_details_page = 0;
         self.chat_settings_open = false;
         self.selected = None;
         self.selected_opening = None;
@@ -317,7 +315,6 @@ impl Client {
         }
         self.work_selection = None;
         self.work_items_page = 0;
-        self.work_details_page = 0;
         self.chat_settings_open = false;
         let work_id = id.clone();
         let work_tab = opening.clone();
@@ -703,7 +700,7 @@ impl Client {
                     let thread = thread.clone();
                     let prompt_id = prompt.pending.id.clone();
                     Button::new(format!("worker-{label}-{index}"))
-                        .label(label)
+                        .label(self.locale.text(if approved { "chat-approve" } else { "chat-decline" }))
                         .ghost()
                         .xsmall()
                         .disabled(disabled)

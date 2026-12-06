@@ -146,3 +146,15 @@ fuzukue-client-git-empty = コミットがありません
 fuzukue-client-git-unavailable = Git 履歴を取得できません
 fuzukue-client-file-history = ファイル編集
 fuzukue-client-file-history-empty = 記録された編集はありません
+
+fuzukue-client-progress-unavailable = 全体の進捗は不明
+fuzukue-client-milestone = 現在のマイルストーン
+fuzukue-client-current-activity = 現在の作業
+fuzukue-client-activity-waiting = 作業の報告待ち
+fuzukue-client-tools-used = 使用したツール
+fuzukue-client-allowed-commands = 許可されたコマンド
+fuzukue-client-approval-denied = 許可されませんでした
+fuzukue-client-job-queued = 開始待ちの仕事
+fuzukue-client-job-cancelling = 中止中の仕事
+fuzukue-client-job-history = 仕事の許可状況
+fuzukue-client-desk = 応答エージェント

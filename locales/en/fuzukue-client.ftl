@@ -146,3 +146,15 @@ fuzukue-client-git-empty = No commits
 fuzukue-client-git-unavailable = Git history is unavailable
 fuzukue-client-file-history = File edits
 fuzukue-client-file-history-empty = No recorded edits
+
+fuzukue-client-progress-unavailable = Overall progress unavailable
+fuzukue-client-milestone = Current milestone
+fuzukue-client-current-activity = Current activity
+fuzukue-client-activity-waiting = Waiting for activity
+fuzukue-client-tools-used = Tools used
+fuzukue-client-allowed-commands = Allowed commands
+fuzukue-client-approval-denied = Approval denied
+fuzukue-client-job-queued = Queued job
+fuzukue-client-job-cancelling = Cancelling job
+fuzukue-client-job-history = Job approval
+fuzukue-client-desk = Response agent

@@ -572,9 +572,36 @@ impl Runner {
                 })
         }).await?;
         self.capture(cx, "fuzukue-client-job-running.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
+            view.open_work = serde_json::json!({
+                "todos": [{"text":"Review notes","state":"doing"}],
+                "jobs": [{"id":"job-a7b1c83d","text":"Review the example","state":"running"}]
+            });
+            let transcript = view.transcript.as_mut().unwrap();
+            let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),
+                completed: None, total_steps: None, completed_steps: None };
+            let command = WorkerReport::AllowedCommand { job_id: "job-a7b1c83d".into(), command: "cargo test".into() };
+            let cursor = transcript.cursor;
+            for report in [report, command] {
+                transcript.apply(Event { cursor: transcript.cursor + 1,
+                    body: EventBody::Progress { text: String::new(), worker_report: Some(report) } });
+            }
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
         self.click(cx, "work-toggle")?;
         self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         self.capture(cx, "fuzukue-client-worker-milestone.png")?;
+        self.click(cx, "job-detail-job-a7b1c83d")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("job-progress-detail").is_some());
+            ensure!(window.shot_element_bounds("todo-card-0").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-progress-job-detail.png")?;
+        self.click(cx, "work-back")?;
         self.update(cx, |view, window, cx| {
             view.drafts[&delegated].input.update(cx, |input, cx| {
                 input.set_value("Any progress?", window, cx);
