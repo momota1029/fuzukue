@@ -23,9 +23,10 @@ use super::{
 const CHAT: &[u8] = include_bytes!("../../assets/icons/message-square.svg");
 const PAPER: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
 const FILE: &[u8] = include_bytes!("../../assets/icons/file-pen-line.svg");
+#[cfg(test)]
 const NEW_CHAT: &[u8] = include_bytes!("../../assets/icons/sidebar-chat-plus.svg");
+#[cfg(test)]
 const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.svg");
-const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
 const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
 const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
@@ -117,11 +118,11 @@ fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
 }
 
 impl Client {
-    fn tabs_available(&self) -> bool {
+    pub(super) fn tabs_available(&self) -> bool {
         !self.tab_busy && !self.fetching && self.close_request.is_none()
     }
 
-    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_search.visible = !self.sidebar_search.visible;
         cx.notify();
         if !self.sidebar_search.visible {
@@ -316,9 +317,6 @@ impl Client {
         let theme = cx.theme();
         let sidebar = theme.sidebar;
         let border = theme.border;
-        let muted = theme.muted_foreground;
-        let available = self.tabs_available();
-        let locale = self.locale;
         v_flex()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
@@ -326,41 +324,7 @@ impl Client {
             .bg(sidebar)
             .border_r_1()
             .border_color(border)
-            .child(
-                h_flex()
-                    .h(px(48.))
-                    .flex_none()
-                    .px_2()
-                    .gap_1()
-                    .child(
-                        icon_button(
-                            "new-thread",
-                            locale.text("fuzukue-client-new-thread"),
-                            NEW_CHAT,
-                            cx,
-                        )
-                        .disabled(!available)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.create_thread(window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button(
-                            "new-memo",
-                            locale.text("fuzukue-client-new-memo"),
-                            NEW_MEMO,
-                            cx,
-                        )
-                        .disabled(!available)
-                        .on_click(cx.listener(|this, _, window, cx| this.create_memo(window, cx))),
-                    )
-                    .child(
-                        icon_button("search-tabs", locale.text("fuzukue-client-search"), SEARCH, cx)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_search(window, cx)),
-                            ),
-                    ),
-            )
+
             .child(
                 v_flex()
                     .id("open-tabs")
@@ -375,14 +339,7 @@ impl Client {
                         }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
                     ),
             )
-            .children(self.list_error.as_ref().map(|error| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(error.clone())
-            }))
+
     }
 
     fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {

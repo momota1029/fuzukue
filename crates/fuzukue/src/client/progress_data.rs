@@ -17,7 +17,12 @@ pub(super) struct PendingApproval {
 }
 
 impl JobProgress {
-    pub(super) fn milestone(&mut self, message: Option<String>, step: Option<u64>, total: Option<u64>) {
+    pub(super) fn milestone(
+        &mut self,
+        message: Option<String>,
+        step: Option<u64>,
+        total: Option<u64>,
+    ) {
         self.milestone = message;
         if let (Some(step), Some(total)) = (step, total) {
             self.estimate = (total > 0 && step <= total).then_some((step, total));

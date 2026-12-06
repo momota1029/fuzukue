@@ -374,6 +374,34 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(Request::AddDevelopmentEnvironment { environment }) => {
+                    let response = match Settings::environment_route(&self.home, &environment) {
+                        Ok(route) => match route.agent(serde_json::json!({
+                            "op":"list_files", "workspace":route.project_workspace, "relative_path":"",
+                        }), "file_entries").await {
+                            Ok(_) => match self.settings.add_environment(&self.home, environment, route) {
+                                Ok(()) => Response::DevelopmentEnvironmentAdded,
+                                Err(err) => error("environment", &err.to_string()),
+                            },
+                            Err(_) => error("environment", "Could not open the selected development environment"),
+                        },
+                        Err(err) => error("environment", &err.to_string()),
+                    };
+                    send(&mut output, response).await?;
+                }
+                Ok(Request::AddReferenceFolder { folder }) => {
+                    let response = match self.document_request(Request::ListFiles {
+                        toryo_id: folder.toryo_id.clone(), relative_path: folder.path.clone(),
+                    }).await {
+                        Response::FileEntries { .. } => match self.store.add_reference_folder(&folder)
+                            .and_then(|_| self.store.reference_folders()) {
+                            Ok(folders) => Response::ReferenceFolders { folders },
+                            Err(_) => error("storage", "Could not save the folder"),
+                        },
+                        response => response,
+                    };
+                    send(&mut output, response).await?;
+                }
                 Ok(Request::ListGitHistory { skip, head }) => {
                     let response = match self.settings.workspace(None) {
                         Ok(route) => match route.agent(serde_json::json!({
@@ -495,6 +523,15 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
+            Request::GetConversationModel { thread_id } => Response::ConversationModel {
+                model: self.store.conversation_model(&thread_id)?,
+                default: self.settings.models.front.clone(),
+            },
+            Request::SetConversationModel { thread_id, model } => match self.store.set_conversation_model(&thread_id, model.as_deref()) {
+                Ok(()) => Response::ConversationModel { model, default: self.settings.models.front.clone() },
+                Err(err) => error("conversation_model", &err.to_string()),
+            },
+            Request::ListReferenceFolders => Response::ReferenceFolders { folders: self.store.reference_folders()? },
             Request::GetChatModels => Response::ChatModels {
                 front: self.settings.models.front.clone(),
                 workers: self.settings.workspaces().iter().map(|route| fuzukue_server_protocol::WorkerModel {
@@ -611,7 +648,8 @@ impl Server {
             | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
-            Request::ListGitHistory { .. } | Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
+            | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }

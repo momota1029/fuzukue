@@ -276,6 +276,7 @@ impl ToryoCore {
             git: GitResult {
                 reference: trial_ref,
                 commit: commit.clone(),
+                changed_paths: Vec::new(),
             },
             conflict,
             log_directory: directory.clone(),

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{Document, DocumentCreation, DocumentLocator, DocumentSnapshot, EditorTab, EditorTabTarget, Request, Response};
-use gpui_kit::{component::WindowExt as _, AsyncApp, ClipboardItem};
+use gpui_kit::{component::WindowExt as _, AppContext as _, AsyncApp, ClipboardItem};
 use sha2::{Digest as _, Sha256};
 use smol::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -448,6 +448,7 @@ impl Runner {
         );
         restarted.capture(cx, "tab-restored-after-restart.png")?;
 
+        restarted.click(cx, "title-add")?;
         restarted.click(cx, "new-thread")?;
         restarted
             .wait(cx, "new conversation opened in a tab", |view| {
@@ -659,8 +660,9 @@ impl Runner {
             "Renaming a conversation did not persist its title"
         );
 
+        self.click(cx, "title-add")?;
         self.click(cx, "new-memo")?;
-        self.wait(cx, "new memo opened from the sidebar", |view| {
+        self.wait(cx, "new memo opened from the add menu", |view| {
             !view.tab_busy && view.tabs.len() == count + 1 && view.active_tab.is_some_and(|index| {
                 view.tabs[index].memo.is_some()
             })
@@ -1061,6 +1063,14 @@ impl Runner {
             "Ambiguous creation added a tab"
         );
         self.capture(cx, "chat-created-document-candidates.png")?;
+        self.click(cx, "inbox")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds(&format!("inbox-generated-{}", support.id)).is_some());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-inbox-generated.png")?;
+        self.click(cx, "inbox")?;
 
         self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "generated document explicitly closed", |view| {

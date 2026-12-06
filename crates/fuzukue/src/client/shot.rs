@@ -122,6 +122,23 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
+        self.click(cx, "title-main-menu")?;
+        ensure!(!self.update(cx, |view, _, _| view.sidebar_visible)?);
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "title-add")?;
+        self.capture(cx, "dogfood-title-add-menu.png")?;
+        self.click(cx, "add-environment-address")?;
+        self.capture(cx, "dogfood-development-environment.png")?;
+        self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+        })?;
+        self.click(cx, "title-settings")?;
+        self.capture(cx, "dogfood-global-settings.png")?;
+        self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+        })?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
         self.search(cx, "").await?;
@@ -593,6 +610,29 @@ impl Runner {
         self.click(cx, "work-toggle")?;
         self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         self.capture(cx, "fuzukue-client-worker-milestone.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody, PromptKind};
+            let transcript = view.transcript.as_mut().unwrap();
+            let cursor = transcript.cursor;
+            transcript.apply(Event { cursor: cursor + 1, body: EventBody::WorkerPrompt {
+                job_id: "job-a7b1c83d".into(), prompt_id: "fixture-worker-approval".into(),
+                kind: PromptKind::Approval, text: "Run the full test suite".into(), approval_choices: None,
+            }});
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
+        self.capture(cx, "dogfood-progress-pending.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody};
+            let transcript = view.transcript.as_mut().unwrap();
+            let cursor = transcript.cursor;
+            transcript.apply(Event { cursor: cursor + 1, body: EventBody::ApprovalDecided {
+                prompt_id: "fixture-worker-approval".into(), approved: false,
+            }});
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
+        self.capture(cx, "dogfood-progress-denied.png")?;
         self.click(cx, "job-detail-job-a7b1c83d")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -623,6 +663,11 @@ impl Runner {
         self.wait(cx, "configured chat models", |view| view.chat_settings_open
             && view.chat_models.as_ref().is_some_and(|(front, _)| front == "fixture-model")).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
+        self.click(cx, "chat-front-model")?;
+        self.capture(cx, "dogfood-chat-model.png")?;
+        self.click(cx, "confirm-chat-model")?;
+        self.wait(cx, "model selection saved", |view| view.drafts.get(&delegated)
+            .is_some_and(|draft| !draft.action_pending && draft.error.is_none())).await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         Ok(())

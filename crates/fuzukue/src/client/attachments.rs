@@ -409,6 +409,7 @@ impl Client {
 
     pub(super) fn inbox_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let draft = self.drafts.get(self.selected.as_ref()?)?;
+        let generated = self.transcript.as_ref().map_or(&[][..], |t| t.generated_documents.as_slice());
         let muted = cx.theme().muted_foreground;
         let open = self.locale.text("fuzukue-client-open-attachment");
         let remove = self.locale.text("fuzukue-client-remove-attachment");
@@ -420,7 +421,7 @@ impl Client {
                 .px_3()
                 .py_2()
                 .gap_1()
-                .when(draft.attachments.inbox.is_empty(), |panel| {
+                .when(draft.attachments.inbox.is_empty() && generated.is_empty(), |panel| {
                     panel.child(
                         div()
                             .text_sm()
@@ -428,6 +429,15 @@ impl Client {
                             .child(self.locale.text("fuzukue-client-inbox-empty")),
                     )
                 })
+                .children(generated.iter().map(|document| {
+                    let id = document.id.clone();
+                    Button::new(format!("inbox-generated-{id}")).ghost().small()
+                        .label(document.display_name.clone())
+                        .tooltip(document.locator.relative_path.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_document_id(id.clone(), window, cx);
+                        }))
+                }))
                 .children(draft.attachments.inbox.iter().map(|file| {
                     let to_open = file.clone();
                     let to_remove = file.clone();

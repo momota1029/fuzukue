@@ -31,6 +31,7 @@ mod work_pane;
 mod right_area;
 mod history;
 mod progress_data;
+mod title_bar;
 
 use right_area::RightArea;
 
@@ -116,6 +117,9 @@ struct Client {
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     sidebar_search: sidebar::Search,
+    sidebar_visible: bool,
+    title_add_open: bool,
+    reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     scroll: ScrollHandle,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
@@ -123,6 +127,7 @@ struct Client {
     right_area: Option<RightArea>,
     history: history::History,
     notice: Option<(String, std::time::Instant)>,
+    seen_notices: [Option<String>; 5],
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
     chat_settings_open: bool,
@@ -156,6 +161,9 @@ impl Client {
             address,
             locale,
             sidebar_search,
+            sidebar_visible: true,
+            title_add_open: false,
+            reference_folders: Vec::new(),
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
@@ -180,6 +188,7 @@ impl Client {
             right_area: None,
             history: history::History::new(cx.weak_entity()),
             notice: None,
+            seen_notices: Default::default(),
             work_selection: None,
             work_items_page: 0,
             chat_settings_open: false,
@@ -427,9 +436,21 @@ impl Client {
                                     if let Some(transcript) = &mut this.transcript {
                                         transcript.apply(event.clone());
                                     }
-                                    this.open_queued_documents(window, cx);
-                                    this.load_transcript_images(cx);
-                                    this.scroll.scroll_to_bottom();
+                                    if !matches!(event.body, EventBody::Progress {
+                                        worker_report: Some(fuzukue_server_protocol::WorkerReport::Activity { .. }
+                                            | fuzukue_server_protocol::WorkerReport::AllowedCommand { .. }
+                                            | fuzukue_server_protocol::WorkerReport::FileEdits { .. }), ..
+                                    }) {
+                                        this.open_queued_documents(window, cx);
+                                        this.load_transcript_images(cx);
+                                        this.scroll.scroll_to_bottom();
+                                    }
+                                    if this.right_area == Some(RightArea::History)
+                                        && matches!(&event.body, EventBody::WorkerStatus { status, .. }
+                                            if matches!(status.as_str(), "completed" | "failed" | "cancelled"))
+                                    {
+                                        this.load_commits(true, cx);
+                                    }
                                     cx.notify();
                                     this.transcript.as_ref().map(|transcript| {
                                         (transcript.active, transcript.pending.clone(), transcript.permission_mode)
@@ -760,6 +781,13 @@ impl Client {
                             }
                         }
                     }
+                    Ok(Response::ConversationModel { model, default }) => {
+                        if this.selected.as_deref() == Some(&id) {
+                            if let Some((front, _)) = this.chat_models.as_mut() {
+                                *front = model.unwrap_or(default);
+                            }
+                        }
+                    }
                     Ok(response) => draft.error = Some(unexpected(response).to_string()),
                     Err(err) => draft.error = Some(err.to_string()),
                 }
@@ -875,7 +903,10 @@ impl Client {
                 .children(self.selected.as_deref().and_then(|id| self.permission_menu(id, cx)))
                 .children(self.chat_models.as_ref().map(|(front, workers)| {
                     v_flex().gap_1()
-                        .child(div().id("chat-front-model").child(format!("{} · {front}", self.locale.text("fuzukue-client-front-model"))))
+                        .child(Button::new("chat-front-model").ghost().small()
+                            .label(format!("{} · {front}", self.locale.text("fuzukue-client-front-model")))
+                            .disabled(self.selected.is_none() || self.transcript.as_ref().is_some_and(|t| t.active))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_model_dialog(window, cx))))
                         .children(workers.iter().map(|worker| div().child(format!("{} · {}", worker.workspace, worker.model))))
                 }))
                 .when(self.chat_models.is_none() && !self.chat_models_loading, |row| row.child(
@@ -888,12 +919,21 @@ impl Client {
         if !self.chat_models_loading {
             self.chat_models_loading = true;
             let address = self.address;
+            let selected = self.selected.clone();
             cx.spawn_in(window, async move |view, cx| {
                 let models = wire::command(address, &Request::GetChatModels).await;
+                let override_model = match &selected {
+                    Some(thread) => match wire::command(address, &Request::GetConversationModel { thread_id: thread.clone() }).await {
+                        Ok(Response::ConversationModel { model, .. }) => model,
+                        _ => None,
+                    },
+                    None => None,
+                };
                 let _ = view.update_in(cx, |this, _, cx| {
                     this.chat_models_loading = false;
+                    if this.selected != selected { return; }
                     this.chat_models = match models {
-                        Ok(Response::ChatModels { front, workers }) => Some((front, workers)),
+                        Ok(Response::ChatModels { front, workers }) => Some((override_model.unwrap_or(front), workers)),
                         _ => None,
                     };
                     cx.notify();
@@ -1254,7 +1294,7 @@ impl Render for Client {
         });
         let minor_notice = self.minor_notice(window, cx);
         let right_area = self.right_area_content(window, cx);
-        h_flex()
+        v_flex()
             .relative()
             .track_focus(&self.tab_focus)
             .size_full()
@@ -1265,7 +1305,9 @@ impl Render for Client {
                     this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
             }))
-            .child(self.sidebar(cx))
+            .child(self.title_bar(cx))
+            .child(h_flex().flex_1().min_h_0().w_full()
+            .when(self.sidebar_visible, |body| body.child(self.sidebar(cx)))
             .child(
                 v_flex()
                     .flex_1()
@@ -1279,7 +1321,8 @@ impl Render for Client {
                         .child(content)),
             )
             .children(right_area)
-            .child(self.right_area_switch(cx))
+            .child(self.right_area_switch(cx)))
+            .children(self.title_add_menu(cx))
             .children(self.tab_notice(cx))
             .children(minor_notice)
     }

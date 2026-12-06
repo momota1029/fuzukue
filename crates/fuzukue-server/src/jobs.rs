@@ -156,7 +156,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
             turn,
             desk::Request {
                 developer: &developer,
-                model: &server.settings.models.front,
+                model: server.store.conversation_model(&turn.thread_id)?.as_deref().unwrap_or(&server.settings.models.front),
                 effort: server.settings.models.front_effort.as_deref(),
                 input,
             },
@@ -194,8 +194,8 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
             Ok(route) => route,
             Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
         };
-        let snapshot = observe(route, &route.project_workspace).await?;
-        match prepare(server, &turn, &spec, route, snapshot, &job.id) {
+        let snapshot = observe(&route, &route.project_workspace).await?;
+        match prepare(server, &turn, &spec, &route, snapshot, &job.id) {
             Ok(remote) => {
                 save(server, job, &remote, &[])?;
                 remote
@@ -214,7 +214,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
                 .agent(remote.submission(true), "agent_submission")
                 .await?
         } else {
-            transfer::stage(server, &turn.attachments, route, &remote.input).await?;
+            transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
             route.agent(remote.submission(false), "accepted").await?
         };
         if receipt.is_null() {
@@ -236,12 +236,26 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
     let spec: Delegate = serde_json::from_str(&job.spec)?;
     let result_link = Some((&route.host[..], &remote_id[..]));
     if remote.publication_report.is_none() {
-        follow(server, &turn, job, &mut remote, route, &remote_id).await?;
+        follow(server, &turn, job, &mut remote, &route, &remote_id).await?;
         let result = route
             .agent(json!({"op":"result","job":remote_id}), "agent_result")
             .await?;
         let outcome = worker_outcome(&result);
-        let events = report_events(&mut remote, &job.id, &result["job"]["worker_reports"], true)?;
+        let mut events = report_events(&mut remote, &job.id, &result["job"]["worker_reports"], true)?;
+        if outcome.as_ref().is_some_and(|outcome| outcome.kind == AgentOutcome::Changed) && !remote.saved_edits_reported {
+            if let Ok(git) = route.agent(json!({"op":"git_result","job":remote_id}), "git_result").await {
+                let paths = git["changed_paths"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .filter(|path| !remote.live_edit_paths.contains(*path)
+                        && !remote.live_edit_paths.iter().any(|seen| seen.strip_suffix(*path).is_some_and(|prefix| prefix.ends_with(['/', '\\']))))
+                    .map(str::to_owned).collect::<Vec<_>>();
+                for paths in paths.chunks(128) {
+                    events.push(Event::Progress { text: String::new(), worker_report: Some(
+                        fuzukue_server_protocol::WorkerReport::FileEdits { job_id: job.id.clone(), paths: paths.to_vec() }
+                    )});
+                }
+                remote.saved_edits_reported = true;
+            }
+        }
         if !events.is_empty() {
             save(server, job, &remote, &events)?;
         }
@@ -598,6 +612,10 @@ struct Remote {
     publication_outcome: Option<WorkerOutcome>,
     #[serde(default)]
     report_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    live_edit_paths: BTreeSet<String>,
+    #[serde(default)]
+    saved_edits_reported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reported_outcome: Option<String>,
 }
@@ -748,6 +766,8 @@ fn prepare(
         publication_report: None,
         publication_outcome: None,
         report_ids: BTreeSet::new(),
+        live_edit_paths: BTreeSet::new(),
+        saved_edits_reported: false,
         reported_outcome: None,
     })
 }
@@ -831,7 +851,13 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
         }
         Some("native") => {
             record_native_event(remote, event, details);
-            Ok(worker_ui_events(job, event))
+            let events = worker_ui_events(job, event);
+            for event in &events {
+                if let Event::Progress { worker_report: Some(fuzukue_server_protocol::WorkerReport::FileEdits { paths, .. }), .. } = event {
+                    remote.live_edit_paths.extend(paths.iter().cloned());
+                }
+            }
+            Ok(events)
         }
         _ => Ok(Vec::new()),
     }

@@ -39,6 +39,11 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetConversationModel { .. } => R::ConversationModel { model: None, default: "fixture-model".into() },
+        Q::SetConversationModel { model, .. } => R::ConversationModel { model, default: "fixture-model".into() },
+        Q::ListReferenceFolders => R::ReferenceFolders { folders: Vec::new() },
+        Q::AddReferenceFolder { folder } => R::ReferenceFolders { folders: vec![folder] },
+        Q::AddDevelopmentEnvironment { .. } => R::DevelopmentEnvironmentAdded,
         Q::ListGitHistory { skip, .. } => R::GitHistory {
             commits: (skip..400).take(128).map(|n| fuzukue_server_protocol::HistoryCommit {
                 hash: format!("{n:07x}{:033x}", 0),

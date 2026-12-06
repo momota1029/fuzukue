@@ -52,8 +52,10 @@ pub(crate) struct Transcript {
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
+    pub(super) generated_documents: Vec<fuzukue_server_protocol::Document>,
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
     creation_ids: HashSet<String>,
+    generated_document_ids: HashSet<String>,
     pub(crate) work_details: Vec<(WorkKind, String)>,
     pub(crate) work_links: HashMap<usize, usize>,
     automatic_summary: Option<(usize, u64)>,
@@ -241,9 +243,15 @@ impl Transcript {
                 }
             }
             EventBody::DocumentCreated { creation } => {
-                if self.creation_ids.insert(creation.event_id.clone()) && creation.documents.len() > 1 {
-                    self.document_candidates.insert(self.lines.len(), creation);
-                    self.push(Role::Status, String::new());
+                if self.creation_ids.insert(creation.event_id.clone()) {
+                    self.generated_documents.extend(creation.documents.iter().filter(|document| {
+                        !self.generated_document_ids.contains(&document.id)
+                    }).cloned());
+                    self.generated_document_ids.extend(creation.documents.iter().map(|document| document.id.clone()));
+                    if creation.documents.len() > 1 {
+                        self.document_candidates.insert(self.lines.len(), creation);
+                        self.push(Role::Status, String::new());
+                    }
                 }
             }
             EventBody::Progress { text, worker_report } => {
