@@ -352,6 +352,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
         .unwrap();
     assert_eq!(outcome.job.end, JobEnd::Exit(0));
     assert_eq!(outcome.job.changed, Some(true));
+    assert_eq!(outcome.outcome, Some(AgentOutcome::Changed));
     let published = core.agent_git_result(&owner(), &job).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -668,6 +669,7 @@ async fn writable_job_reports_unchanged_pinned_input() {
     let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
     assert_eq!(result.job.changed, Some(false));
+    assert_eq!(result.outcome, Some(AgentOutcome::NoChange));
     core.shutdown().unwrap();
 }
 
@@ -698,6 +700,8 @@ async fn scoped_submission_reconciles_without_credentials_and_fences_cancelled_r
         assert_eq!(session.reconcile_agent_submission(request, input.clone(), true).await.unwrap(), Some(accepted.clone()));
         let result = timeout(WAIT, session.agent_result(accepted.accepted.id)).await.unwrap().unwrap();
         assert_eq!(result.job.end, JobEnd::Exit(0));
+        assert_eq!(result.job.output, SavedOutput::None);
+        assert_eq!(result.outcome, Some(AgentOutcome::NoChange));
     }
     let request = RequestId("cancelled-before-acceptance".into());
     assert_eq!(session.reconcile_agent_submission(request.clone(), input.clone(), true).await.unwrap(), None);

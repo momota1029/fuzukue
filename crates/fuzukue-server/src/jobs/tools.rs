@@ -1,5 +1,6 @@
 use super::{Delegate, catalog};
 use crate::service::Server;
+use crate::store::Turn;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,7 +44,34 @@ struct TodoList { #[serde(default)] include_done: bool }
 #[serde(deny_unknown_fields)]
 struct TodoSpec { id: i64, spec: String, waiting: bool }
 
-pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Result<Value> {
+#[derive(Deserialize)]
+pub(crate) struct CompletionNotice {
+    job_id: String,
+    completed_todo_ids: Vec<i64>,
+}
+
+impl CompletionNotice {
+    pub(crate) fn from_turn(turn: &Turn) -> Option<Self> {
+        if turn.source() != "worker_event" {
+            return None;
+        }
+        let notice: Self = serde_json::from_str(&turn.text).ok()?;
+        (!notice.completed_todo_ids.is_empty()).then_some(notice)
+    }
+
+    pub(crate) fn allows_rollback(&self, args: &Value) -> bool {
+        matches!(args["state"].as_str(), Some("todo" | "doing"))
+            && args["id"].as_i64().is_some_and(|id| self.completed_todo_ids.contains(&id))
+    }
+}
+
+pub(crate) fn call(
+    server: &Server,
+    thread: &str,
+    name: &str,
+    args: Value,
+    completion: Option<&CompletionNotice>,
+) -> Result<Value> {
     let store = &server.store;
     match name {
         "todo_list" => {
@@ -63,8 +91,13 @@ pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Re
             Ok(json!({"updated": true}))
         }
         "todo_set_state" => {
+            let rollback = completion.filter(|notice| notice.allows_rollback(&args));
             let input: TodoState = serde_json::from_value(args)?;
-            store.todo_state(thread, input.id, &input.state, input.evidence.as_deref())?;
+            if let Some(notice) = rollback {
+                store.rollback_completed_todo(thread, input.id, &input.state, &notice.job_id)?;
+            } else {
+                store.todo_state(thread, input.id, &input.state, input.evidence.as_deref())?;
+            }
             server.announce_changes();
             Ok(json!({"updated": true}))
         }
@@ -175,15 +208,17 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),
         tool("todo_edit", "Edit a TODO in this thread.", json!({"id":{"type":"integer"},"text":string}), &["id","text"], false),
-        tool("todo_set_state", "Set a TODO to todo, doing, or done. Mark done only after verification and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","doing","done"]},"evidence":string}), &["id","state"], false),
+        tool("todo_set_state", "Set a TODO to todo, doing, or done. Move an automatically completed TODO back to todo or doing if the result is insufficient. When setting done manually, verify the result and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","doing","done"]},"evidence":string}), &["id","state"], false),
         tool("todo_set_spec", "Store the short agreed specification and whether the item awaits the user's answer.", json!({"id":{"type":"integer"},"spec":string,"waiting":{"type":"boolean"}}), &["id","spec","waiting"], false),
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Use the configured workspace, model, effort, and skills unless you need to select them. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Use the configured workspace, model, effort, and skills unless you need to select them. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":string,"workspace":string,"skills":{"type":"array","items":string},
                  "model":string,"effort":string,
+                 "closes":{"type":"array","items":{"type":"integer"}},
+                 "refs":{"type":"array","items":{"type":"integer"}},
                  "generation":{"type":"object","properties":{
                      "paths":{"type":"array","items":string,"minItems":1,"maxItems":32},
                      "main_path":string,
@@ -229,4 +264,28 @@ pub(crate) fn definitions() -> Vec<Value> {
             false,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegate_accepts_legacy_calls_and_lists_optional_todo_ids() -> Result<()> {
+        let tools = definitions();
+        let schema = &tools.iter().find(|tool| tool["name"] == "delegate").unwrap()["inputSchema"];
+        assert_eq!(schema["required"], json!(["instruction"]));
+        let legacy: Delegate = serde_json::from_value(json!({"instruction":"Existing call"}))?;
+        let legacy = serde_json::to_value(legacy)?;
+        for link in ["closes", "refs"] {
+            assert!(legacy.get(link).is_none());
+            assert_eq!(schema["properties"][link], json!({"type":"array","items":{"type":"integer"}}));
+        }
+        let linked: Delegate = serde_json::from_value(
+            json!({"instruction":"Linked call", "closes":[1, 2], "refs":[3]}),
+        )?;
+        assert_eq!(linked.closes, [1, 2]);
+        assert_eq!(linked.refs, [3]);
+        Ok(())
+    }
 }

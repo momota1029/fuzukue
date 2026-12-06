@@ -2,6 +2,58 @@ use super::{document_tests::fixture, *};
 use serde_json::json;
 use tokio::{io::DuplexStream, time::timeout};
 
+#[tokio::test]
+async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode;
+    use tokio::{io::AsyncReadExt, net::TcpStream};
+
+    let home = tempfile::tempdir()?;
+    let mut server = fixture(home.path())?;
+    let (listener, connection) = crate::desk::memory::bind().await?;
+    let address = listener.local_addr()?;
+    let bearer = connection.bearer.clone();
+    server.memory_mcp = connection;
+    let server = Arc::new(server);
+    let thread = server.store.create("Parent")?.id;
+    server.store.set_permission_mode(&thread, PermissionMode::Plan)?;
+    server.store.admit(&thread, "go", "Delegate the work")?;
+    let retry = server.store.todo_add(&thread, "Try again")?;
+    let continue_work = server.store.todo_add(&thread, "Needs more work")?;
+    let unrelated = server.store.todo_add(&thread, "Other work")?;
+    server.store.todo_state(&thread, unrelated, "done", Some("Manually verified"))?;
+    server.store.delegate(&thread, "fixture", &json!({"closes":[retry, continue_work]}), 1)?;
+    let job = server.store.active_workers()?.pop().context("Missing worker")?;
+    server.store.finish_worker(&job, "completed", "Review needed", None, None, None)?;
+    let turn = server.store.active_turn(&thread)?.context("Missing user turn")?;
+    server.store.checkpoint(&turn, None, None, &[completed()])?;
+    assert!(server.store.admit_external_events()?);
+
+    let runner = tokio::spawn(crate::desk::memory::serve(listener, Arc::clone(&server)));
+    let mcp = async |method: &str, params: Value| -> Result<Value> {
+        let body = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).to_string();
+        let request = format!(
+            "POST /mcp/{thread} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        let mut client = TcpStream::connect(address).await?;
+        client.write_all(request.as_bytes()).await?;
+        let mut reply = String::new();
+        timeout(Duration::from_secs(3), client.read_to_string(&mut reply)).await??;
+        let (_, body) = reply.split_once("\r\n\r\n").context("Missing HTTP response body")?;
+        Ok(serde_json::from_str(body)?)
+    };
+    let tools = mcp("tools/list", json!({})).await?;
+    assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "todo_set_state"));
+    for (id, state, denied) in [(unrelated, "todo", true), (retry, "todo", false), (continue_work, "doing", false)] {
+        let response = mcp("tools/call", json!({"name":"todo_set_state", "arguments":{"id":id, "state":state}})).await?;
+        assert_eq!(response["result"]["isError"], denied);
+    }
+    let todos = server.store.todo_list(&thread, true)?;
+    assert_eq!(todos.iter().map(|todo| todo.state.as_str()).collect::<Vec<_>>(), ["todo", "doing", "done"]);
+    runner.abort();
+    Ok(())
+}
+
 async fn connection(server: &Arc<Server>, request: Value) -> Result<BufReader<DuplexStream>> {
     let (mut client, server_io) = tokio::io::duplex(4096);
     let server = Arc::clone(server);
@@ -366,6 +418,7 @@ async fn editor_tab_close_keeps_work_and_delivers_report_across_reopen() -> Resu
         "The work is saved.",
         Some(("fixture-host", "fixture-result")),
         None,
+        None,
     )?;
     assert!(server.store.admit_external_events()?);
     let report_turn = server
@@ -556,6 +609,7 @@ async fn document_creation_replays_once_and_tab_open_receipt_survives_explicit_c
         server.store.finish_worker(
             &job, "completed", "Generated documents", None,
             Some(DocumentPublication { host: "fixture-pc", intent: &intent, receipt: &receipt }),
+            None,
         )?;
     }
     let history = rpc(&server, json!({"op":"get_thread_with_document_events","thread_id":thread})).await?;
@@ -619,7 +673,7 @@ async fn document_creation_with_multiple_candidates_can_have_no_main_document() 
         intent: &DocumentGeneration { paths: paths.clone(), main_path: None, main_explicit: false },
         receipt: &PublishedDocuments { root_id: "fixture-root".into(), paths },
     };
-    server.store.finish_worker(&job, "completed", "", None, Some(publication))?;
+    server.store.finish_worker(&job, "completed", "", None, Some(publication), None)?;
     let history = rpc(&server, json!({"op":"get_thread_with_document_events","thread_id":thread})).await?;
     let creation = history["thread"]["events"].as_array().unwrap().iter()
         .find(|event| event["type"] == "document_created").unwrap();
@@ -652,7 +706,7 @@ printf '%s\n' '{"type":"authenticated"}'
 IFS= read -r request
 case "$request" in
     *'"op":"events"'*) printf '%s\n' '{"type":"end"}' ;;
-    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"job":{"end":{"Exit":0}}}}' ;;
+    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"outcome":"changed","job":{"end":{"Exit":0},"changed":true,"output":{"Snapshot":{"version":{"id":"snapshot-fixture"}}}}}}' ;;
     *'"op":"publish_documents"'*'"job":"agent-fixture"'*|*'"job":"agent-fixture"'*'"op":"publish_documents"'*)
         if [ ! -e "$2" ]; then
             touch "$2"
@@ -672,8 +726,10 @@ esac
     server.settings = toml::from_str(&config)?;
     let thread = server.store.create("Generate a document")?.id;
     server.store.admit(&thread, "generate", "Write a draft")?;
+    let todo_id = server.store.todo_add(&thread, "Write a draft")?;
     server.store.delegate(&thread, "fixture", &json!({
         "instruction":"Write a draft",
+        "closes":[todo_id],
         "generation":{"paths":["generated.md"],"main_explicit":true},
     }), 4)?;
     let job = server.store.active_workers()?.pop().context("Missing queued worker")?;
@@ -687,11 +743,15 @@ esac
     let state = server.store.active_workers()?.pop().context("Missing interrupted worker")?;
     let checkpoint: Value = serde_json::from_str(state.remote.as_deref().unwrap())?;
     assert_eq!(checkpoint["publication_report"], "Draft prepared");
+    assert_eq!(server.store.todo_list(&thread, true)?[0].state, "doing");
     drop(server);
 
     let mut server = fixture(home.path())?;
     server.settings = toml::from_str(&config)?;
     jobs::run_worker(&server, &state).await?;
+    let todos = server.store.todo_list(&thread, true)?;
+    assert_eq!(todos[0].state, "done");
+    assert!(todos[0].evidence.as_deref().unwrap().contains("snapshot-fixture"));
     let history = server.store.get(&thread)?.context("Missing conversation history")?;
     let [creation] = history.events.iter().filter_map(|event| match &event.body {
         EventBody::DocumentCreated { creation } => Some(creation),

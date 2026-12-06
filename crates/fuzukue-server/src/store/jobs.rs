@@ -1,11 +1,28 @@
-use super::{Action, Store, Turn, active, append};
+use super::{Action, Store, Turn, active, append, todos};
 use anyhow::{Context, Result, ensure};
 use fuzukue_server_protocol::{
     DocumentCreation, DocumentGeneration, DocumentLocator, EventBody, PromptKind, PublishedDocuments,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use toryo_core::AgentOutcome;
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct WorkerOutcome {
+    pub kind: AgentOutcome,
+    pub snapshot: Option<String>,
+}
+
+impl WorkerOutcome {
+    fn label(&self) -> &'static str {
+        match self.kind {
+            AgentOutcome::Changed => "changed",
+            AgentOutcome::NoChange => "no_change",
+            AgentOutcome::Blocked => "blocked",
+        }
+    }
+}
 
 pub(crate) struct DocumentPublication<'a> {
     pub host: &'a str,
@@ -111,10 +128,10 @@ impl Store {
     ) -> Result<(String, bool)> {
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
-            let spec = serde_json::to_string(spec)?;
+            let encoded_spec = serde_json::to_string(spec)?;
             if let Some(id) = tx.query_row(
                 "SELECT id FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
-                params![thread, origin, workspace, spec], |row| row.get(0),
+                params![thread, origin, workspace, encoded_spec], |row| row.get(0),
             ).optional()? {
                 return Ok((id, false));
             }
@@ -126,8 +143,9 @@ impl Store {
             let id: String = tx.query_row(
                 "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
                  VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
-                params![thread, origin, workspace, spec], |row| row.get(0),
+                params![thread, origin, workspace, encoded_spec], |row| row.get(0),
             )?;
+            todos::link_worker(tx, thread, &id, spec)?;
             append(tx, thread, &EventBody::WorkerStatus {
                 job_id: id.clone(), workspace: workspace.to_owned(), status: "queued".into(),
             })?;
@@ -278,7 +296,7 @@ impl Store {
                         )?;
                         append(tx, &job.thread_id, event)?;
 
-                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()))?;
+                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[])?;
                     }
                     EventBody::PromptClosed { prompt_id } => {
                         tx.execute("UPDATE worker_prompts SET closed = 1 WHERE id = ?1", [prompt_id])?;
@@ -298,15 +316,27 @@ impl Store {
         report: &str,
         result: Option<(&str, &str)>,
         publication: Option<DocumentPublication<'_>>,
-    ) -> Result<()> {
+        outcome: Option<&WorkerOutcome>,
+    ) -> Result<bool> {
         self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE worker_jobs SET outcome = ?2, remote = NULL WHERE id = ?1 AND outcome IS NULL",
                 params![job.id, status],
             )?;
             if changed == 0 {
-                return Ok(());
+                return Ok(false);
             }
+            let label = outcome.map_or("unknown outcome", WorkerOutcome::label);
+            let mut evidence = format!("{}: {status} ({label})", job.id);
+            if let Some(snapshot) = outcome.and_then(|outcome| outcome.snapshot.as_deref()) {
+                evidence.push_str(&format!("; changed output snapshot {snapshot}"));
+            }
+            let summary = report.trim();
+            if !summary.is_empty() {
+                evidence.push_str("\n");
+                evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
+            }
+            let completed_todos = todos::finish_worker_links(tx, &job.id, status == "completed", &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
             )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -333,7 +363,8 @@ impl Store {
             } else {
                 format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
             };
-            notify(tx, job, &job.id, status, &text, None)
+            notify(tx, job, &job.id, status, &text, None, &completed_todos)?;
+            Ok(true)
         })
     }
 }
@@ -435,13 +466,18 @@ fn notify(
     status: &str,
     report: &str,
     prompt_id: Option<String>,
+    completed_todo_ids: &[i64],
 ) -> Result<()> {
-    let text = serde_json::to_string(&EventBody::WorkerEvent {
+    let mut event = serde_json::to_value(EventBody::WorkerEvent {
         job_id: job.id.clone(),
         status: status.to_owned(),
         text: report.to_owned(),
         prompt_id,
     })?;
+    if !completed_todo_ids.is_empty() {
+        event["completed_todo_ids"] = serde_json::to_value(completed_todo_ids)?;
+    }
+    let text = serde_json::to_string(&event)?;
     tx.execute(
         "INSERT INTO external_events(thread_id, event_key, text, worker) VALUES (?1, ?2, ?3, 1)
          ON CONFLICT(thread_id, event_key) DO NOTHING",
@@ -455,6 +491,151 @@ mod tests {
     use super::*;
     use crate::store::Admission;
     use serde_json::json;
+
+    fn completion_notification(db: &Store, thread: &str, job_id: &str) -> Result<Value> {
+        db.read(|conn| {
+            let text: String = conn.query_row(
+                "SELECT text FROM external_events WHERE thread_id = ?1 AND event_key = ?2",
+                params![thread, format!("\0worker:{job_id}")],
+                |row| row.get(0),
+            )?;
+            Ok(serde_json::from_str(&text)?)
+        })
+    }
+
+    #[test]
+    fn todo_closes_wait_for_all_jobs_and_survive_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Parent")?.id;
+        let other = db.create("Other")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        let todo = db.todo_add(&thread, "Repair")?;
+        let related = db.todo_add(&thread, "Related work")?;
+        let foreign = db.todo_add(&other, "Different thread")?;
+        assert!(db.delegate(&thread, "project", &json!({"closes":[todo], "refs":[foreign]}), 2).is_err());
+        assert!(db.active_workers()?.is_empty());
+        assert_eq!(db.todo_list(&thread, false)?[0].state, "todo");
+
+        let first_spec = json!({"instruction":"first", "closes":[todo, todo], "refs":[related]});
+        let (first, _) = db.delegate(&thread, "project", &first_spec, 2)?;
+        assert_eq!(db.delegate(&thread, "project", &first_spec, 2)?, (first.clone(), false));
+        let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[todo]}), 2)?;
+        let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
+        let workers = db.active_workers()?;
+        let first_job = workers.iter().find(|job| job.id == first).unwrap();
+        let second_job = workers.iter().find(|job| job.id == second).unwrap();
+        let queued = db.todo_list(&thread, true)?;
+        assert_eq!(queued[0].state, "doing");
+        assert_eq!(queued[1].state, "doing");
+        assert!(queued[0].evidence.as_deref().unwrap().contains(second.as_str()));
+        db.finish_worker(first_job, "completed", "Fixed the first part", None, None, Some(&changed))?;
+        assert_eq!(db.todo_list(&thread, false)?[0].state, "doing");
+        assert!(completion_notification(&db, &thread, &first)?.get("completed_todo_ids").is_none());
+        drop(db);
+
+        let db = Store::open(&path)?;
+        db.finish_worker(second_job, "completed", "Fixed the second part", None, None, Some(&changed))?;
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].state, "done");
+        assert_eq!(todos[1].state, "doing");
+        let notification = completion_notification(&db, &thread, &second)?;
+        assert_eq!(notification["completed_todo_ids"], json!([todo]));
+        let evidence = todos[0].evidence.as_deref().unwrap();
+        for detail in [first.as_str(), second.as_str(), "snapshot-fixture", "Fixed the first part", "Fixed the second part"] {
+            assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
+        }
+        db.rollback_completed_todo(&thread, todo, "todo", &second)?;
+        assert!(!db.finish_worker(second_job, "completed", "Repeated completion", None, None, Some(&changed))?);
+        assert_eq!(db.todo_list(&thread, true)?[0].state, "todo");
+        assert!(db.todo_list(&thread, true)?[0].evidence.is_none());
+        assert_eq!(completion_notification(&db, &thread, &second)?, notification);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_closes_ignore_outcome_and_can_be_rolled_back_to_doing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+
+        for kind in [None, Some(AgentOutcome::NoChange), Some(AgentOutcome::Blocked)] {
+            let todo = db.todo_add(&thread, "Review worker result")?;
+            let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[todo]}), 1)?;
+            let job = db.active_workers()?.pop().unwrap();
+            let outcome = kind.map(|kind| WorkerOutcome { kind, snapshot: None });
+            db.finish_worker(&job, "completed", "Result for the desk to review", None, None, outcome.as_ref())?;
+            assert!(db.todo_list(&thread, false)?.iter().all(|item| item.id != todo));
+            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
+
+            db.rollback_completed_todo(&thread, todo, "doing", &job_id)?;
+            assert!(!db.finish_worker(&job, "completed", "Repeated signal", None, None, outcome.as_ref())?);
+            let todos = db.todo_list(&thread, false)?;
+            let reopened = todos.iter().find(|item| item.id == todo).unwrap();
+            assert_eq!(reopened.state, "doing");
+            assert!(reopened.evidence.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desk_rollback_preserves_a_later_manual_completion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        let todo = db.todo_add(&thread, "Review this result")?;
+        let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[todo]}), 1)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.finish_worker(&job, "completed", "", None, None, None)?;
+        db.todo_state(&thread, todo, "done", Some("Manually verified"))?;
+
+        assert!(db.rollback_completed_todo(&thread, todo, "todo", &job_id).is_err());
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].state, "done");
+        assert_eq!(todos[0].evidence.as_deref(), Some("Manually verified"));
+        Ok(())
+    }
+
+    #[test]
+    fn unsuccessful_closes_and_manual_state_changes_prevent_auto_completion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: None };
+        for status in ["failed", "cancelled"] {
+            let id = db.todo_add(&thread, status)?;
+            let (first, _) = db.delegate(&thread, "project", &json!({"instruction":"first", "closes":[id]}), 2)?;
+            let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[id]}), 2)?;
+            let workers = db.active_workers()?;
+            let first_job = workers.iter().find(|job| job.id == first).unwrap();
+            let second_job = workers.iter().find(|job| job.id == second).unwrap();
+            db.finish_worker(first_job, status, "", None, None, Some(&changed))?;
+            db.finish_worker(second_job, "completed", "Other job succeeded", None, None, Some(&changed))?;
+            let todos = db.todo_list(&thread, true)?;
+            let todo = todos.iter().find(|todo| todo.id == id).unwrap();
+            assert_eq!(todo.state, "doing");
+            assert!(todo.evidence.as_deref().unwrap().contains(status));
+            assert!(completion_notification(&db, &thread, &second)?.get("completed_todo_ids").is_none());
+        }
+
+        let manual = db.todo_add(&thread, "Manual decision")?;
+        db.delegate(&thread, "project", &json!({"closes":[manual]}), 2)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.todo_state(&thread, manual, "done", Some("Manually verified"))?;
+        db.todo_state(&thread, manual, "todo", None)?;
+        db.todo_state(&thread, manual, "doing", None)?;
+        db.finish_worker(&job, "completed", "Late completion", None, None, Some(&changed))?;
+        let todos = db.todo_list(&thread, true)?;
+        let todo = todos.iter().find(|todo| todo.id == manual).unwrap();
+        assert_eq!(todo.state, "doing");
+        assert!(todo.evidence.is_none());
+        assert!(completion_notification(&db, &thread, &job.id)?.get("completed_todo_ids").is_none());
+        Ok(())
+    }
 
     #[test]
     fn jobs_and_all_notifications_survive_busy_desk_and_reopen() -> Result<()> {
@@ -546,12 +727,14 @@ mod tests {
                 "synthetic report",
                 Some(("host", &job.id)),
                 None,
+                None,
             )?;
             db.finish_worker(
                 job,
                 "completed",
                 "synthetic report",
                 Some(("host", &job.id)),
+                None,
                 None,
             )?;
         }

@@ -11,7 +11,7 @@ pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
-pub(crate) use jobs::{DocumentPublication, WorkerJob};
+pub(crate) use jobs::{DocumentPublication, WorkerJob, WorkerOutcome};
 
 pub(crate) mod memory;
 pub(crate) mod todos;
@@ -225,6 +225,7 @@ impl Store {
         tabs::migrate_memos(&tx)?;
         tabs::init_inactivity(&tx)?;
         document_renames::migrate(&tx)?;
+        todos::init_worker_links(&tx)?;
         memory::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
@@ -968,7 +969,8 @@ mod tests {
         tabs::remove_schema(conn)?;
         documents::remove_schema(conn)?;
         conn.execute_batch(
-            "DROP TABLE thread_todos;
+            "DROP TABLE todo_worker_jobs;
+             DROP TABLE thread_todos;
              DROP TABLE worker_prompts;
              DROP TABLE worker_messages;
              DROP TABLE worker_jobs;
