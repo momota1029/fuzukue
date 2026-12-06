@@ -251,6 +251,7 @@ pub enum Request {
         thread_id: String,
         mode: PermissionMode,
     },
+    GetChatModels,
     GetResult {
         thread_id: String,
         result_id: String,
@@ -407,6 +408,12 @@ pub struct Pending {
     pub kind: PromptKind,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerModel {
+    pub workspace: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptKind {
@@ -514,6 +521,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ChatModels { front: String, workers: Vec<WorkerModel> },
     Threads { threads: Vec<ThreadSummary> },
     EditorTabs {
         tabs: Vec<EditorTab>,

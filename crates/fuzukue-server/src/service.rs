@@ -453,6 +453,13 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
+            Request::GetChatModels => Response::ChatModels {
+                front: self.settings.models.front.clone(),
+                workers: self.settings.workspaces().iter().map(|route| fuzukue_server_protocol::WorkerModel {
+                    workspace: route.name().to_owned(),
+                    model: route.project_model.clone(),
+                }).collect(),
+            },
             Request::PostMessage {
                 thread_id,
                 client_request_id,

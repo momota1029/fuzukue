@@ -159,7 +159,29 @@ impl Runner {
             });
             cx.notify();
         })?;
+        ensure!(!self.update(cx, |view, _, _| view.work_visible)?, "Work must be closed by default");
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("work-item-0").is_none(),
+                "work items must stay out of the chat until the pane is opened");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-work-closed.png")?;
+        self.click(cx, "work-toggle")?;
+        self.wait(cx, "open work pane", |view| view.work_visible).await?;
+        smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
+        let wide = self.update(cx, |_, window, _| window.viewport_size())?;
+        self.update(cx, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(690.))))?;
+        let resize_started = Instant::now();
+        while !self.update(cx, |_, window, _| window.viewport_size().width < gpui_kit::px(960.))? {
+            ensure!(resize_started.elapsed() < Duration::from_secs(5), "The narrow work sheet did not open");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        smol::Timer::after(Duration::from_millis(100)).await;
+        self.capture(cx, "fuzukue-client-work-narrow.png")?;
+        self.click(cx, "work-close")?;
+        self.update(cx, |_, window, _| window.resize(wide))?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::Value::Null;
             view.locale = std::env::var("FUZUKUE_HARNESS_LANG")
@@ -431,6 +453,13 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "fuzukue-client-approval.png")?;
+        let approval_row = self.update(cx, |view, _, _| {
+            view.transcript.as_ref().and_then(|t| t.work_links.keys().copied().max())
+        })?.context("Approval details were not linked from the conversation")?;
+        self.click(cx, &format!("work-detail-{approval_row}"))?;
+        self.wait(cx, "approval details in Work", |view| view.work_visible).await?;
+        smol::Timer::after(Duration::from_millis(100)).await;
+        self.capture(cx, "fuzukue-client-approval-details.png")?;
         self.click(cx, "decline")?;
         self.wait(cx, "declined approval", |view| {
             view.transcript
@@ -488,6 +517,10 @@ impl Runner {
             })
         }).await?;
         self.capture(cx, "fuzukue-client-job-completed.png")?;
+        self.click(cx, "chat-settings")?;
+        self.wait(cx, "configured chat models", |view| view.chat_settings_open
+            && view.chat_models.as_ref().is_some_and(|(front, _)| front == "fixture-model")).await?;
+        self.capture(cx, "fuzukue-client-chat-settings.png")?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         Ok(())
@@ -679,7 +712,7 @@ fn rows_match(view: &Client, id: &str, expected: &[(Role, &str)]) -> bool {
         && view.transcript.as_ref().is_some_and(|t| {
             t.lines
                 .iter()
-                .filter(|line| line.role != Role::Status)
+                .filter(|line| matches!(line.role, Role::User | Role::Reply))
                 .map(|line| (line.role, line.text.as_str()))
                 .eq(expected.iter().copied())
         })

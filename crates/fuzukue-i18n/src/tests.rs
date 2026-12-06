@@ -427,6 +427,7 @@ fn supported_tags_and_plural_rules() {
     let en = Locale::supported("en_US").unwrap();
     assert_eq!(en.tag(), "en");
     assert_eq!(Locale::supported("ja-JP"), Some(Locale::JAPANESE));
+    assert_eq!(Locale::supported("JA_jP"), Some(Locale::JAPANESE));
     assert_eq!(Locale::supported("fr-FR"), None);
     let mut args = FluentArgs::new();
     args.set("calls", 1);
