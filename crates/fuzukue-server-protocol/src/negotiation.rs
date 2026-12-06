@@ -9,6 +9,7 @@ pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";
+pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Hello {

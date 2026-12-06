@@ -177,3 +177,27 @@ async fn protocol_replay_and_request_dedup_survive_reopening_the_server_database
     assert_eq!(reply(&mut resumed).await?["event"]["cursor"], 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn conversation_model_choices_and_selection() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut server = fixture(home.path())?;
+    server.settings.models.consult = Some("consult-model".into());
+    let first = server.store.create("first")?;
+    let second = server.store.create("second")?;
+    let server = Arc::new(server);
+    let mut io = connect(Arc::clone(&server)).await?;
+    let ack = hello(&mut io, Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES])).await?;
+    assert!(ack["enabled_capabilities"].as_array().unwrap().iter().any(|v| v == negotiation::CONVERSATION_MODEL_CHOICES));
+    request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":first.id})).await?;
+    assert_eq!(reply(&mut io).await?, json!({"type":"conversation_model_choices","models":["fixture","consult-model"],"model":null,"default":"fixture"}));
+    request(&mut io, json!({"op":"set_conversation_model","thread_id":first.id,"model":"consult-model"})).await?;
+    assert_eq!(reply(&mut io).await?["model"], "consult-model");
+    request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":first.id})).await?;
+    assert_eq!(reply(&mut io).await?["model"], "consult-model");
+    request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":second.id})).await?;
+    assert_eq!(reply(&mut io).await?["model"], Value::Null);
+    request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":"missing"})).await?;
+    assert_eq!(reply(&mut io).await?["type"], "error");
+    Ok(())
+}

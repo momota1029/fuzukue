@@ -85,6 +85,25 @@ impl Client {
                         }))
                 }),
             )
+            .child(
+                Button::new("chat-settings")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::component::Icon::new(IconName::Settings)
+                        .data(include_bytes!("../../assets/icons/settings.svg")))
+                    .selected(self.chat_settings_open)
+                    .tooltip(self.locale.text("chat-settings-title"))
+                    .accessibility_label(self.locale.text("chat-settings-title"))
+                    .disabled(self.selected.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.chat_settings_open {
+                            this.chat_settings_open = false;
+                            cx.notify();
+                        } else {
+                            this.open_chat_settings(window, cx);
+                        }
+                    })),
+            )
     }
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {

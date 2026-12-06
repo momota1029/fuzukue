@@ -42,6 +42,7 @@ pub(crate) struct Transcript {
     pub(super) detail_jobs: HashMap<usize, String>,
     worker_approvals: HashMap<String, String>,
     pub(crate) lines: Vec<Line>,
+    pub(super) changed_row: Option<usize>,
     pub(crate) cursor: u64,
     pub(crate) active: bool,
     pub(crate) pending: Option<Pending>,
@@ -74,6 +75,7 @@ impl Transcript {
     }
 
     pub(crate) fn apply(&mut self, event: Event) {
+        self.changed_row = None;
         if event.cursor <= self.cursor {
             return;
         }
@@ -93,6 +95,7 @@ impl Transcript {
                 }
                 if let Some(index) = self.reply {
                     self.lines[index].text.push_str(&text);
+                    self.changed_row = Some(index);
                 } else {
                     self.reply = Some(self.lines.len());
                     self.push(Role::Reply, text);
@@ -172,6 +175,7 @@ impl Transcript {
                 let mut args = FluentArgs::new();
                 args.set("count", count);
                 self.lines[row].text = self.locale().format("fuzukue-client-auto-approvals", &args);
+                self.changed_row = Some(row);
                 self.work_links.insert(row, self.work_details.len());
                 self.work_details.push((WorkKind::AutoApproval, text));
             }
@@ -188,6 +192,7 @@ impl Transcript {
                 let text = format!("Job {short_id} · {workspace} · {label}");
                 if let Some(&index) = self.worker_jobs.get(&job_id) {
                     self.lines[index].text = text;
+                    self.changed_row = Some(index);
                 } else {
                     self.worker_jobs.insert(job_id, self.lines.len());
                     self.push(Role::Status, text);
@@ -356,9 +361,13 @@ impl Transcript {
     }
 
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
-        let before = self.worker_prompts.len();
-        self.worker_prompts.retain(|_, prompt| prompt.pending.id != id);
-        self.worker_prompts.len() != before
+        let row = self.worker_prompts.iter()
+            .find_map(|(&row, prompt)| (prompt.pending.id == id).then_some(row));
+        if let Some(row) = row {
+            self.worker_prompts.remove(&row);
+            self.changed_row = Some(row);
+        }
+        row.is_some()
     }
 
     fn push(&mut self, role: Role, text: String) {

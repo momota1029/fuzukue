@@ -1276,7 +1276,7 @@ impl Runner {
 
     async fn scroll_to_conversation_action(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
         self.update(cx, |view, _, cx| {
-            view.scroll.scroll_to_bottom();
+            view.scroll.scroll_to_end();
             cx.notify();
         })?;
         self.wait_document_button(cx, id).await

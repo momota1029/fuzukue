@@ -17,7 +17,7 @@ fuzukue-client-approval-needed = 承認が必要
 fuzukue-client-work-failed = 失敗
 fuzukue-client-auto-approval = 自動承認
 fuzukue-client-auto-approvals = 自動承認 { $count } 件
-fuzukue-client-working = 作業中…
+fuzukue-client-working = 考え中…
 fuzukue-client-front-model = 受付モデル
 fuzukue-client-models-unavailable = モデル設定を取得できません
 chat-settings-title = チャット設定
@@ -182,6 +182,7 @@ fuzukue-client-theme-light = ライト
 fuzukue-client-theme-dark = ダーク
 fuzukue-client-environments = 開発環境
 fuzukue-client-github-unavailable = GitHub リポジトリが設定されていません
-fuzukue-client-model-default = サーバーの既定値を使う
+fuzukue-client-use-default-model = 既定値を使う（{ $model }）
+fuzukue-client-models-loading = モデル設定を読み込み中…
 
 fuzukue-client-worker-model = 作業エージェントのモデル

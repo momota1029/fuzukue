@@ -14,6 +14,7 @@ mod i18n;
 #[allow(dead_code)]
 mod test_app;
 mod attachments;
+mod chat_settings;
 mod document_browser;
 mod document_commands;
 mod document_content;
@@ -39,8 +40,9 @@ use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, t
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{negotiation, EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
+use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
+    list, FollowMode, ListAlignment, ListState,
     base::{input::Enter, Disableable as _},
     component::{
         button::{Button, ButtonVariants as _},
@@ -52,7 +54,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, FocusHandle, Focusable as _, ScrollHandle, Task, Window,
+    px, relative, rems, size, Anchor, AnyElement, Bounds, Context, Entity, FocusHandle, Focusable as _, Task, Window,
     WindowBounds, WindowOptions,
 };
 
@@ -117,10 +119,9 @@ struct Client {
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     sidebar_search: sidebar::Search,
-    sidebar_visible: bool,
     title_add_open: bool,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
-    scroll: ScrollHandle,
+    scroll: ListState,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
@@ -133,8 +134,8 @@ struct Client {
     work_details_page: usize,
     work_overview: gpui_kit::ListState,
     chat_settings_open: bool,
-    chat_models: Option<(String, Vec<fuzukue_server_protocol::WorkerModel>)>,
-    chat_models_loading: bool,
+    chat_models: Option<Result<chat_settings::ChatModels, String>>,
+    chat_models_task: Option<Task<()>>,
     fetching: bool,
     list_error: Option<String>,
     stream_error: Option<String>,
@@ -163,7 +164,6 @@ impl Client {
             address,
             locale,
             sidebar_search,
-            sidebar_visible: true,
             title_add_open: false,
             reference_folders: Vec::new(),
             threads: Vec::new(),
@@ -183,7 +183,7 @@ impl Client {
             edit_reviews: HashMap::new(),
             transcript: None,
             drafts: HashMap::new(),
-            scroll: ScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(160.)),
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
@@ -197,7 +197,7 @@ impl Client {
             work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
             chat_settings_open: false,
             chat_models: None,
-            chat_models_loading: false,
+            chat_models_task: None,
             fetching: false,
             list_error: None,
             stream_error: None,
@@ -287,6 +287,9 @@ impl Client {
         self.work_overview.reset(0);
         self.chat_settings_open = false;
         self.selected = None;
+        self.chat_models_task = None;
+        self.chat_models = None;
+        self.scroll.reset(0);
         self.selected_opening = None;
         self.history.reset_edits();
         self.transcript = None;
@@ -320,7 +323,8 @@ impl Client {
         self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
-        self.scroll = ScrollHandle::new();
+        self.scroll.reset(0);
+        self.scroll.set_follow_mode(FollowMode::Tail);
         let address = self.address;
         self.open_work = serde_json::Value::Null;
         match self.right_area {
@@ -333,6 +337,7 @@ impl Client {
         self.work_details_page = 0;
         self.work_overview.reset(0);
         self.chat_settings_open = false;
+        self.load_chat_models(window, cx);
         let work_id = id.clone();
         let work_tab = opening.clone();
         self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
@@ -441,17 +446,13 @@ impl Client {
                                         this.confirm_post(&id, client_request_id, window, cx);
                                     }
                                     this.queue_created_document(&opening, &id, &event);
-                                    if let Some(transcript) = &mut this.transcript {
-                                        transcript.apply(event.clone());
-                                    }
+                                    this.apply_transcript_event(event.clone(), cx);
                                     if !matches!(event.body, EventBody::Progress {
                                         worker_report: Some(fuzukue_server_protocol::WorkerReport::Activity { .. }
                                             | fuzukue_server_protocol::WorkerReport::AllowedCommand { .. }
                                             | fuzukue_server_protocol::WorkerReport::FileEdits { .. }), ..
                                     }) {
                                         this.open_queued_documents(window, cx);
-                                        this.load_transcript_images(cx);
-                                        this.scroll.scroll_to_bottom();
                                     }
                                     if this.right_area == Some(RightArea::History)
                                         && matches!(&event.body, EventBody::WorkerStatus { status, .. }
@@ -553,10 +554,29 @@ impl Client {
         }
         self.transcript = Some(Transcript::from_history(thread.clone(), self.locale));
         self.open_queued_documents(window, cx);
-        self.load_transcript_images(cx);
+        self.scroll.reset_with_uniform_height(self.transcript.as_ref().unwrap().lines.len(), px(72.));
+        self.scroll.set_follow_mode(FollowMode::Tail);
+        self.load_transcript_images(0, cx);
         self.stream_error = None;
-        self.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    fn apply_transcript_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        let Some(transcript) = &mut self.transcript else { return };
+        let previous = transcript.lines.len();
+        let has_attachments = matches!(&event.body, EventBody::UserMessage { attachments, .. }
+            if attachments.iter().any(|file| file.is_image()));
+        transcript.apply(event);
+        let count = transcript.lines.len();
+        if count > previous {
+            self.scroll.splice_with_height_estimates(previous..previous, std::iter::repeat_n(px(72.), count - previous));
+        }
+        if let Some(row) = transcript.changed_row.filter(|row| *row < previous) {
+            self.scroll.remeasure_items(row..row + 1);
+        }
+        if has_attachments {
+            self.load_transcript_images(previous, cx);
+        }
     }
 
     fn worker_answer(&self, draft: &Draft) -> Option<&Pending> {
@@ -791,8 +811,11 @@ impl Client {
                     }
                     Ok(Response::ConversationModel { model, default }) => {
                         if this.selected.as_deref() == Some(&id) {
-                            if let Some((front, _)) = this.chat_models.as_mut() {
-                                *front = model.unwrap_or(default);
+                            if let Some(Ok(models)) = &mut this.chat_models {
+                                models.model = model;
+                                models.default = default;
+                            } else {
+                                this.load_chat_models(window, cx);
                             }
                         }
                     }
@@ -900,70 +923,102 @@ impl Client {
             }).into_any_element())
     }
 
-    fn chat_settings_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        self.chat_settings_open.then(|| {
-            let theme = cx.theme();
-            v_flex().id("chat-settings-content")
-                .absolute().right_3().top(px(54.)).w(px(300.)).max_w_full()
-                .occlude().p_3().gap_2().rounded_lg().shadow_md()
-                .border_1().border_color(theme.border).bg(theme.background).text_sm()
-                .child(self.locale.text("chat-settings-title"))
-                .children(self.selected.as_deref().and_then(|id| self.permission_menu(id, cx)))
-                .children(self.chat_models.as_ref().map(|(front, workers)| {
-                    v_flex().gap_1()
-                        .child(Button::new("chat-front-model").ghost().small()
-                            .label(format!("{} · {front}", self.locale.text("fuzukue-client-front-model")))
-                            .disabled(self.selected.is_none() || self.transcript.as_ref().is_some_and(|t| t.active))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_model_dialog(window, cx))))
-                        .children(workers.iter().map(|worker| div().child(format!("{} · {}", worker.workspace, worker.model))))
-                }))
-                .when(self.chat_models.is_none() && !self.chat_models_loading, |row| row.child(
-                    div().text_color(theme.muted_foreground).child(self.locale.text("fuzukue-client-models-unavailable"))))
-        })
-    }
-
-    fn open_chat_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_settings_open = true;
-        if !self.chat_models_loading {
-            self.chat_models_loading = true;
-            let address = self.address;
-            let selected = self.selected.clone();
-            cx.spawn_in(window, async move |view, cx| {
-                let models = wire::command(address, &Request::GetChatModels).await;
-                let override_model = match &selected {
-                    Some(thread) => match wire::command(address, &Request::GetConversationModel { thread_id: thread.clone() }).await {
-                        Ok(Response::ConversationModel { model, .. }) => model,
-                        _ => None,
-                    },
-                    None => None,
-                };
-                let _ = view.update_in(cx, |this, _, cx| {
-                    this.chat_models_loading = false;
-                    if this.selected != selected { return; }
-                    this.chat_models = match models {
-                        Ok(Response::ChatModels { front, workers }) => Some((override_model.unwrap_or(front), workers)),
-                        _ => None,
-                    };
-                    cx.notify();
-                });
-            }).detach();
-        }
-        cx.notify();
+    fn conversation_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(line) = self.transcript.as_ref().and_then(|transcript| transcript.lines.get(index)) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let danger = theme.danger;
+        let bubble = theme.secondary;
+        let text = line.text.clone();
+        let row = match line.role {
+            Role::User => div().flex().justify_end().child(
+                style_user_bubble(
+                    v_flex().gap_2().max_w(relative(0.82)).px_4().py_3().bg(bubble),
+                    rems(0.75),
+                )
+                .when(!text.is_empty(), |bubble| bubble.child(text))
+                .when(!line.attachments.is_empty(), |bubble| {
+                    bubble.child(self.message_files(&line.attachments, cx))
+                }),
+            ),
+            Role::Reply => div()
+                .child(TextView::markdown(format!("reply-{index}"), text))
+                .children(self.transcript.as_ref()
+                    .and_then(|transcript| transcript.document_edits.get(&index))
+                    .map(|reference| self.proposal_controls(index, reference, cx))),
+            Role::Status | Role::Error => {
+                if let Some(creation) = self.transcript.as_ref()
+                    .and_then(|transcript| transcript.document_candidates.get(&index))
+                {
+                    div().text_sm().text_color(muted).child(
+                        v_flex().items_start().gap_1()
+                            .child(self.locale.text("fuzukue-client-created-documents"))
+                            .children(creation.documents.iter().map(|document| {
+                                let id = document.id.clone();
+                                Button::new(format!("created-document-{index}-{id}"))
+                                    .label(document.locator.relative_path.clone())
+                                    .ghost().small()
+                                    .disabled(self.tab_busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_document_id(id.clone(), window, cx);
+                                    }))
+                            })),
+                    )
+                } else {
+                    let color = if line.role == Role::Error { danger } else { muted };
+                    let detail = self.transcript.as_ref().and_then(|transcript| transcript.work_links.get(&index)).copied();
+                    let mut row = div().text_sm().text_color(color).child(text)
+                        .children(detail.map(|detail| {
+                            Button::new(format!("work-detail-{index}")).ghost().xsmall()
+                                .label(self.locale.text("fuzukue-client-work-details"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_work(Some(work_pane::WorkSelection::Detail(detail)), cx);
+                                }))
+                        }))
+                        .children(self.worker_controls(index, cx));
+                    if let (Some(thread_id), Some(result_id)) =
+                        (self.selected.clone(), line.result_id.clone())
+                    {
+                        row = row.child(
+                            Button::new(format!("result-{index}"))
+                                .label(self.locale.text("chat-get-result"))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.get_result(
+                                            thread_id.clone(),
+                                            result_id.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                        );
+                    }
+                    row
+                }
+            }
+        };
+        div().id(format!("conversation-row-{index}")).w_full()
+            .child(v_flex().w_full().max_w(px(700.)).mx_auto().px_6()
+                .when(index == 0, |item| item.pt_5())
+                .pb_5().child(row))
+            .into_any_element()
     }
 
     fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let title = self
-            .threads
-            .iter()
-            .find(|thread| self.selected.as_ref() == Some(&thread.id))
-            .map(|thread| thread.title.as_str())
-            .unwrap_or("fuzukue-client");
         let background = theme.background;
         let muted = theme.muted_foreground;
-        let danger = theme.danger;
         let border = theme.border;
-        let bubble = theme.secondary;
+        let title = self.threads.iter()
+            .find(|thread| self.selected.as_ref() == Some(&thread.id))
+            .map(|thread| thread.title.clone());
+        let sending = self.selected.as_ref().and_then(|id| self.drafts.get(id))
+            .and_then(|draft| draft.post.as_ref()).is_some_and(|post| post.sending);
         let status = if self.stream_error.is_some() {
             Some("Reconnecting")
         } else {
@@ -971,116 +1026,28 @@ impl Client {
                 Some(transcript) if transcript.pending.is_some() => {
                     Some(self.locale.text("fuzukue-client-waiting-for-response"))
                 }
-                Some(transcript) if transcript.active => Some(self.locale.text("fuzukue-client-working")),
+                Some(transcript) if transcript.active || sending => {
+                    Some(self.locale.text("fuzukue-client-working"))
+                }
                 None if self.selected.is_some() => Some("Loading history"),
                 _ => None,
             }
         };
 
-        let transcript = v_flex()
+        let transcript = div()
             .id("history")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(700.))
-                    .mx_auto()
-                    .px_6()
-                    .py_5()
-                    .gap_5()
-                    .children(
-                        self.transcript
-                            .iter()
-                            .flat_map(|t| t.lines.iter())
-                            .enumerate()
-                            .map(|(index, line)| {
-                                let text = line.text.clone();
-                                match line.role {
-                                    Role::User => div().flex().justify_end().child(
-                                        style_user_bubble(
-                                            v_flex().gap_2().max_w(relative(0.82)).px_4().py_3().bg(bubble),
-                                            rems(0.75),
-                                        )
-                                        .when(!text.is_empty(), |bubble| bubble.child(text))
-                                        .when(!line.attachments.is_empty(), |bubble| {
-                                            bubble.child(self.message_files(&line.attachments, cx))
-                                        }),
-                                    ),
-                                    Role::Reply => div()
-                                        .child(TextView::markdown(format!("reply-{index}"), text))
-                                        .children(self.transcript.as_ref()
-                                            .and_then(|transcript| transcript.document_edits.get(&index))
-                                            .map(|reference| self.proposal_controls(index, reference, cx))),
-                                    Role::Status | Role::Error => {
-                                        if let Some(creation) = self.transcript.as_ref()
-                                            .and_then(|transcript| transcript.document_candidates.get(&index))
-                                        {
-                                            return div().text_sm().text_color(muted).child(
-                                                v_flex().items_start().gap_1()
-                                                    .child(self.locale.text("fuzukue-client-created-documents"))
-                                                    .children(creation.documents.iter().map(|document| {
-                                                        let id = document.id.clone();
-                                                        Button::new(format!("created-document-{index}-{id}"))
-                                                            .label(document.locator.relative_path.clone())
-                                                            .ghost().small()
-                                                            .disabled(self.tab_busy)
-                                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                                this.open_document_id(id.clone(), window, cx);
-                                                            }))
-                                                    })),
-                                            );
-                                        }
-                                        let color = if line.role == Role::Error { danger } else { muted };
-                                        let detail = self.transcript.as_ref().and_then(|transcript| transcript.work_links.get(&index)).copied();
-                                        let mut row = div().text_sm().text_color(color).child(text)
-                                            .children(detail.map(|detail| {
-                                                Button::new(format!("work-detail-{index}")).ghost().xsmall()
-                                                    .label(self.locale.text("fuzukue-client-work-details"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.show_work(Some(work_pane::WorkSelection::Detail(detail)), cx);
-                                                    }))
-                                            }))
-                                            .children(self.worker_controls(index, cx));
-                                        if let (Some(thread_id), Some(result_id)) =
-                                            (self.selected.clone(), line.result_id.clone())
-                                        {
-                                            row = row.child(
-                                                Button::new(format!("result-{index}"))
-                                                    .label(self.locale.text("chat-get-result"))
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.get_result(
-                                                                thread_id.clone(),
-                                                                result_id.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            );
-                                        }
-                                        row
-                                    }
-                                }
-                            }),
-                    )
-                    .when(
-                        self.selected.is_none() && !self.fetching && self.list_error.is_none(),
-                        |view| {
-                            view.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(self.locale.text("chat-create-thread-prompt")),
-                            )
-                        },
-                    ),
-            );
+                list(self.scroll.clone(), cx.processor(|this, index, _, cx| {
+                    this.conversation_row(index, cx)
+                })).size_full()
+            )
+            .when(self.selected.is_none() && !self.fetching && self.list_error.is_none(), |view| {
+                view.relative().child(div().absolute().inset_0().p_6()
+                    .text_sm().text_color(muted)
+                    .child(self.locale.text("chat-create-thread-prompt")))
+            });
 
         v_flex()
             .relative()
@@ -1088,46 +1055,21 @@ impl Client {
             .min_w_0()
             .h_full()
             .bg(background)
-            .child(
-                h_flex()
-                    .h(px(60.))
-                    .flex_shrink_0()
-                    .gap_4()
+            .when(title.is_some() || status.is_some(), |view| {
+                view.child(h_flex()
+                    .h(px(32.))
+                    .flex_none()
                     .px_6()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_lg()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(title.to_owned()),
-                    )
-                    .children(status.map(|text| {
-                        div()
-                            .max_w(relative(0.28))
-                            .truncate()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(text.to_owned())
+                    .gap_3()
+                    .text_sm()
+                    .children(title.map(|title| {
+                        div().id("chat-title").min_w_0().truncate().child(title)
                     }))
-                    .child(Button::new("chat-settings").ghost().small().flex_none()
-                        .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis))
-                        .tooltip(self.locale.text("chat-settings-title"))
-                        .accessibility_label(self.locale.text("chat-settings-title"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.chat_settings_open {
-                                this.chat_settings_open = false;
-                                cx.notify();
-                            } else {
-                                this.open_chat_settings(window, cx);
-                            }
-                        }))),
-            )
+                    .children(status.map(|text| {
+                        div().id("chat-status").flex_none().text_color(muted).child(text)
+                    })))
+            })
             .child(transcript)
-            .children(self.chat_settings_panel(cx))
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
                 let transcript = self.transcript.as_ref()?;
@@ -1315,7 +1257,7 @@ impl Render for Client {
             }))
             .child(self.title_bar(cx))
             .child(h_flex().flex_1().min_h_0().w_full()
-            .when(self.sidebar_visible, |body| body.child(self.sidebar(cx)))
+            .child(self.sidebar(cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -1330,6 +1272,7 @@ impl Render for Client {
             )
             .children(right_area)
             .child(self.right_area_switch(cx)))
+            .children(self.chat_settings_panel(cx))
             .children(self.title_add_menu(cx))
             .children(self.tab_notice(cx))
             .children(minor_notice)

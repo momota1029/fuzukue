@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use fuzukue_server_protocol::{
-    DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
+    negotiation::{self, Hello}, DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
     Thread, ThreadSummary,
 };
 
@@ -24,6 +24,8 @@ enum CaptureRequest {
 struct State {
     next_id: u64,
     threads: Vec<Thread>,
+    #[serde(default)]
+    models: std::collections::HashMap<String, String>,
 }
 
 fn emit(t: &mut Thread, body: E) -> u64 {
@@ -39,8 +41,29 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
-        Q::GetConversationModel { .. } => R::ConversationModel { model: None, default: "fixture-model".into() },
-        Q::SetConversationModel { model, .. } => R::ConversationModel { model, default: "fixture-model".into() },
+        Q::GetConversationModelChoices { thread_id } => R::ConversationModelChoices {
+            models: vec!["fixture-model".into(), "fixture-consult".into()],
+            model: s.models.get(&thread_id).cloned(),
+            default: "fixture-model".into(),
+        },
+        Q::GetConversationModel { thread_id } => R::ConversationModel {
+            model: s.models.get(&thread_id).cloned(),
+            default: "fixture-model".into(),
+        },
+        Q::SetConversationModel { thread_id, model } => {
+            let Some(thread) = s.threads.iter().find(|thread| thread.id == thread_id) else {
+                return error("unknown_thread", "Unknown fixture thread");
+            };
+            if thread.active {
+                return error("turn_active", "The fixture turn is active");
+            }
+            if let Some(model) = &model {
+                s.models.insert(thread_id, model.clone());
+            } else {
+                s.models.remove(&thread_id);
+            }
+            R::ConversationModel { model, default: "fixture-model".into() }
+        }
         Q::ListReferenceFolders => R::ReferenceFolders { folders: Vec::new() },
         Q::AddReferenceFolder { folder } => R::ReferenceFolders { folders: vec![folder] },
         Q::AddDevelopmentEnvironment { .. } => R::DevelopmentEnvironmentAdded,
@@ -143,7 +166,13 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
-        Q::Hello { .. } => error("invalid_request", "Protocol negotiation requires the regular server"),
+        Q::Hello { offer } => {
+            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES]);
+            match local.negotiate(&offer) {
+                Some(ack) => R::HelloAck { ack },
+                None => error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED),
+            }
+        }
         Q::ListAttachments { .. } => R::Attachments { attachments: Vec::new() },
         Q::BeginAttachment { .. } | Q::AppendAttachment { .. } | Q::FinishAttachment
         | Q::ReadAttachment { .. } | Q::RemoveAttachment { .. } =>
@@ -598,7 +627,7 @@ fn client(
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
         }
-        if !matches!(response, R::Error { .. }) {
+        if !matches!(response, R::Error { .. } | R::HelloAck { .. } | R::ConversationModelChoices { .. }) {
             if let Err(e) = persist(&path, &next) {
                 send(&mut stream, &error("storage", &e.to_string()))?;
                 line.clear();
