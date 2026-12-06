@@ -278,6 +278,7 @@ impl Store {
                         append(tx, &job.thread_id, &EventBody::WorkerPrompt {
                             job_id: job.id.clone(), prompt_id: prompt_id.clone(), kind, text: text.clone(),
                         })?;
+
                         notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()))?;
                     }
                     EventBody::PromptClosed { prompt_id } => {

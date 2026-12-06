@@ -148,12 +148,16 @@ impl Transcript {
                 }
             }
             EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
-                let heading = match kind {
+                let pending = Pending { id: prompt_id, kind };
+
+                let row = self.lines.len();
+                let heading = match pending.kind {
                     PromptKind::Question => "Worker question",
                     PromptKind::Approval => "Worker approval",
                 };
-                self.worker_prompts.insert(self.lines.len(), Pending { id: prompt_id, kind });
                 self.push(Role::Status, format!("{heading}: {text}"));
+
+                self.worker_prompts.insert(row, pending);
             }
             EventBody::WorkerAnswered { prompt_id, text } => {
                 self.remove_worker_prompt(&prompt_id);
