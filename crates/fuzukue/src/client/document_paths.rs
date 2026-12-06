@@ -29,8 +29,11 @@ pub(super) struct DocumentPaths {
 
 impl DocumentPaths {
     pub(super) fn load() -> Result<Self> {
-        let config = fuzukue_proto::compat::config_home()
-            .map(|dir| dir.join("fuzukue/client/document-roots.json"));
+        let config = match super::client_profile() {
+            Some(path) => Some(path.join("document-roots.json")),
+            None => fuzukue_proto::compat::config_home()
+                .map(|dir| dir.join("fuzukue/client/document-roots.json")),
+        };
         let mut roots: Vec<Root> = match config.as_deref().map(fs::read).transpose() {
             Ok(Some(bytes)) => serde_json::from_slice(&bytes).context("Reading document roots")?,
             Ok(None) => Vec::new(),
@@ -49,7 +52,7 @@ impl DocumentPaths {
         }
         roots.sort_by_key(|root| std::cmp::Reverse(root.path.components().count()));
         Ok(Self {
-            state: fuzukue_proto::compat::state_home().join("fuzukue/client/document-paths"),
+            state: super::client_state_dir().join("document-paths"),
             roots,
         })
     }

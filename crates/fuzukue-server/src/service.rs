@@ -118,6 +118,8 @@ impl Server {
         let listener =
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
+        let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
+        let requests = Arc::new(RwLock::new(false));
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
@@ -134,15 +136,21 @@ impl Server {
                 client = listener.accept() => {
                     let (stream, _) = client?;
                     let server = Arc::clone(&self);
+                    let requests = Arc::clone(&requests);
                     connections.spawn(async move {
                         let (input, output) = stream.into_split();
-                        server.client(input, output).await
+                        server.client_with_shutdown(input, output, &requests).await
                     });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 _ = inactivity.tick() => {
                     let server = Arc::clone(&self);
+                    let requests = Arc::clone(&requests);
                     connections.spawn(async move {
+                        let stopping = requests.read().await;
+                        if *stopping {
+                            return Ok(());
+                        }
                         if let Err(error) = server.close_inactive_editor_tabs().await {
                             eprintln!("fuzukue-server inactive tabs: {error:#}");
                         }
@@ -160,6 +168,20 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
+                    if idle_file.as_ref().is_some_and(|path| path.is_file()) {
+                        if let Ok(mut stopping) = requests.try_write() {
+                            if jobs.is_empty() && workers.is_empty() {
+                                // Promote durable events before deciding whether the server is idle.
+                                if self.store.admit_external_events()? {
+                                    self.changed.send_replace(());
+                                }
+                                if self.store.active_turns()?.is_empty() && self.store.active_workers()?.is_empty() {
+                                    *stopping = true;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
                     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
                     for schedule in &self.settings.recurring {
                         match self.store.schedule(&schedule.name, &schedule.text, schedule.interval_seconds, now) {
@@ -235,10 +257,20 @@ impl Server {
         Ok(())
     }
 
+    #[cfg(test)]
     async fn client(
         &self,
         input: impl AsyncRead + Unpin,
+        output: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
+        self.client_with_shutdown(input, output, &RwLock::new(false)).await
+    }
+
+    async fn client_with_shutdown(
+        &self,
+        input: impl AsyncRead + Unpin,
         mut output: impl AsyncWrite + Unpin,
+        requests: &RwLock<bool>,
     ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut upload = None;
@@ -268,7 +300,21 @@ impl Server {
                 return Ok(());
             }
             let can_negotiate = std::mem::replace(&mut first, false);
-            match serde_json::from_slice::<Request>(&frame) {
+            let request = serde_json::from_slice::<Request>(&frame);
+            let mut permit = Some(requests.read().await);
+            if permit.as_deref() == Some(&true) {
+                return send(&mut output, error("shutdown", "The supervisor is stopping"))
+                    .await;
+            }
+            if matches!(request, Ok(Request::WatchEditorTabDrafts { .. }
+                | Request::WatchOpenWork { .. } | Request::Subscribe { .. }
+                | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+                | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchFile { .. }))
+            {
+                // A long-lived read stream must not prevent the server from draining.
+                permit.take();
+            }
+            match request {
                 Ok(Request::Hello { offer }) if can_negotiate => {
                     let local = Hello::local(&[
                         negotiation::DOCUMENT_EVENTS,

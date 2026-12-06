@@ -285,6 +285,17 @@ impl ToryoCore {
         Ok(Self { inner })
     }
 
+    /// Stop dispatching once active jobs, integrations and pushes have finished.
+    /// Queued commands remain durable for the next launch.
+    pub fn shutdown_if_idle(&self) -> Result<bool, Error> {
+        let mut runtime = self.inner.lock()?;
+        if !(runtime.active.is_empty() && runtime.integrating.is_empty() && runtime.active_pushes.is_empty()) {
+            return Ok(false);
+        }
+        runtime.shutting_down = true;
+        Ok(true)
+    }
+
     /// Stop accepting and dispatching commands, and wait for active jobs to stop
     /// and commit their results. Queued jobs remain durable for reopening the
     /// workspace after a restart.

@@ -12,12 +12,9 @@ pub(super) struct ReplayCache {
 impl ReplayCache {
     pub(super) fn for_thread(address: SocketAddr, thread: &str) -> Option<Self> {
         let key = Sha256::digest(format!("{address}/{thread}"));
-        Some(Self {
-            path: dirs::cache_dir()?
-                .join("fuzukue-client")
-                .join("replay")
-                .join(format!("{key:x}.json")),
-        })
+        let directory = super::client_profile()
+            .or_else(|| dirs::cache_dir().map(|path| path.join("fuzukue-client")))?;
+        Some(Self { path: directory.join("replay").join(format!("{key:x}.json")) })
     }
 
     pub(super) async fn load(&self, thread: &str) -> Option<Thread> {

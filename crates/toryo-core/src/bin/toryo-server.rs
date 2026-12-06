@@ -120,6 +120,7 @@ async fn serve(
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     #[cfg(windows)]
     let endpoint_file = server.publish_endpoint(&management)?;
+    let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
     let result = async {
         {
             let mut output = io::stdout().lock();
@@ -128,6 +129,19 @@ async fn serve(
         }
         tokio::select! {
             result = server.serve() => result,
+            result = async {
+                if let Some(path) = idle_file {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        if path.is_file() && core.shutdown_if_idle().map_err(io::Error::other)? {
+                            break;
+                        }
+                    }
+                } else {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            } => result,
             _ = interrupt.recv() => Ok(()),
             _ = async {
                 #[cfg(unix)]

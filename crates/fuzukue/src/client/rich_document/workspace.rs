@@ -80,7 +80,7 @@ pub(super) struct Workspace {
 
 impl Workspace {
     fn open(file: &DocumentFile, locale: Locale, paths: Option<DocumentPaths>) -> Self {
-        let directory = fuzukue_proto::compat::state_home().join("fuzukue/client/document-views");
+        let directory = crate::client_state_dir().join("document-views");
         let key = Sha256::digest(file.id.as_bytes());
         let settings_path = directory.join(format!("{key:x}.json"));
         let bytes = fs::read(&settings_path).or_else(|error| {

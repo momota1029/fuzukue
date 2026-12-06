@@ -50,7 +50,7 @@ start_worker() {
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
     check_checkout
     git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
-    rm -f -- "$state/ready.json" "$state/stop-worker" "$socket" "$key"
+    rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" "$socket" "$key"
     if [[ ! -f $test_file ]]; then
         jq -n '{argv:["cargo","test","--locked","--offline","-p","fuzukue-i18n","supported_tags_and_plural_rules"],timeout:300000}' >"$test_file"
     fi
@@ -59,11 +59,12 @@ start_worker() {
     TORYO_RUST_TOOLCHAIN=$(dirname "$(dirname "$(rustup which rustc)")")
     export TORYO_RUST_TOOLCHAIN
     unset CODEX_HOME OPENAI_API_KEY CODEX_API_KEY
-    "$bin/toryo-server" "$management" fuzukue-dogfood \
+    FUZUKUE_IDLE_SHUTDOWN_FILE="$state/drain-worker" \
+        "$bin/toryo-server" "$management" fuzukue-dogfood \
         --agent-owner --owner-key-file "$key" >"$state/toryo.endpoint" 9>&- &
     worker=$!
     trap 'kill -TERM "$worker" 2>/dev/null || true; wait "$worker" || true;
-          rm -f -- "$state/ready.json" "$socket" "$key" "$state/toryo.endpoint" "$state/stop-worker"' EXIT
+          rm -f -- "$state/ready.json" "$socket" "$key" "$state/toryo.endpoint" "$state/stop-worker" "$state/drain-worker"' EXIT
     trap 'exit 0' TERM INT HUP
 
     for ((i=0; i<150; i++)); do
@@ -121,7 +122,11 @@ start_worker() {
         --slurpfile test "$test_file" '{run:$run,workspace:$workspace,bridge:$bridge,test:$test[0]}' >"$state/ready.json.new"
     mv -- "$state/ready.json.new" "$state/ready.json"
     while [[ ! -e $state/stop-worker ]]; do
-        kill -0 "$worker"
+        if ! kill -0 "$worker" 2>/dev/null; then
+            wait "$worker"
+            [[ -e $state/drain-worker ]]
+            return
+        fi
         sleep 0.5
     done
 }
@@ -159,6 +164,7 @@ case "${1:-}" in
         fi
         start_worker "${2:?Missing launch ID}" ;;
     stop) if [[ -d $state ]]; then touch "$state/stop-worker"; fi ;;
+    drain) touch "$state/drain-worker" ;;
     promote) promote "${2:?Missing Toryo job ID}" ;;
     update)
         if [[ $# -gt 1 ]]; then
@@ -171,5 +177,5 @@ case "${1:-}" in
         exec "$updater" update idle "$update_root" ;;
     revert)
         exec "$updater" update revert "$update_root" toryo "${2:?Missing Windows server protocol window}" ;;
-    *) echo 'Usage: dogfood-wsl.sh start LAUNCH_ID | stop | promote JOB_ID | update | protocol | idle | revert PEER' >&2; exit 2 ;;
+    *) echo 'Usage: dogfood-wsl.sh start LAUNCH_ID | stop | drain | promote JOB_ID | update | protocol | idle | revert PEER' >&2; exit 2 ;;
 esac

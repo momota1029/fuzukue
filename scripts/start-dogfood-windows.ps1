@@ -153,13 +153,15 @@ try {
         if ($available) {
             $available.Dispose()
             if (!$started) {
-                $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -NoClient -EnableGitWatch -DeskAdapter claude' -f $supervisor, $root
+                $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -EnableGitWatch -DeskAdapter claude' -f $supervisor, $root
+                if (!$managed) { $arguments += ' -NoClient' }
                 $started = Start-Process $powerShell -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $root 'start-menu-supervisor.log') -RedirectStandardError (Join-Path $root 'start-menu-supervisor.err')
                 Write-LaunchLog "Requested Dogfood supervisor PID $($started.Id)."
             } elseif ($started.HasExited) {
                 throw "The Dogfood supervisor exited ($($started.ExitCode)). See start-menu-supervisor.err."
             }
-        } elseif (!(Test-Path -LiteralPath $stopPath)) {
+        } elseif (!(Test-Path -LiteralPath $stopPath) -and
+                  !(Test-Path -LiteralPath (Join-Path $root 'drain-server'))) {
             try { $server = Get-ReadyServer }
             catch { $lastProblem = $_.Exception.Message }
             if ($server) { break }
@@ -170,9 +172,10 @@ try {
 
     $mode = if ($started) { 'Started' } else { 'Reused' }
     Write-LaunchLog "$mode fuzukue-server PID $($server.Id); both Toryo workspaces listed."
-    $arguments = if ($managed) { 'update launch-client "{0}" {1}' -f $updateInstall, $address } else { $address }
-    $client = Start-Process $clientLauncher -ArgumentList $arguments -WorkingDirectory $root -PassThru
-    Write-LaunchLog "Started the client launcher (PID $($client.Id))."
+    if (!$managed) {
+        $client = Start-Process $clientLauncher -ArgumentList $address -WorkingDirectory $root -PassThru
+        Write-LaunchLog "Started the client launcher (PID $($client.Id))."
+    }
 } catch {
     Write-LaunchLog "Launch failed. $($_.Exception.Message)"
     Add-Type -AssemblyName System.Windows.Forms

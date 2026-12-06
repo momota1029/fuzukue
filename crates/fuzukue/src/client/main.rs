@@ -1318,7 +1318,18 @@ fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, 
     Ok((address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 7878))), document))
 }
 
+fn client_profile() -> Option<PathBuf> {
+    std::env::var_os("FUZUKUE_CLIENT_STATE_DIR").map(PathBuf::from)
+}
+
+fn client_state_dir() -> PathBuf {
+    client_profile().unwrap_or_else(|| fuzukue_proto::compat::state_home().join("fuzukue/client"))
+}
+
 fn main() -> Result<()> {
+    if client_profile().is_some_and(|path| !path.is_absolute()) {
+        bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
+    }
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let args = std::env::args_os().skip(1);
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]

@@ -62,6 +62,8 @@ $serverHome = Join-Path $root 'server'
 $watchState = Join-Path $root 'git-watch'
 $lockPath = Join-Path $root 'session.lock'
 $stopPath = Join-Path $root 'stop-session'
+$serverDrain = Join-Path $root 'drain-server'
+$nativeDrain = Join-Path $root 'drain-toryo'
 $repo = Join-Path $root 'workspace-windows'
 $nativeState = Join-Path $root 'windows'
 $management = Join-Path $nativeState 'toryo'
@@ -292,7 +294,9 @@ $run = [guid]::NewGuid().ToString('N')
 $endpoint = Join-Path $management 'endpoint'
 
 try {
-    if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
+    foreach ($path in $stopPath, $serverDrain, $nativeDrain) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
     $serverExe = Join-Path $serverBin 'fuzukue-server.exe'
     $clientExe = Join-Path $clientBin 'fuzukue-client.exe'
     $watchExe = Join-Path $serverBin 'fuzukue-git-watch.exe'
@@ -334,6 +338,7 @@ try {
         }
         $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
         $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
+        $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
         $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
         for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
             if (Test-Path -LiteralPath $stopPath) { return }
@@ -465,6 +470,7 @@ approval_mode = "approve"
 "@
     }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)
+    $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
     $server = Start-LoggedProcess $serverExe ('serve --home "{0}"' -f $serverHome) server $serverHome
     for ($i = 0; ; $i++) {
         if (Test-Path -LiteralPath $stopPath) { return }
@@ -480,13 +486,38 @@ approval_mode = "approve"
     }
     if (!$NoClient) { $client = Start-LoggedProcess $clientExe "127.0.0.1:$port" client $root }
     Write-Host "fuzukue dogfood is running on 127.0.0.1:$port (default workspace: $default)."
+    $draining = $false
     while (!(Test-Path -LiteralPath $stopPath)) {
-        if ($server.HasExited) { throw "fuzukue-server exited. See $root\server.err" }
+        if ($server.HasExited) {
+            if ($draining -and $server.ExitCode -eq 0) { break }
+            throw "fuzukue-server exited. See $root\server.err"
+        }
+        if ($managed -and $client -and $client.HasExited -and !$draining) {
+            Write-Host 'Dogfood is waiting for work to finish before stopping.'
+            $null = New-Item -ItemType File -Force -Path $serverDrain
+            $draining = $true
+        }
         if ($gitWatch -and $gitWatch.HasExited) {
             Write-Warning "Git watcher exited. See $root\git-watch.err"
             $gitWatch = $null
         }
         Start-Sleep -Milliseconds 500
+    }
+    if ($draining -and !(Test-Path -LiteralPath $stopPath)) {
+        # The server has stopped admitting work and committed its results.
+        if ($native -and !$native.HasExited) {
+            $null = New-Item -ItemType File -Force -Path $nativeDrain
+        }
+        while ($wsl -and !$wsl.HasExited -and !(Test-Path -LiteralPath $stopPath)) {
+            & wsl.exe @wslArgs drain
+            if ($LASTEXITCODE -eq 0) { break }
+            Write-Warning 'Could not request WSL Toryo idle shutdown. Retrying.'
+            Start-Sleep -Seconds 2
+        }
+        while (($native -and !$native.HasExited) -or ($wsl -and !$wsl.HasExited)) {
+            if (Test-Path -LiteralPath $stopPath) { break }
+            Start-Sleep -Milliseconds 250
+        }
     }
 } finally {
     try {
@@ -509,6 +540,9 @@ approval_mode = "approve"
             }
         }
     } finally {
+        foreach ($path in $serverDrain, $nativeDrain) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
         $lock.Dispose()
     }
 }

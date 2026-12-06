@@ -35,8 +35,8 @@ struct PendingRename {
 
 fn journal_path(address: SocketAddr, document_id: &str) -> PathBuf {
     let key = Sha256::digest(format!("{address}/{document_id}").as_bytes());
-    fuzukue_proto::compat::state_home()
-        .join("fuzukue/client/document-renames")
+    super::client_state_dir()
+        .join("document-renames")
         .join(format!("{key:x}.json"))
 }
 
