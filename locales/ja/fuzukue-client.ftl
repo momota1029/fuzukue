@@ -192,3 +192,7 @@ fuzukue-client-worker-model = 作業エージェントのモデル
 fuzukue-client-claude-image-size = Claude の画像入力上限（{ $limit }）を超えているため、ファイルのパスを渡します。
 fuzukue-client-claude-image-format = Claude の画像入力に対応しない形式のため、ファイルのパスを渡します。
 fuzukue-client-reduce-attachment = 縮小して添付
+
+fuzukue-client-notification-sounds = 通知音
+fuzukue-client-notification-sounds-on = オン
+fuzukue-client-notification-sounds-off = オフ

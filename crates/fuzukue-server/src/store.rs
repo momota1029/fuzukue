@@ -445,6 +445,29 @@ impl Store {
         })
     }
 
+    pub(crate) fn conversation_event_tail(&self) -> Result<i64> {
+        self.read(|conn| {
+            Ok(conn.query_row("SELECT coalesce(max(rowid), 0) FROM events", [], |row| row.get(0))?)
+        })
+    }
+
+    pub(crate) fn has_conversation_alert(&self, after: i64, through: i64) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM events WHERE rowid > ?1 AND rowid <= ?2
+                     AND (json_extract(body, '$.type') = 'approval'
+                         OR (json_extract(body, '$.type') = 'turn_finished'
+                             AND json_extract(body, '$.outcome') = 'completed')
+                         OR (json_extract(body, '$.type') = 'worker_prompt'
+                             AND json_extract(body, '$.kind') = 'approval'))
+                 )",
+                params![after, through],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     pub fn events_after(&self, id: &str, after: u64) -> Result<Vec<Event>> {
         self.read(|conn| events_after(conn, id, i64::try_from(after)?, 128))
     }

@@ -271,6 +271,8 @@ pub enum Request {
     },
     /// Repeat the latest completed desk request if its observed event cursor is still current.
     RegenerateReply { thread_id: String, expected_cursor: u64 },
+    /// Subscribe to live completion and approval alerts across conversations.
+    WatchConversationAlerts,
     PostMessage {
         thread_id: String,
         client_request_id: String,
@@ -642,6 +644,8 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ConversationAlertsReady,
+    ConversationAlert,
     ConversationModelChoices {
         models: Vec<String>,
         model: Option<String>,

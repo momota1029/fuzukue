@@ -13,6 +13,7 @@ mod i18n;
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
 mod test_app;
+mod alerts;
 mod attachments;
 mod chat_settings;
 mod document_browser;
@@ -119,6 +120,8 @@ struct Client {
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     sidebar_search: sidebar::Search,
+    sound_setting: Entity<alerts::SoundSetting>,
+    _alert_watch: Task<()>,
     title_add_open: bool,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     scroll: ListState,
@@ -165,6 +168,8 @@ impl Client {
             address,
             locale,
             sidebar_search,
+            sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
+            _alert_watch: alerts::watch(address, window, cx),
             title_add_open: false,
             reference_folders: Vec::new(),
             threads: Vec::new(),

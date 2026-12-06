@@ -309,6 +309,7 @@ impl Server {
             if matches!(request, Ok(Request::WatchEditorTabDrafts { .. }
                 | Request::WatchOpenWork { .. } | Request::Subscribe { .. }
                 | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
+                | Request::WatchConversationAlerts
                 | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchFile { .. }))
             {
                 // A long-lived read stream must not prevent the server from draining.
@@ -322,6 +323,7 @@ impl Server {
                         negotiation::UPDATE_STATUS,
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::REGENERATE_REPLY,
+                        negotiation::CONVERSATION_ALERTS,
                     ]);
                     let Some(ack) = local.negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
@@ -362,6 +364,9 @@ impl Server {
                 Ok(Request::CloseEditorTabDraftSession { window_id }) => {
                     self.close_editor_draft_window(&window_id)?;
                     send(&mut output, Response::EditorTabDraftSessionClosed).await?;
+                }
+                Ok(Request::WatchConversationAlerts) => {
+                    return self.watch_conversation_alerts(&mut input, &mut output).await;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
@@ -752,7 +757,7 @@ impl Server {
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
-            | Request::SubscribeEditorTabWithDocumentEvents { .. }
+            | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchConversationAlerts
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
             | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }
@@ -870,6 +875,28 @@ impl Server {
             tokio::select! {
                 result = changed.changed() => result?,
                 _ = reader.fill_buf() => return Ok(()),
+            }
+        }
+    }
+
+    async fn watch_conversation_alerts(
+        &self,
+        input: &mut BufReader<impl AsyncRead + Unpin>,
+        output: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        let mut changed = self.subscribe_changes();
+        let mut previous = self.store.conversation_event_tail()?;
+        send(output, Response::ConversationAlertsReady).await?;
+        loop {
+            changed.borrow_and_update();
+            let current = self.store.conversation_event_tail()?;
+            if current > previous && self.store.has_conversation_alert(previous, current)? {
+                send(output, Response::ConversationAlert).await?;
+            }
+            previous = current;
+            tokio::select! {
+                result = changed.changed() => result?,
+                _ = input.fill_buf() => return Ok(()),
             }
         }
     }

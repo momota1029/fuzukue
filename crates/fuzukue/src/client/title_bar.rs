@@ -234,6 +234,7 @@ impl Client {
         self.title_add_open = false;
         let address = self.address;
         let locale = self.locale;
+        let sounds = self.sound_setting.clone();
         let roots: Entity<Vec<String>> = cx.new(|_| Vec::new());
         let list = roots.clone();
         cx.spawn(async move |_, cx| {
@@ -246,6 +247,10 @@ impl Client {
         })
         .detach();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let settings = sounds.read(cx);
+            let enabled = settings.enabled;
+            let sound_error = settings.error.clone();
+            let sounds = sounds.clone();
             dialog
                 .title(locale.text("fuzukue-client-global-settings"))
                 .w(px(380.))
@@ -279,6 +284,23 @@ impl Client {
                                         }),
                                 ),
                         )
+                        .child(h_flex().gap_2()
+                            .child(locale.text("fuzukue-client-notification-sounds"))
+                            .child(Button::new("notification-sounds")
+                                .label(locale.text(if enabled {
+                                    "fuzukue-client-notification-sounds-on"
+                                } else {
+                                    "fuzukue-client-notification-sounds-off"
+                                }))
+                                .small()
+                                .ghost()
+                                .on_click(move |_, _, cx| {
+                                    sounds.update(cx, |setting, cx| {
+                                        setting.toggle();
+                                        cx.notify();
+                                    });
+                                })))
+                        .children(sound_error.map(|error| div().text_sm().text_color(cx.theme().danger).child(error)))
                         .child(div().child(locale.text("fuzukue-client-environments")))
                         .children(
                             list.read(cx)

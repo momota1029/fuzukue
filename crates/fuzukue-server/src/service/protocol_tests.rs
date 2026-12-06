@@ -214,3 +214,34 @@ async fn conversation_model_choices_report_claude_image_limit() -> Result<()> {
     assert_eq!(reply(&mut io).await?["claude_image_limit"], fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT);
     Ok(())
 }
+
+#[tokio::test]
+async fn conversation_alerts_follow_live_completion_and_approvals_across_threads() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let first = server.store.create("approval")?;
+    let second = server.store.create("completion")?;
+    let mut io = connect(Arc::clone(&server)).await?;
+    let ack = hello(&mut io, Hello::local(&[negotiation::CONVERSATION_ALERTS])).await?;
+    assert!(ack["enabled_capabilities"].as_array().unwrap().iter().any(|cap| cap == negotiation::CONVERSATION_ALERTS));
+    request(&mut io, json!({"op":"watch_conversation_alerts"})).await?;
+    assert_eq!(reply(&mut io).await?["type"], "conversation_alerts_ready");
+
+    server.store.admit(&first.id, "first", "wait for approval")?;
+    let first_turn = server.store.active_turn(&first.id)?.unwrap();
+    server.checkpoint(&first_turn, None, Some("approval-id"), &[EventBody::Approval {
+        prompt_id: "approval-id".into(),
+        text: "Approve fixture request".into(),
+    }])?;
+    assert_eq!(reply(&mut io).await?["type"], "conversation_alert");
+
+    server.store.admit(&second.id, "second", "complete a separate conversation")?;
+    let second_turn = server.store.active_turn(&second.id)?.unwrap();
+    server.checkpoint(&second_turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    assert_eq!(reply(&mut io).await?["type"], "conversation_alert");
+
+    let before_progress = server.store.conversation_event_tail()?;
+    server.checkpoint(&first_turn, None, None, &[EventBody::Progress { text: "Still waiting".into(), worker_report: None }])?;
+    assert!(!server.store.has_conversation_alert(before_progress, server.store.conversation_event_tail()?)?);
+    Ok(())
+}

@@ -39,6 +39,7 @@ impl Connection {
             negotiation::DURABLE_REPLAY,
             negotiation::CONVERSATION_MODEL_CHOICES,
             negotiation::REGENERATE_REPLY,
+            negotiation::CONVERSATION_ALERTS,
         ]);
         match connection
             .exchange(&Request::Hello {

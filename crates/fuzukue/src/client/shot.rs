@@ -149,6 +149,12 @@ impl Runner {
             window.close_dialog(cx);
         })?;
         self.click(cx, "title-settings")?;
+        let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
+        self.click(cx, "notification-sounds")?;
+        ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? != sounds_enabled);
+        self.capture(cx, "notification-sounds.png")?;
+        self.click(cx, "notification-sounds")?;
+        ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? == sounds_enabled);
         self.capture(cx, "dogfood-global-settings.png")?;
         self.update(cx, |_, window, cx| {
             use gpui_kit::component::WindowExt as _;
