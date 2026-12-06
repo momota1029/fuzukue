@@ -156,6 +156,7 @@ fuzukue-client-activity-waiting = 作業の報告待ち
 fuzukue-client-tools-used = 使用したツール
 fuzukue-client-allowed-commands = 許可されたコマンド
 fuzukue-client-approval-denied = 許可されませんでした
+fuzukue-client-job-draft = 下書きの仕事
 fuzukue-client-job-queued = 開始待ちの仕事
 fuzukue-client-job-cancelling = 中止中の仕事
 fuzukue-client-job-history = 仕事の許可状況

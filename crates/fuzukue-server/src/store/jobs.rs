@@ -119,7 +119,19 @@ struct WorkerPrompt {
     text: String,
 }
 
+pub(super) fn migrate_drafts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS worker_job_drafts (
+             job_id TEXT PRIMARY KEY REFERENCES worker_jobs(id),
+             start_origin INTEGER
+         );
+         PRAGMA user_version = 15;",
+    )?;
+    Ok(())
+}
+
 impl Store {
+    #[cfg(test)]
     pub(crate) fn delegate(
         &self,
         thread: &str,
@@ -127,13 +139,25 @@ impl Store {
         spec: &Value,
         limit: u32,
     ) -> Result<(String, bool)> {
+        self.delegate_with_start(thread, workspace, spec, limit, true)
+    }
+
+    pub(crate) fn delegate_with_start(
+        &self,
+        thread: &str,
+        workspace: &str,
+        spec: &Value,
+        limit: u32,
+        start: bool,
+    ) -> Result<(String, bool)> {
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
             let encoded_spec = serde_json::to_string(spec)?;
-            if let Some(id) = tx.query_row(
-                "SELECT id FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
-                params![thread, origin, workspace, encoded_spec], |row| row.get(0),
+            if let Some((id, is_draft)) = tx.query_row(
+                "SELECT id, EXISTS(SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id) FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
+                params![thread, origin, workspace, encoded_spec], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
             ).optional()? {
+                ensure!(is_draft != start, "An identical job was already registered with a different start mode");
                 return Ok((id, false));
             }
             let count: u32 = tx.query_row(
@@ -146,9 +170,13 @@ impl Store {
                  VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
                 params![thread, origin, workspace, encoded_spec], |row| row.get(0),
             )?;
-            todos::link_worker(tx, thread, &id, spec)?;
+            if start {
+                todos::link_worker(tx, thread, &id, spec)?;
+            } else {
+                tx.execute("INSERT INTO worker_job_drafts(job_id) VALUES (?1)", [&id])?;
+            }
             append(tx, thread, &EventBody::WorkerStatus {
-                job_id: id.clone(), workspace: workspace.to_owned(), status: "queued".into(),
+                job_id: id.clone(), workspace: workspace.to_owned(), status: if start { "queued" } else { "draft" }.into(),
             })?;
             Ok((id, true))
         })
@@ -158,7 +186,7 @@ impl Store {
         self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, workspace, json_extract(spec, '$.instruction'),
-                        coalesce(outcome, CASE WHEN cancelled THEN 'cancelling'
+                        coalesce(outcome, CASE WHEN EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL) THEN 'draft' WHEN cancelled THEN 'cancelling'
                             WHEN json_extract(remote, '$.job') IS NOT NULL THEN 'running' ELSE 'queued' END)
                  FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
                  ORDER BY rowid DESC",
@@ -182,9 +210,10 @@ impl Store {
     pub(crate) fn active_workers(&self) -> Result<Vec<WorkerJob>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT job.id, job.thread_id, job.origin, job.workspace, job.spec, job.remote, turn.permission_mode = ?1
-                 FROM worker_jobs job JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = job.origin
-                 WHERE job.outcome IS NULL",
+                "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote, turn.permission_mode = ?1
+                 FROM worker_jobs job LEFT JOIN worker_job_drafts d ON d.job_id = job.id
+                 JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = coalesce(d.start_origin, job.origin)
+                 WHERE job.outcome IS NULL AND (d.job_id IS NULL OR d.start_origin IS NOT NULL)",
             )?;
             let allow_all = serde_json::to_string(&fuzukue_server_protocol::PermissionMode::AllowAll)?;
             let rows = stmt.query_map([allow_all], |row| Ok(WorkerJob {
@@ -207,9 +236,43 @@ impl Store {
         })
     }
 
+    pub(crate) fn draft_spec(&self, thread: &str, id: &str) -> Result<(String, String)> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT job.workspace, job.spec
+                 FROM worker_jobs job JOIN worker_job_drafts draft ON draft.job_id = job.id
+                 WHERE job.thread_id = ?1 AND job.id = ?2 AND job.outcome IS NULL
+                   AND job.cancelled = 0 AND draft.start_origin IS NULL",
+                params![thread, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .context("No active draft with that ID in this thread")
+        })
+    }
+
+    pub(crate) fn start_draft(&self, thread: &str, id: &str, origin: i64) -> Result<()> {
+        self.write(|tx| {
+            ensure!(live_origin(tx, thread)? == origin, "The desk turn changed before the draft could start");
+            let (workspace, spec): (String, String) = tx.query_row(
+                "SELECT workspace, spec FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
+                params![thread, id], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).context("No active draft with that ID in this thread")?;
+            ensure!(tx.execute("UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL", params![origin, id])? == 1, "Job is not a draft");
+            todos::link_worker(tx, thread, id, &serde_json::from_str(&spec)?)?;
+            append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "queued".into() })?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn cancel_worker(&self, thread: &str, id: &str) -> Result<()> {
         self.write(|tx| {
             live_origin(tx, thread)?;
+            let draft = tx.execute("UPDATE worker_jobs SET cancelled = 1, outcome = 'cancelled' WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL)", params![thread, id])?;
+            if draft != 0 {
+                let workspace: String = tx.query_row("SELECT workspace FROM worker_jobs WHERE id = ?1", [id], |row| row.get(0))?;
+                append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into() })?;
+                return Ok(());
+            }
             let changed = tx.execute(
                 "UPDATE worker_jobs SET cancelled = 1 WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
                 params![thread, id],
@@ -535,6 +598,91 @@ mod tests {
             )?;
             Ok(serde_json::from_str(&text)?)
         })
+    }
+
+    #[test]
+    fn draft_survives_restart_and_starts_with_current_permissions() -> Result<()> {
+        use fuzukue_server_protocol::PermissionMode;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Draft")?.id;
+        db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        db.admit(&thread, "save", "Save work")?;
+        let turn = db.active_turn(&thread)?.unwrap();
+        let todo = db.todo_add(&thread, "Work")?;
+        let spec = json!({"instruction": "work", "closes": [todo]});
+        let (id, created) = db.delegate_with_start(&thread, "project", &spec, 4, false)?;
+        assert!(created);
+        assert_eq!(
+            db.delegate_with_start(&thread, "project", &spec, 4, false)?,
+            (id.clone(), false),
+        );
+        assert!(db.delegate_with_start(&thread, "project", &spec, 4, true).is_err());
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "draft");
+        assert!(db.active_workers()?.is_empty());
+        let open_work = db.open_work(&thread)?;
+        assert_eq!(open_work["jobs"][0], json!({"id": id, "text": "work", "state": "draft"}));
+        assert_eq!(open_work["todos"][0]["state"], "todo");
+        assert_eq!(db.todo_list(&thread, false)?[0].draft_job_ids, vec![id.clone()]);
+        db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        db.set_permission_mode(&thread, PermissionMode::Confirm)?;
+        drop(db);
+        let db = Store::open(&path)?;
+        assert!(db.active_workers()?.is_empty());
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "draft");
+        db.admit(&thread, "start", "Start work")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        assert!(db.start_draft("other", &id, origin).is_err());
+        assert!(db.start_draft(&thread, &id, turn.cursor).is_err());
+        db.start_draft(&thread, &id, origin)?;
+        assert!(db.start_draft(&thread, &id, origin).is_err());
+        let job = db.active_workers()?.pop().unwrap();
+        assert!(!job.auto_approve);
+        assert_eq!(db.worker_origin(&job)?.permission_mode, PermissionMode::Confirm);
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "queued");
+        let todos = db.todo_list(&thread, false)?;
+        assert_eq!(todos[0].state, "doing");
+        assert!(todos[0].draft_job_ids.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn draft_migration_preserves_legacy_queued_jobs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Legacy queue")?.id;
+        db.admit(&thread, "queue", "Queue work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction": "work"}), 4)?;
+        db.write(|tx| {
+            tx.execute_batch("DROP TABLE worker_job_drafts; PRAGMA user_version = 14;")?;
+            Ok(())
+        })?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.active_workers()?[0].id, id);
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "queued");
+        let version = db.read(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?))?;
+        assert_eq!(version, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_draft_never_becomes_active() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Draft")?.id;
+        db.admit(&thread, "save", "Save")?;
+        let (id, _) = db.delegate_with_start(&thread, "project", &json!({"instruction":"work"}), 4, false)?;
+        db.cancel_worker(&thread, &id)?;
+        assert!(db.active_workers()?.is_empty());
+        assert!(db.open_work(&thread)?["jobs"].as_array().unwrap().is_empty());
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "cancelled");
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        assert!(db.start_draft(&thread, &id, origin).is_err());
+        Ok(())
     }
 
     #[test]

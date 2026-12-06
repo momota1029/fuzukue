@@ -133,7 +133,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=14) => {}
+            (APPLICATION_ID, 2..=15) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -226,6 +226,10 @@ impl Store {
         tabs::init_inactivity(&tx)?;
         document_renames::migrate(&tx)?;
         todos::init_worker_links(&tx)?;
+        if version < 15 {
+            // Earlier servers would see a draft's worker job as queued.
+            jobs::migrate_drafts(&tx)?;
+        }
         memory::init(&tx)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_models (
               thread_id TEXT PRIMARY KEY REFERENCES threads(id), model TEXT NOT NULL

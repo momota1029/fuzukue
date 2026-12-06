@@ -13,6 +13,8 @@ pub(crate) struct Todo {
     pub evidence: Option<String>,
     pub spec: String,
     pub waiting: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub draft_job_ids: Vec<String>,
 }
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
@@ -136,7 +138,15 @@ impl Store {
         let todo_rows = todos.query_map([thread], |r| Ok(serde_json::json!({
             "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut jobs = conn.prepare("SELECT id,json_extract(spec,'$.instruction'),CASE WHEN cancelled THEN 'cancelling' WHEN json_extract(remote,'$.job') IS NOT NULL THEN 'running' ELSE 'queued' END FROM worker_jobs WHERE thread_id=?1 AND outcome IS NULL ORDER BY rowid")?;
+        let mut jobs = conn.prepare(
+            "SELECT job.id, json_extract(job.spec, '$.instruction'),
+                    CASE WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
+                         WHEN job.cancelled THEN 'cancelling'
+                         WHEN json_extract(job.remote, '$.job') IS NOT NULL THEN 'running'
+                         ELSE 'queued' END
+             FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+             WHERE job.thread_id = ?1 AND job.outcome IS NULL ORDER BY job.rowid",
+        )?;
         let job_rows = jobs.query_map([thread], |r| Ok(serde_json::json!({
             "id":r.get::<_,String>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -151,9 +161,23 @@ impl Store {
             "SELECT id,text,state,evidence,spec,waiting FROM thread_todos WHERE thread_id=?1 AND state != 'done' ORDER BY id"
         };
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map([thread], |r| Ok(Todo {
-            id: r.get(0)?, text: r.get(1)?, state: r.get(2)?, evidence: r.get(3)?, spec: r.get(4)?, waiting: r.get(5)?,
-        }))?;
+        let mut drafts = conn.prepare(
+            "SELECT job.id FROM worker_job_drafts draft JOIN worker_jobs job ON job.id = draft.job_id
+             WHERE job.thread_id = ?1 AND job.outcome IS NULL AND draft.start_origin IS NULL
+             AND (EXISTS (SELECT 1 FROM json_each(job.spec, '$.closes') WHERE value = ?2)
+                  OR EXISTS (SELECT 1 FROM json_each(job.spec, '$.refs') WHERE value = ?2))
+             ORDER BY job.rowid",
+        )?;
+        let rows = stmt.query_map([thread], |r| {
+            let id: i64 = r.get(0)?;
+            let draft_job_ids = drafts
+                .query_map(params![thread, id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Todo {
+                id, text: r.get(1)?, state: r.get(2)?, evidence: r.get(3)?,
+                spec: r.get(4)?, waiting: r.get(5)?, draft_job_ids,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

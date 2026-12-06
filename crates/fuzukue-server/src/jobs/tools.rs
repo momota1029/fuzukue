@@ -190,6 +190,11 @@ pub(crate) fn call(
             Ok(json!({"removed": true}))
         }
         "delegate" => {
+            let mut args = args;
+            let start = match args.as_object_mut().and_then(|obj| obj.remove("start")) {
+                Some(value) => serde_json::from_value::<bool>(value)?,
+                None => true,
+            };
             let spec: Delegate = serde_json::from_value(args)?;
             check_text(&spec.instruction)?;
             let route = server.settings.workspace(spec.workspace.as_deref())?;
@@ -197,7 +202,7 @@ pub(crate) fn call(
                 ensure!(generation.is_valid(), "Invalid document generation paths or main document");
                 let turn = store.active_turn(thread)?.context("No active desk turn")?;
                 ensure!(
-                    super::worker_writable(route.writable, turn.permission_mode),
+                    !start || super::worker_writable(route.writable, turn.permission_mode),
                     "Document generation requires a writable workspace and permission mode"
                 );
             }
@@ -208,16 +213,39 @@ pub(crate) fn call(
                     "Unknown project skill {skill}"
                 );
             }
-            let (id, created) = store.delegate(
+            let (id, created) = store.delegate_with_start(
                 thread,
                 route.name(),
                 &serde_json::to_value(&spec)?,
                 server.settings.max_active_jobs_per_thread,
+                start,
             )?;
             if created {
                 server.announce_changes();
             }
-            Ok(json!({"job_id":id, "created":created}))
+            let status = store.worker_status(thread, Some(&id))?;
+            Ok(json!({"job_id":id, "created":created, "job":status.into_iter().next()}))
+        }
+        "start_job" => {
+            let JobId { job_id } = serde_json::from_value(args)?;
+            let (workspace, encoded) = store.draft_spec(thread, &job_id)?;
+            let spec: Delegate = serde_json::from_str(&encoded)?;
+            let route = server.settings.workspace(Some(&workspace))?;
+            let turn = store.active_turn(thread)?.context("No active desk turn")?;
+            ensure!(turn.source() == "user", "Starting a draft requires a user turn");
+            if let Some(generation) = &spec.generation {
+                ensure!(
+                    generation.is_valid() && super::worker_writable(route.writable, turn.permission_mode),
+                    "Document generation requires a writable workspace and permission mode"
+                );
+            }
+            let available = catalog(server, &route)?;
+            for skill in &spec.skills {
+                ensure!(available.contains_key(skill), "Unknown project skill {skill}");
+            }
+            store.start_draft(thread, &job_id, turn.cursor)?;
+            server.announce_changes();
+            Ok(json!({"job_id":job_id, "status":"queued"}))
         }
         "list_jobs" => Ok(serde_json::to_value(store.worker_status(thread, None)?)?),
         "job_status" => {
@@ -290,10 +318,10 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Use the configured workspace, model, effort, and skills unless you need to select them. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the configured workspace, model, effort, and skills unless you need to select them. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":string,"workspace":string,"skills":{"type":"array","items":string},
-                 "model":string,"effort":string,
+                 "model":string,"effort":string,"start":{"type":"boolean","default":true},
                  "closes":{"type":"array","items":{"type":"integer"}},
                  "refs":{"type":"array","items":{"type":"integer"}},
                  "generation":{"type":"object","properties":{
@@ -305,6 +333,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             &["instruction"],
             false,
         ),
+        tool("start_job", "Start a saved draft only on the user's explicit instruction, using the current turn's permissions.", json!({"job_id":string}), &["job_id"], false),
         tool(
             "list_jobs",
             "List delegated jobs in the current thread.",

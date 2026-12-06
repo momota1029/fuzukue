@@ -182,6 +182,7 @@ impl Transcript {
             EventBody::WorkerStatus { job_id, workspace, status } => {
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
                 let label = match status.as_str() {
+                    "draft" => "Draft",
                     "queued" => "Queued",
                     "running" => "Running",
                     "completed" => "Completed",
