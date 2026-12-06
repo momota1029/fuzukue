@@ -239,15 +239,6 @@ fn infer(root: &Path, prompt: &str) -> Vec<String> {
                 .split_once(['*', '?'])
                 .and_then(|(prefix, _)| prefix.rsplit_once('/'))
                 .is_some_and(|(parent, _)| root.join(parent).is_dir());
-        if !relative.contains('/')
-            && !file
-            && !directory
-            && relative.rsplit_once('.').is_some_and(|(stem, ext)| {
-                !stem.is_empty() && ext.starts_with(|c: char| c.is_ascii_alphabetic())
-            })
-        {
-            globs.insert(format!("**/{}", globset::escape(relative)));
-        }
         if !(directory || file || wildcard) {
             continue;
         }
@@ -323,6 +314,20 @@ mod tests {
         assert!(
             WriteSet::new(root.path(), Some(vec!["../unrelated".into()]), "", || None).is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dotted_prompt_tokens_are_not_paths_but_existing_paths_are_inferred() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("proof-code.html"), "")?;
+        let job = WriteSet::new(
+            root.path(),
+            None,
+            "Inspect proof-code.html and document.hasFocus; edit proof-code.html.",
+            || None,
+        )?;
+        assert_eq!(job.globs(), Some(vec!["proof-code.html".into()]));
         Ok(())
     }
 

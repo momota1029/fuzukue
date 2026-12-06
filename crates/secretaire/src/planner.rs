@@ -532,11 +532,15 @@ pub(crate) fn preference_selection(app: &Workspace, session: &str) -> Result<Opt
     }))
 }
 
+fn step_matches_assignment(step: &PlanStep, agent: Option<&str>, task: &str) -> bool {
+    step.blocker.is_none() && step.agent.as_deref() == agent && step.task == task.trim()
+}
+
 pub(crate) fn validate_step(app: &Workspace, session: &str, agent: Option<&str>, task: &str) -> Result<fuzukue_proto::PlanStep> {
     let thread = app.plans.get(app, session)?;
     let state = thread.state.lock().unwrap();
     state.plan.as_ref().filter(|plan| plan.status == PlanStatus::Active && !plan.paused_by_user)
-        .and_then(|plan| plan.next.iter().find(|step| step.blocker.is_none() && step.agent.as_deref() == agent && step.task == task.trim()))
+        .and_then(|plan| plan.next.iter().find(|step| step_matches_assignment(step, agent, task)))
         .cloned().context("agent と prompt が進行中の方針の手順に一致しない")
 }
 
@@ -2935,5 +2939,26 @@ null
             assert!(prompt.contains("Write `next[].task`, `next[].reason`, `next[].tier_reason`, and internal guidance in English"));
             assert!(prompt.contains("at most five short sentences and about 400 characters or fewer"));
         }
+    }
+
+
+    #[test]
+    fn saved_assignment_match_requires_same_agent_task_and_no_blocker() {
+        let step = |agent: Option<&str>, blocker: bool| PlanStep {
+            task: "Review saved document".into(),
+            agent: agent.map(str::to_owned),
+            reason: String::new(),
+            routing: Default::default(),
+            blocker: blocker.then(|| StepBlocker { reason: "Needs input".into(), needs: None }),
+        };
+        let unassigned = step(None, false);
+        assert!(step_matches_assignment(&unassigned, None, "Review saved document"));
+        assert!(!step_matches_assignment(&unassigned, Some("proof"), "Review saved document"));
+        assert!(!step_matches_assignment(&step(None, true), None, "Review saved document"));
+
+        let worker = step(Some("proof"), false);
+        assert!(step_matches_assignment(&worker, Some("proof"), "Review saved document"));
+        assert!(!step_matches_assignment(&worker, None, "Review saved document"));
+        assert!(!step_matches_assignment(&worker, Some("proof"), "Review the changed document"));
     }
 }
