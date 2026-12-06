@@ -17,6 +17,9 @@ async fn main() -> anyhow::Result<()> {
         Read one JSON request from stdin. With '-', read the owner key from its first line.");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "update") {
+        if args.get(1).is_some_and(|arg| arg == "serve-feed") {
+            return toryo_core::update_channel::serve_feed(&args[2..]).await;
+        }
         return toryo_core::update_channel::run(&args[1..]);
     }
     let mut args = args.into_iter();

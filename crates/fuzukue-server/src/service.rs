@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod document_edits;
+mod operator;
 mod tab_inactivity;
 mod document_renames;
 
@@ -120,10 +121,22 @@ impl Server {
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
         let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
         let requests = Arc::new(RwLock::new(false));
+        let operator = operator::Operator::configured()?;
+        let operator_requests = Arc::clone(&requests);
+        let serve_operator = async {
+            if let Some(operator) = operator.clone() {
+                operator.serve(operator_requests).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
+        let (pause_workers, _) = watch::channel(false);
+        let keep_toryo = operator.is_some()
+            && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").as_deref() == Some(std::ffi::OsStr::new("1"));
         let mut running_workers = HashSet::new();
         let mut inactivity = interval(tab_inactivity::INTERVAL);
         inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -133,6 +146,7 @@ impl Server {
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
+                _ = &mut serve_operator => unreachable!(),
                 client = listener.accept() => {
                     let (stream, _) = client?;
                     let server = Arc::clone(&self);
@@ -168,19 +182,29 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
-                    if idle_file.as_ref().is_some_and(|path| path.is_file()) {
+                    let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
+                    if update_pending && keep_toryo {
+                        pause_workers.send_if_modified(|paused| !std::mem::replace(paused, true));
+                    }
+                    if idle_file.as_ref().is_some_and(|path| path.is_file()) || update_pending {
                         if let Ok(mut stopping) = requests.try_write() {
                             if jobs.is_empty() && workers.is_empty() {
                                 // Promote durable events before deciding whether the server is idle.
                                 if self.store.admit_external_events()? {
                                     self.changed.send_replace(());
                                 }
-                                if self.store.active_turns()?.is_empty() && self.store.active_workers()?.is_empty() {
+                                let workers_can_resume = *pause_workers.borrow()
+                                    || self.store.active_workers()?.is_empty();
+                                if self.store.active_turns()?.is_empty() && workers_can_resume {
                                     *stopping = true;
                                     return Ok(());
                                 }
                             }
                         }
+                    }
+                    if *pause_workers.borrow() {
+                        self.wake_jobs.notify_one();
+                        continue;
                     }
                     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
                     for schedule in &self.settings.recurring {
@@ -212,11 +236,15 @@ impl Server {
                             });
                         }
                     }
+                    if *pause_workers.borrow() {
+                        continue;
+                    }
                     for job in self.store.active_workers()? {
                         if running_workers.insert(job.id.clone()) {
                             let server = Arc::clone(&self);
+                            let pause = pause_workers.subscribe();
                             workers.spawn(async move {
-                                if let Err(error) = jobs::run_worker(&server, &job).await {
+                                if let Err(error) = jobs::run_worker(&server, &job, pause).await {
                                     eprintln!("fuzukue-server worker {}: {error:#}", job.id);
                                     sleep(Duration::from_secs(3)).await;
                                 }

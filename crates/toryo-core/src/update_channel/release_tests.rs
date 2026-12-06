@@ -90,6 +90,9 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     let private = root.join("private");
     let public = root.join("public");
     let install_root = root.join("install");
+    let apps_root = root.join("apps");
+    let worker_root = root.join("worker");
+    let client_root = root.join("client");
     keygen(&private, &public).unwrap();
 
     for (sequence, revision) in [(1, &old), (2, &new)] {
@@ -103,7 +106,9 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         fs::remove_dir_all(&linux).unwrap();
         fs::remove_dir_all(&windows).unwrap();
         if sequence == 1 {
-            install::init(&install_root, &feed, &public, "dogfood").unwrap();
+            for root in [&install_root, &apps_root, &worker_root, &client_root] {
+                install::init(root, &feed, &public, "dogfood").unwrap();
+            }
         }
     }
 
@@ -121,6 +126,31 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         min: 3,
         max: 4,
     };
+    let retained = install::protocol(&worker_root, Role::Toryo).unwrap();
+    let worker_lease = fs::File::options().read(true).write(true)
+        .open(worker_root.join("installation.lock")).unwrap();
+    worker_lease.lock_shared().unwrap();
+    assert!(install::apply_apps(&apps_root, &feed, "dogfood", &[retained, remote]).is_err());
+    assert!(install::apply_apps(&worker_root, &feed, "dogfood", &[retained]).is_err());
+    install::apply_apps(&apps_root, &feed, "dogfood", &[retained, retained]).unwrap();
+    let status = install::status(&apps_root).unwrap();
+    assert_eq!(status.sequence, 2);
+    for component in &status.components {
+        assert_eq!(&component.current, if component.name == "toryo" { &old } else { &new });
+        assert_eq!(component.previous.as_ref(), Some(&old));
+    }
+    install::revert_apps(&apps_root, &[retained, retained]).unwrap();
+    install::apply_apps(&apps_root, &feed, "dogfood", &[retained]).unwrap();
+    assert_eq!(install::status(&apps_root).unwrap().phase, Phase::Reverted);
+    assert!(install::status(&apps_root).unwrap().components.iter().all(|c| c.current == old));
+    let server = install::protocol(&install_root, Role::Server).unwrap();
+    install::apply_client(&client_root, &feed, "dogfood", server).unwrap();
+    for component in &install::status(&client_root).unwrap().components {
+        assert_eq!(&component.current, if component.name == "client" { &new } else { &old });
+    }
+    install::revert_client(&client_root, server).unwrap();
+    assert!(install::status(&client_root).unwrap().components.iter().all(|c| c.current == old));
+
     let incompatible = Some((Role::Toryo, remote));
     assert!(install::apply(&install_root, &feed, "dogfood", incompatible).is_err());
     assert_eq!(install::status(&install_root).unwrap().sequence, 1);

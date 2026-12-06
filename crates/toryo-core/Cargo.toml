@@ -19,6 +19,7 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 tokio.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 toml = "0.8"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 url = "2"

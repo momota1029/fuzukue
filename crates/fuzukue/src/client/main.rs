@@ -1349,6 +1349,8 @@ fn unexpected(response: Response) -> anyhow::Error {
     }
 }
 
+mod update_operator;
+
 fn launch_args(args: impl IntoIterator<Item = OsString>) -> Result<(SocketAddr, Option<PathBuf>)> {
     let mut args = args.into_iter();
     let mut document = None;
@@ -1379,9 +1381,10 @@ fn main() -> Result<()> {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
-    let args = std::env::args_os().skip(1);
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    let mut args = args.peekable();
+    let mut args = std::env::args_os().skip(1).peekable();
+    if let Some(flag) = args.next_if(|arg| arg == "--apply-update" || arg == "--update-status") {
+        return update_operator::run(&flag.to_string_lossy(), args);
+    }
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     if args.next_if(|arg| arg == "--headless-document").is_some() {
         let path = args.next().context("Expected a local document path")?;

@@ -2,6 +2,13 @@ param(
     [ValidateSet('Start', 'Stop', 'Promote', 'Update', 'Revert')]
     [string]$Action = 'Start',
     [switch]$NoClient,
+    [switch]$RemoteUpdate,
+    [switch]$RemoteUpdateChild,
+    [switch]$KeepToryo,
+    [switch]$RemoteToryoOwner,
+    [string]$RemoteUpdateAddress = '127.0.0.1',
+    [ValidateRange(1024, 65535)]
+    [int]$RemoteUpdatePort = 49965,
     [switch]$EnableGitWatch,
     [switch]$Tailscale,
     [switch]$WindowsReadOnly,
@@ -47,6 +54,7 @@ if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER
 $root = [IO.Path]::GetFullPath($root)
 $updateInstall = Join-Path $root 'update-install'
 $updateToryo = Join-Path $root 'update-bootstrap\toryo.exe'
+$workerInstall = Join-Path $root 'toryo-install'
 $updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) { $env:FUZUKUE_DOGFOOD_FEED } else { Join-Path $root 'update-feed' }
 $managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
 $updateWslArgs = @('--distribution', $Distro, '--user', $WslUser, '--exec',
@@ -63,9 +71,15 @@ $clientBin = if ($env:FUZUKUE_UPDATE_CLIENT_DIR) { $env:FUZUKUE_UPDATE_CLIENT_DI
 $serverHome = Join-Path $root 'server'
 $watchState = Join-Path $root 'git-watch'
 $lockPath = Join-Path $root 'session.lock'
+$remoteChildLockPath = Join-Path $root 'remote-child.lock'
+$workerOwnerLockPath = Join-Path $root 'worker-owner.lock'
+$workerReadyPath = Join-Path $root 'worker-owner-ready'
 $stopPath = Join-Path $root 'stop-session'
 $serverDrain = Join-Path $root 'drain-server'
 $nativeDrain = Join-Path $root 'drain-toryo'
+$remoteRequest = Join-Path $root 'remote-update.request'
+$remoteResult = Join-Path $root 'remote-update-result.json'
+$remoteLog = Join-Path $root 'remote-update.log'
 $repo = Join-Path $root 'workspace-windows'
 $nativeState = Join-Path $root 'windows'
 $management = Join-Path $nativeState 'toryo'
@@ -82,6 +96,14 @@ function Get-FileLock([string]$Path) {
         if (($_.Exception.HResult -band 0xffff) -ne 32) { throw }
         return $null
     }
+}
+
+function Test-ProcessLock([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return $false }
+    $childLock = Get-FileLock $Path
+    if (!$childLock) { return $true }
+    $childLock.Dispose()
+    $false
 }
 
 function Get-Json([string]$Path) {
@@ -199,6 +221,198 @@ function Invoke-Promotion([string]$JobId) {
     }
 }
 
+function Invoke-UpdateCommand([string]$Executable, [string[]]$Arguments) {
+    # Windows PowerShell wraps native stderr in error records when it is redirected.
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = $null
+    $output = @(& $Executable @Arguments 2>&1)
+    $code = $global:LASTEXITCODE
+    $lines = @($output | ForEach-Object { $_.ToString() })
+    if ($RemoteUpdate) {
+        if ($lines.Count) { Add-Content -LiteralPath $remoteLog -Value $lines -ErrorAction Stop }
+    } else {
+        $lines | Out-Host
+    }
+    @{
+        Succeeded = ($code -eq 0)
+        Failure = $(if ($lines -match '^(Error: )?installation is busy; close the managed processes before updating$') { 'busy' } else { 'failed' })
+        Output = $lines
+    }
+}
+
+function Get-ToryoProtocol([string]$Executable, [string[]]$Arguments) {
+    $step = Invoke-UpdateCommand $Executable $Arguments
+    $window = @($step.Output -match '^\d+:\d+:\d+$')
+    if (!$step.Succeeded -or $window.Count -ne 1) {
+        throw "Could not determine the retained Toryo protocol window. See $remoteLog"
+    }
+    $window[0]
+}
+
+function Get-RetainedToryoProtocols {
+    Get-ToryoProtocol $updateToryo @('update', 'protocol', $workerInstall, 'toryo')
+    Get-ToryoProtocol 'wsl.exe' ($updateWslArgs + @('protocol'))
+}
+
+function Invoke-ManagedDogfoodUpdate {
+    $step = Invoke-UpdateCommand $updateToryo @('update', 'idle', $updateInstall)
+    if (!$step.Succeeded) { return $step.Failure }
+    if ($KeepToryo) {
+        $protocols = @(Get-RetainedToryoProtocols)
+        $step = Invoke-UpdateCommand $updateToryo (@('update', 'apply-apps', $updateInstall, $updateFeed, 'dogfood') + $protocols)
+        if (!$step.Succeeded) { return $step.Failure }
+        return 'completed'
+    }
+    if ($RemoteUpdate) {
+        $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('idle'))
+        if (!$step.Succeeded) { return $step.Failure }
+    }
+    $step = Invoke-UpdateCommand $updateToryo @('update', 'protocol', $updateInstall, 'server')
+    if (!$step.Succeeded) { return $step.Failure }
+    $serverProtocol = @($step.Output -match '^\d+:\d+:\d+$')
+    if ($serverProtocol.Count -ne 1) { return 'failed' }
+    $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('update', $serverProtocol[0]))
+    if (!$step.Succeeded) { return $step.Failure }
+    $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('protocol'))
+    if (!$step.Succeeded) { return $step.Failure }
+    $workerProtocol = @($step.Output -match '^\d+:\d+:\d+$')
+    if ($workerProtocol.Count -ne 1) { return 'failed' }
+    $step = Invoke-UpdateCommand $updateToryo @('update', 'apply', $updateInstall, $updateFeed,
+        'dogfood', 'server', $workerProtocol[0])
+    if (!$step.Succeeded) { return $step.Failure }
+    'completed'
+}
+
+function Get-ManagedLaunchArguments {
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($parameter in $PSBoundLaunchParameters.GetEnumerator()) {
+        if ($parameter.Value -is [System.Management.Automation.SwitchParameter]) {
+            if ($parameter.Value.IsPresent) { $arguments += "-$($parameter.Key)" }
+        } else {
+            $arguments += @("-$($parameter.Key)", [string]$parameter.Value)
+        }
+    }
+    $arguments
+}
+
+function Complete-RemoteUpdate([string]$Result) {
+    Add-Content -LiteralPath $remoteLog -Value ('{0:o} {1}' -f [DateTime]::UtcNow, $Result)
+    $temporary = "$remoteResult.new"
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Result -Compress), $encoding)
+    if ([IO.File]::Exists($remoteResult)) {
+        [IO.File]::Replace($temporary, $remoteResult, [NullString]::Value)
+    } else {
+        [IO.File]::Move($temporary, $remoteResult)
+    }
+    Remove-Item -LiteralPath $remoteRequest
+}
+
+function Invoke-RemoteManagedSession([string[]]$Arguments) {
+    # The Windows native launcher waits for the child and keeps its lease until then.
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = $null
+    $powerShell = Join-Path $PSHOME 'powershell.exe'
+    & $updateToryo update run $updateInstall $powerShell @Arguments 2>&1 | ForEach-Object {
+        Add-Content -LiteralPath $remoteLog -Value $_.ToString() -ErrorAction Stop
+    }
+    if ($null -eq $LASTEXITCODE) { throw 'Could not launch the managed Dogfood session.' }
+    $LASTEXITCODE
+}
+
+function Start-IndependentToryo([string[]]$Arguments) {
+    $owner = $null
+    if (!(Test-ProcessLock $workerOwnerLockPath)) {
+        if (Test-Path -LiteralPath $workerReadyPath) { Remove-Item -LiteralPath $workerReadyPath }
+        $powershell = Join-Path $PSHOME 'powershell.exe'
+        $nativeArgs = @('update', 'run', $workerInstall, $powershell) + $Arguments + '-RemoteToryoOwner'
+        $commandLine = ($nativeArgs | ForEach-Object {
+            if ($_.Contains('"')) { throw 'Dogfood launch arguments cannot contain double quotes.' }
+            '"{0}"' -f ($_ -replace '(\\+)$', '$1$1')
+        }) -join ' '
+        $owner = Start-LoggedProcess $updateToryo $commandLine worker-owner $root
+    }
+    for ($i = 0; !(Test-Path -LiteralPath $workerReadyPath); $i++) {
+        if (Test-Path -LiteralPath $stopPath) { return $false }
+        if (($owner -and $owner.HasExited) -or $i -ge 480) {
+            throw "The independent Toryo supervisor did not report readiness. See $root\worker-owner.err"
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    $true
+}
+
+$PSBoundLaunchParameters = $PSBoundParameters
+if ($KeepToryo -and !(Test-Path -LiteralPath (Join-Path $workerInstall 'state.json') -PathType Leaf)) {
+    throw "Initialize the independent signed Toryo installation at $workerInstall first."
+}
+if ($RemoteToryoOwner -and (!$KeepToryo -or !$RemoteUpdateChild -or $env:FUZUKUE_UPDATE_INSTALL -ne $workerInstall)) {
+    throw 'The Toryo owner requires its independent managed installation.'
+}
+if ($KeepToryo -and $Action -eq 'Start' -and !$RemoteUpdate) { throw '-KeepToryo requires -RemoteUpdate.' }
+if ($RemoteUpdateChild -and (!$RemoteUpdate -or !$env:FUZUKUE_UPDATE_INSTALL)) {
+    throw 'The remote update child must be started by the managed supervisor.'
+}
+if ($RemoteUpdate -and $Action -eq 'Start') {
+    if (!$NoClient -or !$managed -or !(Test-Path -LiteralPath $updateToryo -PathType Leaf)) {
+        throw 'Remote update requires a managed Dogfood installation and -NoClient.'
+    }
+    $operatorAddress = [Net.IPAddress]::Parse($RemoteUpdateAddress)
+    $bytes = $operatorAddress.GetAddressBytes()
+    $tailscale = if ($bytes.Length -eq 4) {
+        $bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -lt 128
+    } else {
+        ($bytes[0..5] -join '.') -eq '253.122.17.92.161.224'
+    }
+    if (!([Net.IPAddress]::IsLoopback($operatorAddress)) -and !$tailscale) {
+        throw 'The remote update address must be a loopback or Tailscale address.'
+    }
+    if ($RemoteUpdatePort -eq $Port) { throw 'The remote update port must differ from the server port.' }
+    if ($RemoteUpdateChild) {
+        if (!$RemoteToryoOwner) {
+            $env:FUZUKUE_DOGFOOD_OPERATOR_ROOT = $root
+            $env:FUZUKUE_DOGFOOD_OPERATOR_ADDRESS = [Net.IPEndPoint]::new($operatorAddress, $RemoteUpdatePort).ToString()
+            if ($KeepToryo) { $env:FUZUKUE_DOGFOOD_KEEP_TORYO = '1' }
+        }
+    } else {
+        if ($env:FUZUKUE_UPDATE_INSTALL) { throw 'Start the remote supervisor outside the update lease.' }
+        $session = Get-FileLock $lockPath
+        if (!$session) { throw 'Dogfood is already starting or running.' }
+        try {
+            if ((Test-ProcessLock $remoteChildLockPath) -or (!$KeepToryo -and (Test-ProcessLock $workerOwnerLockPath))) {
+                throw 'A previous Dogfood child is still running. Use -Action Stop before starting again.'
+            }
+            if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
+            if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'interrupted' }
+            $arguments = @(Get-ManagedLaunchArguments) + '-RemoteUpdateChild'
+            if ($KeepToryo -and !(Start-IndependentToryo $arguments)) { return }
+            while (!(Test-Path -LiteralPath $stopPath)) {
+                $exitCode = Invoke-RemoteManagedSession $arguments
+                $stopped = Test-Path -LiteralPath $stopPath
+                if (!$stopped -and $exitCode -ne 0) {
+                    if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'failed' }
+                    throw "Managed Dogfood exited ($exitCode). See $remoteLog"
+                }
+                if (!(Test-Path -LiteralPath $remoteRequest)) { break }
+                if ($stopped) {
+                    Complete-RemoteUpdate 'interrupted'
+                    break
+                }
+                Add-Content -LiteralPath $remoteLog -Value ('{0:o} applying verified update' -f [DateTime]::UtcNow)
+                try {
+                    $result = Invoke-ManagedDogfoodUpdate
+                } catch {
+                    Add-Content -LiteralPath $remoteLog -Value $_.ToString()
+                    $result = 'failed'
+                }
+                Complete-RemoteUpdate $result
+            }
+        } finally {
+            $session.Dispose()
+        }
+        return
+    }
+}
+
 if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !$env:FUZUKUE_UPDATE_INSTALL)) {
     if (!$managed -or !(Test-Path -LiteralPath $updateToryo -PathType Leaf)) {
         throw 'Initialize the Windows update installation and its native Toryo bootstrap first.'
@@ -206,7 +420,16 @@ if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !
     $session = Get-FileLock (Join-Path $root 'session.lock')
     if (!$session) { throw 'Dogfood is running. The update is waiting for it to stop.' }
     try {
+        if ((Test-ProcessLock $remoteChildLockPath) -or (!$KeepToryo -and (Test-ProcessLock $workerOwnerLockPath))) {
+            throw 'A previous Dogfood child is still running. Use -Action Stop before updating.'
+        }
         if ($Action -eq 'Revert') {
+            if ($KeepToryo) {
+                $protocols = @(Get-RetainedToryoProtocols)
+                $step = Invoke-UpdateCommand $updateToryo (@('update', 'revert-apps', $updateInstall) + $protocols)
+                if (!$step.Succeeded) { throw "Dogfood application rollback is $($step.Failure)." }
+                return
+            }
             & wsl.exe @updateWslArgs idle
             if ($LASTEXITCODE -ne 0) { throw 'WSL Dogfood rollback is waiting for the installation to stop.' }
             $workerProtocol = & wsl.exe @updateWslArgs protocol
@@ -219,23 +442,7 @@ if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !
             if ($LASTEXITCODE -ne 0) { throw 'WSL Dogfood rollback is deferred. Run Revert again to resume.' }
             return
         }
-        & $updateToryo update idle $updateInstall
-        $workerReady = $LASTEXITCODE -eq 0
-        if ($workerReady) {
-            $serverProtocol = & $updateToryo update protocol $updateInstall server
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the Windows server protocol window.' }
-            & wsl.exe @updateWslArgs update $serverProtocol
-            $workerReady = $LASTEXITCODE -eq 0
-        }
-        if ($workerReady) {
-            $workerProtocol = & wsl.exe @updateWslArgs protocol
-            $workerReady = $LASTEXITCODE -eq 0
-        }
-        if ($workerReady) {
-            & $updateToryo update apply $updateInstall $updateFeed dogfood server $workerProtocol
-            $workerReady = $LASTEXITCODE -eq 0
-        }
-        if (!$workerReady) {
+        if ((Invoke-ManagedDogfoodUpdate) -ne 'completed') {
             if ($Action -eq 'Update') { throw 'Dogfood update is deferred. Check the native update status.' }
             Write-Warning 'Dogfood update is deferred. Starting the current installations.'
         }
@@ -243,14 +450,7 @@ if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !
         $session.Dispose()
     }
     if ($Action -eq 'Update') { return }
-    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
-    foreach ($parameter in $PSBoundParameters.GetEnumerator()) {
-        if ($parameter.Value -is [System.Management.Automation.SwitchParameter]) {
-            if ($parameter.Value.IsPresent) { $arguments += "-$($parameter.Key)" }
-        } else {
-            $arguments += @("-$($parameter.Key)", [string]$parameter.Value)
-        }
-    }
+    $arguments = @(Get-ManagedLaunchArguments)
     & $updateToryo update run $updateInstall (Join-Path $PSHOME 'powershell.exe') @arguments
     exit $LASTEXITCODE
 }
@@ -260,21 +460,29 @@ if ($Action -eq 'Promote') {
     exit
 }
 
-$lock = Get-FileLock $lockPath
+$lock = if ($RemoteToryoOwner) { Get-FileLock $workerOwnerLockPath }
+    elseif ($RemoteUpdateChild) { Get-FileLock $remoteChildLockPath }
+    else { Get-FileLock $lockPath }
 if ($Action -eq 'Stop') {
     if ($lock) {
+        $childRunning = (Test-ProcessLock $remoteChildLockPath) -or (Test-ProcessLock $workerOwnerLockPath)
         $lock.Dispose()
-        Write-Host 'Dogfood is already stopped.'
-        exit
+        if (!$childRunning) {
+            Write-Host 'Dogfood is already stopped.'
+            exit
+        }
     }
     $null = New-Item -ItemType File -Force -Path $stopPath
     for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep -Milliseconds 250
         $lock = Get-FileLock $lockPath
         if ($lock) {
+            $childRunning = (Test-ProcessLock $remoteChildLockPath) -or (Test-ProcessLock $workerOwnerLockPath)
             $lock.Dispose()
-            Write-Host 'Dogfood stopped.'
-            exit
+            if (!$childRunning) {
+                Write-Host 'Dogfood stopped.'
+                exit
+            }
         }
     }
     throw "Dogfood is still shutting down. See the logs in $root"
@@ -296,18 +504,23 @@ $run = [guid]::NewGuid().ToString('N')
 $endpoint = Join-Path $management 'endpoint'
 
 try {
-    foreach ($path in $stopPath, $serverDrain, $nativeDrain) {
+    if (!$RemoteUpdateChild -and (Test-Path -LiteralPath $stopPath)) {
+        Remove-Item -LiteralPath $stopPath
+    }
+    foreach ($path in $serverDrain, $nativeDrain) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
     $serverExe = Join-Path $serverBin 'fuzukue-server.exe'
     $clientExe = Join-Path $clientBin 'fuzukue-client.exe'
     $watchExe = Join-Path $serverBin 'fuzukue-git-watch.exe'
-    if ($EnableGitWatch -and !(Test-Path -LiteralPath $watchExe -PathType Leaf)) { throw "Missing $watchExe" }
-    if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Missing $serverExe" }
-    if (!$NoClient -and !(Test-Path -LiteralPath $clientExe -PathType Leaf)) { throw "Missing $clientExe" }
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($listenAddress), $port)
-    $probe.Server.ExclusiveAddressUse = $true
-    try { $probe.Start() } finally { $probe.Stop() }
+    if (!$RemoteToryoOwner) {
+        if ($EnableGitWatch -and !(Test-Path -LiteralPath $watchExe -PathType Leaf)) { throw "Missing $watchExe" }
+        if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "Missing $serverExe" }
+        if (!$NoClient -and !(Test-Path -LiteralPath $clientExe -PathType Leaf)) { throw "Missing $clientExe" }
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($listenAddress), $port)
+        $probe.Server.ExclusiveAddressUse = $true
+        try { $probe.Start() } finally { $probe.Stop() }
+    }
 
     $env:TEMP = Join-Path $root 'tmp'
     $env:TMP = $env:TEMP
@@ -317,86 +530,87 @@ try {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
 
-    if (!(Test-Path -LiteralPath $nativeTest)) {
-        $test = @{
-            argv = @('powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-                'if (!(Select-String -LiteralPath Cargo.toml -SimpleMatch "[workspace]" -Quiet)) { exit 1 }')
-            timeout = 30000
-        }
-        [IO.File]::WriteAllText($nativeTest, (ConvertTo-Json $test -Compress), $encoding)
-    }
-    try {
-        $wsl = Start-LoggedProcess wsl.exe ($wslArgs + @('start', $run)) toryo $root
-    } catch {
-        Write-Warning "WSL Toryo could not start. See $root\toryo.err"
-    }
-    try {
-        Assert-CleanWorkspace
-        # A Toryo integration trial checks out the repository several directories deeper.
-        Invoke-WorkspaceGit config --local core.longpaths true
-        Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
-        foreach ($path in $key, $endpoint) {
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
-        }
-        $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
-        $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
-        $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
-        $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
-        for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
-            if (Test-Path -LiteralPath $stopPath) { return }
-            if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
-            Start-Sleep -Milliseconds 250
-        }
-        Open-NativeWorkspace
-    } catch {
-        Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
-    }
-
-    $wslReady = $null
-    $readyPath = Join-Path $wslShare 'ready.json'
-    for ($i = 0; $wsl -and !$wsl.HasExited -and $i -lt 240; $i++) {
-        if (Test-Path -LiteralPath $stopPath) { return }
-        try {
-            if (Test-Path -LiteralPath $readyPath) {
-                $ready = Get-Json $readyPath
-                if ($ready.run -eq $run) {
-                    $wslReady = $ready
-                    [IO.File]::WriteAllText($wslCache, (ConvertTo-Json @{
-                        share = $wslShare; workspace = $ready.workspace; test = $ready.test; bridge = $ready.bridge
-                    } -Depth 6 -Compress), $encoding)
-                    break
-                }
+    if (!$KeepToryo -or $RemoteToryoOwner) {
+        if (!(Test-Path -LiteralPath $nativeTest)) {
+            $test = @{
+                argv = @('powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                    'if (!(Select-String -LiteralPath Cargo.toml -SimpleMatch "[workspace]" -Quiet)) { exit 1 }')
+                timeout = 30000
             }
+            [IO.File]::WriteAllText($nativeTest, (ConvertTo-Json $test -Compress), $encoding)
+        }
+        try {
+            $wsl = Start-LoggedProcess wsl.exe ($wslArgs + @('start', $run)) toryo $root
         } catch {
-            Write-Warning "Could not read or cache the WSL readiness report. $_"
-            break
+            Write-Warning "WSL Toryo could not start. See $root\toryo.err"
         }
-        Start-Sleep -Milliseconds 250
-    }
-    if (!$wslReady) {
-        Write-Warning "WSL Toryo did not report readiness. See $root\toryo.err"
-        if (Test-Path -LiteralPath $wslCache) {
-            $cached = Get-Json $wslCache
-            if ($cached.share -eq $wslShare) { $wslReady = $cached }
+        try {
+            Assert-CleanWorkspace
+            # A Toryo integration trial checks out the repository several directories deeper.
+            Invoke-WorkspaceGit config --local core.longpaths true
+            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
+            foreach ($path in $key, $endpoint) {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+            }
+            $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
+            $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
+            $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
+            $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
+            for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
+                if (Test-Path -LiteralPath $stopPath) { return }
+                if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
+                Start-Sleep -Milliseconds 250
+            }
+            Open-NativeWorkspace
+        } catch {
+            Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
         }
-        if (!$wslReady) {
+
+        $wslReady = $null
+        $readyPath = Join-Path $wslShare 'ready.json'
+        for ($i = 0; $wsl -and !$wsl.HasExited -and $i -lt 240; $i++) {
+            if (Test-Path -LiteralPath $stopPath) { return }
             try {
-                $wslId = Join-Path $wslShare 'workspace-id'
-                $wslTest = Join-Path $wslShare 'project-test.json'
-                if ((Test-Path -LiteralPath $wslId) -and (Test-Path -LiteralPath $wslTest)) {
-                    $wslReady = @{ workspace = [IO.File]::ReadAllText($wslId).Trim(); test = Get-Json $wslTest }
+                if (Test-Path -LiteralPath $readyPath) {
+                    $ready = Get-Json $readyPath
+                    if ($ready.run -eq $run) {
+                        $wslReady = $ready
+                        [IO.File]::WriteAllText($wslCache, (ConvertTo-Json @{
+                            share = $wslShare; workspace = $ready.workspace; test = $ready.test; bridge = $ready.bridge
+                        } -Depth 6 -Compress), $encoding)
+                        break
+                    }
                 }
             } catch {
-                Write-Warning "Could not read the WSL workspace settings. $_"
+                Write-Warning "Could not read or cache the WSL readiness report. $_"
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if (!$wslReady) {
+            Write-Warning "WSL Toryo did not report readiness. See $root\toryo.err"
+            if (Test-Path -LiteralPath $wslCache) {
+                $cached = Get-Json $wslCache
+                if ($cached.share -eq $wslShare) { $wslReady = $cached }
+            }
+            if (!$wslReady) {
+                try {
+                    $wslId = Join-Path $wslShare 'workspace-id'
+                    $wslTest = Join-Path $wslShare 'project-test.json'
+                    if ((Test-Path -LiteralPath $wslId) -and (Test-Path -LiteralPath $wslTest)) {
+                        $wslReady = @{ workspace = [IO.File]::ReadAllText($wslId).Trim(); test = Get-Json $wslTest }
+                    }
+                } catch {
+                    Write-Warning "Could not read the WSL workspace settings. $_"
+                }
             }
         }
-    }
 
-    $routes = @{}
-    if ($wslReady) {
-        $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
-        $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
-        $routes.wsl = @"
+        $routes = @{}
+        if ($wslReady) {
+            $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
+            $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
+            $routes.wsl = @"
 [[toryo]]
 name = "wsl"
 host = "dogfood-wsl"
@@ -413,11 +627,11 @@ writable = true
 argv = $argv
 timeout = $($wslReady.test.timeout)
 "@
-    }
-    if (Test-Path -LiteralPath $nativeId) {
-        $workspace = [IO.File]::ReadAllText($nativeId).Trim()
-        $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
-        $routes.windows = @"
+        }
+        if (Test-Path -LiteralPath $nativeId) {
+            $workspace = [IO.File]::ReadAllText($nativeId).Trim()
+            $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
+            $routes.windows = @"
 [[toryo]]
 name = "windows"
 host = "dogfood-windows"
@@ -427,20 +641,20 @@ project_workspace = "$workspace"
 project_model = "$WindowsModel"
 writable = $writable
 "@
-        if (!$WindowsReadOnly) {
-            $test = Get-Json $nativeTest
-            $argv = ConvertTo-Json -InputObject @($test.argv) -Compress
-            $routes.windows += @"
+            if (!$WindowsReadOnly) {
+                $test = Get-Json $nativeTest
+                $argv = ConvertTo-Json -InputObject @($test.argv) -Compress
+                $routes.windows += @"
 
 [toryo.test]
 argv = $argv
 timeout = $($test.timeout)
 "@
+            }
         }
-    }
-    if (!$routes.Count) { throw 'Neither Toryo host has a registered workspace.' }
-    $default = if ($routes.ContainsKey('wsl')) { 'wsl' } else { 'windows' }
-    $config = @"
+        if (!$routes.Count) { throw 'Neither Toryo host has a registered workspace.' }
+        $default = if ($routes.ContainsKey('wsl')) { 'wsl' } else { 'windows' }
+        $config = @"
 port = $port
 listen_address = "$listenAddress"
 default_workspace = "$default"
@@ -457,6 +671,14 @@ $($routes.wsl)
 
 $($routes.windows)
 "@
+    }
+    if ($RemoteToryoOwner) {
+        [IO.File]::WriteAllText((Join-Path $serverHome 'worker-routes.toml'), $config, $encoding)
+        $null = New-Item -ItemType File -Force -Path $workerReadyPath
+        while (!(Test-Path -LiteralPath $stopPath)) { Start-Sleep -Milliseconds 500 }
+        return
+    }
+    if ($KeepToryo) { $config = [IO.File]::ReadAllText((Join-Path $serverHome 'worker-routes.toml')) }
     if ($EnableGitWatch) {
         $watchCommand = ConvertTo-Json -InputObject $watchExe -Compress
         $watchArgs = ConvertTo-Json -InputObject @('mcp', '--state', $watchState) -Compress
@@ -489,12 +711,18 @@ approval_mode = "approve"
     if ($EnableGitWatch) {
         $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --address {1}:{2}' -f $watchState, $listenAddress, $port) git-watch $root
     }
+<<<<<<< HEAD
     if (!$NoClient) { $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root }
     Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
+=======
+    if (!$NoClient) { $client = Start-LoggedProcess $clientExe "127.0.0.1:$port" client $root }
+    Write-Host "fuzukue dogfood is running on 127.0.0.1:$port."
+>>>>>>> feature/remote-operation
     $draining = $false
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {
-            if ($draining) {
+            if ($draining -or ($RemoteUpdateChild -and (Test-Path -LiteralPath $remoteRequest))) {
+                $draining = $true
                 $server.WaitForExit()
                 break
             }
@@ -512,6 +740,10 @@ approval_mode = "approve"
         Start-Sleep -Milliseconds 500
     }
     if ($draining -and !(Test-Path -LiteralPath $stopPath)) {
+        if ($server.ExitCode -ne 0) {
+            throw "fuzukue-server exited during shutdown ($($server.ExitCode)). See $root\server.err"
+        }
+        if ($KeepToryo) { return }
         # The server has stopped admitting work and committed its results.
         if ($native -and !$native.HasExited) {
             $null = New-Item -ItemType File -Force -Path $nativeDrain
@@ -525,9 +757,6 @@ approval_mode = "approve"
         while (($native -and !$native.HasExited) -or ($wsl -and !$wsl.HasExited)) {
             if (Test-Path -LiteralPath $stopPath) { break }
             Start-Sleep -Milliseconds 250
-        }
-        if ($server.ExitCode -ne 0) {
-            throw "fuzukue-server exited during shutdown ($($server.ExitCode)). See $root\server.err"
         }
     }
 } finally {
@@ -551,6 +780,9 @@ approval_mode = "approve"
             }
         }
     } finally {
+        if ($RemoteToryoOwner -and (Test-Path -LiteralPath $workerReadyPath)) {
+            Remove-Item -LiteralPath $workerReadyPath
+        }
         foreach ($path in $serverDrain, $nativeDrain) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
